@@ -91,32 +91,18 @@ class AndroidAgentTurnService @Inject constructor(
         val model = request.model
         val params = model.parameters
         val prompt = CoreAgentPromptComposer.compose(AndroidSystemPrompt.agentFragments(applicationContext, request.responseStyle ?: params.responseStyle, ""))
-        val isEditedResend = request.canonicalTurn.editedResendOperationId != null
-        require(!isEditedResend || (request.history.isEmpty() && request.attachments.isEmpty() &&
-            request.preparedReferences.isEmpty() && model.editedResendModel != null)) {
-            "Edited resend requires a fresh isolated input"
-        }
-        val expertDefs = applicationRuntime.expertChildInstructions(request.canonicalTurn.conversationId, request.canonicalTurn.submissionId)
-        val defComponents = expertDefs.orEmpty().map {
-            require(invocationSha256(it.content) == it.contentSha256) { "Original instruction definition digest changed" }
-            AgentCoreContextComponent("prompt_template", it.componentId, JsonPrimitive(it.content), AgentCoreContextComponentSource(platform = "android", title = "Expert instructions"))
-        }
-        require(expertDefs == null || request.preparedReferences.none { it.contextKind == "prompt_template" }) {
-            "Expert instructions must enter once through the authorized source manifest"
-        }
         val mainSel = request.canonicalTurn.mainExpertSelection?.let {
-            require(localMainContext(request.canonicalTurn.conversationId) && !isEditedResend)
+            require(localMainContext(request.canonicalTurn.conversationId))
             AgentCoreContextComponent("main_expert_selection", "nola.main-expert-selection", it)
         }
         // Reference data is already bounded by Core in preparedReferences. Only append
         // turn-specific instructions here, never their unbounded input components.
-        val coreComponents = listOfNotNull(mainSel) + if (isEditedResend || expertDefs != null) defComponents else {
-            listOfNotNull(AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: params.customSystemPrompt))
-        }
+        val coreComponents = listOfNotNull(mainSel,
+            AndroidSystemPrompt.customInstructionComponent(request.customSystemPrompt ?: params.customSystemPrompt))
         val planMode = request.planMode ?: runCatching { applicationRuntime.conversationRuntimeSnapshot(request.canonicalTurn.conversationId).control.planMode }.getOrDefault(false)
         val started = AndroidCoreAgentTurnRunner.startTurn(
             permissionBroker, dataTools, applicationRuntime, hostExecutor, request, model, prompt.rendered,
-            request.enableThinking ?: params.enableThinking, coreComponents, request.preparedReferences, isEditedResend, planMode,
+            request.enableThinking ?: params.enableThinking, coreComponents, request.preparedReferences, planMode,
         )
         return AndroidAgentTurnHandle(
             request.canonicalTurn.conversationId,
@@ -189,87 +175,6 @@ class AndroidAgentTurnService @Inject constructor(
             AndroidTurnModelSnapshot(model, parameters, localLlamaProvider.clientForTurn(model.id, l), androidNativeModelRoute(model.id))
         }
         ModelInfo.ModelSource.WebHost -> error("Web-host execution requires its own host turn route")
-    }
-
-    suspend fun captureEditedResendModel(frozen: AndroidFrozenResendModel): AndroidTurnModelSnapshot {
-        require(frozen.version == ANDROID_HOST_INVOCATION_BINDING_VERSION && frozen.fallbacks.isEmpty()) { "The original model route is unsupported by this Android Host" }
-        val cap = frozen.modelCapability
-        val capId = cap.getValue("profile_id").jsonPrimitive.content
-        val capRev = cap.getValue("revision").jsonPrimitive.long
-        val capVision = cap.getValue("vision_input").jsonPrimitive.boolean
-        val capStream = cap.getValue("stream_text").jsonPrimitive.boolean
-        val parameters = frozenAndroidParameters(
-            buildJsonObject { put("generation", frozen.generation) },
-            buildJsonObject { put("context_window_tokens", cap.getValue("context_window_tokens").jsonPrimitive.int); put("reserved_output_tokens", frozen.generation.getValue("max_output_tokens")) },
-        )
-        require(parameters.maxCompletionTokens <= cap.getValue("max_output_tokens").jsonPrimitive.int)
-        val candidates = when (frozen.primary.getValue("kind").jsonPrimitive.content) {
-            "http" -> modelRepository.listConfiguredModels()
-            "native" -> {
-                require(frozen.primary.getValue("adapter").jsonPrimitive.content == "llama_cpp")
-                val id = frozen.primary.getValue("model_id").jsonPrimitive.content
-                require(deviceModelStore.installedModels().any { it.id == id }) { "The original on-device model is not installed" }
-                listOf(ModelInfo(id, id, ModelInfo.ModelSource.Local))
-            }
-            else -> error("The original model route is unsupported by this Android Host")
-        }
-        val matches = candidates.mapNotNull { c ->
-            if (capId != "android-text-adapter-v1:${c.source.name}:${c.selectionId}" || capRev != (c.profileRevision ?: 1)) return@mapNotNull null
-            val outField = when (frozen.primary.str("output_token_field")) {
-                "max_tokens" -> ChatOutputTokenField.MaxTokens
-                "max_completion_tokens", "max_output_tokens", null -> ChatOutputTokenField.MaxCompletionTokens
-                else -> error("Unsupported original output token field")
-            }
-            val orig = c.copy(isVisionModel = capVision, executionCapabilities = ModelExecutionCapabilities(
-                toolCalls = cap.getValue("native_tool_calls").jsonPrimitive.boolean, imageInput = capVision,
-                reasoning = cap.getValue("reasoning").jsonPrimitive.boolean,
-                samplingParameters = frozen.generation.getValue("sampling_override").jsonPrimitive.boolean, chatOutputTokenField = outField,
-            ))
-            val captured = try {
-                if (orig.source == ModelInfo.ModelSource.Cloud) cloudTurnModelSnapshot(orig, parameters, modelRepository.getApiModelConfigFor(c) ?: return@mapNotNull null, openAiProvider)
-                else captureModel(orig, parameters)
-            } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { return@mapNotNull null }
-            if (capStream != captured.client.supportsNativeEventStream) return@mapNotNull null
-            val actual = prepareInvocation(captured, parameters.enableThinking)
-            if (actual["primary"] == frozen.primary && actual["generation"] == frozen.generation && actual["output_admission"] == frozen.outputAdmission) captured.copy(editedResendModel = frozen) else null
-        }
-        require(matches.size == 1) {
-            if (matches.isEmpty()) "The original model or its current credential authorization has changed"
-            else "The original model matches multiple authorized profiles; select an unambiguous configuration"
-        }
-        val selected = matches.single()
-        val guarded = GuardedTurnModelClient(selected.client) {
-            if (selected.model.source == ModelInfo.ModelSource.Cloud) {
-                val cur = modelRepository.listConfiguredModels().singleOrNull {
-                    it.selectionId == selected.model.selectionId && it.id == selected.model.id && it.profileRevision == selected.model.profileRevision
-                } ?: error("The original model authorization changed")
-                val endpoint = checkNotNull(modelRepository.getApiModelConfigFor(cur)) { "The original model credential authorization was revoked" }
-                require(cloudTurnModelSnapshot(selected.model, selected.parameters, endpoint, openAiProvider).route == frozen.primary) { "The original model credential or endpoint changed" }
-            } else captureModel(selected.model, selected.parameters)
-        }
-        return selected.copy(client = guarded)
-    }
-
-    private fun prepareInvocation(model: AndroidTurnModelSnapshot, thinking: Boolean): JsonObject {
-        val route = checkNotNull(model.route) { "Model has no admitted execution route" }
-        val output = applicationRuntime.execute(buildJsonObject {
-            put("type", "admit_host_output")
-            put("routes", buildJsonArray {
-                add(buildJsonObject { put("route", route); put("max_input_tokens", JsonNull); put("max_output_tokens", JsonNull); put("max_total_tokens", JsonNull) })
-            })
-            putJsonObject("preference") { put("explicit", model.parameters.maxCompletionTokens) }
-        }).jsonObject
-        require(output.getValue("resolved").jsonObject.getValue("tokens").jsonPrimitive.int == model.parameters.maxCompletionTokens)
-        model.editedResendModel?.let { orig ->
-            require(output == orig.outputAdmission && model.route == orig.primary && model.invocationGeneration(thinking) == orig.generation) {
-                "The original model invocation changed before admission"
-            }
-        }
-        return buildJsonObject {
-            put("primary", output.getValue("routes").jsonArray.single().jsonObject.getValue("route"))
-            put("generation", model.invocationGeneration(thinking)); put("output_admission", output)
-            put("model_capabilities", NolaJson.Default.encodeToJsonElement(ModelExecutionCapabilities.serializer(), model.model.executionCapabilities))
-        }
     }
 
     suspend fun captureActiveModel(): AndroidTurnModelSnapshot {

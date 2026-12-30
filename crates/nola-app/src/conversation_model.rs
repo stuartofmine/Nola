@@ -562,11 +562,6 @@ pub(crate) fn projected_settings(store: &Store, id: &str, meta: &Value, settings
     }
 }
 
-/// The profile a conversation's run uses, for clients that need its declaration.
-pub(crate) fn profile_id(store: &Store, session: &Session, meta: &Value) -> Option<String> {
-    Selections::default().selection(store, session, meta, &Map::new(), |id| bot_model(store, id))?.strip_prefix(CONFIGURED).map(str::to_owned)
-}
-
 /// Turn the model named by a native edit into the row fields of `patch`.
 /// Returns whether the settings must keep the name themselves.
 pub(crate) fn native_edit(store: &Store, id: &str, requested: Option<&str>, patch: &mut Value) -> Result<bool, (&'static str, String)> {

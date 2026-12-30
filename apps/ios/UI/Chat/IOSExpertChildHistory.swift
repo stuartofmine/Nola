@@ -18,30 +18,75 @@ nonisolated struct IOSExpertHistoryContinuation: Equatable, Sendable {
     }
 }
 
-nonisolated struct IOSExpertPeerInputAuthor: Equatable, Sendable {
-    let participant: AppleExpertTaskSource
-    let name: String
+/// The messages of one expert's own conversation, oldest first.
+@MainActor final class IOSExpertTranscript: ObservableObject {
+    struct Row: Identifiable { let id: String; let message: ChatMessage }
+    @Published private(set) var rows: [Row] = []
+    @Published private(set) var beforeOrdinal: Int64?
+    private(set) var roomRevision: Int64?
 
-    static func map(_ exchanges: [AppleExpertPeerView], ownerID: String, parentID: String,
-                    roomID: String) throws -> [String: Self] {
-        var authors: [String: Self] = [:]
-        func record(_ messageID: String, source: AppleExpertTaskSource, view: AppleExpertPeerView) throws {
-            guard !messageID.isEmpty, source.isValid && (!source.isMainAgent || source.context_conversation_id == parentID) else { throw IOSApplicationRuntimeError.invalidResponse }
-            let author = Self(participant: source, name: view.displayName(for: source) ?? (source.isMainAgent ? "Nola" : String(localized: "expert.history.peerName")))
-            guard authors[messageID] == nil || authors[messageID] == author else { throw IOSApplicationRuntimeError.invalidResponse }
-            authors[messageID] = author
-        }
-        for exchange in exchanges {
-            guard exchange.version == 1, exchange.kind == "request", exchange.parentConversationID == parentID,
-                  exchange.roomID == roomID else { throw IOSApplicationRuntimeError.invalidResponse }
-            if exchange.target.context_conversation_id == ownerID {
-                try record(exchange.exchangeID + ":user", source: exchange.source, view: exchange)
+    func show(_ page: AppleExpertChildHistory<IOSConversationProjectionWindowV1>, journal: [IOSJournalMessageContent], earlier: Bool = false) {
+        let projection = page.window.projection, owner = projection.conversationID
+        let shown = Set(earlier ? rows.map(\.id) : [])
+        let loaded = projection.messages.filter { !shown.contains($0.messageID) }.compactMap { projected -> Row? in
+            guard let message = IOSConversationProjectionPresenter.message(from: projected, activeRun: projection.activeRun, surface: projection.surface) else { return nil }
+            var rendered = [message]
+            if let content = journal.first(where: { $0.cursor.identity.assistant_message_id == projected.messageID }) {
+                ChatMessageDraftReducer.applyJournalContent(content, in: &rendered, conversationID: owner)
             }
-            for clarification in exchange.clarifications where clarification.target.context_conversation_id == ownerID {
-                try record(clarification.messageID, source: .legacyExpert(clarification.source), view: exchange)
-            }
+            return Row(id: projected.messageID, message: rendered[0])
         }
-        return authors
+        rows = earlier ? loaded + rows : loaded
+        beforeOrdinal = page.window.hasMore ? page.window.beforeOrdinal : nil
+        roomRevision = page.roomRevision
+    }
+    func clear() { rows = []; beforeOrdinal = nil; roomRevision = nil }
+}
+
+private struct IOSExpertTranscriptView: View {
+    @ObservedObject var transcript: IOSExpertTranscript
+    let conversationID: UUID?
+    let loadOlder: @MainActor () async throws -> Void
+    @State private var isLoadingOlder = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if transcript.beforeOrdinal != nil {
+                        Button("room.older_messages") {
+                            let anchor = transcript.rows.first?.id
+                            isLoadingOlder = true
+                            Task { @MainActor in
+                                defer { isLoadingOlder = false }
+                                do {
+                                    try await loadOlder(); error = nil
+                                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                } catch is CancellationError { }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }.frame(minHeight: 44).disabled(isLoadingOlder)
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
+                    ForEach(transcript.rows) { row in
+                        ChatBubble(conversationID: conversationID, message: row.message, isLatestAssistant: false,
+                            isStreaming: row.message.isCanonicalLive, surfaceInteractionsEnabled: false)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("chat.child.message." + row.id)
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: 720).frame(maxWidth: .infinity)
+                .background(ChatScrollViewOvershootClamp())
+            }
+            .modifier(IOSOpensAtLatest())
+        }
+    }
+}
+
+private struct IOSOpensAtLatest: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.defaultScrollAnchor(.bottom, for: .initialOffset) } else { content.defaultScrollAnchor(.bottom) }
     }
 }
 
@@ -140,8 +185,7 @@ struct IOSExpertChildrenBranch: View {
     }
 }
 
-/// Uses the existing canonical expert timeline with execution observation,
-/// permission controls, edits and surface submissions disabled.
+/// What an expert wrote, for reading only.
 struct IOSExpertChildHistory: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
@@ -151,15 +195,13 @@ struct IOSExpertChildHistory: View {
     let runtime: IOSApplicationRuntime
     var remoteSource: ChatManager.ExpertRoomSource? = nil
     let onContinue: (IOSExpertHistoryContinuation) -> Void
-    @StateObject private var workspace = IOSAgentRoomWorkspace()
+    @StateObject private var transcript = IOSExpertTranscript()
     @State private var error: String?
     @State private var isLoading = true
     @State private var canContinue = false
-    @State private var peerAuthors: [String: IOSExpertPeerInputAuthor] = [:]
-    @State private var historyBeforeOrdinal: Int64?
     @State private var historySourceOwner: AppleConversationSourceOwner = .unavailable
     @State private var openRequest = UUID()
-    @State private var activePeerRead: Task<AppleExpertChildHistory<IOSConversationProjectionWindowV1>, Error>?
+    @State private var activeRead: Task<AppleExpertChildHistory<IOSConversationProjectionWindowV1>, Error>?
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -169,8 +211,8 @@ struct IOSExpertChildHistory: View {
                     actions: { Button("common.retry") { Task { await open() } }.frame(minHeight: 44) }
                 } else if isLoading { ProgressView().frame(maxHeight: .infinity) }
                 else {
-                    if workspace.rows.isEmpty { ContentUnavailableView("expert.history.empty", systemImage: "bubble.left") }
-                    else { IOSAgentRoomTimeline(workspace: workspace, showsOwnerControls: false, allowsLiveExecution: false, peerInputAuthors: peerAuthors, loadOlderHistory: loadOlder) }
+                    if transcript.rows.isEmpty { ContentUnavailableView("expert.history.empty", systemImage: "bubble.left") }
+                    else { IOSExpertTranscriptView(transcript: transcript, conversationID: UUID(uuidString: child.conversationID), loadOlder: loadOlder) }
                     if canContinue {
                         Button("expert.history.continue") {
                             if let id = UUID(uuidString: parentID) {
@@ -190,16 +232,16 @@ struct IOSExpertChildHistory: View {
             .navigationTitle(child.title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.done) { dismiss() }.accessibilityIdentifier("chat.child.done") } }
             .task { await open() }
-            .onDisappear { openRequest = UUID(); activePeerRead?.cancel(); activePeerRead = nil; workspace.close() }
+            .onDisappear { openRequest = UUID(); activeRead?.cancel(); activeRead = nil; transcript.clear() }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.child.history")
         }
     }
     @MainActor private func open() async {
         let request = UUID(); openRequest = request
-        activePeerRead?.cancel(); activePeerRead = nil
+        activeRead?.cancel(); activeRead = nil
         isLoading = true; error = nil; canContinue = false
-        defer { if openRequest == request { isLoading = false; activePeerRead = nil } }
+        defer { if openRequest == request { isLoading = false; activeRead = nil } }
         do {
             let parentSource: AppleConversationSourceOwner
             if remoteSource != nil { parentSource = .local } // The paired Host owns both sides of its scoped history.
@@ -207,27 +249,20 @@ struct IOSExpertChildHistory: View {
             guard UUID(uuidString: child.conversationID) != nil else {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "expert.history.unsupportedParent"))
             }
-            let participant = IOSRoomParticipant(id: child.participantID, agentID: child.agentID,
-                agentRevision: child.agentRevision, displayName: child.title, description: "",
-                contextConversationID: child.conversationID, active: child.active)
             let response = try await readScopedWindow(beforeOrdinal: nil)
             guard !Task.isCancelled, openRequest == request else { return }
             guard response.roomID == roomID, response.sourceOwner == parentSource else {
                 throw IOSApplicationRuntimeError.invalidResponse
             }
-            peerAuthors = try IOSExpertPeerInputAuthor.map(response.expertExchanges, ownerID: child.conversationID, parentID: parentID, roomID: roomID)
-            let snapshot = IOSAgentRoomSnapshot(revision: response.roomRevision, room: .init(id: roomID, title: child.title, participants: [participant]))
             let journal = try await journalMessages(response.window)
             guard !Task.isCancelled, openRequest == request else { return }
-            try workspace.installReadOnlyHistory(snapshot, window: response.window)
-            for message in journal { workspace.applyJournalContent(message, owner: child.conversationID) }
-            historyBeforeOrdinal = response.window.hasMore ? response.window.beforeOrdinal : nil
+            transcript.show(response, journal: journal)
             historySourceOwner = response.sourceOwner
             if remoteSource == nil, parentSource == .local, let id = UUID(uuidString: parentID),
                let fresh = try? IOSAgentRoomService(runtime: runtime).forConversation(parentID) {
                 canContinue = (try? IOSExpertHistoryContinuation(parentID: id, roomID: roomID, child: child).participant(in: fresh)) != nil
             }
-        } catch { if openRequest == request { self.error = error.localizedDescription; workspace.close() } }
+        } catch { if openRequest == request { self.error = error.localizedDescription; transcript.clear() } }
     }
 
     @MainActor private func validatedLocalSource() throws -> AppleConversationSourceOwner {
@@ -268,7 +303,7 @@ struct IOSExpertChildHistory: View {
         }
         let service = IOSAgentRoomService(runtime: runtime), parentID = parentID, childID = child.conversationID
         let read = Task.detached { try service.childHistory(conversationID: parentID, childID: childID, beforeOrdinal: beforeOrdinal) }
-        activePeerRead = read
+        activeRead = read
         return try await withTaskCancellationHandler(operation: { try await read.value }, onCancel: { read.cancel() })
     }
 
@@ -292,44 +327,14 @@ struct IOSExpertChildHistory: View {
     }
 
     @MainActor private func loadOlder() async throws {
-        guard let cursor = historyBeforeOrdinal else { return }
+        guard let cursor = transcript.beforeOrdinal else { return }
         let request = openRequest
-        defer { if openRequest == request { activePeerRead = nil } }
+        defer { if openRequest == request { activeRead = nil } }
         let response = try await readScopedWindow(beforeOrdinal: cursor)
         guard !Task.isCancelled, openRequest == request else { throw CancellationError() }
-        guard response.roomID == roomID, response.roomRevision == workspace.room?.revision, response.sourceOwner == historySourceOwner else { throw IOSApplicationRuntimeError.invalidResponse }
-        let authors = try IOSExpertPeerInputAuthor.map(response.expertExchanges, ownerID: child.conversationID, parentID: parentID, roomID: roomID)
-        for (id, author) in authors where peerAuthors[id] != nil && peerAuthors[id] != author { throw IOSApplicationRuntimeError.invalidResponse }
+        guard response.roomID == roomID, response.roomRevision == transcript.roomRevision, response.sourceOwner == historySourceOwner else { throw IOSApplicationRuntimeError.invalidResponse }
         let journal = try await journalMessages(response.window)
         guard !Task.isCancelled, openRequest == request else { throw CancellationError() }
-        peerAuthors.merge(authors) { first, _ in first }
-        try workspace.appendReadOnlyHistory(response.window)
-        for message in journal { workspace.applyJournalContent(message, owner: child.conversationID) }
-        historyBeforeOrdinal = response.window.hasMore ? response.window.beforeOrdinal : nil
-    }
-
-}
-
-struct IOSExpertPeerInputMessage: View {
-    let message: ChatMessage
-    let messageID: String
-    let author: IOSExpertPeerInputAuthor
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(spacing: 6) {
-                AppleExpertAvatar(name: author.name, size: 30)
-                AppleExpertName(name: author.name, alignment: .center)
-            }.frame(width: 38)
-            ChatMarkdownView(content: message.content)
-                .textSelection(.enabled)
-                .padding(12)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("room.expert.peer." + messageID)
+        transcript.show(response, journal: journal, earlier: true)
     }
 }

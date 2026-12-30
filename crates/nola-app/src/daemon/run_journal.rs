@@ -277,6 +277,58 @@ pub(super) fn dispatch_local_run_message_admission_head(store: &Store, args: &Va
         .unwrap_or_else(|| zero_cursor(&journal_identity_value(store, conv_id, run_id, &format!("{run_id}:assistant")))))
 }
 
+/// How full the context of a chat is, for a device that shows the chat but does not run it.
+pub(crate) fn local_context_usage_record(store: &Store, identity: &Value) -> JournalResult<Value> {
+    let (conv, run) = (identity["conversation_id"].as_str().unwrap_or(""), identity["run_id"].as_str().unwrap_or(""));
+    let admission = store.get_kv(&format!("run_admission_head:{conv}:{run}")).storage_err()?;
+    let Some(admission) = admission.filter(|v| v["identity"] == *identity) else { return Ok(Value::Null) };
+    if store.get_kv(&format!("session_state:{conv}")).storage_err()?.is_none() { return Ok(Value::Null); }
+    let revision = crate::web_api::session_revision(&store.kv_opt(&crate::web_api::session_meta_key(conv)).unwrap_or_default());
+    let context = super::build_context_usage_json(store, conv, revision);
+    let count = |key: &str| json!(context[key].as_u64().unwrap_or(0).to_string());
+    let mut record = json!({
+        "protocol_version": 1, "identity": identity, "admission": cursor_of(&admission), "attempt_sequence": "0",
+        "event_sequence": store.latest_event_sequence(conv).storage_err()?.max(1).to_string(),
+        "usage": {
+            "used_tokens": count("used_tokens"), "context_window_tokens": count("context_window_tokens"),
+            "prompt_token_limit": count("prompt_token_limit"), "estimated": context["estimated"], "context": context
+        }
+    });
+    record["record_digest"] = json!(sha256_hex(canonical_json_value(&record).to_string().as_bytes()));
+    Ok(record)
+}
+
+fn remote_context_key(conv: &str) -> String {
+    let id = if nola_types::is_session_uuid(conv) { conv.to_ascii_lowercase() } else { conv.to_owned() };
+    format!("remote_context_usage:{id}")
+}
+
+/// What the computer that runs this chat last said about its context.
+pub(crate) fn remote_context_usage(store: &Store, conv: &str) -> Option<Value> {
+    store.kv_opt(&remote_context_key(conv)).map(|mut record| record["usage"]["context"].take()).filter(Value::is_object)
+}
+
+pub(super) fn dispatch_accept_context_usage_record(store: &Store, args: &Value) -> JournalResult<Value> {
+    let record = args.get("record").or_else(|| args.pointer("/input/record")).unwrap_or(&Value::Null);
+    let identity = &record["identity"];
+    let (host, conv, _, _) = remote_owner(args, identity)?;
+    let order = |r: &Value| r["event_sequence"].as_str().and_then(|v| v.parse::<u64>().ok());
+    let at = order(record).ok_or_else(cursor_error)?;
+    if record["protocol_version"] != 1 || record["admission"]["identity"] != *identity || !record["usage"]["context"].is_object() {
+        return Err(cursor_error());
+    }
+    let accepted = store.with_write_tx(|tx| {
+        let source = nola_store::db::ConversationSourceOwner::remote(host, identity["source_store_epoch"].as_str().unwrap_or_default());
+        if tx.snapshot().conversation_source_owner(conv)? != source { return Ok(false); }
+        let key = remote_context_key(conv);
+        let newer = tx.get_kv(&key)?.is_some_and(|old| old["identity"]["source_store_epoch"] == identity["source_store_epoch"]
+            && order(&old).is_some_and(|seen| seen > at));
+        if !newer { tx.set_kv(&key, record)?; }
+        Ok(true)
+    }).storage_err()?;
+    if accepted { Ok(record.clone()) } else { Err(cursor_error()) }
+}
+
 fn cursor_error() -> (&'static str, String) { ("invalid_argument", "journal owner, cursor or page mismatch".into()) }
 
 fn sequence(value: &Value) -> Option<u64> {

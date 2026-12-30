@@ -1,15 +1,11 @@
 /* 简体中文 本地化 */
-"room.title" = "Agent 群聊";
 "room.members" = "成员";
-"room.remove" = "移除";
 "room.create_agent" = "创建专家";
 "room.agent_name" = "专家名称";
 "room.create" = "创建群聊";
 "room.name" = "群聊名称";
 "room.done" = "完成";
 "room.select_model" = "请先选择一个具体的 API 或本地模型，再创建 Agent。";
-"room.sent_to" = "你 → %@";
-"app.name" = "Nola";
 "chat.context.metric.occupancy_unknown" = "暂无已提交的上下文用量";
 "chat.context.metric.cache_hit_rate" = "会话缓存命中率";
 "chat.context.metric.cache_reported" = "已报告请求";
@@ -83,9 +79,7 @@
 "settings.logs.reload" = "刷新";
 "settings.logs.empty.title" = "暂无日志";
 "settings.logs.empty.description" = "应用运行一段时间后，日志会出现在这里。";
-"settings.logs.footer.size_format" = "大小：%@";
 
-"settings.section.data_sources" = "数据来源";
 "settings.data_source.contacts" = "联系人";
 "settings.data_source.calendars" = "日历";
 "settings.data_source.reminders" = "提醒事项";
@@ -100,7 +94,6 @@
 /* Settings - additional feedback */
 
 /* 错误 */
-"error.network.unauthorized" = "未授权（401）。";
 
 "error.no_data" = "无可用数据。";
 
@@ -167,7 +160,6 @@
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "温度";
 "model.parameters.save" = "保存参数";
-"model.parameters.length_label" = "长度";
 "model.test.sample_instruction" = "将会构造一个小样本输入，并触发本地模型进行推理以生成日程建议。";
 "model.run.local" = "运行本地推理";
 "model.test.generated_items" = "生成事项：";
@@ -216,30 +208,8 @@
 "notification.cancelled" = "通知已取消发送";
 "notification.undo" = "撤销";
 /* Prompt templates */
-"prompt.current" = "当前使用";
-"prompt.builtin" = "内置模板";
-"prompt.variables" = "可用变量：";
 "prompt.use" = "使用";
-"prompt.view" = "查看";
-"prompt.save_as_template" = "保存为新模板";
-"prompt.estimate.tokens" = "约 %d tokens";
-"prompt.warning" = "警告";
-"prompt.basic.info" = "基本信息";
 "prompt.title" = "Prompt 模板";
-"prompt.templates.section.current" = "当前使用";
-"prompt.templates.section.builtin_count" = "内置 · %@";
-"prompt.templates.section.custom" = "自定义";
-"prompt.templates.section.custom_detail" = "自定义模板可以随时编辑、复制或删除。";
-"prompt.templates.search" = "搜索模板";
-"prompt.templates.add" = "添加模板";
-"prompt.templates.empty.title" = "还没有模板";
-"prompt.templates.empty.message" = "为经常处理的工作创建一套可复用指令。";
-"prompt.templates.search.empty.title" = "没有匹配的模板";
-"prompt.templates.search.empty.message" = "尝试其他名称、描述、语言或指令内容。";
-"prompt.templates.search.clear" = "清除搜索";
-"prompt.templates.delete.title" = "删除提示词模板？";
-"prompt.templates.delete.detail" = "此操作无法撤销。";
-"prompt.templates.selected" = "已选择";
 "common.preview" = "预览";
 "common.edit" = "编辑";
 "common.copy" = "复制";
@@ -249,15 +219,11 @@
 "common.save" = "保存";
 
 /* Prompt templates - additional */
-"prompt.content.title" = "Prompt 内容";
-"prompt.template.new_title" = "新建模板";
-"prompt.template.edit_title" = "编辑模板";
 "autogen.PromptTemplateService.summary_name" = "摘要模板";
 "autogen.PromptTemplateService.summary_description" = "用于文本或事件内容的压缩性摘要";
 "autogen.PromptTemplateService.reminder_name" = "提醒模板";
 "autogen.PromptTemplateService.reminder_description" = "用于从事件中生成可用于通知/提醒的结构化项";
 "common.name" = "名称";
-"common.description" = "描述";
 
 "settings.local_data_size" = "本地数据大小";
 "chat.title" = "对话";
@@ -275,7 +241,6 @@
 "chat.attachments.partial_failure" = "有 %d 个所选文件无法导入，其他文件已就绪。";
 "chat.input.placeholder" = "说点什么...";
 "chat.send" = "发送";
-"chat.clear.action" = "清除";
 "data_sources.title" = "数据源";
 "common.back" = "返回";
 
@@ -314,15 +279,7 @@
 "notification.notes.title" = "备注";
 /* Chat */
 "chat.ai_thinking" = "AI 正在思考...";
-"chat.thinking.short" = "思考过程";
 "chat.thinking.process" = "思考过程";
-"chat.state.idle" = "准备就绪";
-"chat.state.loading_local" = "正在加载本地模型...";
-"chat.state.processing_local" = "本地模型推理中...";
-"chat.state.processing_cloud" = "云端模型推理中...";
-"chat.state.streaming_format" = "处理中 (%d%%)";
-"chat.state.error_format" = "错误: %1$@";
-"chat.state.completed" = "完成";
 "model.no_available.title" = "先选择对话方式";
 
 /* URL 数据源 */
@@ -334,7 +291,6 @@
 "urlsources.format.auto_detect" = "自动";
 "urlsources.data_type.title" = "数据类型";
 "urlsources.data_type.will_detect" = "将在验证时自动检测数据类型";
-"urlsources.data_type.will_use_format" = "将使用 %1$@ 格式解析数据";
 "urlsources.section.validation" = "数据源验证";
 "urlsources.validation.ready_note" = "数据源已就绪，可以保存使用";
 "urlsources.validation.failure_note" = "请检查URL是否正确或网络连接";
@@ -361,9 +317,7 @@
 "data_source_detail.permission_alert.title" = "权限提示";
 "data_source_detail.permission_alert.message_format" = "需要授权访问%1$@才能使用此数据源";
 "data_source_detail.error_alert.title" = "错误";
-"data_source_detail.error.fetch_failed_format" = "获取数据失败：%1$@";
 "data_source_detail.stat.permission_status" = "权限状态";
-"data_source_detail.last_updated_prefix_format" = "上次更新：%1$@";
 "health.dashboard.today" = "今日";
 "health.dashboard.steps" = "步数";
 "health.dashboard.distance" = "距离";
@@ -399,19 +353,11 @@
 "health.dashboard.unit.min" = "分钟";
 "health.dashboard.error.unavailable" = "此设备无法使用健康数据。";
 "permission.status.not_requested" = "尚未请求";
-"chat.attachment.extraction.docx" = "DOCX 文本";
 "chat.attachment.image_reference" = "已附加图片，可用于视觉分析。";
 "chat.attachment.extraction.image" = "图片";
 "chat.attachment.extraction.local_text" = "本地文本";
 "chat.attachment.extraction.web_host" = "宿主机解析";
-"chat.attachment.extraction.unavailable" = "文本不可用";
-"chat.attachment.extraction.pdf_ocr" = "PDF 文本 + OCR";
-"chat.attachment.extraction.pdf_text" = "PDF 文本";
-"chat.attachment.warning.web_host_failed" = "宿主机解析失败：%@";
-"chat.attachment.warning.web_host_required" = "此格式需要连接宿主机后才能提取文本。";
 "chat.attachment.warning.ocr_page_limit" = "有 %d 个扫描页未进行 OCR 识别。";
-"chat.attachment.warning.pdf_page_limit" = "有 %d 个 PDF 页面未处理。";
-"chat.attachment.warning.no_pdf_text" = "此 PDF 中未找到可读取的文本。";
 "chat.attachment.warning.text_truncated" = "提取文本已缩短，以适应对话上下文。";
 "chat.attachment.error.not_regular" = "所选项目不是普通文件。";
 "chat.attachment.error.file_too_large_format" = "文件超过 %d MB 的附件大小限制。";
@@ -419,14 +365,6 @@
 "chat.attachment.error.invalid_pdf" = "无法打开此 PDF。";
 "chat.attachment.error.unreadable_text" = "文件中没有可读取的文本。";
 "chat.attachment.error.image_normalization_failed" = "无法处理此图片以供上传。";
-"office.docx.error.invalid_archive" = "DOCX 文件结构无效。";
-"office.docx.error.missing_body" = "DOCX 缺少文档正文。";
-"office.docx.error.encrypted" = "无法在本地解析加密的 DOCX。";
-"office.docx.error.unsupported_compression" = "DOCX 使用了不支持的压缩格式。";
-"office.docx.error.decompression_failed" = "无法解压 DOCX 正文。";
-"office.docx.error.part_too_large" = "DOCX 中的文档片段过大。";
-"office.docx.error.invalid_xml" = "DOCX 文档 XML 无效。";
-"office.docx.error.no_text" = "DOCX 中没有可读取的文本。";
 
 /* 相对时间 */
 "relative.just_now" = "刚刚";
@@ -445,8 +383,6 @@
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "部分数据源异常";
 
-"medication.title" = "药品查询";
-"medication.not_found" = "未找到药品";
 
 "model.cloud" = "云端";
 "model.preset" = "预设";
@@ -464,7 +400,6 @@
 "settings.clear_all_data.warning" = "此操作将永久删除所有本地数据。";
 
 /* 定时动作 */
-"scheduled_actions.title" = "定时动作";
 "scheduled_actions.overview.last_run" = "最近";
 "scheduled_actions.overview.status.ok" = "成功";
 "scheduled_actions.overview.status.partial" = "部分";
@@ -477,7 +412,6 @@
 "scheduled_actions.run_status.cancelled" = "已取消";
 "scheduled_actions.run_now" = "立即执行";
 "scheduled_actions.running" = "正在执行…";
-"scheduled_actions.run_now.completed" = "执行完成";
 "scheduled_actions.runs.title" = "执行记录";
 "scheduled_actions.runs.empty" = "暂无执行记录";
 
@@ -517,9 +451,7 @@
 "home.data_source.local_storage" = "数据存储在本机";
 "home.data_source.privacy_description" = "Nola 会整合您授权的数据源，生成今日摘要与提醒建议。默认仅在设备本地处理与存储，尽可能保护隐私。";
 
-"home.priority.percent_format" = "%d%%";
 
-"history.processing_info.title" = "处理信息";
 
 "model.picker.title" = "选择模型";
 
@@ -572,16 +504,9 @@
 "autogen.NotificationDetailView.ec7b537e" = "自定义任务";
 "autogen.ModelDownloadView.e0dab22b" = "下载失败";
 "autogen.ModelDownloadView.238c0cc1" = "删除模型失败";
-"autogen.LLMResponseValidator.211ee58e" = "发生未知错误。";
-"autogen.LLMResponseValidator.e0bf4688" = "未能从模型响应中解析到可处理的 JSON，请重试或切换模型。";
-"autogen.LLMResponseValidator.a5a04700" = "模型未建议任何操作（actions 为空）。";
-"autogen.LLMResponseValidator.b352d746" = "模型返回的 JSON 格式无效，请重试或报告问题。";
-"autogen.LLMResponseValidator.89154a16" = "模型返回的摘要过长，无法处理。";
-"autogen.LLMResponseValidator.1cf6e0d8" = "模型返回的某些操作缺少去重键 (dedupeKey)。";
 "autogen.LLMClient.d01e6a95" = "(无响应)";
 "autogen.ModelService.e09bb0e6" = "检测到模拟器 - 使用占位符本地提供商而不是 MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource 已启用";
-"autogen.ServiceContainer.90b807d8" = "HealthDataSource 已添加到数据源列表";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource 已禁用";
 "autogen.ServiceContainer.4d294c08" = "HealthKit 授权失败";
 "autogen.ServiceContainer.8a634bbd" = "HealthKit 授权成功并启用数据源";
@@ -620,13 +545,10 @@
 "autogen.NolaError.f03719c5" = "LLM 响应解析失败";
 "autogen.NolaError.3d1e8609" = "模型未加载";
 "autogen.NolaError.239f2c07" = "未知 LLM 错误";
-"autogen.NolaError.adfbef7a" = "数据库迁移失败";
 "autogen.NolaError.4a919919" = "数据损坏";
 "autogen.NolaError.3a1e2e0f" = "无可用数据";
 "autogen.NolaError.7799860c" = "数据解析失败";
 "autogen.DataSources.33b55947" = "数据源统计";
-"autogen.ModelDownloader.71608408" = "ModelScope (国内)";
-"autogen.ModelDownloader.0d54c9d0" = "轻量级智能模型，适合日常使用";
 "autogen.HealthDataSource.5609f5e3" = "您的日均步数偏低。建议增加日常活动量，每天至少走7000-10000步以保持健康。可以尝试：饭后散步、爬楼梯代替电梯、远处停车等方式增加步数。";
 "autogen.HealthDataSource.f4335811" = "步数：平均每日 %d 步";
 "autogen.HealthDataSource.6c1f3d50" = "您的日均步数基本达标，但仍有提升空间。建议保持并适当增加活动量。";
@@ -650,8 +572,6 @@
 "autogen.HealthDataSource.9e5ab613" = "瑜伽";
 "autogen.HealthDataSource.b66f447b" = "游泳";
 "autogen.HealthDataSource.a3350811" = "锻炼";
-"autogen.MorningBriefService.b053fef8" = "📅 今日要事";
-"autogen.MorningBriefService.15081b04" = "今日要事";
 "autogen.NotificationService.f93b1b1c" = "跳过重复通知";
 "autogen.NotificationService.78d2e66d" = "已达每日通知上限";
 "autogen.NotificationService.7d112e59" = "通知已发送";
@@ -726,14 +646,6 @@
 "autogen.PromptTemplateService.7864544e" = "期望返回的事项数量";
 "autogen.PromptTemplateService.ccea14b5" = "用户偏好设置（JSON）";
 "autogen.PromptTemplateService.ce9829e6" = "额外上下文（RAG 检索结果）";
-"autogen.PromptTemplateService.026d50c2" = "添加模板";
-"autogen.PromptTemplateService.6b713a80" = "不能修改内置模板";
-"autogen.PromptTemplateService.3eb58aa9" = "更新模板";
-"autogen.PromptTemplateService.2e2a4e49" = "不能删除内置模板";
-"autogen.PromptTemplateService.b31745bd" = "删除模板";
-"autogen.PromptTemplateService.b880979a" = "复制模板";
-"autogen.PromptTemplateService.860cb319" = "选择模板";
-"autogen.PromptTemplateService.67d328b4" = "无可用模板";
 "autogen.PromptTemplateService.ccb412b9" = "生成 Prompt";
 "autogen.PromptTemplateService.db4dd68f" = "模板内容为空";
 "autogen.PromptTemplateService.5a6d1c7f" = "模板过长（超过 10000 字符）";
@@ -796,7 +708,6 @@
 
 /* 聊天本地化补充 */
 "chat.more_settings.model.not_selected" = "未选择模型";
-"chat.more_settings.subtitle" = "集中管理当前对话的模型参数、智能体执行、上下文记忆与技能。";
 "chat.more_settings.title" = "更多设置";
 "chat.more_settings.response_style" = "回复风格";
 "chat.more_settings.temperature.hint" = "越高越发散，越低越稳定。";
@@ -817,10 +728,6 @@
 "chat.attachments.import_empty" = "没有从所选文件中导入可用内容。";
 "chat.attachments.analysis_default" = "请根据附件内容进行分析。";
 "chat.attachment.open_format" = "打开附件 %@";
-"chat.attachments.image.multimodal_hint" = "已附加原始图片，所选模型支持时将作为多模态输入。";
-"chat.attachments.document.extract_failed" = "已附加文档文件，但 Nola 暂时无法在本地从该格式提取可读文本。";
-"chat.attachments.pdf.parse_failed" = "已附加 PDF 文件，但本地 PDF 解析失败。";
-"chat.attachments.pdf.no_selectable_text" = "已附加 PDF 文件，但未检测到可选中文本。";
 
 "prompt.response_style.professional" = "严谨专业";
 "prompt.response_style.casual" = "日常聊天";
@@ -847,8 +754,6 @@
 "chat.attachments.type.image" = "图片";
 "chat.attachments.type.document" = "文档";
 "chat.attachments.display_line_format" = "%@：%@（%@）";
-"chat.generation.cancelled" = "已中止生成。";
-"chat.generation.cancelled_suffix" = "\n\n（已中止生成）";
 "chat.model.missing_config_notice" = "模型未配置完整：请补全 Base URL、上游模型 ID 和 API Key";
 "chat.web_host.missing_config_notice" = "宿主机尚未配置。请先在 Mac 版 Nola 中配对此设备，再使用宿主机工具。";
 "chat.web_host.auth_failed" = "宿主机验证失败：%@";
@@ -859,8 +764,6 @@
 "chat.model.web_backend" = "宿主机";
 "chat.model.cloud" = "云端模型";
 "chat.model.unconfigured" = "未配置模型";
-"chat.context.prompt.picker" = "当前模板";
-"chat.context.sheet.subtitle" = "查看上下文用量，管理会话记忆、长期记忆和偏好。";
 "chat.context.sources.disabled" = "已停用";
 "chat.context.title" = "上下文";
 "chat.empty.greeting" = "我们从哪里开始？";
@@ -909,7 +812,6 @@
 "scheduled.run_detail.source.url" = "地址";
 "chat.topbar.accessibility.summary" = "%@，%@";
 "scheduled.run_detail.error.section" = "错误 / 说明";
-"scheduled.run_detail.processing.section" = "处理信息";
 "scheduled.run_detail.processing.tokens" = "Token 用量";
 "scheduled.run_detail.processing.tokens_value" = "%d 代币";
 "scheduled.run_detail.processing.network_duration" = "网络耗时";
@@ -927,30 +829,6 @@
 "scheduled_actions.run_reason.server_processing_llm_generating" = "服务器处理中：生成摘要";
 "scheduled_actions.run_reason.server_processing_persisting_result" = "服务器处理中：写入结果";
 "scheduled_actions.run_reason.server_processing" = "服务器处理中：任务已开始执行";
-"url_sources.custom_sources.title" = "自定义数据源";
-"url_sources.custom_sources.empty.title" = "暂无自定义数据源";
-"url_sources.custom_sources.empty.message" = "添加网站、搜索结果 URL、API 或订阅源，之后可在对话里引用，也可设置定时处理。";
-"url_sources.reason.not_eligible_yet" = "仍在退避窗口";
-"url_sources.reason.llm_failed_tls" = "摘要生成失败（TLS/证书错误，请检查网络代理或证书配置）";
-"url_sources.reason.llm_failed" = "摘要生成失败";
-"url_sources.reason.notification_failed" = "通知发送失败";
-"url_sources.reason.server_auth_missing" = "服务器执行失败：未登录推送账号";
-"url_sources.reason.server_run_failed" = "服务器执行失败（网关或服务异常）";
-"url_sources.reason.server_timeout" = "服务器执行超时（任务仍可能稍后完成并回推结果）";
-"url_sources.reason.server_processing" = "服务器正在处理中，结果将通过推送回传";
-"url_sources.reason.server_processing_loading_source" = "服务器正在处理中：加载任务配置";
-"url_sources.reason.server_processing_fetching_url" = "服务器正在处理中：读取数据源内容";
-"url_sources.reason.server_processing_llm_generating" = "服务器正在处理中：生成摘要";
-"url_sources.reason.server_processing_persisting_result" = "服务器正在处理中：写入结果";
-"url_sources.reason.generic" = "原因：%@";
-"url_sources.details.events_count" = "事件数：%d";
-"url_sources.details.execution_path.server" = "执行路径：服务器";
-"url_sources.details.execution_path.local" = "执行路径：本地";
-"url_sources.details.next_eligible" = "下次可执行：%@";
-"url_sources.details.error" = "错误：%@";
-"url_sources.run_now.source_line" = "数据源：%@";
-"url_sources.fetch_failed.with_content_type" = "抓取失败（HTTP %@, %@）";
-"url_sources.fetch_failed.with_status" = "抓取失败（HTTP %@）";
 "url_sources.local_source.folder_desc" = "本地文件夹：%@";
 "url_sources.local_source.file_desc" = "本地文件：%@";
 "notification.detail.source.calendar" = "日历";
@@ -960,17 +838,12 @@
 "chars" = "字符";
 "chat.bubble.archived_to_session" = "已归入会话记忆";
 "chat.host_tool.args" = "参数";
-"chat.host_tool.loading_screenshot" = "加载截图…";
-"chat.host_tool.open_screenshot" = "打开截图";
 "chat.host_tool.open_download" = "打开下载文件";
 "chat.host_tool.screenshot_warning" = "截图保存提示：%@";
 "chat.host_tool.permission.allow_once" = "允许本次操作";
 "chat.host_tool.permission.allow_conversation" = "本对话中允许";
 "chat.host_tool.permission.allow_always" = "始终允许";
 "chat.host_tool.permission.allow_always_prefix" = "始终允许“%@”";
-"chat.host_tool.permission.args_prefix" = "参数：";
-"chat.host_tool.permission.hint" = "这会在 Web 宿主机上执行真实工具；涉及登录、授权、凭据或删除等敏感动作时，只允许本次确认。";
-"chat.host_tool.permission.match_prefix" = "匹配范围：";
 "chat.host_tool.permission.reject" = "拒绝";
 "chat.host_tool.result" = "结果";
 "chat.host_tool.sensitive_result_hidden" = "结果可能包含账号、OAuth、Token 或 Secret，敏感内容和截图已在 iOS 端隐藏。";
@@ -1013,13 +886,6 @@
 "data_source.url.display_name" = "可读取数据源";
 "data_source.url.supported_events" = "网站、搜索结果、RSS、iCalendar、JSON、文件/文件夹";
 "data_source.url.usage_description" = "连接任何 Nola 可以读取的来源作为资料：网站、搜索结果、订阅源、API、文件或文件夹。它们可以进入对话上下文，也可以被定时操作处理并通知结果。";
-"data_sources.capability.configure_in_chat" = "可在聊天中配置";
-"data_sources.capability.context" = "注入聊天上下文";
-"data_sources.capability.local_first" = "本地优先存储";
-"data_sources.capability.scheduled" = "定时并通知";
-"data_sources.capability.section_subtitle" = "数据源不只是 URL。它们是任何 Nola 可以读取、总结、搜索并注入上下文的来源。你可以在聊天中引用它们，也可以让 Nola 创建和调整定时动作。";
-"data_sources.capability.section_title" = "统一的数据源能力";
-"main.tab.data" = "数据";
 "model.center.cloud_models" = "云端模型";
 "model.center.local_models" = "本地模型";
 "model.center.host_models" = "电脑";
@@ -1027,7 +893,6 @@
 "model.center.parameters" = "参数";
 "model.center.use" = "使用";
 "model.parameters.behavior" = "重复与惩罚";
-"model.parameters.cloud_hint" = "这些参数会写入 OpenAI 兼容请求，适合按任务调整稳定性、创造性和输出长度。";
 "model.parameters.cloud_title" = "云端模型参数";
 "model.parameters.custom_system_prompt.hint" = "可选：追加到内置 system prompt 后。建议写稳定的长期偏好（例如输出格式、语气、优先级）。";
 "model.parameters.frequency_penalty" = "频率惩罚";
@@ -1074,13 +939,7 @@
 "url_sources.form.local_file_note" = "文件和文件夹只会在这台设备上读取，用于聊天上下文或本地定时动作。";
 "url_sources.form.pick_file" = "选择本地文件";
 "url_sources.form.pick_folder" = "选择本地文件夹";
-"url_sources.form.section_source" = "来源";
 "url_sources.form.source_kind" = "来源类型";
-"url_sources.navigation.title" = "数据源";
-"url_sources.readable.section_subtitle" = "管理可通过 URL/API 读取的来源：网站、搜索结果页、JSON API、RSS 和 iCalendar。它们可以注入聊天上下文，也可以用于带通知的定时动作。";
-"url_sources.readable.section_title" = "可读取来源";
-"url_sources.run_now_log.source_prefix" = "来源：";
-"url_sources.run_now_log.title" = "立即运行日志";
 "chat.more_settings.native_browser.title" = "原生 Chrome";
 "chat.more_settings.native_browser.capacity" = "Chrome 桥接";
 "chat.more_settings.native_browser.capacity_format" = "%d 台宿主机 • %d 个待处理 • %d 个执行中";
@@ -1138,15 +997,11 @@
 "model.web_host.invalid_url" = "请粘贴配对链接，或输入以 HTTP 或 HTTPS 开头的电脑地址。";
 "model.web_host.missing_token" = "手动连接时，请输入电脑上显示的访问令牌。";
 "model.web_host.public_http_forbidden" = "公网地址需要使用 HTTPS。只有本机和专用网络内的地址可以使用 HTTP。";
-"chat.host_pairing.transport" = "传输安全";
-"chat.host_pairing.transport.system_https" = "系统 HTTPS 验证";
-"chat.host_pairing.transport.encrypted_lan" = "加密局域网桥接";
 "chat.model.group.device" = "本机运行";
 "chat.model.group.host" = "宿主机";
 "chat.model.group.cloud" = "云端";
 "chat.tool_activity" = "工具活动";
 "chat.tool_activity.running_format" = "%d 个运行中";
-"chat.tool_activity.failed_format" = "%d 个失败";
 "chat.tool_activity.completed_format" = "%d 个已完成";
 "chat.error.dismiss" = "关闭";
 "chat.error.edit_retry" = "编辑后重试";
@@ -1183,19 +1038,6 @@
 "data_sources.runtime.action.retry" = "重试";
 "data_sources.runtime.action.turn_on" = "开启并刷新";
 
-"onboarding.core.brand_subtitle" = "与你一起进化的上下文";
-"onboarding.core.loop_eyebrow" = "不只是另一个聊天应用";
-"onboarding.core.loop_title" = "让你的上下文变成真正有用的智能";
-"onboarding.core.loop_body" = "Nola 连接你选择的信息，说明每次回答用了什么，只保留值得长期记住的内容。";
-"onboarding.core.source_title" = "连接";
-"onboarding.core.source_detail" = "设备数据、文档与工具";
-"onboarding.core.answer_title" = "理解";
-"onboarding.core.answer_detail" = "回答建立在真正使用过的来源上";
-"onboarding.core.learn_title" = "进化";
-"onboarding.core.learn_detail" = "偏好和长期事实始终可以编辑";
-"onboarding.core.local_note" = "核心体验优先在本地工作。宿主机只增加能力，从来不是必需条件。";
-"onboarding.core.sources_eyebrow" = "从真正重要的内容开始";
-"main.tab.intelligence" = "智能";
 
 "chat.learning.title" = "让 Nola 更懂你";
 "chat.learning.subtitle" = "将纠正保存到本地个人智能记录，并关联这条回答。保存不会重新生成回答。";
@@ -1250,54 +1092,13 @@
 "chat.scope.across_conversations" = "跨对话";
 
 // MARK: - First-run guide v2
-"onboarding.guide.step_format" = "第 %1$d 步，共 %2$d 步";
-"onboarding.guide.runtime.eyebrow" = "接入模型";
-"onboarding.guide.runtime.title" = "先配置模型，再开始对话";
-"onboarding.guide.runtime.body" = "完成引导后，前往“连接”添加模型连接或下载本地模型，再选择对话使用的模型。";
 "onboarding.guide.runtime.auto" = "模型连接";
 "onboarding.guide.runtime.auto_detail" = "在“连接”添加连接，再启用并选择一个模型。";
-"onboarding.guide.runtime.device" = "本地模型";
-"onboarding.guide.runtime.device_detail" = "在模型页下载兼容模型。完成下载前无法使用本地推理。";
-"onboarding.guide.runtime.host" = "连接宿主机";
-"onboarding.guide.runtime.host_detail" = "需要 Mac 或 CLI 工具时，在模型配置中连接 Host；工具权限在 Host 端管理。";
-"onboarding.guide.runtime.note" = "引导不连接服务、不下载模型，也不授予权限。对话使用你实际选择的模型与宿主机。";
-"onboarding.guide.sources.title" = "按需连接资料来源";
-"onboarding.guide.sources.body" = "使用相关功能时再添加来源。系统授权与对话访问策略分别设置；拒绝数据权限后仍可使用聊天。";
-"onboarding.guide.sources.permission_note" = "系统授权允许 Nola 读取资料。是否加入模型上下文，仍由来源访问策略和当前对话选择决定。";
-"onboarding.guide.source.documents" = "文档";
-"onboarding.guide.source.documents_detail" = "把文件直接挂在需要它的那条消息下方";
-"onboarding.guide.source.calendar" = "日历";
-"onboarding.guide.source.health" = "健康";
-"onboarding.guide.source.workspace" = "工作区";
-"onboarding.guide.source.workspace_detail" = "让 Nola 处理你明确选择的文件夹";
-"onboarding.guide.source.web" = "网页来源";
-"onboarding.guide.source.web_detail" = "保存可刷新、可查看历史的网页内容";
-"onboarding.guide.source.iphone" = "iPhone 数据";
-"onboarding.guide.source.iphone_detail" = "同步可用时使用健康摘要和设备上下文";
-"onboarding.guide.ready.eyebrow" = "准备完成真实任务";
-"onboarding.guide.ready.title" = "从结果开始，而不是寻找功能";
-"onboarding.guide.ready.body" = "先在“连接”完成连接并选择模型，再发送第一条消息。来源与工具按各自的访问策略使用。";
-"onboarding.guide.task.day" = "规划今天";
-"onboarding.guide.task.day_detail" = "把日程与未完成事项整理成可执行计划";
-"onboarding.guide.task.document" = "处理一份文档";
-"onboarding.guide.task.document_detail" = "上传文件后要求提取、比较或审阅";
-"onboarding.guide.task.research" = "研究一个主题";
-"onboarding.guide.task.research_detail" = "检索最新来源并引用证据";
-"onboarding.guide.task.project" = "审查一个项目";
-"onboarding.guide.task.project_detail" = "检查工作区、发现风险并给出计划";
-"onboarding.guide.ready.memory_note" = "长期记忆始终可选、可见、可编辑。Nola 应该与你一起学习，而不是绕过你学习。";
-"onboarding.guide.action.start" = "开始使用 Nola";
-"onboarding.guide.action.next" = "继续";
-"onboarding.guide.back" = "返回";
-"onboarding.guide.source.calendar_detail" = "在规划和日程问答中使用近期事件";
 "chat.assistant.processing" = "Nola 正在处理中";
 "chat.assistant.phase.planning" = "正在规划下一步";
 "chat.assistant.phase.compacting" = "正在整理上下文";
 "chat.assistant.phase.searching" = "正在检索来源";
-"chat.assistant.phase.tools" = "正在使用工具";
 "chat.assistant.phase.verifying" = "正在核验结果";
-"chat.assistant.phase.composing" = "正在组织回复";
-"chat.assistant.phase.waiting" = "等待确认";
 "chat.host_tool.resource.operation.read" = "读取";
 "chat.host_tool.resource.operation.unknown" = "操作未声明";
 "chat.host_tool.resource.operation.create" = "创建";
@@ -1316,7 +1117,6 @@
 "data_source.policy.title" = "默认访问方式";
 "data_source.policy.section" = "上下文访问";
 "data_source.policy.note" = "选择此来源是自动使用、按对话启用、仅在相关时询问，还是完全阻止。";
-"data_source.contract.title" = "已验证读取契约";
 "data_source.contract.summary" = "%d 条记录 · %d 分钟后刷新";
 "data_source.contract.verified" = "已验证";
 "data_source.contract.needs_validation" = "需要验证";
@@ -1338,7 +1138,6 @@
 "model.parameters.local_context_memory_hint" = "建议将 64K 作为上下文目标。实际内存占用还取决于模型架构与 KV 缓存精度；内存受限设备建议使用 0.8B，高内存设备可使用 4B。";
 "model.center.local_selected_format" = "已选择 %@，准备好后再启动本地推理。";
 "model.center.remote_selected_format" = "已启用 %@。";
-"settings.section.privacy" = "隐私";
 
 /* macOS 数据与能力中心 */
 
@@ -1348,9 +1147,6 @@
 "chat.context.delete" = "删除";
 "chat.context.skills.delete_title" = "删除这个 Skill？";
 "chat.context.skills.delete_message" = "删除后将不再注入后续对话。";
-"chat.context.mcp.delete_title" = "删除这个 MCP 接口？";
-"chat.context.mcp.delete_message" = "删除后将无法再使用该接口提供的工具和资源。";
-"chat.context.mcp.endpoint_required" = "等待填写服务地址";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1387,7 +1183,6 @@
 "Waiting for log entries" = "正在等待日志";
 "Detailed logging is active. New runtime events will appear here automatically." = "详细日志已启用，新的运行事件会自动显示在这里。";
 "Detailed logging is off." = "详细日志已关闭。";
-"Only warnings and errors are recorded until debug logging is enabled in Settings." = "启用调试日志前，仅记录警告和错误。";
 "Warnings & Errors" = "警告与错误";
 "Ready" = "就绪";
 "Search templates" = "搜索模板";
@@ -1399,7 +1194,6 @@
 "Cached Content" = "缓存内容";
 "Refreshing" = "正在刷新";
 "Enable %@" = "启用 %@";
-"settings.section.reset" = "重置";
 "settings.notifications.status.updating" = "正在检查权限…";
 "settings.notifications.status.disabled" = "已在 Nola 中关闭";
 "settings.notifications.status.ready" = "iOS 已允许";
@@ -1486,7 +1280,6 @@
 "scheduled.actions.toggle.accessibility" = "启用%@";
 "scheduled_actions.journal.storage_unavailable" = "本地结果存储暂时不可用。";
 "scheduled_actions.journal.not_found" = "此执行结果已不存在。";
-"url_sources.row.toggle.accessibility" = "启用%@";
 "url_sources.preview.title" = "验证预览";
 "url_sources.discard.title" = "放弃更改？";
 "url_sources.discard.confirm" = "放弃";
@@ -1497,7 +1290,6 @@
 /* 个人智能能力 */
 "personal.capabilities.title" = "能力库";
 "personal.capabilities.gateway.count" = "已启用";
-"personal.capabilities.subtitle" = "跨会话可用的复用工作流与连接工具。";
 "personal.capabilities.skills" = "技能";
 "personal.capabilities.type" = "能力类型";
 "personal.capabilities.search" = "搜索能力";
@@ -1505,8 +1297,6 @@
 "personal.capabilities.add_mcp" = "添加 MCP";
 "personal.capabilities.no_results" = "没有匹配的能力";
 "personal.capabilities.no_results.detail" = "请尝试其他搜索词。";
-"personal.capabilities.empty" = "还没有能力";
-"personal.capabilities.empty.detail" = "创建后即可在不同会话中使用。";
 "personal.capabilities.untitled_skill" = "未命名技能";
 "personal.capabilities.saved" = "更改已保存";
 "personal.capabilities.edit" = "编辑";
@@ -1534,8 +1324,6 @@
 "Open in New Window" = "在新窗口中打开";
 "Rename…" = "重命名…";
 "What should we work on?" = "想从哪里开始？";
-"Ask a question, open a workspace, or bring in a document." = "提出问题、打开工作区，或添加一份文档。";
-"Copy as Markdown" = "复制为 Markdown";
 "Quick Look" = "快速查看";
 "Open" = "打开";
 "Reveal in Finder" = "在访达中显示";
@@ -1575,7 +1363,6 @@
 "model.parameters.frequency_penalty.hint" = "减少词语和短语的重复。";
 "model.parameters.presence_penalty.hint" = "鼓励模型引入新主题。";
 "model.parameters.repetition_penalty.hint" = "控制本地推理中的重复。";
-"model.parameters.top_k.hint" = "仅从最可能的候选 Token 中采样。";
 "scheduled.runs.load_failed" = "运行历史暂时不可用";
 "scheduled.runs.loading" = "正在加载运行历史…";
 "settings.notifications.frequency" = "通知频率";
@@ -1630,10 +1417,7 @@
 "data_source.policy.summary.ask_when_relevant" = "当此来源与当前任务相关时，Nola 会先询问再使用。";
 "data_source.policy.summary.blocked" = "不会提供给对话或自动化任务。";
 "personal.capabilities.gateway.summary" = "%d 个技能 · %d 个 MCP";
-"prompt.templates.discard.action" = "放弃更改";
-"prompt.templates.discard.title" = "放弃未保存的更改？";
 "settings.logs.clear" = "清除日志";
-"settings.logs.clear.confirm.message" = "这将永久删除本地诊断日志文件。";
 "settings.logs.clear.confirm.title" = "清除全部日志？";
 "settings.logs.search" = "搜索日志";
 "settings.logs.share" = "共享日志";
@@ -1647,7 +1431,6 @@
 "chat.task.guidance.send" = "发送引导";
 "model.web_host.setup" = "手动填写地址和令牌";
 "model.web_host.setup.start" = "在电脑的 Nola「连接」页，选择让其他设备控制本机，为「手机或平板」生成二维码。";
-"model.web_host.setup.copy" = "为手机或平板生成二维码和链接。在这里扫码或粘贴链接，再确认连接。请勿分享配对码。";
 "model.web_host.checking" = "正在验证电脑…";
 "model.web_host.checking.detail" = "验证电脑身份和连接权限后才会保存配对信息。";
 "model.web_host.error.protocol" = "这台电脑上的 Nola 使用了不兼容的权限协议。请更新后重试。";
@@ -1663,7 +1446,6 @@
 "model.host.messaging.summary" = "已连接 %1$lld/%2$lld · 后台处理%3$@";
 "model.host.messaging.running" = "运行中";
 "model.host.messaging.stopped" = "已停止";
-"model.host.messaging.providers" = "Telegram · WhatsApp · 微信公众号 · 企业微信";
 "model.host.messaging.manage" = "在宿主机管理";
 "chat.execution_unit.choose" = "选择核心执行单元";
 "chat.execution_unit.not_installed" = "宿主机未安装";
@@ -1691,9 +1473,6 @@
 "Configure API and local models" = "配置 API 与本地模型";
 "Skills & MCP" = "技能与 MCP";
 "Browse and configure available capabilities" = "浏览和配置可用能力";
-"Create reusable instructions for conversations and automations." = "创建可在对话和自动化中重复使用的指令。";
-"onboarding.guide.selection.selected" = "已选择";
-"onboarding.guide.selection.not_selected" = "未选择";
 
 "personal.intelligence.page.subtitle" = "长期记忆、可复用能力与学习依据。";
 "chat.host_pairing.verified" = "已验证";
@@ -1713,7 +1492,6 @@
 
 "chat.empty.configure_host" = "配置宿主机";
 
-"chat.host.connection.unavailable" = "无法连接宿主机。请确认 Mac 版 Nola 正在运行且两台设备位于同一网络。";
 
 "chat.model.host_checking" = "正在连接宿主机";
 
@@ -1721,7 +1499,6 @@
 
 "chat.empty.mode.host_checking" = "正在连接电脑，检查可用工具…";
 
-"chat.empty.mode.host_unavailable" = "暂时连不上电脑。请检查网络，并确认电脑上的 Nola 正在运行、已开启共享。";
 
 "chat.empty.retry_host" = "重试连接";
 
@@ -1744,7 +1521,6 @@
 "chat.style.inherit_model" = "继承模型默认";
 "chat.more_settings.model_output.scoped_footer" = "会话限制仅影响当前会话；高级默认参数应用于使用此模型的所有会话。";
 "chat.more_settings.conversation_model_limits" = "会话模型限制";
-"chat.more_settings.conversation_model_limits_hint" = "覆盖上下文和输出上限，或继承模型默认值。";
 "chat.more_settings.conversation_model_limits_footer" = "未设置的上限继承此模型默认值；这些设置仅影响当前会话和模型。";
 "model.parameters.max_context_length" = "上下文窗口";
 "model.parameters.max_output_tokens" = "输出 token 上限";
@@ -1755,7 +1531,6 @@
 
 /* Exact local Run recovery */
 "chat.host_tool.status.pending" = "等待中";
-"chat.host_tool.status.waiting_input" = "等待输入";
 "chat.host_tool.status.sealed" = "已封存";
 "chat.tool_reader.open" = "在阅读器中打开";
 "chat.tool_reader.snapshot" = "显示打开时的文本快照；重新打开可查看更新。";
@@ -1783,14 +1558,12 @@
 "Historical content" = "历史内容";
 "Incomplete" = "未完成";
 "Retry" = "重试";
-"64–1,000,000" = "64–1,000,000";
 
 /* Shared execution and history UI. */
 "Conversation %@" = "对话 %@";
 "The result is still unconfirmed. Refresh before trying again." = "结果尚未确认。请先刷新，再重试。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "请求 %@ 已受理，但结果尚未确认。再次提交前请先刷新。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作与 %@ 的较新版本冲突（预期为 %llu，当前为 %llu）。";
-"chat.execution_process" = "执行过程";
 "chat.context.auxiliary.refresh_unavailable" = "已加载本地状态；当前模型适配器不能刷新原辅助来源。";
 "chat.context.auxiliary.refresh_report" = "辅助来源：已刷新 %d，仍未确认 %d，其他 Host 跳过 %d，刷新失败 %d。";
 "chat.context.auxiliary.refresh_more" = "还有其他来源；再次重载继续下一批。";
@@ -1806,29 +1579,12 @@
 "chat.permission_state.unavailable" = "无法确认本次对话的权限。请检查权限设置后重试。";
 "room.model" = "模型";
 "room.older_messages" = "更早的消息";
-"room.latest" = "最新消息";
-"room.stop" = "停止";
 "room.resume" = "恢复";
 
 /* Room-owned submission feedback */
-"room.member_unavailable" = "成员不可用";
-"room.remove_mention" = "移除提及";
-"room.message_placeholder" = "发送消息，@ 指定助手";
-"room.retry" = "重试";
-"room.sending" = "正在发送…";
-"room.accepted" = "已接收 · 等待分派";
-"room.selected" = "已接收 · 等待开始";
-"room.executing" = "处理中";
-"room.cancel_pending" = "取消待处理消息";
-"room.failed" = "未能完成";
 "room.agent_description" = "职责与擅长事项";
-"room.completed" = "已完成";
-"room.incomplete" = "尚未完成";
-"room.blocked" = "需要处理";
-"room.status_unknown" = "状态未确认";
 "chat.response.failed" = "回复失败，可展开处理过程查看详情。";
 "chat.response.cancelled" = "回复已停止";
-"room.cancelled" = "已取消";
 "Invalid model configuration field: %@" = "模型配置字段无效：%@";
 
 // Model connection management
@@ -1871,20 +1627,12 @@
 
 /* Localization coverage for current runtime UI. */
 "@" = "@";
-"Acknowledge A" = "确认 A";
 "Anthropic Messages" = "Anthropic 消息";
 "Chat Completions" = "聊天补全";
 "Responses" = "响应";
-"Room permission fixture" = "房间权限测试";
-"Save the draft before sending." = "发送前请先保存草稿。";
-"Submission status not confirmed. Retry checks the same request." = "发送状态尚未确认。重试会检查同一请求。";
-"Switch to B" = "切换到 B";
 "The mentioned assistant is unavailable. Remove or replace the mention." = "提及的助手不可用。请移除或替换该提及。";
 "Unknown startup error" = "未知启动错误";
-"移除未执行的表单操作" = "移除未执行的表单操作";
 "Experts" = "专家";
-"No available experts" = "暂无可用专家";
-"Retry expert reply" = "重试专家回复";
 "Search experts" = "搜索专家";
 
 "chat.mention.no_matches" = "没有匹配的专家";
@@ -1915,15 +1663,7 @@
 "chat.more_settings.computer_use.disconnected" = "未连接桌面宿主机";
 
 // Local composer commands
-"composer.command.model" = "模型";
-"composer.command.experts" = "专家";
-"composer.command.resources" = "资源";
-"composer.command.permissions" = "权限";
-"composer.command.plan" = "计划";
-"composer.command.search" = "搜索";
-"composer.command.stop" = "停止";
 "composer.command.help" = "指令";
-"composer.command.invalid" = "指令或参数无效，输入 / 查看可用指令。";
 
 "workspace.title" = "工作区";
 "workspace.sources" = "资料";
@@ -1938,15 +1678,7 @@
 "Delegated" = "已委派";
 
 /* Current prototype: Today, expert presentation and message actions. */
-"workspace.today.title" = "今日";
-"workspace.today.waiting" = "等待回应";
-"workspace.today.underway" = "正在进行";
-"workspace.today.updates" = "最近更新";
 "workspace.today.recent" = "最近对话";
-"workspace.today.markRead" = "标为已读";
-"workspace.today.empty" = "暂时没有待处理事项";
-"workspace.today.emptyDetail" = "新的更新和需要回应的会话会显示在这里。";
-"workspace.today.manage" = "管理工作区";
 "workspace.models" = "模型";
 "workspace.settings" = "设置";
 "expert.color.title" = "气泡颜色";
@@ -1961,24 +1693,16 @@
 "expert.color.pink" = "粉";
 "chat.message.edit" = "编辑重发";
 "chat.message.editWait" = "请先停止或等待当前回复完成。";
+"chat.message.editStale" = "会话已经更新。请重新打开会话，再编辑这条消息。";
 "chat.message.editPreservesOriginal" = "此消息及其后的内容将被替换，并在当前会话中重新发送。输入框草稿会保留。";
 "chat.message.saveResend" = "保存并重发";
 "chat.message.resendUnavailable" = "此消息暂不能重发，需要先确认原始执行配置。";
 
-"workspace.today.upNext" = "接下来";
-"workspace.today.noQueuedPlans" = "暂无已排队的定时实例。";
-"workspace.today.queuedInstance" = "已排队的定时实例";
 "workspace.today.needsResponse" = "等待你回应";
 
-"workspace.today.moreFacts" = "更多事项可在会话和计划中查看";
 
-"workspace.today.attention" = "需要关注";
 
-"workspace.today.expertDestinationUnconfirmed" = "部分专家任务尚无法确认所属会话。";
 
-"room.pending_expert_message" = "原专家消息尚有待启动的任务。";
-"room.resume_complete_experts" = "恢复原专家消息";
-"room.retry_expert_reply" = "重试专家回复";
 
 // Expert directory management
 "experts.manage" = "管理专家";
@@ -1994,7 +1718,6 @@
 
 "experts.savedModelUnavailable" = "已保存模型（当前不可用）";
 
-"experts.savedTemplateUnavailable" = "已保存模板（当前不可读取）";
 
 "experts.templateUnavailable" = "所选模板当前不可读取。";
 
@@ -2076,7 +1799,6 @@
 
 "model.setup.source" = "模型来源";
 
-"model.setup.service" = "服务地址";
 
 "model.setup.missing" = "草稿会保留。设置好后，回来点发送即可。";
 
@@ -2084,7 +1806,6 @@
 
 "model.setup.discovered" = "选择发现的模型";
 
-"model.setup.choose" = "选择模型";
 
 "model.setup.discovery_empty" = "服务没有返回模型，可手动填写模型 ID。";
 
@@ -2093,7 +1814,6 @@
 "model.setup.api_key" = "API 密钥";
 "model.setup.show_key" = "显示 API 密钥";
 "model.setup.hide_key" = "隐藏 API 密钥";
-"model.connections.add" = "添加模型提供方";
 "model.connections.edit" = "编辑连接";
 "model.connections.delete" = "删除连接";
 "model.connections.delete_hint" = "此连接及其所有模型将从本机移除。已有会话会保留。";
@@ -2117,8 +1837,6 @@
 "information.memory.detail" = "分类、依据与置信度";
 "information.plans.detail" = "安排、状态与运行历史";
 "information.activity.detail" = "需要回应的事项与执行记录";
-"information.subtitle" = "把值得留下的，整理在一起。";
-"workspace.today.subtitle" = "会话进展、信息更新，还有接下来的安排。";
 
 "chat.permission_state.next_message" = "已保存，下条消息生效";
 
@@ -2131,7 +1849,6 @@
 "appearance.dark" = "深色";
 
 /* Activity plan history */
-"activity.planHistory" = "计划历史";
 
 "model.execution.reasoning" = "思考摘要";
 
@@ -2139,12 +1856,9 @@
 "activity.all" = "全部";
 "activity.agent" = "智能体";
 "activity.plan" = "计划";
-"activity.localScope" = "本设备已保存的运行记录，包含已接收的远端结果。";
-"activity.localSummaries" = "本机摘要";
 "activity.loadMore" = "加载更多";
 "activity.reviewSource" = "前往来源会话处理";
 "activity.openSource" = "打开来源会话";
-"activity.sourceActions" = "授权、补充输入和恢复使用来源会话中的当前操作。";
 "activity.unavailable" = "此运行记录已不可用。";
 "activity.status.answered" = "已回答";
 "activity.status.completed" = "已完成";
@@ -2162,12 +1876,10 @@
 
 "activity.search" = "搜索标题、来源或结果状态";
 "activity.result" = "结果";
-"activity.sourceUnavailable" = "本设备无法访问来源会话。";
 "personal.intelligence.memories.load_more" = "加载更多记忆";
 "activity.fullResultInSource" = "完整结果请打开来源会话。";
 
 "activity.refresh" = "刷新活动";
-"activity.conversation" = "对话";
 
 "chat.checklist.checked" = "已勾选";
 "chat.checklist.unchecked" = "未勾选";
@@ -2191,14 +1903,10 @@
 "activity.context.task" = "任务说明、所选引用与独立工作记录；未复制全部来源会话。";
 "activity.context.conversation" = "当前会话保留的上下文与已授权引用；不包含其他会话的私有记录。";
 "activity.context.unavailable" = "无法确认此记录的上下文归属";
-"activity.executionBoundary" = "一次执行结束，不代表整个目标已完成。";
 
 /* Core-admitted reasoning tiers */
 "model.parameters.reasoning_tier" = "思考强度";
 "model.parameters.reasoning_tier.automatic" = "模型默认";
-"model.parameters.reasoning_tier.concise" = "简单";
-"model.parameters.reasoning_tier.balanced" = "中等";
-"model.parameters.reasoning_tier.detailed" = "复杂";
 
 "navigation.directoryComputerHint" = "只切换本次查看的会话列表，默认电脑和模型保持不变。";
 "navigation.directoryPairFirst" = "先配对，再接管电脑会话";
@@ -2216,9 +1924,7 @@
 "mcp.permission.http_server" = "已配置的 HTTP 服务器";
 "mcp.permission.server_and_model" = "HTTP 服务器与当前模型";
 
-"execution.scope.local" = "工具执行位置：本机；使用此设备可用的工具与文件。";
 "execution.scope.host" = "你在这里发指令，电脑上的 Nola 使用电脑上的文件和工具执行任务。";
-"execution.scope.child" = "子任务上下文独立；能力不超出委派时的授权范围。";
 "execution.scope.noApprovalBridge" = "没有 Nola 审批桥；原生权限可能拒绝需确认的操作。";
 
 // Software update
@@ -2233,15 +1939,12 @@
 "softwareUpdate.failed" = "更新操作失败，请重试";
 "softwareUpdate.verified" = "下载完成，签名及完整性校验通过";
 "softwareUpdate.dataHint" = "安装前请结束运行中的任务。更新不会自动转换或重建会话数据。";
-"softwareUpdate.hostHint" = "此处更新当前连接的 Nola Host，浏览器界面随 Host 一起发布。";
-"softwareUpdate.downloadRequested" = "已请求下载；校验完成后由浏览器保存。失败信息会显示在下载窗口。";
 "softwareUpdate.status.disabled" = "尚未配置更新发布源";
 "softwareUpdate.status.not_checked" = "尚未检查更新";
 "softwareUpdate.status.up_to_date" = "已是当前发布的最新版本";
 "softwareUpdate.status.ahead" = "当前版本高于发布源中的版本";
 "softwareUpdate.status.unavailable" = "此平台暂无可用更新包";
 "softwareUpdate.status.available" = "有新版本可用";
-"softwareUpdate.installPermission" = "如系统要求，请允许 Nola 安装应用，返回后再次打开安装器。";
 "softwareUpdate.status.incompatible_data" = "新版本的数据格式不匹配，自动更新已阻止；现有数据保持不变。";
 
 "model.delete.failed" = "模型未能删除，请重试。";
@@ -2283,16 +1986,12 @@
 // Compact bibliography and live process headings.
 "chat.sources.all" = "展开全部来源";
 "chat.sources.fewer" = "收起来源";
-"chat.processing" = "正在处理中";
 "chat.skill.deep_research" = "深度研究";
 
 "model.protocol.guidance" = "使用工具和推理时，请选择服务支持的 Responses 协议。部分 Chat Completions 模型要求明确关闭推理。";
 
-"information.recentKnowledge" = "最近沉淀";
 
-"information.recentConversations" = "最近对话";
 
-"activity.recentLoaded" = "条近期记录";
 
 /* Model connection draft protection */
 "model.setup.discard_title" = "放弃未保存的更改？";
@@ -2306,9 +2005,7 @@
 "experts.useModelDefaults" = "使用模型默认值";
 "experts.reasoning.inherit" = "继承模型设置";
 "experts.reasoning.unknown" = "当前模型未声明推理档位，将继承模型的默认设置。";
-"experts.role.details" = "提示词、工具与 Skill";
 "experts.role.tools" = "工具包";
-"experts.role.permissions" = "这些能力用于说明角色。实际执行工具时仍须遵循相应权限。";
 "experts.mention.changed" = "该专家的配置已更改或已归档，请从更新后的列表重新选择。";
 "experts.mention.rejoin_title" = "使用专家的最新配置？";
 "experts.mention.rejoin_message" = "此会话中的该专家使用旧配置。重新引入后，后续消息使用最新配置，之前的消息仍会保留。";
@@ -2334,7 +2031,6 @@
 "expert.history.unavailable" = "无法读取历史";
 "expert.history.changed" = "专家子会话已变更，请刷新后重试。";
 "expert.history.unsupportedParent" = "此会话暂不支持在 iOS 中继续，请在创建它的客户端中打开。";
-"expert.history.peerName" = "专家";
 
 "experts.mainHostUpgrade" = "请更新所连接的 Host，以便由主 Agent 调度专家。";
 
@@ -2366,16 +2062,12 @@
 "chat.host.reconnect_bound" = "要继续这个会话，请在「连接电脑上的 Nola」中重新连接原来的电脑。";
 "chat.host.source_unavailable" = "无法确认此会话的来源 Host。";
 
-"composer.command.goal" = "目标";
 "chat.composer.attach_photos" = "选择照片";
 "model.center.start_blocked_hint" = "请先停止正在运行的本地模型，再启动此模型。";
 "model.web_host.forget_pairing" = "忘记这台电脑";
 "model.web_host.forget_pairing.footer" = "移除这台电脑的配对信息和访问令牌。再次连接时需要重新配对。";
-"chat.context.mcp.empty" = "当前还没有可用的 MCP 服务器。";
-"chat.context.mcp.local.footer" = "在「%1$@ → %2$@」中管理本机的 MCP 服务器。";
 
 "onboarding.first_chat.body" = "选择一种开始方式，之后可在「%@」里更改。";
-"onboarding.first_chat.choose_model" = "选择模型";
 "chat.context.documents.read_error" = "无法读取已保存的文档。请关闭并重新打开此面板以重试。";
 "chat.context.documents.conflict" = "文档已在其他位置更改。请重新打开此面板，载入最新列表后再编辑。";
 "chat.context.import.limit" = "最多可保存 30 个文件。以下文件未添加：%@";
@@ -2384,13 +2076,11 @@
 "chat.context.documents.blank" = "请输入 %@ 的内容，或删除该空文档。";
 
 "chat.history.otherClientReadOnly" = "只读记录。要继续此对话，请在创建它的客户端中打开。";
-"chat.history.ambiguousIDs" = "两段对话的标识仅在字母大小写上不同，请在创建它们的客户端中打开。";
 
 "Write what you want the expert to do." = "写下想请专家做的事。";
 "The expert selection changed. Remove the mention and select the expert again." = "专家来源或配置已变更。请删除这处提及，重新选择专家。";
 "Keep names as plain text" = "将名字保留为普通文字";
 "View expert history" = "查看专家会话";
-"experts.executor.requiresHost" = "请连接已安装此编程助手的宿主机，然后在宿主机会话中选择这位专家。";
 
 "harness.plugins" = "插件";
 "harness.host" = "请选择已连接的电脑";
@@ -2416,15 +2106,10 @@
 "model.setup.preset.custom" = "手动填写";
 "model.setup.presets" = "服务商预设";
 "onboarding.capability.cloud.detail" = "登录 ChatGPT，或用 API 密钥连接模型服务。";
-"onboarding.capability.cloud.title" = "云端 API 服务";
 "onboarding.capability.host.detail" = "接着处理电脑上的会话。任务仍在电脑上运行。";
-"onboarding.capability.host.title" = "Mac 上的 Nola Server";
 "onboarding.capability.local.detail" = "下载模型后，在这台设备上离线使用。";
-"onboarding.capability.local.title" = "本机私密模型";
 "settings.about.version" = "应用版本";
 "settings.diagnostics.logs" = "诊断日志";
-"settings.group.about_diagnostics" = "关于与诊断";
-"workspace.plans.empty_subtitle" = "暂无即将执行的计划";
 "chat.context.pane.picker" = "对话详情";
 "chat.context.metric.measurement" = "上下文";
 "chat.context.metric.estimated_request" = "预计下次请求";
@@ -2522,13 +2207,10 @@
 "chat.context.skills.category.workspace" = "工作区与代码";
 "chat.context.skills.category.custom" = "其他";
 "chat.context.mcp.default_name" = "MCP 服务器";
-"chat.context.field.description_optional" = "说明（可选）";
 "chat.context.skills.untitled" = "未命名技能";
 "chat.context.skills.enabled_desc" = "已启用，会进入后续对话上下文";
 "chat.context.skills.disabled_desc" = "已停用，不占用上下文";
-"chat.context.skills.host.header" = "宿主机技能";
 "chat.context.skills.host.enabled" = "宿主机已启用";
-"chat.context.skills.host.disabled" = "宿主机已停用";
 "chat.context.use" = "使用";
 "chat.context.skills.invocation.default_name" = "技能";
 "chat.context.skills.invocation.format" = "使用「%@」技能：";
@@ -2564,7 +2246,6 @@
 "chat.task.stall_timeout" = "子代理因长时间无响应已超时。";
 "experts.bubble_color.title" = "气泡主题色";
 "experts.empty.search" = "没有匹配的专家";
-"experts.empty.search_hint" = "试试更换关键词，或创建一个新的专家。";
 "experts.empty.subtitle" = "点击上方角色卡片快速生成，或从零定制专属模型、提示词与气泡颜色。";
 "experts.empty.title" = "还没有自定义专家";
 "experts.preview.placeholder_desc" = "将在群聊与对话中以专属身份气泡回复";
@@ -2578,7 +2259,6 @@
 "experts.section.model" = "模型与推理";
 "experts.section.role" = "模板与系统提示词";
 "experts.section.tools" = "工具套件与子代理";
-"experts.starter_roles.hint" = "轻点即用";
 "experts.starter_roles.title" = "快速创建 · 精选角色";
 "experts.subagent.caption" = "主助手可在复杂任务中直接委派此专家并继承其提示词与工具套件。";
 "experts.subagent.toggle" = "允许作为子代理直接调用";
@@ -2625,7 +2305,6 @@
 "model.local.downloads_count" = "%@ 次下载";
 "chat.more_settings.select_conversation_first" = "请先选择对话再编辑参数";
 "chat.context.reload_memory_before_saving" = "保存前请先重新加载记忆配置";
-"chat.more_settings.conversation_model_limits.invalid" = "请输入允许范围内的有效 Token 上限（上下文：512–4,000,000，输出：64–1,000,000）。";
 "chat.host.waiting_submission_confirmation" = "正在等待宿主机确认原提交。你可以直接取消，不必重新发送。";
 "error.networking.server_error" = "服务器错误（%d）";
 "error.networking.unknown" = "网络错误：%@";
@@ -2661,7 +2340,6 @@
 "chat.host_workspace.select" = "使用";
 "chat.host_workspace.loading" = "正在加载目录…";
 "chat.host_workspace.empty_dirs" = "暂无可共享目录，请在主机端配置共享根目录。";
-"model.host.manager.title" = "我的电脑";
 "model.host.back_paired" = "返回已配对的电脑";
 "model.host.add_host" = "添加电脑";
 "model.host.lan.discover" = "查找同一网络上的电脑";
@@ -2670,14 +2348,11 @@
 "model.host.lan.none_found" = "没找到电脑。请确认两台设备在同一网络，或在下方粘贴配对链接。";
 "model.host.lan.select" = "使用";
 "model.host.lan.section_title" = "同一网络上的电脑";
-"model.host.roster.current_section" = "当前连接";
 "model.host.roster.previous_section" = "其他已配对的电脑";
 "model.host.roster.reconnect" = "重连";
 "model.host.status.online" = "在线";
 "model.host.status.offline" = "离线";
-"model.host.status.connecting" = "连接中";
 "model.host.card.models_count_format" = "%@ 等 %lld 个";
-"model.host.card.view_models" = "查看";
 "chat.composer.placeholder_host" = "给 %@ 发消息…";
 "chat.host_sheet.tab.directory" = "目录位置";
 "chat.host_sheet.tab.models" = "宿主机模型";
@@ -2714,9 +2389,6 @@
 "personal.capabilities.github.close" = "完成";
 
 "host.permission.review_missing" = "宿主机未提供操作详情。你可以拒绝此次请求。";
-"expert.host.expert_worker_unavailable" = "当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。";
-"expert.host.configuration_unavailable" = "请在专家库中为此专家选择可用模型，再将专家重新加入会话。";
-"activity.emptyFiltered" = "请调整筛选条件或搜索词。";
 "activity.resetFilters" = "重置筛选";
 "chat.history.loadEarlier" = "加载更早的消息";
 "activity.tab.attention" = "待处理";
@@ -2724,31 +2396,12 @@
 "activity.section.attention" = "待我处理";
 "activity.section.running" = "正在进行";
 "activity.section.outcomes" = "最近产出";
-"activity.action.viewProgress" = "查看进度";
-"activity.action.open" = "打开";
 "activity.technicalDetails" = "技术详情";
-"activity.section.personal" = "近期关注 · 日程与生日";
-"activity.personal.birthday" = "联系人生日";
-"activity.personal.calendar" = "日程";
-"activity.personal.reminder" = "注意事项";
-"activity.personal.today" = "今天";
-"activity.personal.tomorrow" = "明天";
-"activity.personal.inDays" = "%d 天后";
-"information.hero.total" = "资料总数";
-"information.hero.notSynced" = "尚未更新";
-"information.stat.knowledge" = "知识点";
-"information.stat.memory" = "长期记忆";
-"information.stat.sources" = "数据源";
 "information.hero.attention" = "需要关注";
 "information.hero.attentionSources" = "%d 项数据源待验证或同步，点击查看";
-"information.hero.attentionEmpty" = "添加文档或数据源，让 Nola 更懂你的背景与资料";
-"information.hero.attentionHealthy" = "一切就绪 · 所有资料与数据源均保持同步";
-"information.section.entries" = "资料入口";
 "reply.attribution.expert" = "专家";
 "reply.attribution.external_agent" = "外部代理";
-"reply.attribution.via_backend" = "经由 %@";
 "model.chatgpt.account" = "ChatGPT 账号";
-"model.chatgpt.title" = "使用 ChatGPT 账号登录";
 "model.chatgpt.subtitle" = "无需单独填写 API 密钥。";
 "model.connections.api_title" = "通过 API 添加模型";
 "model.connections.api_detail" = "选择服务商，或填写自定义地址。";
@@ -2785,7 +2438,6 @@
 "chat.context.cache.hit_ratio_format" = "命中 %@ / 输入 %@";
 "chat.context.cache.no_data" = "暂无缓存数据";
 "chat.execution.steps_count" = "%d 步";
-"chat.execution.stage.analyzing.completed" = "分析完成";
 "chat.execution.stage.exploring.active" = "正在探索代码库…";
 "chat.execution.stage.editing.active" = "正在修改文件…";
 "chat.execution.stage.command.active" = "正在运行命令验证…";
@@ -2807,29 +2459,16 @@
 "chat.execution.stage.delegating.group" = "子任务协同";
 "chat.execution.stage.analyzing.group" = "分析规划";
 "chat.execution.stage.working.group" = "执行操作";
-"chat.execution.stage.exploring.completed_count" = "已探索 %d 处";
-"chat.execution.stage.editing.completed_count" = "修改 %d 处";
-"chat.execution.stage.command.completed_count" = "运行 %d 次命令";
-"chat.execution.stage.web.completed_count" = "检索 %d 次网页";
-"chat.execution.stage.memory.completed_count" = "查阅 %d 条记忆";
-"chat.execution.stage.delegating.completed_count" = "委派 %d 项任务";
-"chat.execution.stage.analyzing.completed_count" = "分析 %d 次";
-"chat.execution.stage.working.completed_count" = "完成 %d 步";
 "chat.more_settings.permissions_and_data.hint" = "集中管理全局信任层级、隐私脱敏、工具策略与已保存规则。";
 "chat.more_settings.global.header" = "安全与全局设置";
-"chat.more_settings.global.footer" = "全局安全、隐私与数据边界规则统一在「设置 → 权限与数据」中管理。";
 "chat.execution.stage.reading.active" = "正在读取文件…";
 "chat.execution.stage.reading.group" = "读取文件";
-"chat.execution.stage.reading.completed_count" = "读取 %d 处";
 "chat.execution.stage.searching.active" = "正在搜索代码…";
 "chat.execution.stage.searching.group" = "搜索代码";
-"chat.execution.stage.searching.completed_count" = "搜索 %d 处";
 "chat.execution.stage.git.active" = "正在检查 Git 状态…";
 "chat.execution.stage.git.group" = "Git";
-"chat.execution.stage.git.completed_count" = "Git %d 次";
 "chat.execution.stage.compacting.active" = "正在压缩上下文…";
 "chat.execution.stage.compacting.group" = "上下文压缩";
-"chat.execution.stage.compacting.completed_count" = "压缩 %d 次";
 "chat.execution.stage.drafting.active" = "正在撰写回复…";
 "chat.suggest.schedule.title" = "规划并执行";
 "chat.suggest.signals.title" = "梳理近期动态";
@@ -2889,8 +2528,6 @@
 "tools.field.driver" = "驱动类型";
 "tools.field.activation_mode" = "激活模式";
 "tools.field.read_only_only" = "仅允许只读工具";
-"tools.field.builtin_tools" = "内置工具（逗号分隔）";
-"tools.field.mcp_servers" = "MCP 服务（逗号分隔）";
 "tools.field.excluded_tools" = "排除工具（逗号分隔）";
 "tools.field.http_method" = "HTTP 方法";
 "tools.field.url_template" = "URL 模板";
@@ -2941,12 +2578,6 @@
 "tools.ui.duplicate" = "创建副本";
 "tools.ui.advanced" = "高级设置";
 "tools.ui.search" = "搜索工具";
-"tools.ui.excluded" = "排除工具";
-"tools.ui.newExpert" = "创建专家";
-"tools.ui.templates" = "内置专家";
-"tools.ui.mine" = "我的专家";
-"tools.ui.name" = "名称";
-"tools.ui.responsibility" = "职责";
 "tools.ui.sets" = "工具集";
 "tools.ui.default_set" = "默认工具";
 "tools.ui.inherit" = "使用默认工具";
@@ -2960,10 +2591,7 @@
 "personal.intelligence.memory.other" = "其他";
 "chat.execution.stage.savingMemory.active" = "正在保存记忆…";
 "chat.execution.stage.savingMemory.group" = "保存记忆";
-"chat.execution.stage.savingMemory.completed_count" = "保存 %d 条记忆";
 
-"llm.error.invalid_non_json_response" = "上游服务返回了无法解析的非 JSON 响应。";
-"llm.error.invalid_api_base_url" = "API 基础地址无效";
 "The request could not be completed." = "无法完成该请求。";
 "chat.permission.hybrid_session" = "仅限本次主机连接会话";
 "chat.permission.sticky_banner.title" = "需要操作 — 审核权限请求";
@@ -2979,9 +2607,7 @@
 "Enter a number" = "输入数字";
 "Update service unavailable" = "更新服务不可用";
 "%@, icon could not be rendered" = "%@，无法渲染图标";
-"host.error.unsupported_permission_protocol" = "所连接的主机使用了不受支持的权限协议版本。";
 "host.error.identity_changed" = "所连接的主机身份已变更。重新连接前请先移除现有主机配对。";
-"chat.room.retry_original_conversation" = "请在原对话中重试待处理的专家消息。";
 "model.parameters.token_range" = "%d 至 %d 个 token";
 "context.error.text_too_long" = "%@ 不能超过 %d 个字符。";
 "context.field.long_term_memory" = "长期记忆";
@@ -3013,12 +2639,6 @@
 "context.suggestion.healthy.detail" = "暂时无需压缩，可以继续对话。";
 "context.search.source.compact_snapshot" = "Compact 原始快照";
 "context.search.source.archived_message" = "已折叠消息";
-"llm.error.invalid_json_output" = "LLM 返回内容无法解码为预期 JSON（示例前缀：%@）";
-"llm.error.empty_choices" = "Chat completion 返回空 choices";
-"llm.error.unsupported_tool_calls" = "Chat completion 返回 tool_calls，但当前流程不支持";
-"llm.error.missing_message_content" = "Chat completion 的首个 choice 缺少 message.content";
-"llm.error.bad_request" = "请求格式错误";
-"llm.error.upstream_error" = "上游返回错误";
 "permission.error.denied" = "%@ 权限被拒绝";
 "permission.error.request_failed" = "%@ 权限请求失败：%@";
 "health.workout.inactivity_reminder" = "您已经 %d 天没有锻炼了。建议每周进行至少 150 分钟中等强度的有氧运动，保持身体活力。";
@@ -3056,7 +2676,6 @@
 "sources.file.invalid_utf8" = "无法将 %@ 读取为 UTF-8 文本。";
 "chat.execution.stage.toolLookup.active" = "正在查找工具…";
 "chat.execution.stage.toolLookup.group" = "查找工具";
-"chat.execution.stage.toolLookup.completed_count" = "查找工具 %d 次";
 "chat.action.listAutomations" = "查看自动化任务";
 "chat.action.automationCount" = "共 %d 个自动化任务";
 "chat.action.toolCount" = "找到 %d 个工具";
@@ -3067,8 +2686,6 @@
 "chat.execution.stage.desktop.active" = "正在操作桌面应用…";
 "chat.execution.stage.desktop.group" = "桌面操作";
 
-"chat.thinking.live_seconds" = "思考中 · %d 秒";
-"chat.thinking.thought_for_seconds" = "已思考 %d 秒";
 "chat.conversations.default_workspace" = "默认工作区";
 "settings.conversations.group_by_workspace" = "按工作区划分会话列表";
 "settings.conversations.auto_archive" = "自动折叠归档不活跃会话";
@@ -3127,8 +2744,6 @@
 "hub.connectedCount" = "%d 个已连接";
 "hub.pairHostTitle" = "连接电脑";
 "hub.pairHostSubtitle" = "继续电脑上的会话，使用电脑里的项目。";
-"hub.hostConnected" = "已连接";
-"hub.hostOffline" = "未连通";
 "hub.statusSynced" = "同步正常";
 "hub.statusNeedsAuth" = "需重新授权";
 "hub.statusDisabled" = "已停用";
@@ -3150,9 +2765,7 @@
 "hub.upcomingPlans" = "即将执行的计划";
 
 "model.setup.step_provider" = "选择服务商";
-"model.setup.step_credentials" = "接口与密钥";
 "model.setup.endpoint_title" = "接入地址与 API 密钥";
-"model.setup.step_model" = "模型";
 "model.setup.pick_model" = "查找或选择模型";
 "model.setup.discovery_choice" = "获取服务商的模型列表，选择常用模型，或手动输入模型 ID。";
 "model.setup.found_count" = "可选模型（%lld）";
@@ -3167,13 +2780,6 @@
 "verify.empty" = "在这里生成配对码，到另一台电脑上输入，即可让它接收主机派发的任务。";
 "verify.mine" = "本会话的协作任务";
 "verify.active" = "进行中的协作 %1$d";
-"verify.coding" = "准备中";
-"verify.verifying" = "验收中";
-"verify.fixing" = "修复中";
-"verify.awaiting" = "待审核";
-"verify.approved" = "已批准";
-"verify.failed" = "未通过";
-"verify.cancelled" = "已取消";
 "verify.pending" = "等待主机更新";
 "verify.action_error" = "主机未确认操作结果。请刷新任务后核对。";
 "verify.running" = "执行中";

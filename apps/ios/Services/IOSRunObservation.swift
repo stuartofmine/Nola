@@ -123,6 +123,8 @@ nonisolated struct IOSCommittedRunContextUsage: Codable, Equatable, Sendable {
         let context_window_tokens: String
         let prompt_token_limit: String
         let estimated: Bool
+        /// Everything the computer knows about this context. Core shows it as it is.
+        var context: AgentCoreJSONValue? = nil
     }
     let protocol_version: Int
     let identity: IOSAssistantJournalIdentity

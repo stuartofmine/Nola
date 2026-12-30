@@ -26,6 +26,12 @@ nonisolated struct IOSStaleQueuedMessage: Error {
     static let code = "queued_message_stale"
 }
 
+/// The chat went on at the computer, so the edited question is no longer the last one there.
+nonisolated struct IOSStaleMessageEdit: LocalizedError {
+    static let code = "conversation_revision_conflict"
+    var errorDescription: String? { String(localized: "chat.message.editStale") }
+}
+
 nonisolated enum IOSCoreAgentTurnRunner {
     private static let rustNativeTools: Set<String> = [
         "web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke"

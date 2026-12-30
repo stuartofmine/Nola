@@ -17,16 +17,6 @@ extension AppleCommandContract {
         guard !kind.contains("."),
               writeGuards[kind]?.contains(where: { value(at: $0, in: arguments) != nil }) != true else { return false }
         if observations.contains(kind) { return true }
-        if kind == "native_expert_host_operation" || kind == "host_expert_template_operation" {
-            guard let object = (arguments["operation"] ?? arguments["command"]) as? [String: Any],
-                  let name = (object["kind"] ?? object["type"] ?? object["operation"]) as? String,
-                  !name.contains(".") else { return false }
-            if name == "peer_task_action" {
-                guard let action = value(at: "request.payload.input.action", in: object) as? String else { return false }
-                return observations.contains([kind, name, action].joined(separator: "."))
-            }
-            return observations.contains([kind, name].joined(separator: "."))
-        }
         var node = arguments
         var path = kind
         while true {

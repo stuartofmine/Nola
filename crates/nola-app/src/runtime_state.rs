@@ -400,8 +400,7 @@ fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
 pub(crate) fn task_projection_in_snapshot(
     view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Value, nola_store::StoreError> {
-    let saved = view.get_kv(&format!("session_projection:{core_session_id}"))?;
-    let mut projection = project_tasks(view, conv_id, core_session_id, saved.as_ref())?;
+    let mut projection = project_tasks(view, conv_id, core_session_id)?;
     // Inspection includes verification and orchestration reports. These are
     // display rows only. Never manufacture an actionable parent-turn ID.
     for item in collaboration_summaries(view, core_session_id, locale)? {
@@ -424,7 +423,7 @@ pub(crate) fn task_projection_in_snapshot(
 }
 
 pub(crate) fn project_tasks(
-    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, saved: Option<&Value>,
+    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str,
 ) -> Result<Value, nola_store::StoreError> {
     let mut raw_tasks = conversation_task_records(view, core_session_id)?;
     let revision = raw_tasks.first().map_or(0, |(_, at)| (*at).max(0));
@@ -432,42 +431,20 @@ pub(crate) fn project_tasks(
         let created = |v: &Value| v.i64_any(&["created_at_ms", "started_at_ms"]).unwrap_or(0);
         created(a).cmp(&created(b)).then_with(|| a.str_any(&["task_id", "id"]).cmp(&b.str_any(&["task_id", "id"])))
     });
-    // Keep projection-only tasks and guidance from v2 snapshots, but let
-    // newer durable task rows replace stale state, progress and tool badges.
-    let previous = saved.and_then(|p| p.get("task_projection"));
-    let mut proj_tasks = previous.and_then(|p| p["tasks"].as_object()).cloned().unwrap_or_default();
-    proj_tasks.retain(|id, task| {
-        if task["id"] != id.as_str() || !task.str_non_empty(&["owner_session_id"]).is_some_and(|owner|
-            nola_types::same_session_id(owner, conv_id) || nola_types::same_session_id(owner, core_session_id)) {
-            return false;
-        }
-        task["owner_session_id"] = json!(conv_id);
-        true
-    });
-    let mut ordered = std::collections::HashSet::new();
-    let mut proj_order: Vec<Value> = previous.and_then(|p| p["order"].as_array()).into_iter().flatten()
-        .filter_map(Value::as_str).filter(|id| proj_tasks.contains_key(*id) && ordered.insert(id.to_string()))
-        .map(|id| json!(id)).collect();
-    let revision = revision.max(previous.and_then(|p| p["revision"].as_i64()).unwrap_or(0));
+    let (mut proj_tasks, mut proj_order) = (serde_json::Map::new(), Vec::new());
     for (task, _) in raw_tasks {
         let tid = task.str_non_empty(&["task_id", "id"]).unwrap_or_default().to_string();
         let state_str = task_state(&task);
-        let prior = proj_tasks.get(&tid);
-        let prior_field = |key: &str| prior.and_then(|item| item.get(key));
-        let title_str = task.str_non_empty(&["title", "expert_name", "role"])
-            .or_else(|| prior_field("title").and_then(Value::as_str)).unwrap_or_default();
+        let title_str = task.str_non_empty(&["title", "expert_name", "role"]).unwrap_or_default();
         let current_step = task_detail(&task, &state_str, 180);
-        let lineage = prior_field("lineage");
-        let parent_task_id = task.get("parent_task_id").or_else(|| task.pointer("/lineage/parent_task_id"))
-            .or_else(|| lineage.and_then(|v| v.get("parent_task_id")));
+        let parent_task_id = task.get("parent_task_id").or_else(|| task.pointer("/lineage/parent_task_id"));
         let child_session_id = task.get("child_session_id").or_else(|| task.pointer("/lineage/child_session_id"))
-            .or_else(|| lineage.and_then(|v| v.get("child_session_id"))).or_else(|| task.get("session_id"));
-        let turn = task.str_non_empty(&["owner_turn_id", "parent_run_id"])
-            .or_else(|| prior_field("owner_turn_id").and_then(Value::as_str)).unwrap_or_default();
+            .or_else(|| task.get("session_id"));
+        let turn = task.str_non_empty(&["owner_turn_id", "parent_run_id"]).unwrap_or_default();
         let handle = json!({
             "id": tid, "owner_session_id": conv_id,
             "owner_turn_id": turn,
-            "kind": task.str_non_empty(&["kind"]).or_else(|| prior_field("kind").and_then(Value::as_str)).unwrap_or("agent"),
+            "kind": task.str_non_empty(&["kind"]).unwrap_or("agent"),
             "state": state_str, "title": title_str,
             "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
             "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
@@ -476,39 +453,16 @@ pub(crate) fn project_tasks(
             "reasoning_effort": task.get("reasoning_effort").cloned().unwrap_or(Value::Null),
             "progress": task.get("progress").filter(|value| value.is_number()).cloned().unwrap_or(Value::Null), "current_step": current_step,
             "active_tool": task.get("active_tool").filter(|_| !task_is_terminal(&state_str)),
-            "steps": task.u64_any(&["steps"]).or_else(|| prior_field("steps").and_then(Value::as_u64)).unwrap_or(0),
+            "steps": task.u64_any(&["steps"]).unwrap_or(0),
             "worktree_path": task.get("worktree_path").cloned().unwrap_or(Value::Null),
             "branch": task.get("branch").cloned().unwrap_or(Value::Null),
             "cancel_requested": task.bool_any(&["cancel_requested"]).unwrap_or(false), "lineage": { "parent_task_id": parent_task_id,
             "child_session_id": child_session_id }
         });
-        if ordered.insert(tid.clone()) { proj_order.push(json!(tid)); }
-        if let Some(existing) = proj_tasks.get_mut(&tid).and_then(Value::as_object_mut) {
-            for (key, value) in handle.as_object().into_iter().flatten() {
-                if !value.is_null() || matches!(key.as_str(), "progress" | "active_tool" | "current_step")
-                    || !existing.contains_key(key) {
-                    existing.insert(key.clone(), value.clone());
-                }
-            }
-        } else {
-            proj_tasks.insert(tid, handle);
-        }
+        if proj_tasks.insert(tid.clone(), handle).is_none() { proj_order.push(json!(tid)); }
     }
-    for id in proj_tasks.keys() {
-        if !ordered.contains(id) { proj_order.push(json!(id)); }
-    }
-    let mut guidance = previous.and_then(|p| p["guidance"].as_object()).cloned().unwrap_or_default();
-    guidance.retain(|id, queue| {
-        let Some(task) = proj_tasks.get(id) else { return false };
-        let turn = task.str_non_empty(&["owner_turn_id"]);
-        queue["pending"].as_array().into_iter().flatten().all(|message| {
-            message.str_non_empty(&["parent_session_id"]).is_none_or(|session|
-                nola_types::same_session_id(session, conv_id) || nola_types::same_session_id(session, core_session_id))
-                && turn.is_none_or(|turn| message["parent_turn_id"] == turn)
-        })
-    });
     Ok(json!({
-        "revision": revision, "tasks": proj_tasks, "guidance": guidance, "order": proj_order
+        "revision": revision, "tasks": proj_tasks, "guidance": {}, "order": proj_order
     }))
 }
 

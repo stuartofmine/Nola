@@ -39,8 +39,6 @@ nonisolated enum MacPlanModePolicy {
 
 nonisolated struct MacLocalAgentRunRequest: Sendable {
     let conversationID: String
-    var editedResendOperationID: String? = nil
-    var editedResendModel: AppleFrozenResendModel<MacCanonicalJSONValue>? = nil
     var goalControl: AppleGoalControl?
     var goalWakeID: String?
     var goalExecutionID: String? {
@@ -1983,29 +1981,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 if let bridgeRequest = Self.decodeComputerBridgeRequest(line),
                    bridgeRequest.sessionID == request.conversationID {
                     let response: Data
-                    if bridgeRequest.toolName == "__nola_capture_expert_templates" {
-                        do {
-                            guard let port = request.applicationPort,
-                                  let active = try port.activeRunIdentity(conversationID: request.conversationID),
-                                  let original = bridgeRequest.arguments["request"],
-                                  try Self.matchesActiveRunOrGoalOwner(port: port, request: request, activeRunID: active.runID, activeAssistantMessageID: active.assistantMessageID) else {
-                                throw MacLocalAgentResumeError.invalidFrame
-                            }
-                            let data = try JSONSerialization.data(withJSONObject: original)
-                            guard data.count <= 2 * 1024 * 1024 else { throw MacLocalAgentResumeError.invalidFrame }
-                            let originalRequest = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self, from: data)
-                            let context = try await MainActor.run {
-                                try MacExpertInstructionProducer.captureMainRequest(originalRequest, conversationID: request.conversationID, runID: active.runID, using: port)
-                            }
-                            let encodedResponse = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID,
-                                result: ["authorized": true, "capture_context": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(context))])
-                            guard encodedResponse.count <= 2 * 1024 * 1024 else { throw MacLocalAgentResumeError.invalidFrame }
-                            response = encodedResponse
-                        } catch {
-                            response = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID,
-                                result: ["authorized": false, "error": error.localizedDescription])
-                        }
-                    } else if bridgeRequest.toolName == "__nola_resolve_goal_model_channel" {
+                    if bridgeRequest.toolName == "__nola_resolve_goal_model_channel" {
                         do {
                             guard let goalID = request.goalExecutionID,
                                   bridgeRequest.arguments["goal_id"] as? String == goalID,
@@ -2511,7 +2487,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         // captured-current-turn rule as iOS without injecting duplicate history.
         let turnInput = ConversationTurnInput(currentUserText: request.prompt, historySource: .coreManaged)
         var contextComponents = try MacRemoteContextPayload.encode(request.contextComponents)
-        if request.automationAdmission == nil && request.editedResendOperationID == nil { contextComponents.append([
+        if request.automationAdmission == nil { contextComponents.append([
             "kind": "platform_data",
             "id": "nola-mac-active-workspace",
             "content": "Default working directory: \(request.projectURL.standardizedFileURL.path). This is an execution location, not necessarily the user's task target. When the task identifies a specific directory, resolve and request that directory directly; do not enumerate its parent or unrelated sibling directories merely to rediscover the supplied target. For a directory outside the allowed roots, submit workspace_access with the exact absolute target directory, then retry the intended operation with an explicit root/cwd after approval. An empty session directory or a boundary denial is not evidence about the target repository. Folder selection is in the chat's Working Environment menu; do not invent settings paths or ask the user to copy the repository into the sandbox.",
@@ -2520,7 +2496,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 "title": "Active workspace",
             ],
         ]) }
-        if request.isPlanMode && request.automationAdmission == nil && request.editedResendOperationID == nil {
+        if request.isPlanMode && request.automationAdmission == nil {
             let alreadyPresent = contextComponents.contains { ($0["id"] as? String) == MacPlanModePolicy.contextComponentID }
             if !alreadyPresent {
                 contextComponents.append(MacPlanModePolicy.contextComponentPayload)
@@ -2570,7 +2546,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         payload["locale"] = ComposerCommand.locale
         payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(request.contextComponents)
         if let epoch = try MacRemoteContextPayload.selectionEpoch(request.contextComponents) { payload["expected_source_store_epoch"] = epoch }
-        if usesNolaModel { payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local())) }
         if let reasoningTier = request.reasoningTier {
             payload["reasoning_tier"] = reasoningTier
         }
@@ -2694,42 +2669,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         )
         let rulesData = try JSONEncoder().encode(rules.rules)
         payload["permission_rules"] = try JSONSerialization.jsonObject(with: rulesData)
-        if let operation = request.editedResendOperationID, let frozen = request.editedResendModel {
-            guard request.submissionID == operation, request.contextComponents.allSatisfy({ $0.kind == "main_expert_selection" }),
-                  request.attachmentURLs.isEmpty, request.externalSessionID == nil,
-                  request.permissionMode != .allowAll,
-                  case .object(let generation) = frozen.generation,
-                  case .object(let primary) = frozen.primary else { throw MacEditedResendError.sourceUnavailable }
-            payload["edited_resend_operation_id"] = operation
-            payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local()))
-            for key in Self.frozenGenerationKeys {
-                if let value = generation[key] { payload[key] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(value), options: [.fragmentsAllowed]) }
-                else { payload.removeValue(forKey: key) }
-            }
-            payload["frozen_output_admission"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(frozen.output_admission))
-            if case .object(let admission) = frozen.output_admission {
-                if admission["preference"] == .string("default") { payload.removeValue(forKey: "max_output_tokens") }
-                if let window = admission["configured_context_window"], window != .null {
-                    payload["context_window_tokens"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(window), options: [.fragmentsAllowed])
-                }
-            }
-
-            if let field = primary["output_token_field"] {
-                // A frozen route's physical output field is not the Chat-only
-                // preference enum. The Host reconstructs the exact Responses
-                // or SIWC route from the frozen binding after request parsing.
-                switch field {
-                case .string("max_tokens"), .string("max_completion_tokens"):
-                    payload["chat_output_token_field"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(field), options: [.fragmentsAllowed])
-                case .string("max_output_tokens"), .string("omitted"):
-                    payload["chat_output_token_field"] = "auto"
-                default: throw MacEditedResendError.unsupportedModel
-                }
-            }
-            // All routes were resolved against current private credentials. The
-            // Host still compares its actual binding with durable Prepared.
-            payload["llm_fallbacks"] = request.modelFallbacks.map { ["endpoint": $0.endpoint, "model": $0.model, "api_key": $0.apiKey] }
-        }
         if !request.modelTestMode {
             // This closed, non-secret descriptor is committed inside the same
             // immutable Host invocation as the Run, not a separate UI archive.

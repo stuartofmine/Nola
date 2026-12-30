@@ -1138,10 +1138,6 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference, target: MacRemoteSubmissionTarget) async throws -> AppleUISnapshot<MacCanonicalJSONValue>?
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue>
 
-    func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent,
-        modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent
-    func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String,
-        target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     nonisolated func captureSubmissionTarget() throws -> MacRemoteSubmissionTarget
     nonisolated func captureSubmissionTarget(hostID: String) throws -> MacRemoteSubmissionTarget
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String?
@@ -1193,8 +1189,6 @@ extension MacRemoteAgentRunning {
     func listUISurfaces(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] { throw MacRemoteHostError.invalidResponse }
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference, target: MacRemoteSubmissionTarget) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? { throw MacRemoteHostError.invalidResponse }
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> { .rejected(String(localized: "This Host does not support form interactions.")) }
-    func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent, modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent { throw MacRemoteHostError.invalidResponse }
-    func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String, target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) } }
     func refreshSubmission(conversationID: String, target: MacRemoteSubmissionTarget, cancel: Bool, expectedIdentity: MacRemoteSubmissionIdentity?) async throws -> MacRemoteSubmissionIntent? { throw MacRemoteHostError.invalidResponse }
     func observeRun(conversationID: String, expectedRunID: String?, assistantMessageID: String?, target: MacRemoteSubmissionTarget) async throws -> MacRemoteRunObservationBatch { throw MacRemoteHostError.invalidResponse }
     func resume(conversationID: String, expectedRunID: String) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) } }
@@ -2247,61 +2241,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         try MacRemoteModelPayload.apply(to: &payload, intent: modelIntent, settings: settings,
             expectedHostID: configuration.expectedHostID, executionBackend: executionBackend, modelID: modelID, modelProviderID: modelProviderID)
         return (payload, plan)
-    }
-
-    func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent,
-        modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent {
-        let target = snapshot.target
-        let application = configurationStore.applicationPort
-        guard let intent = try application.remoteSubmissionIntent(conversationID: snapshot.conversationID),
-              intent.identity.submission_id == snapshot.submissionID,
-              intent.identity.source_host_id == target.configuration.expectedHostID,
-              intent.identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
-        if intent.request_digest != nil { return intent }
-        do {
-            let (payload, _) = try await prepareAgentPayload(
-                conversationID: intent.identity.conversation_id, submissionID: intent.identity.submission_id,
-                userMessageID: intent.identity.user_message_id, assistantMessageID: intent.identity.assistant_message_id,
-                prompt: snapshot.prompt, contextComponents: snapshot.contextComponents, memoryEnabled: memoryEnabled,
-                executionBackend: "nola", modelID: modelID, modelProviderID: modelProviderID, modelIntent: modelIntent, target: target)
-            let request = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))
-            return try application.bindRemoteSubmissionRequest(identity: intent.identity, request: request)
-        } catch {
-            _ = try? application.abandonPreparedRemoteSubmission(intent.identity)
-            throw error
-        }
-    }
-
-    func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String,
-        target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    guard identity.source_host_id == target.configuration.expectedHostID,
-                          identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
-                    let original = try configurationStore.applicationPort.remoteSubmissionRequest(identity: identity, digest: digest)
-                    guard var payload = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(original)) as? [String: Any] else {
-                        throw MacRemoteHostError.invalidResponse
-                    }
-                    payload["request_digest"] = digest
-                    runTargets[identity.conversation_id] = target
-                    activeToolPlanOwners[identity.conversation_id] = ToolPlanOwner(runID: identity.submission_id)
-                    try await streamAgentPayload(payload, path: "chat/conversations/\(identity.conversation_id)/messages",
-                        conversationID: identity.conversation_id, configuration: target.configuration, continuation: continuation)
-                } catch {
-                    if !Task.isCancelled,
-                       let receipt = try? await refreshSubmission(conversationID: identity.conversation_id,
-                           target: target, cancel: false, expectedIdentity: identity),
-                       receipt.phase == .rejected || receipt.phase == .cancelled {
-                        continuation.yield(submissionEvent(receipt))
-                        continuation.finish()
-                        return
-                    }
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     private func start(

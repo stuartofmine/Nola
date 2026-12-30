@@ -27,4 +27,4 @@ Test two turns with the same expert, edit and resend across an expert turn, canc
 
 ## Detailed references
 
-[Agent Thread Architecture](AGENT_THREAD_ARCHITECTURE.md) · [Delegated Agent Host Contract](DELEGATED_AGENT_HOST_CONTRACT.md) · [Expert Subagent Execution](EXPERT_SUBAGENT_EXECUTION.en.md) · [Goals And Tasks](GOALS_AND_TASKS.md) · [Goal Long Horizon Architecture](GOAL_LONG_HORIZON_ARCHITECTURE.md) · [Room Dispatch](ROOM_DISPATCH.md)
+[Agent Thread Architecture](AGENT_THREAD_ARCHITECTURE.md) · [Delegated Agent Host Contract](DELEGATED_AGENT_HOST_CONTRACT.md) · [Expert Subagent Execution](EXPERT_SUBAGENT_EXECUTION.en.md) · [Goals And Tasks](GOALS_AND_TASKS.md) · [Goal Long Horizon Architecture](GOAL_LONG_HORIZON_ARCHITECTURE.md)

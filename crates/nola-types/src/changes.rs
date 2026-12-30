@@ -80,16 +80,16 @@ impl ChangeTopic {
             };
         };
         match key {
-            "conv_metadata" | "conversation_tombstone" | "conversation_handoff" | "archive_directory_revision" => &[Conversations],
+            "conversation_tombstone" | "conversation_handoff" | "archive_directory_revision" => &[Conversations],
             // Model, thinking level, permission and pin edits appear both in the list and in the open conversation.
-            "conv_meta" | "conv_settings" => &[Conversations, ConversationState],
+            "conv_meta" | "conv_settings" | "remote_context_usage" => &[Conversations, ConversationState],
             "conv_perm" | "active_perm_policy" | "conv_grants" => &[ConversationState, Permissions],
             "conv_goal" | "goal_for_conv" => &[ConversationState, Goals],
             "conv_knowledge" | "conv_data_sources" | "ds_override" | "aux_conv_sources" | "conversation_access"
             | "conv_resources" | "conv_room" | "plan" | "plan_mode" | "todos" | "tool_sources"
             | "session_queue" | "ui_queue" => &[ConversationState],
             "model_conn_selections" => &[Models, ConversationState],
-            "current_run" | "live_turn" | "run_terminal" | "open_waits" | "pending_permissions" | "worktree_fanout" => &[Activity],
+            "current_run" | "live_turn" | "run_terminal" | "open_waits" | "worktree_fanout" => &[Activity],
             "nola_v2_applied_config" => &[Models, Permissions],
             "external_agent_profiles_v1" | "external_provider_env_policies"
             | "web_model_profiles" | "siwc_account" | "siwc_connection" | "model_disabled_connections"

@@ -449,51 +449,6 @@ pub(super) fn dispatch_release_agent_command_lease(
     }).storage_err()
 }
 
-pub(super) fn dispatch_receive_remote_expert_parent_admission(
-    store: &Store,
-    args: &Value,
-) -> Result<Value, (&'static str, String)> {
-    let expected_host = args.str_or(&["expected_source_host_id"], "");
-    let expected_epoch = args.str_any(&["expected_source_store_epoch"]);
-    let admission = args
-        .get("admission")
-        .cloned()
-        .ok_or(("invalid_argument", "missing 'admission'".into()))?;
-    if let (Some(exp), Some(actual)) = (
-        expected_epoch,
-        admission.str_any(&["source_store_epoch"]),
-    ) {
-        if exp != actual {
-            return Err((
-                "epoch_mismatch",
-                format!(
-                    "remote expert parent admission epoch mismatch: expected {exp}, got {actual}"
-                ),
-            ));
-        }
-    }
-    let conv_id = admission
-        .get("conversation_id")
-        .or_else(|| admission.pointer("/identity/conversation_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
-    let run_id = admission
-        .get("run_id")
-        .or_else(|| admission.pointer("/identity/run_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
-    let key = format!("remote_expert_parent_admission:{expected_host}:{conv_id}:{run_id}");
-    store
-        .set_kv(&key, &admission)
-        .storage_err()?;
-    Ok(json!({
-        "ok": true,
-        "admitted": true,
-        "source_host_id": expected_host,
-        "admission": admission
-    }))
-}
-
 pub(super) fn dispatch_read_admitted_remote_run_identity(
     store: &Store,
     args: &Value,

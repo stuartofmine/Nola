@@ -433,15 +433,6 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         try Task.checkCancellation()
     }
 
-    func generateRoomRouting(inputJSON: String, system: String) async throws -> (AgentCoreJSONValue, AgentCoreJSONValue) {
-        var reply = Reply()
-        do {
-            let input = try directInput(inputJSON, system: system, thinking: false)
-            try await collect(input, timeout: 60, into: &reply)
-            return (try JSONDecoder().decode(AgentCoreJSONValue.self, from: Data(reply.text.utf8)), reply.usage)
-        } catch { throw LLMSummaryPhysicalFailure(underlying: error, usage: reply.usage) }
-    }
-
     public func generateSummaryReceipt(input: ModelInput, timeout: TimeInterval?) async throws -> LLMSummaryPhysicalReceipt {
         var reply = Reply()
         do {

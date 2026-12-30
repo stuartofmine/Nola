@@ -67,6 +67,9 @@ impl StoreError {
 impl From<&StoreError> for nola_types::CanonicalError {
     fn from(err: &StoreError) -> Self {
         use nola_types::{CanonicalError, ErrorCategory as Cat, RecoveryAction};
+        if let StoreError::Other(code) = err {
+            if code == "conversation_busy" { return CanonicalError::from_code(code, "Conversation already has an active turn"); }
+        }
         let (code, cat, msg) = match err {
             StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => ("not_found", Cat::NotFound, "Requested record was not found."),
             StoreError::Sqlite(_) => ("storage_error", Cat::Storage, "A local database error occurred."),
@@ -487,8 +490,12 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
         ("received_admission", false, ID_CONV, ID_RUN),
         ("terminal_reception", false, "$.seal.identity.conversation_id", "$.seal.identity.run_id"),
         ("received_journal", false, ID_CONV, ID_RUN),
+        ("remote_context_usage", false, ID_CONV, ID_RUN),
         ("committed_run", false, "$.conversation_id", "$.run_id"),
         ("run_terminal", false, "$.conversation_id", "$.run_id"),
+        ("run_identity", false, "$.conversation_id", "$.run_id"),
+        ("prepared_in_place_resend_op", false, "$.conversation_id", "$.run_id"),
+        ("prepared_in_place_resend_op", false, "$.input.conversation_id", "$.run_id"),
     ] {
         let scope = if scoped { format!("{namespace}:{id}") } else { namespace.to_owned() };
         let records = query_vec(

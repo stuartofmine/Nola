@@ -63,7 +63,7 @@ pub(crate) use nola_modules::source_access::SourceAccess;
 mod remote_submission;
 mod remote_terminal;
 mod run_journal;
-mod host_run;
+pub(crate) mod host_run;
 pub(crate) use host_run::{host_worker_birth, recover_embedded_turns};
 use host_run::finish_dead_host_worker;
 pub(crate) use host_run::host_worker_alive;
@@ -74,7 +74,7 @@ pub(crate) use domain::{github_skills_install, github_skills_search, normalize_w
 pub(crate) use rooms::canonical_agent_directory_payload;
 pub(crate) use rooms::dispatch_agent_room_command;
 pub(crate) use run_journal::{
-    build_and_store_terminal_seal, journal_identity_value, publish_journal_part,
+    build_and_store_terminal_seal, journal_identity_value, local_context_usage_record, publish_journal_part, remote_context_usage,
 };
 
 use compaction_aux::{
@@ -95,10 +95,9 @@ use projection::{
     append_projection_event, dispatch_claim_next_agent_command, dispatch_peek_agent_command,
     dispatch_projection_cursor_wait, dispatch_projection_snapshot,
     dispatch_read_admitted_remote_run_identity, dispatch_read_conversation_part_derivation,
-    dispatch_read_conversation_tool_source_range, dispatch_receive_remote_expert_parent_admission,
+    dispatch_read_conversation_tool_source_range,
     dispatch_release_agent_command_lease, latest_projection_sequence,
 };
-use rooms::{dispatch_expert_template_command, dispatch_reconcile_room_routing};
 use run_journal::{
     decode_std_base64, dispatch_assistant_journal_reception_state,
     dispatch_local_assistant_journal_head, dispatch_local_assistant_run_terminal_seal,
@@ -107,7 +106,7 @@ use run_journal::{
     dispatch_read_assistant_journal, dispatch_read_assistant_journal_record_chunk,
     dispatch_read_local_assistant_run_terminal_manifest, dispatch_read_run_message_admissions,
     dispatch_receive_assistant_journal_record, dispatch_receive_run_message_admissions,
-    dispatch_run_message_admission_reception_state,
+    dispatch_run_message_admission_reception_state, dispatch_accept_context_usage_record,
 };
 
 fn slice_utf8_byte_range(text: &str, offset: usize, limit: usize, advance_start: bool, ensure_progress: bool) -> (usize, usize, &str) {
@@ -437,8 +436,7 @@ fn load_durable_permission_grants(store: &Store, conv_id: Option<&str>) -> Vec<V
 
 fn load_pending_permission_requests(store: &Store, conv_id: Option<&str>) -> Vec<Value> {
     let Some(cid) = conv_id.filter(|s| !s.trim().is_empty()) else { return Vec::new(); };
-    let mut pending = store.get_kv(&format!("pending_permissions:{cid}")).ok().flatten().and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
+    let mut pending = Vec::new();
     if let Ok(Some(Value::Array(waits))) = store.get_kv(&format!("open_waits:{cid}")) {
         for w in waits {
             let kind = w.str_or(&["kind", "type"], "");
@@ -674,8 +672,7 @@ fn extract_sub_command(args: &Value) -> (&str, &Value) {
     if let Some(ty) = args.str_any(&["type"]) {
         if !matches!(
             ty,
-            "model" | "skill" | "memory" | "automation" | "mcp" | "data_source" | "agent_room" | "context" | "conversation_plan"
-                | "runtime_task" | "host_expert_template_operation" | "native_expert_host_operation"
+            "model" | "skill" | "memory" | "automation" | "mcp" | "data_source" | "agent_room" | "context" | "conversation_plan" | "runtime_task"
         ) { return (ty, args); }
     }
     ("list", args)
@@ -2002,25 +1999,16 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if args["view"] == "progress" {
                 return crate::runtime_state::inspector_projection(store, raw_id, true, reader_locale(args)).storage_err();
             }
-            let (id_owned, durable_proj, goals, source, saved) = store.with_read_snapshot(|view| {
+            let (id_owned, durable_proj, goals, source) = store.with_read_snapshot(|view| {
                 let session = crate::runtime_state::session_in_snapshot(view, raw_id)?;
                 let id = session.as_ref().map_or(raw_id, |s| s.id.as_str());
-                let saved = view.get_kv(&format!("session_projection:{id}"))?;
                 Ok((id.to_owned(),
-                    crate::runtime_state::project_tasks(view, raw_id, id, saved.as_ref())?,
+                    crate::runtime_state::project_tasks(view, raw_id, id)?,
                     crate::conversation_goals::snapshot(view, id)?,
-                    serde_json::to_value(view.conversation_source_owner(id)?)?, saved))
+                    serde_json::to_value(view.conversation_source_owner(id)?)?))
             }).storage_err()?;
             let id = id_owned.as_str();
             let has_durable_tasks = durable_proj.arr_any(&["order"]).is_some_and(|a| !a.is_empty());
-            if let Some(mut stored) = saved.filter(Value::is_object) {
-                stored["conversation_id"] = json!(raw_id);
-                stored["source"] = source["kind"].clone();
-                stored["source_host_id"] = source["source_host_id"].clone();
-                stored["goal_projection"] = goals.projection;
-                stored["task_projection"] = durable_proj;
-                return Ok(stored);
-            }
             if !has_durable_tasks && goals.current.is_null() { return Ok(Value::Null); }
             let rev = store.kv_opt(&crate::web_api::session_meta_key(id)).and_then(|v| v.i64_any(&["revision"])).unwrap_or(1).max(1);
             let event_cursor = latest_projection_sequence(store, id);
@@ -2241,7 +2229,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         },
         "agent_room" => dispatch_agent_room_command(store, suite, args),
-        "host_expert_template_operation" | "native_expert_host_operation" => dispatch_expert_template_command(suite, args),
         "conversation_plan" => {
             let inner = args.val_any(&["command", "input"]).unwrap_or(args);
             let id = pick_str(&[inner, args], &["conversation_id", "id"]).ok_or(("invalid_argument", "missing conversation_id".into()))?;
@@ -2954,13 +2941,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "permission_profile": canonical_mode, "configuration_revision": next_cfg, "ok": true
             }))
         },
-        "truncate_conversation" => {
-            let id = req_conv(args)?;
-            let from_seq = args.i64_any(&["from_seq", "fromSeq"]).filter(|seq| *seq > 0)
-                .ok_or(("invalid_argument", "a positive from_seq is required".into()))?;
-            let deleted = store.truncate_events_from(id, from_seq).storage_err()?;
-            Ok(json!({"ok": true, "conversation_id": id, "from_seq": from_seq, "deleted_events": deleted}))
-        },
         "compact_conversation" => {
             let id = req_conv(args)?;
             let session = store.get_session(id).storage_err()?;
@@ -3062,7 +3042,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
             let Some(sess) = get_session_case_insensitive(store, id).storage_err()? else { return Ok(Value::Null); };
             let eff_id = sess.id.as_str();
-            let meta = store.get_kv(&format!("conv_metadata:{eff_id}")).ok().flatten().unwrap_or_else(|| json!({}));
             let sess_meta = store.get_kv(&crate::web_api::session_meta_key(eff_id)).ok().flatten().unwrap_or_else(|| json!({}));
             let rev = crate::web_api::session_revision(&sess_meta);
             let config_rev = sess_meta.i64_any(&["configurationRevision", "configuration_revision"]).unwrap_or(1).max(1);
@@ -3075,7 +3054,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
             }
             Ok(json!({
-                "id": eff_id, "conversation_id": eff_id, "metadata": meta, "conversation": conv, "revision": rev,
+                "id": eff_id, "conversation_id": eff_id, "conversation": conv, "revision": rev,
                 "configuration_revision": config_rev, "settings_json": settings_json
             }))
         },
@@ -3451,87 +3430,20 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .map(|s| s.id).unwrap_or_else(|| raw_conv_id.to_string());
             let conv_id = resolved_conv_id.as_str();
             let op_id = input.str_non_empty(&["operation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-            let op_key = format!("prepared_in_place_resend_op:{op_id}");
-            if let Some(existing) = store.kv_opt(&op_key) { return Ok(existing); }
             let boundary = match (input.i64_any(&["from_seq", "truncate_from_seq", "target_seq"]), input.str_any(&["message_id"])) {
                 (Some(seq), _) if seq > 0 => HistoryBoundary::Sequence(seq),
                 (None, Some(id)) => HistoryBoundary::Message(id),
                 _ => return Err(("invalid_argument", "missing or invalid edit point".into())),
             };
-            let experts: Vec<Value> = input.arr_any(&["selected_experts"]).into_iter().flatten().enumerate().map(|(idx, e)| {
-                let agent_id = e.str_non_empty(&["agent_id", "id"]).unwrap_or("expert").to_string();
-                let participant_id = e.str_non_empty(&["participant_id", "id"]).map(ToString::to_string)
-                    .unwrap_or_else(|| format!("participant-{agent_id}-{idx}"));
-                let context_conversation_id = e.str_non_empty(&["context_conversation_id"]).map(ToString::to_string)
-                    .unwrap_or_else(|| format!("{conv_id}:expert:{participant_id}"));
-                json!({
-                    "participant_id": participant_id, "agent_id": agent_id,
-                    "agent_revision": e.i64_any(&["agent_revision"]).unwrap_or(1), "context_conversation_id": context_conversation_id
-                })
-            }).collect();
             let prepared = json!({
-                "input": input, "run_id": op_id, "user_message_id": format!("{op_id}:user"),
-                "experts": experts, "deferred_rewind": false
+                "conversation_id": conv_id, "input": input, "run_id": op_id, "user_message_id": format!("{op_id}:user")
             });
-            store.prepare_resend(conv_id, Some(boundary), &op_key, &format!("prepared_in_place_resend:{conv_id}"), prepared)
-                .map_err(|e| if e.is_missing_row() { ("not_found", "edited message no longer exists".into()) } else { ("storage_error", e.to_string()) })
+            let mut prepared = store.prepare_edit(conv_id, boundary, &op_id, prepared)
+                .map_err(|e| if e.is_missing_row() { ("not_found", "edited message no longer exists".into()) } else { ("storage_error", e.to_string()) })?;
+            // A chat that runs on a computer: the client passes this on, and the computer replaces the same turns.
+            if let Some(turns) = remote_submission::replaced_turns(store, &prepared).storage_err()? { prepared["replacement"] = turns; }
+            Ok(prepared)
         },
-        "prepare_edited_resend" => {
-            let input = args.get("input").unwrap_or(args);
-            let raw_source_conv_id = pick_str_non_empty(&[input, args], &["source_conversation_id", "conversation_id", "id"])
-                .ok_or(("invalid_argument", "missing conversation_id".into()))?;
-            let resolved_source_conv_id = get_session_case_insensitive(store, raw_source_conv_id).storage_err()?
-                .map(|s| s.id).unwrap_or_else(|| raw_source_conv_id.to_string());
-            let source_conv_id = resolved_source_conv_id.as_str();
-            let target_conv_id = pick_str_non_empty(&[input, args], &["target_conversation_id"]).unwrap_or(source_conv_id);
-            let op_id = input.str_non_empty(&["operation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-            let source_msg_id = input.str_or(&["source_message_id", "message_id"], "").to_string();
-            let edited_text = input.str_or(&["edited_text"], "");
-            let canonical_input = json!({
-                "operation_id": op_id, "source_conversation_id": source_conv_id, "source_message_id": source_msg_id,
-                "expected_source_revision": input.i64_any(&["expected_source_revision"]).unwrap_or(1),
-                "expected_source_message_revision": input.u64_any(&["expected_source_message_revision"]).unwrap_or(1),
-                "edited_text": edited_text, "target_conversation_id": target_conv_id, "title": input.str_or(&["title"], "Edited conversation"),
-                "created_at_ms": input.i64_any(&["created_at_ms"]).unwrap_or_else(now_ms)
-            });
-            let (profile_id, endpoint, model_name, proto_str) = match crate::config::resolve_model_route(&crate::config::load_active_config(store)) {
-                Ok(r) => (format!("{}:{}", r.connection_id, r.model), r.endpoint, r.model, r.protocol.as_str().to_string()),
-                Err(_) => ("default".into(), String::new(), "default".into(), "chat_completions".into()),
-            };
-            let source_run_id = format!("src-run-{source_conv_id}");
-            let prepared = json!({
-                "input": canonical_input,
-                "source": {
-                    "conversation_id": source_conv_id, "message_id": source_msg_id, "run_id": source_run_id,
-                    "assistant_message_id": format!("{source_run_id}:assistant"),
-                    "body_sha256": sha256_hex(edited_text.as_bytes()),
-                    "invocation_config_sha256": sha256_hex(format!("{profile_id}:{endpoint}:{proto_str}").as_bytes()),
-                    "model": {
-                        "version": 1,
-                        "primary": {"profile_id": profile_id, "endpoint": endpoint, "model_name": model_name, "protocol": proto_str},
-                        "fallbacks": [], "generation": {}, "output_admission": {},
-                        "model_capability": {
-                            "profileId": profile_id, "revision": 1, "instructionProfile": "default",
-                            "nativeToolCalls": true, "parallelToolCalls": true, "reasoning": false,
-                            "reasoningContinuity": false, "promptCache": false, "visionInput": false,
-                            "nativePdfInput": false, "contextWindowTokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
-                            "maxOutputTokens": 16384, "requestContinuation": false, "maxRequestContinuations": 0,
-                            "streamText": true, "streamReasoning": false, "streamToolCalls": true, "directToolCapabilityIds": []
-                        }
-                    }
-                },
-                "user_message_id": format!("{op_id}:user"), "assistant_message_id": format!("{op_id}:assistant"),
-                "run_id": op_id, "admitted_run_id": Value::Null
-            });
-            let boundary = match input.i64_any(&["from_seq", "truncate_from_seq", "target_seq"]) {
-                Some(seq) => Some(HistoryBoundary::Sequence(seq)),
-                None if !source_msg_id.is_empty() && target_conv_id.eq_ignore_ascii_case(source_conv_id) => Some(HistoryBoundary::Message(&source_msg_id)),
-                None => None,
-            };
-            store.prepare_resend(source_conv_id, boundary, &format!("prepared_edited_resend_op:{op_id}"),
-                &format!("prepared_edited_resend:{target_conv_id}"), prepared).storage_err()
-        },
-        "load_prepared_edited_resend" => Ok(store.get_kv(&format!("prepared_edited_resend:{}", req_conv(args)?)).storage_err()?.unwrap_or(Value::Null)),
         "load_prepared_in_place_resend" => {
             let op_id = args.str_non_empty(&["operation_id"]);
             let conv_id = args.str_non_empty(&["conversation_id", "id"]);
@@ -3544,7 +3456,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if op_id.is_some() { Ok(Value::Null) } else { Err(("invalid_argument", "missing conversation_id or operation_id".into())) }
         },
         "load_conversation_source_owner" | "prepare_remote_submission" | "bind_remote_submission_request"
-        | "read_remote_submission_intent" | "read_remote_submission_request" | "accept_remote_submission_receipt"
+        | "read_remote_submission_intent" | "accept_remote_submission_receipt"
         | "abandon_prepared_remote_submission" | "adopt_observed_remote_run" => remote_submission::dispatch(store,cmd_type,args),
         "inspect_run_recovery" => {
             let conv_id = args.str_or(&["conversation_id", "id"], "");
@@ -3582,26 +3494,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "turn_verification": verification.unwrap_or(Value::Null)
             }))
         },
-        "accept_remote_run_context_usage" => {
-            let input = args.get("input").unwrap_or(args);
-            let source_host_id = pick_str(&[input, args], &["source_host_id"]).unwrap_or("remote");
-            let record = input.get("record").or_else(|| args.get("record")).cloned().unwrap_or_else(|| json!({}));
-            let conv_id = record.get("identity").and_then(|i| i.get("conversation_id")).or_else(|| input.get("conversation_id"))
-                .and_then(|v| v.as_str()).unwrap_or("default");
-            let run_id = record.get("identity").and_then(|i| i.get("run_id")).and_then(|v| v.as_str()).unwrap_or("default");
-            store.set_kv(
-                    &format!("remote_run_ctx_usage:{conv_id}:{run_id}"),
-                    &json!({"source_host_id": source_host_id, "record": record, "accepted_at_ms": now_ms()}),
-                ).storage_err()?;
-            let mut resp = if record.is_object() {
-                record
-            } else { json!({}) };
-            if let Some(obj) = resp.as_object_mut() {
-                obj.insert("ok".into(), json!(true));
-                obj.insert("accepted".into(), json!(true));
-            }
-            Ok(resp)
-        },
+        "accept_remote_run_context_usage" => dispatch_accept_context_usage_record(store, args),
         "pending_sync_changes" => {
             let scope = args.str_any(&["scope"]).filter(|s| !s.trim().is_empty());
             let limit = args.u64_any(&["limit"]).unwrap_or(100).clamp(1, 1000) as usize;
@@ -3726,33 +3619,16 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "claim_next_agent_command" => dispatch_claim_next_agent_command(store, args),
         "release_agent_command_lease" => dispatch_release_agent_command_lease(store, args),
         "apply_pending_task_notice" => Ok(Value::Null),
-        "reconcile_room_routing" => dispatch_reconcile_room_routing(suite, args),
         "read_conversation_part_derivation" => dispatch_read_conversation_part_derivation(store, args),
         "read_conversation_tool_source_range" => dispatch_read_conversation_tool_source_range(store, args),
         "begin_receive_assistant_run_terminal" => dispatch_begin_receive_assistant_run_terminal(store, args),
         "stage_assistant_run_terminal_manifest" => dispatch_stage_assistant_run_terminal_manifest(store, args),
         "commit_received_assistant_run_terminal" => dispatch_commit_received_assistant_run_terminal(store, args),
         "list_conversation_auxiliary_sources" => dispatch_list_conversation_auxiliary_sources(store, args),
-        "receive_remote_expert_parent_admission" => dispatch_receive_remote_expert_parent_admission(store, args),
         "read_admitted_remote_run_identity" => dispatch_read_admitted_remote_run_identity(store, args),
-        "load_run_identity" => {
-            if let Some(rid) = args.str_non_empty(&["run_id", "id"]) {
-                if let Some(saved) = store.kv_opt(&format!("run_identity:{rid}")) {
-                    return Ok(json!({"run_id": rid, "conversation_id": saved.str_or(&["conversation_id"], "")}));
-                }
-            }
-            Ok(Value::Null)
-        },
-        "read_expert_exchange_capability" => Ok(json!({
-            "supported": true, "version": 1, "tool": { "type": "function", "function": { "name": "delegate_expert",
-            "description": "Delegate a focused task to a joined expert in the current room.",
-            "parameters": {"type": "object", "properties": {"expert_id": {"type": "string"}, "task": {"type": "string"}}, "required": ["expert_id", "task"]}
-            } }, "delegation_tool": {"name": "delegate_to_expert", "enabled": true, "main_only": true},
-            "features": {"main_agent_delegation": true, "inline_expert_mentions": true, "rejoin": true}
-        })),
-        "load_child_instructions" => {
-            let conv_id = args.get("conversation_id").or_else(|| args.pointer("/input/conversation_id")).and_then(Value::as_str).unwrap_or("");
-            Ok((!conv_id.is_empty()).then(|| store.kv_opt(&format!("child_instructions:{conv_id}"))).flatten().unwrap_or(Value::Null))
+        "load_run_identity" => match args.str_non_empty(&["run_id", "id"]) {
+            Some(run) => Ok(host_run::admitted(store, run).storage_err()?.unwrap_or(Value::Null)),
+            None => Err(("invalid_argument", "missing run_id".into())),
         },
         "step_compaction_summary" => dispatch_step_compaction_summary(args),
         "evaluate_compaction_maintenance" => dispatch_evaluate_compaction_maintenance(args),
@@ -3942,62 +3818,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "message_count": total_count, "conversation_revision": next_rev, "conversation": conv_json
             }))
         },
-        "admit_host_output" => {
-            const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-            let input = args.val_any(&["arguments", "input"]).unwrap_or(args);
-            let routes = input.arr_any(&["routes"]).ok_or(("invalid_argument", "missing 'routes' array".into()))?;
-            if routes.is_empty() { return Err(("invalid_argument", "routes array must not be empty".into())); }
-            let mut min_known_cap: Option<u64> = None;
-            for entry in routes {
-                let route = entry.get("route").and_then(Value::as_object)
-                    .ok_or(("invalid_argument", "route entry missing 'route' object".into()))?;
-                if let Some(max_out_val) = entry.get("max_output_tokens").filter(|v| !v.is_null()) {
-                    let cap = max_out_val.as_u64().ok_or(("invalid_argument", "max_output_tokens must be a positive integer".into()))?;
-                    if cap == 0 { return Err(("invalid_argument", "max_output_tokens must be greater than zero".into())); }
-                    min_known_cap = Some(min_known_cap.map_or(cap, |cur| cur.min(cap)));
-                }
-                match route.req_str(&["kind"], "invalid_argument", "route missing 'kind'")? {
-                    "http" => {
-                        let proto = route.str_or(&["protocol"], "");
-                        if !matches!(proto, "chat_completions" | "responses" | "anthropic" | "gemini" | "siwc_responses" | "openai_chat" | "openai_responses") {
-                            return Err(("invalid_argument", format!("unsupported http route protocol '{proto}'")));
-                        }
-                        if let Some(cs) = route.get("credential_source").and_then(Value::as_object) {
-                            match cs.str_or(&["kind"], "") {
-                                "none" if cs.len() > 1 => return Err(("invalid_argument", "credential_source kind 'none' cannot include extra fields".into())),
-                                "ephemeral" => {
-                                    let digest = route.str_or(&["credential_sha256"], "");
-                                    if digest.is_empty() || digest.eq_ignore_ascii_case(EMPTY_SHA256) {
-                                        return Err(("invalid_argument", "empty credential_sha256 cannot use ephemeral credential_source".into()));
-                                    }
-                                }
-                                "none" | "keychain" | "vault" | "account" | "profile" | "siwc" | "env" => {}
-                                other => return Err(("invalid_argument", format!("unsupported credential_source kind '{other}'"))),
-                            }
-                        }
-                    }
-                    "native" if route.str_or(&["adapter"], "").trim().is_empty() => {
-                        return Err(("invalid_argument", "native route missing 'adapter'".into()));
-                    }
-                    "native" => {}
-                    other => return Err(("invalid_argument", format!("unsupported route kind '{other}'"))),
-                }
-            }
-            let preference = input.get("preference").ok_or(("invalid_argument", "missing 'preference'".into()))?;
-            let resolved = if preference.as_str() == Some("default") {
-                match min_known_cap {
-                    Some(cap) => json!({"source": "known_capability_default", "tokens": cap}),
-                    None => json!({"source": "product_default", "tokens": PRODUCT_DEFAULT_OUTPUT_TOKENS}),
-                }
-            } else if let Some(explicit) = preference.u64_any(&["explicit"]) {
-                if explicit == 0 { return Err(("invalid_argument", "explicit output preference must be greater than zero".into())); }
-                if let Some(cap) = min_known_cap.filter(|&c| explicit > c) {
-                    return Err(("invalid_argument", format!("explicit output preference ({explicit}) exceeds route max_output_tokens ({cap})")));
-                }
-                json!({"source": "explicit_preference", "tokens": explicit})
-            } else { return Err(("invalid_argument", "unsupported host output preference".into())); };
-            Ok(json!({"version": 1, "routes": routes, "resolved": resolved}))
-        },
         "load_task_guidance_receipt" => {
             let key_id = args.req_str(&["receipt_id", "task_id", "conversation_id", "id"], "invalid_argument", "missing receipt_id/task_id/conversation_id")?;
             let found = store.get_kv(&format!("task_guidance_receipt:{key_id}")).storage_err()?;
@@ -4054,16 +3874,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(json!({"conversation_id": conv_id, "messages": page, "total": total, "has_more": end < total, "latest_seq": latest_seq}))
         },
         "local_run_context_usage" => {
-            if let Some(identity) = args.get("identity").filter(|v| v.is_object()) {
-                let conv_id = identity.str_any(&["conversation_id"]).filter(|s| !s.trim().is_empty())
-                    .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-                let run_id = identity.str_or(&["run_id", "submission_id"], "");
-                if !run_id.is_empty() {
-                    if let Ok(Some(saved)) = store.get_kv(&format!("run_context_usage:{conv_id}:{run_id}"))
-                    { return Ok(saved); }
-                }
-                return Ok(Value::Null);
-            }
+            if let Some(identity) = args.get("identity").filter(|v| v.is_object()) { return local_context_usage_record(store, identity); }
             let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing 'conversation_id'")?;
             let conv_id = resolve_canonical_session_id(store, conv_id);
             let (_, rev) = read_permission_state(store, Some(&conv_id));

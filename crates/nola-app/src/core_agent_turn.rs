@@ -398,9 +398,7 @@ struct ParsedTurnRequest {
     queued_message_id: Option<String>,
     attachment_caption: Option<(String, String)>,
     attachments: Vec<Value>,
-    is_edited_resend: bool,
     plan_mode: Option<bool>,
-    resume: bool,
     prompt: String,
     media: Vec<MediaAttachment>,
     frozen_system_blocks: Vec<FrozenSystemBlock>,
@@ -441,9 +439,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let run_id = obj.str_non_empty(&["run_id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let user_message_id = obj.str_non_empty(&["user_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:user"));
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
-    let is_edited_resend = obj.bool_any(&["is_edited_resend", "isEditedResend"]).unwrap_or(false);
     let plan_mode = obj.bool_any(&["plan_mode", "planMode"]);
-    let resume = obj.bool_any(&["resume"]).unwrap_or(!is_edited_resend);
 
     let mut frozen_system_blocks = Vec::new();
     if let Some(sys) = obj.str_non_empty(&["system_prompt"]) {
@@ -534,7 +530,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             let caption = meta.str_any(&["displayText", "nola.displayMessage"])?;
             Some((caption.to_owned(), payload.to_owned()))
         }),
-        attachments, is_edited_resend, plan_mode, resume, prompt, media, frozen_system_blocks,
+        attachments, plan_mode, prompt, media, frozen_system_blocks,
         is_local_host_model, has_connection, route, generation, device_tools, disable_builtin_tools,
         mobile_safe_builtins: obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false),
         permission_profile: turn_policy.effective_permission_profile,
@@ -760,7 +756,7 @@ fn run_agent_turn_worker(
     }
 
     let mut run_cfg = AgentRunConfig {
-        session_id: Some(req.conversation_id.clone()), resume: req.resume, route: req.route.clone(),
+        session_id: Some(req.conversation_id.clone()), resume: true, route: req.route.clone(),
         frozen_system_blocks,
         host_capabilities: HostCapabilities {
             interactive_user_input: req.enable_user_input_callback, network_allowed: req.network_allowed,
@@ -850,7 +846,6 @@ fn run_agent_turn_worker(
     }
     let queued_reservation = if let Some(id) = &req.queued_message_id {
         let valid = req.goal_instruction.is_none()
-            && !req.is_edited_resend
             && req.attachments.is_empty()
             && req.attachment_caption.is_none()
             && req.media.is_empty();
@@ -900,39 +895,17 @@ fn run_agent_turn_worker(
             event["attachment_payload"] = json!(payload);
         }
         if !req.attachments.is_empty() { event["attachments"] = json!(req.attachments); }
-        if req.is_edited_resend { event["is_edited_resend"] = json!(true); }
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
-            match tx.get_session(&req.conversation_id)? {
-                None => {
-                    tx.upsert_session(&nola_types::Session {
-                        id: req.conversation_id.clone(),
-                        title: nola_engine::conversation_title::message_title(&event).unwrap_or_default(),
-                        workspace_root: workspace_root.display().to_string(),
-                        model_connection: req.has_connection.then(|| req.route.connection_id.clone()),
-                        model_id: req.has_connection.then(|| req.route.model.clone()),
-                        created_at_ms, updated_at_ms: created_at_ms,
-                    })?;
-                }
-                Some(mut sess) => {
-                    let visible = nola_engine::conversation_title::user_display_text(&event);
-                    if let Some(new_title) = nola_engine::conversation_title::auto_title_if_placeholder(
-                        tx,
-                        &req.conversation_id,
-                        Some(&sess.title),
-                        visible,
-                    )? {
-                        if !new_title.is_empty() && new_title != sess.title {
-                            sess.title = new_title;
-                            sess.updated_at_ms = created_at_ms;
-                            tx.upsert_session(&sess)?;
-                        }
-                    }
-                }
-            }
-            let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
+            crate::daemon::host_run::record_admitted(tx, &req.conversation_id, &req.run_id, &req.assistant_message_id, created_at_ms)?;
+            let user = crate::daemon::host_run::append_question(tx, nola_types::Session {
+                id: req.conversation_id.clone(), title: String::new(), workspace_root: workspace_root.display().to_string(),
+                model_connection: req.has_connection.then(|| req.route.connection_id.clone()),
+                model_id: req.has_connection.then(|| req.route.model.clone()),
+                created_at_ms, updated_at_ms: created_at_ms,
+            }, "user_message", event)?;
             if let Some(lease) = &req.automation_lease {
                 let config = nola_types::sha256_hex(format!("{}:{}:{}", req.conversation_id, req.run_id, req.assistant_message_id).as_bytes());
                 automation_run::bind(tx, lease, &automation_run::ScheduledTurn {

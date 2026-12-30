@@ -33,6 +33,8 @@ nonisolated struct MacCommittedRunContextUsage: Codable, Equatable, Sendable {
         let context_window_tokens: String
         let prompt_token_limit: String
         let estimated: Bool
+        /// Everything the computer knows about this context. Core shows it as it is.
+        var context: MacCanonicalJSONValue? = nil
     }
     let protocol_version: UInt16
     let identity: MacAssistantJournalIdentity

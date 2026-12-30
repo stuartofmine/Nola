@@ -571,6 +571,24 @@ fn prepare_chat_turn(
             }
         }
     }
+    // Known before the receipt is written: an edit of a chat that went on is refused, not half accepted.
+    let replaced = match body.get("replacement") {
+        None => None,
+        Some(turns) => {
+            let found = if let (Some(from), Some(latest)) = (turns["from_run_id"].as_str(), turns["latest_run_id"].as_str()) {
+                store.turns_between_runs(&conversation_id, from, latest)
+            } else if let (Some(from), Some(latest)) = (turns["fromSeq"].as_i64(), turns["latestUserSeq"].as_i64()) {
+                store.is_last_question(&conversation_id, from, latest).map(|last| last.then_some((from, latest)))
+            } else {
+                return Err((400, json!({"error": "invalid_edit_boundary"})));
+            };
+            match found {
+                Ok(Some(found)) => Some(found),
+                Ok(None) => return Err((409, json!({"code": "conversation_revision_conflict", "error": "conversation_revision_conflict"}))),
+                Err(error) => return Err((500, json!({"error": error.to_string()}))),
+            }
+        }
+    };
     let mut paired_turn = match PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt) {
         Ok(turn) => turn,
         Err(error) => return Err((409, json!({"error": error}))),
@@ -582,11 +600,8 @@ fn prepare_chat_turn(
 
     let public_run_id = paired_turn.is_none().then(|| runtime_run_id.clone());
     let user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "attachments": &persisted_attachments, "expertMentions": &requested_experts});
-    let admitted = if let Some(replacement) = body.get("replacement") {
-        let (Some(from), Some(latest)) = (replacement["fromSeq"].as_i64(), replacement["latestUserSeq"].as_i64()) else {
-            return Err((400, json!({"error": "invalid_edit_boundary"})));
-        };
-        store.replace_user_turn(&conversation_id, from, latest, user_event)
+    let admitted = if let Some((from, latest)) = replaced {
+        crate::daemon::host_run::replace_question(&store, &conversation_id, from, latest, user_event)
     } else if let Some(reservation) = queued {
         if let Err(code) = reservation.append(user_event, 50_000) {
             return Err((super::code_http_status(code), json!({"error":code,"code":code})));
@@ -597,8 +612,13 @@ fn prepare_chat_turn(
     };
     match admitted {
         Ok(true) => {}
-        Ok(false) => return Err((409, json!({"error": "conversation_revision_conflict"}))),
-        Err(error) => return Err((500, json!({"error": error.to_string()}))),
+        failed => {
+            PairedTurnJournal::finish(paired_turn, &store, "failed", "", "");
+            return Err(match failed {
+                Err(error) => (500, json!({"error": error.to_string()})),
+                _ => (409, json!({"code": "conversation_revision_conflict", "error": "conversation_revision_conflict"})),
+            });
+        }
     }
 
     let network_allowed = turn_policy.network_allowed;

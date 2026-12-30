@@ -353,8 +353,6 @@ def main():
     body = CORE.with_suffix(".rs").read_text().split("pub fn dispatch_command(", 1)[1]
     body = body.split("\n}", 1)[0]
     nested = contract["nested_observations"]
-    if nested["host_expert_template_operation"] != nested["native_expert_host_operation"]:
-        raise SystemExit("Expert command aliases must share the same contract")
     if set(contract["write_if_present"]) - (set(contract["observations"]) | set(nested)):
         raise SystemExit("Write guards require a classified query")
     if any(len(ops) != len(set(ops)) for ops in nested.values()):

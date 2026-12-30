@@ -773,7 +773,6 @@
     <string name="chat_edit_preserves_original">이 메시지와 이후 내용은 같은 대화 내에서 대체됩니다. 입력 중인 초안은 유지됩니다.</string>
     <string name="chat_save_resend">저장 후 다시 보내기</string>
     <string name="chat_message_copied">복사됨</string>
-    <string name="chat_resume_expert_message">원래 전문가 메시지 이어가기</string>
     <string name="expert_actions">%1$s 작업</string>
     <string name="expert_archive">보관</string>
     <string name="expert_restore">복원</string>
@@ -797,10 +796,6 @@
     <string name="model_attempt_details">기술 세부 정보</string>
     <string name="model_attempt_provider_field">제공업체 필드: %1$s</string>
     <string name="model_attempt_next_provider_field">후속 제공업체 필드: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">전문가 전달 확인: %1$d/%2$d. 나머지 전문가에게도 동일한 수정 요청이 유지됩니다.</string>
-    <string name="expert_host_check_original">원래 요청 확인</string>
-    <string name="expert_host_awaiting_confirmation">확인 대기 중입니다. 원래 요청과 임시 저장 내용이 유지됩니다.</string>
-    <string name="expert_host_reopen_confirmation">확인 대기 중입니다. 원래 요청을 확인하여 로컬 연결을 복구하세요.</string>
     <string name="chat_loading_conversation">대화 불러오는 중…</string>
     <string name="canonical_part_error">이 단계에서 실패했습니다.</string>
     <string name="canonical_message_owner_error">이 응답의 대화 소유자가 유효하지 않아 표시할 수 없습니다.</string>
@@ -916,7 +911,6 @@
     <string name="expert_mention_needs_text">전문가에게 요청할 내용을 입력하세요.</string>
     <string name="expert_mention_plain">일반 텍스트로 사용</string>
     <string name="expert_mention_upgrade_host">전문가를 멘션하려면 연결된 호스트를 업데이트하거나 일반 텍스트로 전송하세요.</string>
-    <string name="expert_executor_requires_host">이 코딩 에이전트를 실행하는 호스트에 연결한 다음 호스트 대화에서 전문가를 선택하세요.</string>
     <string name="chat_permission_install_github_skill">이 휴대전화의 향후 대화에서 사용할 수 있도록 %1$s에서 스킬을 다운로드하고 활성화합니다.</string>
     <string name="harness_plugins">플러그인</string>
     <string name="harness_device_note">플러그인을 실행하는 컴퓨터를 연결하면 이곳에서도 사용할 수 있습니다.</string>
@@ -1028,9 +1022,6 @@
     <string name="models_local_search_hint">GGUF 모델 검색 또는 URL / owner/repo 붙여넣기</string>
     <string name="models_local_search_empty">일치하는 GGUF 모델을 찾을 수 없습니다.</string>
     <string name="models_local_import_url">사용자 지정 GGUF URL 다운로드</string>
-    <string name="expert_plain_text_only">전문가 전용 메시지는 현재 일반 텍스트만 지원합니다. 첨부 파일을 제거한 후 다시 시도하세요.</string>
-    <string name="expert_retrying_original_selection">원래 선택한 전문가로 이 메시지를 다시 시도합니다.</string>
-    <string name="expert_messages_unconfirmed">전문가 메시지를 확인할 수 없습니다</string>
     <string name="chat_save_failed_detail">저장 실패: %1$s</string>
     <string name="common_open_link_failed">링크 또는 파일을 열 수 없습니다.</string>
     <string name="settings_system_language">시스템 언어 설정</string>
@@ -1116,8 +1107,6 @@
     <string name="skill_github_install_action">설치</string>
     <string name="skill_github_source_required">GitHub 저장소 또는 URL을 입력하세요.</string>
     <string name="skill_github_installed_success">“%1$s” 스킬을 설치했습니다.</string>
-    <string name="expert_host_expert_worker_unavailable">이 호스트에서는 전문가 작업을 실행할 수 없습니다. 기본 대화에서 계속하거나 전문가 작업을 지원하는 호스트로 전환하세요.</string>
-    <string name="expert_host_configuration_unavailable">전문가 라이브러리에서 사용 가능한 모델을 선택한 후 전문가를 대화에 다시 추가하세요.</string>
     <string name="activity_tab_attention">처리 필요</string>
     <string name="activity_section_attention">확인 필요</string>
     <string name="activity_section_running">진행 중</string>
@@ -1294,7 +1283,6 @@
     <string name="chat_error_select_model_before_starting">시작하기 전에 모델을 선택하세요</string>
     <string name="automation_error_no_default_model">작업을 백그라운드에서 실행하려면 먼저 기본 모델을 선택하세요</string>
     <string name="chat_error_config_changed">대화 구성이 변경되었습니다. 다시 불러온 후 전송하세요. 초안은 유지됩니다.</string>
-    <string name="chat_error_waiting_execution_resource">기기 실행 리소스를 기다리는 중입니다.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">기기 실행 리소스를 기다리는 중입니다. 초안은 유지됩니다.</string>
     <string name="chat_conversation_copy_title">%1$s (사본)</string>
     <string name="chat_error_permission_denied">사용자 또는 시스템에 의해 권한이 거부되었습니다</string>

@@ -1,38 +1,8 @@
 import Foundation
-import CryptoKit
-
-/// Non-secret model facts from the provider that will execute this Run.
-nonisolated struct IOSPreparedHostInvocation: Sendable {
-    let route: AgentCoreJSONValue
-    let generation: AgentCoreJSONValue
-    let outputAdmission: AgentCoreJSONValue
-}
 
 /// In-memory owner for one new Run. This is not a durable recovery binding.
 @MainActor
 struct IOSPreparedRunModel {
-    private struct RecoveryGeneration: Decodable {
-        struct Options: Decodable {
-            let topK: Int?
-            let repetitionPenalty: Double?
-            let presencePenalty: Double?
-            let frequencyPenalty: Double?
-            let seed: Int?
-            let stop: [String]?
-        }
-        let temperature: Double
-        let topP: Double
-        let maxOutputTokens: Int
-        let thinkingEnabled: Bool
-        let reasoningSelection: AgentCoreJSONValue?
-        let reasoningTier: String
-        let reasoningSummarySupported: Bool?
-        let generationOptions: Options
-    }
-    private struct RecoveryContext: Decodable {
-        let contextWindowTokens: Int
-        let reservedOutputTokens: Int
-    }
     /// Process-local execution provenance, not a persistence DTO. HTTP config
     /// contains credentials and query contents: never serialize or log it.
     enum ExecutionSource {
@@ -48,166 +18,12 @@ struct IOSPreparedRunModel {
     // Retain the exact source revision/credential reference used to construct
     // the client. This in-memory source is not yet a durable Host binding.
     let executionSource: ExecutionSource
-    let outputAdmission: AgentCoreJSONValue
-    var frozenModelCapability: AgentCoreJSONValue? = nil
 
     var cloudProfile: IOSResolvedCloudRunProfile? {
         if case .http(_, let profile) = executionSource { return profile }
         return nil
     }
 
-    /// Rebuild from admitted values, obtaining secrets only from currently
-    /// authorized local profiles. Exact route/generation comparison below also
-    /// verifies credential and query digests without publishing either secret.
-    static func recover(_ frozen: IOSExactRunInvocation, using store: IOSApplicationRuntime,
-        credentials: IOSCloudCredentialOwner = .shared) throws -> IOSPreparedRunModel {
-        try recover(hostInvocation: frozen.hostInvocation, contextBudget: frozen.contextBudget,
-            using: store, credentials: credentials)
-    }
-
-    /// Model-only reconstruction for a Core-prepared child, before Run admission.
-    static func recover(hostInvocation: AgentCoreJSONValue, contextBudget: AgentCoreJSONValue,
-        using store: IOSApplicationRuntime, credentials: IOSCloudCredentialOwner = .shared) throws -> IOSPreparedRunModel {
-        guard case .object(let binding) = hostInvocation,
-              binding["version"] == .number(1),
-              case .array(let fallbacks)? = binding["fallbacks"], fallbacks.isEmpty,
-              case .object(let route)? = binding["primary"],
-              let generation = binding["generation"], let output = binding["output_admission"] else {
-            throw IOSApplicationRuntimeError.rejected("Unsupported frozen native Host invocation")
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let values = try decoder.decode(RecoveryGeneration.self, from: JSONEncoder().encode(generation))
-        let context = try decoder.decode(RecoveryContext.self, from: JSONEncoder().encode(contextBudget))
-        guard context.reservedOutputTokens == values.maxOutputTokens else {
-            throw IOSApplicationRuntimeError.rejected("Frozen output admission and context budget differ")
-        }
-        var parameters = ModelParameters()
-        parameters.maxContextLength = context.contextWindowTokens
-        parameters.maxOutputTokens = values.maxOutputTokens
-        parameters.temperature = values.temperature
-        parameters.topP = values.topP
-        parameters.showThinking = values.thinkingEnabled
-        parameters.topK = values.generationOptions.topK
-        parameters.repetitionPenalty = values.generationOptions.repetitionPenalty
-        parameters.presencePenalty = values.generationOptions.presencePenalty ?? 0
-        parameters.frequencyPenalty = values.generationOptions.frequencyPenalty ?? 0
-        parameters.seed = values.generationOptions.seed
-        parameters.stopSequences = (values.generationOptions.stop ?? []).joined(separator: "\n")
-        let candidates: [ModelInfo]
-        if route["kind"] == .string("native"), case .string(let modelID)? = route["model_id"] {
-            candidates = [ModelInfo(id: modelID, name: modelID, source: "local", isLocal: true)]
-        } else if route["kind"] == .string("http") {
-            candidates = try ModelSelectionManager.availableModels(using: store).filter { !$0.isLocal && !$0.isWebBackend }
-        } else {
-            throw IOSApplicationRuntimeError.rejected("Unsupported frozen model route")
-        }
-        for model in candidates {
-            // Never construct a provider from a new selected model or fallback.
-            // A candidate is usable only when all admitted facts match exactly.
-            guard let prepared = try? prepare(model: model, parameters: parameters,
-                resolveCloud: {
-                    var profile = try ModelSelectionManager.resolvedCloudProfileForRun($0, using: store, credentials: credentials)
-                    profile.reasoningSelection = values.reasoningSelection
-                    profile.reasoningTier = values.reasoningTier
-                    profile.reasoningSummarySupported = values.reasoningSummarySupported
-                    return profile
-                },
-                admitOutput: { candidate, tokens in
-                    try IOSPreparedHostOutputAdmission.requireExact(output, route: candidate, outputTokens: tokens)
-                    return output
-                }),
-                let captured = try? prepared.prepareHostInvocation(),
-                captured.route == .object(route), captured.generation == generation,
-                captured.outputAdmission == output else { continue }
-            return prepared
-        }
-        throw IOSApplicationRuntimeError.rejected("The admitted model or credential is no longer available with its frozen parameters")
-    }
-
-    /// Fresh execution reconstructs only model facts, never an old Run or its budget/policy.
-    static func reconstitute(_ frozen: AppleFrozenResendModel<AgentCoreJSONValue>, using store: IOSApplicationRuntime,
-        credentials: IOSCloudCredentialOwner = .shared) throws -> IOSPreparedRunModel {
-        guard frozen.version == 1, case .array(let fallbacks) = frozen.fallbacks, fallbacks.isEmpty,
-              case .object(let route) = frozen.primary else {
-            throw IOSApplicationRuntimeError.rejected("Unsupported original model route for edited resend")
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let values = try decoder.decode(RecoveryGeneration.self, from: JSONEncoder().encode(frozen.generation))
-        let facts = try decoder.decode(AppleFrozenModelCapabilityFacts.self, from: JSONEncoder().encode(frozen.model_capability))
-        guard !facts.profileId.isEmpty, facts.revision > 0, facts.directToolCapabilityIds.isEmpty,
-              facts.contextWindowTokens.map({ $0 > 0 }) ?? true,
-              facts.maxOutputTokens.map({ $0 >= values.maxOutputTokens }) ?? true else {
-            throw IOSApplicationRuntimeError.rejected("The original intrinsic model facts are invalid")
-        }
-        let candidates: [ModelInfo]
-        if route["kind"] == .string("native"), case .string(let modelID)? = route["model_id"] {
-            candidates = [ModelInfo(id: modelID, name: modelID, source: "local", isLocal: true)]
-        } else if route["kind"] == .string("http") {
-            candidates = try ModelSelectionManager.availableModels(using: store).filter { !$0.isLocal && !$0.isWebBackend }
-        } else { throw IOSApplicationRuntimeError.rejected("The original model is unavailable for native resend") }
-        for model in candidates {
-            do {
-                let cloud: IOSResolvedCloudRunProfile?
-                if model.isLocal { cloud = nil }
-                else { cloud = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: store, credentials: credentials) }
-                // Current authorized profile supplies a new context budget; sampling/output stay frozen.
-                var parameters = try cloud.map { try ModelParameters.decodeProfile($0.parametersJSON) }
-                    ?? ModelParameters.defaults(isLocal: true)
-                if let capacity = facts.contextWindowTokens { parameters.maxContextLength = min(parameters.maxContextLength, capacity) }
-                parameters.maxOutputTokens = values.maxOutputTokens
-                parameters.temperature = values.temperature; parameters.topP = values.topP
-                parameters.showThinking = values.thinkingEnabled
-                parameters.topK = values.generationOptions.topK
-                parameters.repetitionPenalty = values.generationOptions.repetitionPenalty
-                parameters.presencePenalty = values.generationOptions.presencePenalty ?? 0
-                parameters.frequencyPenalty = values.generationOptions.frequencyPenalty ?? 0
-                parameters.seed = values.generationOptions.seed
-                parameters.stopSequences = (values.generationOptions.stop ?? []).joined(separator: "\n")
-                let candidate = try prepare(model: model, parameters: parameters,
-                    resolveCloud: { candidate in
-                        guard let cloud, cloud.model.id == candidate.id else { throw IOSApplicationRuntimeError.invalidResponse }
-                        var frozenProfile = cloud
-                        frozenProfile.reasoningSelection = values.reasoningSelection
-                        frozenProfile.reasoningTier = values.reasoningTier
-                        frozenProfile.reasoningSummarySupported = values.reasoningSummarySupported
-                        return frozenProfile
-                    }, admitOutput: { candidate, tokens in
-                        try IOSPreparedHostOutputAdmission.requireExact(frozen.output_admission, route: candidate, outputTokens: tokens)
-                        return frozen.output_admission
-                    })
-                let prepared: IOSPreparedRunModel
-                if case .http(var configuration, let profile) = candidate.executionSource {
-                    configuration.executionCapabilities.toolCalls = facts.nativeToolCalls
-                    configuration.executionCapabilities.imageInput = facts.visionInput
-                    configuration.executionCapabilities.reasoning = facts.reasoning
-                    configuration.reasoningSelection = values.reasoningSelection
-                    configuration.reasoningTier = values.reasoningTier
-                    configuration.reasoningSummarySupported = values.reasoningSummarySupported
-                    if case .object(let generation) = frozen.generation,
-                       case .bool(let sampling)? = generation["sampling_override"] {
-                        configuration.executionCapabilities.samplingParameters = sampling
-                        configuration.executionCapabilities.samplingRequiresNoReasoning = false
-                    }
-                    configuration.promptCacheEnabled = facts.promptCache
-                    prepared = IOSPreparedRunModel(client: OpenAIProvider(config: configuration, application: store), parameters:parameters,
-                        modelName:candidate.modelName, supportsToolCalls:facts.nativeToolCalls,
-                        executionSource:.http(configuration:configuration,profile:profile),outputAdmission:candidate.outputAdmission,
-                        frozenModelCapability:frozen.model_capability)
-                } else {
-                    prepared = IOSPreparedRunModel(client:candidate.client,parameters:parameters,modelName:candidate.modelName,
-                        supportsToolCalls:facts.nativeToolCalls,executionSource:candidate.executionSource,
-                        outputAdmission:candidate.outputAdmission,frozenModelCapability:frozen.model_capability)
-                }
-                let captured = try prepared.prepareHostInvocation()
-                guard captured.route == frozen.primary, captured.generation == frozen.generation,
-                      captured.outputAdmission == frozen.output_admission else { continue }
-                return prepared
-            } catch { continue }
-        }
-        throw IOSApplicationRuntimeError.rejected("The original model, credential, or frozen parameters have changed")
-    }
     var displayModel: ModelInfo {
         switch executionSource {
         case .http(_, let profile): profile.model
@@ -215,109 +31,7 @@ struct IOSPreparedRunModel {
         }
     }
 
-    func prepareHostInvocation() throws -> IOSPreparedHostInvocation {
-        guard case .object(let admission) = outputAdmission,
-              case .array(let routes)? = admission["routes"], routes.count == 1,
-              case .object(let limits) = routes[0], let route = limits["route"] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let capabilities = (client as? LLMAgentCapabilityProviding)?.agentCapabilities
-        var options: [String: AgentCoreJSONValue] = [:]
-        let temperature: Double
-        let topP: Double
-        let sampling: Bool
-        let thinking: Bool
-        let reasoningSummarySupported: Bool?
-        let reasoningSelection: AgentCoreJSONValue
-        let reasoningTier: String
-        let cache: Bool
-        var cacheKey: String?
-        var cachePrefix: String?
-        let outputTokens: Int
-        switch executionSource {
-        case .http(let configuration, _):
-            temperature = configuration.temperature
-            topP = configuration.topP
-            sampling = configuration.executionCapabilities.samplingParameters
-            thinking = configuration.reasoningSelection?.objectFields?["value"] != .string("none")
-            reasoningSelection = configuration.reasoningSelection ?? .null
-            reasoningTier = configuration.reasoningTier
-            reasoningSummarySupported = configuration.reasoningSummarySupported
-            outputTokens = configuration.maxCompletionTokens
-            cache = capabilities?.promptCache ?? false
-            cacheKey = configuration.promptCacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-            cachePrefix = configuration.promptCacheKeyPrefix?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if configuration.presencePenalty != 0 { options["presence_penalty"] = .number(configuration.presencePenalty) }
-            if configuration.frequencyPenalty != 0 { options["frequency_penalty"] = .number(configuration.frequencyPenalty) }
-            if let seed = configuration.seed { options["seed"] = .signedInteger(Int64(seed)) }
-            if !configuration.stopSequences.isEmpty { options["stop"] = .array(configuration.stopSequences.map(AgentCoreJSONValue.string)) }
-        case .native:
-            temperature = parameters.temperature
-            topP = parameters.topP
-            sampling = true
-            thinking = parameters.showThinking
-            reasoningSelection = .null
-            reasoningTier = "balanced"
-            reasoningSummarySupported = nil
-            cache = false
-            outputTokens = parameters.maxOutputTokens
-            if let topK = parameters.topK { options["top_k"] = .signedInteger(Int64(topK)) }
-            if let penalty = parameters.repetitionPenalty { options["repetition_penalty"] = .number(penalty) }
-            options["presence_penalty"] = .number(parameters.presencePenalty)
-            options["frequency_penalty"] = .number(parameters.frequencyPenalty)
-            if let seed = parameters.seed { options["seed"] = .signedInteger(Int64(seed)) }
-        }
-        try IOSPreparedHostOutputAdmission.requireExact(outputAdmission, route: route, outputTokens: outputTokens)
-        func digest(_ value: String?) -> AgentCoreJSONValue {
-            guard let value, !value.isEmpty else { return .null }
-            return .string(SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined())
-        }
-        let generation: AgentCoreJSONValue = .object([
-            "max_retries": .number(0),
-            "parallel_tool_calls": .bool(capabilities?.parallelToolCalls ?? false),
-            "reasoning_selection": reasoningSelection, "sampling_override": .bool(sampling),
-            "reasoning_tier": .string(reasoningTier),
-            "generation_options": .object(options), "temperature": .number(temperature), "top_p": .number(topP),
-            "max_output_tokens": .signedInteger(Int64(outputTokens)), "thinking_enabled": .bool(thinking),
-            "reasoning_summary_supported": reasoningSummarySupported.map(AgentCoreJSONValue.bool) ?? .null,
-            "prompt_cache": .bool(cache), "prompt_cache_key_sha256": digest(cacheKey),
-            "prompt_cache_key_prefix_sha256": digest(cachePrefix), "prompt_cache_retention": .null,
-        ])
-        // Match the wire decoder's integer representation without rounding
-        // seeds outside Double's exact range.
-        let wireGeneration = try JSONDecoder().decode(AgentCoreJSONValue.self,
-            from: JSONEncoder().encode(generation))
-        return IOSPreparedHostInvocation(route: route, generation: wireGeneration, outputAdmission: outputAdmission)
-    }
-
-    /// Normal expert dispatch resolves the Core-admitted declaration, never the
-    /// current inherited selection. A profile edit is rejected explicitly.
-    static func prepareExpert(_ entry: AppleExpertMessageEntry<AgentCoreJSONValue>, using store: IOSApplicationRuntime) throws -> IOSPreparedRunModel {
-        let declared = entry.model_declaration
-        let (model, parameters) = try IOSExpertInstructionProducer.model(declaration: declared, defaults: entry.defaults, store: store)
-        return try prepare(model: model, parameters: parameters, using: store) { resolved in
-            guard resolved.profileID == declared.profile_id, resolved.revision == declared.profile_revision else {
-                throw IOSApplicationRuntimeError.rejected("The original expert credential owner changed")
-            }
-        }
-    }
-
-    static func prepare(
-        model: ModelInfo, parameters: ModelParameters, using store: IOSApplicationRuntime,
-        validateProfile: (IOSResolvedCloudRunProfile) throws -> Void = { _ in }
-    ) throws -> IOSPreparedRunModel {
-        try prepare(model: model, parameters: parameters, resolveCloud: { selected in
-            let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(selected, using: store, parameters: parameters)
-            try validateProfile(resolved)
-            return resolved
-        }, admitOutput: { try IOSPreparedHostOutputAdmission.admit(route: $0, outputTokens: $1, using: store) })
-    }
-
-    private static func prepare(
-        model: ModelInfo, parameters: ModelParameters,
-        resolveCloud: @MainActor (ModelInfo) throws -> IOSResolvedCloudRunProfile,
-        admitOutput: @MainActor (AgentCoreJSONValue, Int) throws -> AgentCoreJSONValue
-    ) throws -> IOSPreparedRunModel {
+    static func prepare(model: ModelInfo, parameters: ModelParameters, using store: IOSApplicationRuntime) throws -> IOSPreparedRunModel {
         guard ModelParameterLimits.remoteContextTokens.contains(parameters.maxContextLength),
               ModelParameterLimits.outputTokens.contains(parameters.maxOutputTokens),
               !model.isWebBackend else {
@@ -325,28 +39,16 @@ struct IOSPreparedRunModel {
         }
         if model.isLocal {
             let client = try IOSConversationRunConfiguration.localProvider(model: model, parameters: parameters)
-            let route = IOSPreparedHostOutputAdmission.nativeRoute(modelID: client.resolvedModelIdentity.id)
-            let admission = try admitOutput(route, parameters.maxOutputTokens)
-            try IOSPreparedHostOutputAdmission.requireExact(admission, route: route, outputTokens: parameters.maxOutputTokens)
-            return IOSPreparedRunModel(
-                client: client,
-                parameters: parameters, modelName: model.id, supportsToolCalls: true,
-                executionSource: .native(logicalModelID: model.id, catalogIdentity: client.resolvedModelIdentity),
-                outputAdmission: admission)
+            return IOSPreparedRunModel(client: client, parameters: parameters, modelName: model.id, supportsToolCalls: true,
+                executionSource: .native(logicalModelID: model.id, catalogIdentity: client.resolvedModelIdentity))
         }
-        let resolved = try resolveCloud(model)
-        guard resolved.profileID == model.id, resolved.model.id == resolved.profileID,
-              resolved.revision > 0 else {
+        let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: store, parameters: parameters)
+        guard resolved.profileID == model.id, resolved.model.id == resolved.profileID, resolved.revision > 0 else {
             throw NolaError.llm(.invalidInput(reason: "Invalid cloud model profile admission identity"))
         }
         let configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
-        let route = try IOSPreparedHostOutputAdmission.httpRoute(configuration: configuration, provider: resolved.model.source,
-            chatGPTPlan: resolved.chatGPTPlan)
-        let admission = try admitOutput(route, configuration.maxCompletionTokens)
-        try IOSPreparedHostOutputAdmission.requireExact(admission, route: route, outputTokens: configuration.maxCompletionTokens)
-        let client = OpenAIProvider(config: configuration, application: resolved.application)
-        return IOSPreparedRunModel(client: client, parameters: parameters,
+        return IOSPreparedRunModel(client: OpenAIProvider(config: configuration, application: resolved.application), parameters: parameters,
             modelName: configuration.model, supportsToolCalls: configuration.executionCapabilities.toolCalls,
-            executionSource: .http(configuration: configuration, profile: resolved), outputAdmission: admission)
+            executionSource: .http(configuration: configuration, profile: resolved))
     }
 }

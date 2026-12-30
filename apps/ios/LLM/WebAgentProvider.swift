@@ -2084,9 +2084,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private func validateStreamResponse(_ response: HTTPURLResponse, body: Data) throws {
         if response.statusCode == 409 {
-            if let detail = try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token),
-               detail["code"] as? String == IOSStaleQueuedMessage.code {
-                throw IOSStaleQueuedMessage()
+            switch (try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token))?["code"] as? String {
+            case IOSStaleQueuedMessage.code: throw IOSStaleQueuedMessage()
+            case IOSStaleMessageEdit.code: throw IOSStaleMessageEdit()
+            default: break
             }
             throw IOSRunObservationTransportError.http(409)
         }

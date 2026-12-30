@@ -264,7 +264,6 @@ struct IOSMessageEditSheet: View {
         let store = IOSPendingMessageEdit(runtime: container.applicationRuntime, conversationID: owner)
         let input = pending ?? AppleMessageEditSubmission(
             operationID: draft.operationID,
-            targetConversationID: draft.targetConversationID,
             createdAtMs: draft.createdAtMs,
             sourceConversationID: source,
             sourceMessageID: draft.sourceMessageID,

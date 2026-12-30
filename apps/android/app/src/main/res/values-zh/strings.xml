@@ -779,7 +779,6 @@
     <string name="chat_edit_preserves_original">此消息及其后的内容将被替换，并在当前会话中重新发送。输入框草稿会保留。</string>
     <string name="chat_save_resend">保存并重发送</string>
     <string name="chat_message_copied">已复制</string>
-    <string name="chat_resume_expert_message">恢复原专家消息</string>
     <string name="expert_actions">%1$s 的操作</string>
     <string name="expert_archive">归档</string>
     <string name="expert_restore">恢复</string>
@@ -803,10 +802,6 @@
     <string name="model_attempt_details">技术详情</string>
     <string name="model_attempt_provider_field">Provider 字段：%1$s</string>
     <string name="model_attempt_next_provider_field">后续 Provider 字段：%1$s</string>
-    <string name="chat_edit_expert_delivery_progress">已确认专家发送：%1$d/%2$d。其余专家保留同一次编辑发送请求。</string>
-    <string name="expert_host_check_original">检查原请求</string>
-    <string name="expert_host_awaiting_confirmation">等待确认。原请求和草稿均已保留。</string>
-    <string name="expert_host_reopen_confirmation">等待确认。请检查原请求，以恢复本地连接。</string>
     <string name="chat_loading_conversation">正在加载会话…</string>
     <string name="canonical_part_error">此步骤执行失败。</string>
     <string name="canonical_message_owner_error">此回复的会话归属无效，无法显示。</string>
@@ -925,7 +920,6 @@
     <string name="expert_mention_needs_text">写下想请专家做的事。</string>
     <string name="expert_mention_plain">转为普通文字</string>
     <string name="expert_mention_upgrade_host">请更新所连接的宿主机以使用专家提及，也可以发送普通文字。</string>
-    <string name="expert_executor_requires_host">请连接已安装此编程助手的宿主机，然后在宿主机会话中选择这位专家。</string>
     <string name="chat_permission_install_github_skill">从 %1$s 下载并启用技能，供这台手机以后的聊天使用。</string>
     <string name="harness_plugins">插件</string>
     <string name="harness_device_note">连接运行插件的电脑，就能在这里使用它的插件。</string>
@@ -1037,9 +1031,6 @@
     <string name="models_local_search_hint">搜索 GGUF 模型或粘贴 URL / owner/repo</string>
     <string name="models_local_search_empty">未找到匹配的 GGUF 模型。</string>
     <string name="models_local_import_url">下载自定义 GGUF 链接</string>
-    <string name="expert_plain_text_only">仅发给专家的消息目前仅支持纯文本。请移除附件后重试。</string>
-    <string name="expert_retrying_original_selection">正在使用原始专家选择重试此消息。</string>
-    <string name="expert_messages_unconfirmed">无法确认专家消息</string>
     <string name="chat_save_failed_detail">保存失败：%1$s</string>
     <string name="common_open_link_failed">无法打开链接或文件。</string>
     <string name="settings_system_language">系统语言设置</string>
@@ -1125,8 +1116,6 @@
     <string name="skill_github_install_action">安装</string>
     <string name="skill_github_source_required">请输入 GitHub 仓库或链接。</string>
     <string name="skill_github_installed_success">已安装技能“%1$s”。</string>
-    <string name="expert_host_expert_worker_unavailable">当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。</string>
-    <string name="expert_host_configuration_unavailable">请在专家库中为此专家选择可用模型，再将专家重新加入会话。</string>
     <string name="activity_tab_attention">待处理</string>
     <string name="activity_section_attention">待我处理</string>
     <string name="activity_section_running">正在进行</string>
@@ -1303,7 +1292,6 @@
     <string name="chat_error_select_model_before_starting">开始前请先选择一个模型</string>
     <string name="automation_error_no_default_model">请先选择默认模型，任务才能在后台运行</string>
     <string name="chat_error_config_changed">对话配置已变更，请重新加载后再发送；草稿已保留。</string>
-    <string name="chat_error_waiting_execution_resource">正在等待设备执行资源。</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">正在等待设备执行资源，草稿已保留。</string>
     <string name="chat_conversation_copy_title">%1$s（副本）</string>
     <string name="chat_error_permission_denied">用户或系统拒绝了权限请求</string>

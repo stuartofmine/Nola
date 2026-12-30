@@ -563,7 +563,7 @@ internal fun ChatScreen(
         state.processingState == ProcessingState.AwaitingRecovery && state.currentModel?.source == ModelInfo.ModelSource.WebHost
     }?.let { response -> { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), response) } }
     val draftWritable = presentationReady && !composerDraft.loading.value && !composerDrafts.initializing.value &&
-        composerDraft.persistenceError.value == null && state.pendingExpertHostAdmission == null && state.expertHostConfirmationStatus == null
+        composerDraft.persistenceError.value == null
     fun hasCurrentDraftScope(): Boolean {
         val latest = viewModel.uiState.value
         return (latest.conversationId == null || latest.configurationRevision > 0) &&
@@ -572,8 +572,7 @@ internal fun ChatScreen(
     }
     fun canMutateDraft(): Boolean {
         val latest = viewModel.uiState.value
-        return hasCurrentDraftScope() && !composerDraft.loading.value && !composerDrafts.initializing.value && composerDraft.persistenceError.value == null &&
-            latest.pendingExpertHostAdmission == null && latest.expertHostConfirmationStatus == null
+        return hasCurrentDraftScope() && !composerDraft.loading.value && !composerDrafts.initializing.value && composerDraft.persistenceError.value == null
     }
     val composerFocus = remember(composerDraft) { FocusRequester() }
     fun focusComposer() {
@@ -744,8 +743,6 @@ internal fun ChatScreen(
         composerDraft.setContent(edit.value.text, edit.mentions)
     }
     var undoMention by remember(composerDraft) { mutableStateOf<Pair<MentionEdit, MentionEdit>?>(null) }
-    val resumableExpertMessages by viewModel.resumableExpertMessages.collectAsStateWithLifecycle()
-    val resumingExpertMessage by viewModel.resumingExpertMessage.collectAsStateWithLifecycle()
     var mentionFocused by remember(state.conversationId) { mutableStateOf(false) }
     var mentionDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var mentionIndex by remember(state.conversationId) { mutableIntStateOf(0) }
@@ -821,7 +818,7 @@ internal fun ChatScreen(
             scrollToBottomNonce += 1
             val sent = viewModel.sendMessage(
                 trimmed,
-                expertParticipantAgentIds = mentions.map { it.agentId }.toSet(), inlineMentions = mentions,
+                inlineMentions = mentions,
                 messageMeta = attachmentMessageMeta(trimmed, attachments),
                 attachments = attachments.map { attachment ->
                     val attachmentText = when {
@@ -1261,7 +1258,7 @@ internal fun ChatScreen(
             if (showExpertManagement) {
                 ExpertManagementPanel(viewModel, onBack = {
                     showExpertManagement = false
-                    if (expertSourceAvailable) viewModel.refreshConversationExperts(restoreSelection = false) else showExpertPicker = false
+                    if (expertSourceAvailable) viewModel.refreshConversationExperts() else showExpertPicker = false
                 })
             } else Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2140,9 +2137,6 @@ internal fun ChatScreen(
             onQuoteMessage = quoteMessage,
             expertReplies = expertReplies,
             expertColors = expertColors,
-            resumableExpertMessages = resumableExpertMessages,
-            resumingExpertMessage = resumingExpertMessage,
-            onResumeExpertMessage = viewModel::resumeOriginalExpertMessage,
             uiSurfaces = uiSurfaces,
             uiSurfaceFailure = if (hasForeignExpertMessage) stringResource(R.string.canonical_message_owner_error) else uiSurfaceFailure,
             onCancelQueuedUiAction = viewModel::cancelRejectedQueuedUiAction,
@@ -2358,17 +2352,6 @@ internal fun ChatScreen(
                 TextButton(onClick = { if (canMutateDraft()) {
                     composerDraft.setContent(inputText, emptyList()); attachmentMessage = null
                 } }) { Text(stringResource(R.string.expert_mention_plain)) }
-            }
-            state.expertHostConfirmationStatus?.let { status ->
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("chat.expert.host.pending")) {
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = viewModel::checkOriginalExpertHostRequest,
-                        enabled = !state.checkingExpertHostAdmission,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("chat.expert.host.check-original")) {
-                        Text(stringResource(R.string.expert_host_check_original))
-                    }
-                    if (state.checkingExpertHostAdmission) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
             }
             if (state.expertContextOwner != null) {
                 Text(stringResource(R.string.expert_child_read_only), Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2789,9 +2772,6 @@ internal fun ChatTranscript(
     streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>? = null,
     expertReplies: Map<String, List<ChatViewModel.ConversationExpertReply>> = emptyMap(),
     expertColors: Map<String, String?> = emptyMap(),
-    resumableExpertMessages: Set<String> = emptySet(),
-    resumingExpertMessage: String? = null,
-    onResumeExpertMessage: (String) -> Unit = {},
     uiSurfaces: List<com.nola.data.local.UiSnapshot> = emptyList(),
     uiSurfaceFailure: String? = null,
     onUiSubmit: (suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome)? = null,
@@ -3331,8 +3311,6 @@ internal fun ChatTranscript(
                                     uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
                             }
                         }
-                        if (message.id in resumableExpertMessages) TextButton(onClick = { onResumeExpertMessage(message.id) },
-                            enabled = resumingExpertMessage == null) { Text(stringResource(R.string.chat_resume_expert_message)) }
                     }
 
                     }

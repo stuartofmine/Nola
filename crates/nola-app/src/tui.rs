@@ -2529,7 +2529,7 @@ impl TuiApp {
             }
         } else { None };
         if let Some((from, latest)) = edit {
-            match self.store.replace_user_turn(&self.session_id, from, latest, json!({"content": raw_prompt})) {
+            match crate::daemon::host_run::replace_question(&self.store, &self.session_id, from, latest, json!({"content": raw_prompt})) {
                 Ok(true) => {
                     self.cancel_message_edit();
                     self.clear_transcript();

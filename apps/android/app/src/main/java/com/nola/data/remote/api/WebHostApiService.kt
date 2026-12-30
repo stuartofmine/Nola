@@ -584,9 +584,6 @@ class WebHostApiService @Inject constructor(
     suspend fun v2SubmitUiInteraction(hostBaseUrl: String, token: String, conversationId: String, interaction: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/ui-interactions", interaction, pinnedCertificateSha256)
 
-    suspend fun v2TruncateConversation(hostBaseUrl: String, token: String, conversationId: String, fromSeq: Long, pinnedCertificateSha256: String = ""): JsonObject =
-        postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/truncate", buildJsonObject { put("fromSeq", fromSeq) }, pinnedCertificateSha256)
-
     suspend fun v2CompactConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/compact", JsonObject(emptyMap()), pinnedCertificateSha256)
 
@@ -710,16 +707,6 @@ class WebHostApiService @Inject constructor(
                 skillPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("skill_path", it) }
             }, pinnedCertificateSha256)
         })
-
-    suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
-        require(operation in setOf("parent", "admit", "manifest"))
-        val payload = buildJsonObject {
-            request.forEach { (k, v) -> put(k, v) }
-            put("operation", operation)
-            if (!request.containsKey("type")) put("type", operation)
-        }
-        return postV2Json(hostBaseUrl, token, "agent-rooms", payload, pinnedCertificateSha256)
-    }
 
     private fun extractConversationId(request: JsonObject): String {
         val identity = request["identity"] as? JsonObject
@@ -1104,7 +1091,6 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
 class WebHostStatusException(
     val statusCode: Int,
     val errorCode: String? = null,
-    val expertRejection: JsonObject? = null,
     val verificationRoute: VerifiedHostTransport? = null,
     val canonicalError: CanonicalError? = null,
 ) : IllegalStateException(
@@ -1119,14 +1105,6 @@ private val URL_VERSION_SUFFIX_REGEX = Regex("/v\\d+(?:/.*)?$", RegexOption.IGNO
 
 internal fun boundedWebHostErrorCode(error: JsonObject): String? =
     error.nonBlankString("code", "error")?.takeIf { it.matches(WEB_HOST_ERROR_CODE_REGEX) }
-
-/** Only bounded source identities are retained; arbitrary Host error text is never journaled. */
-internal fun boundedExpertRejection(value: JsonObject): JsonObject? {
-    if (value["code"] != JsonPrimitive("expert_admission_rejected") || value["definitive_rejection"] != JsonPrimitive(true)) return null
-    val fields = listOf("host_id", "client_id", "conversation_id", "submission_id", "user_message_id")
-    if (fields.any { key -> (value[key] as? JsonPrimitive)?.let { !it.isString || it.content.isBlank() || it.content.length > 512 || it.content.any(Char::isISOControl) } != false }) return null
-    return buildJsonObject { put("code", "expert_admission_rejected"); put("definitive_rejection", true); fields.forEach { put(it, value.getValue(it)) } }
-}
 
 /** Shared production control transport; a 4xx is never a successful absence. */
 internal suspend fun postEncryptedWebHostRequest(
@@ -1143,19 +1121,17 @@ internal suspend fun postEncryptedWebHostRequest(
         setBody(TextContent(body, ContentType.Application.Json))
     }.execute { response ->
         if (response.status.value !in 200..299) {
-            var expertRejection: JsonObject? = null
             var canonicalError: CanonicalError? = null
             val code = try {
                 val errorBytes = response.bodyAsChannel().readRemaining(16_385).readBytes()
                 require(errorBytes.size <= 16_384)
                 val error = MobileCrypto.decryptJsonObject(Json.decodeFromString<EncryptedEnvelope>(errorBytes.decodeToString(throwOnInvalidSequence = true)), token)
-                expertRejection = boundedExpertRejection(error)
                 canonicalError = CanonicalErrorParser.parseFromJsonObject(error, response.status.value)
                 boundedWebHostErrorCode(error) ?: canonicalError?.code
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
-            throw WebHostStatusException(response.status.value, code, expertRejection, canonicalError = canonicalError)
+            throw WebHostStatusException(response.status.value, code, canonicalError = canonicalError)
         }
         val bytes = response.bodyAsChannel().readRemaining(maximumResponseBytes.toLong() + 1).readBytes()
         require(bytes.size <= maximumResponseBytes) { "Web Host response exceeds byte limit" }

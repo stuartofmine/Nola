@@ -564,7 +564,7 @@ struct ChatView: View {
     }
 
     private func mentionDescription(_ expert: AppleMainExpertSelectionEntry) -> String? {
-        let association = expertRemoteSource == nil ? expertSubmission?.conversationAssociation : expertRemoteRoom
+        let association = expertRemoteSource == nil ? expertLocalRoom : expertRemoteRoom
         guard let association, association.conversationID == container.chatManager.currentConversationId?.uuidString else { return nil }
         return association.room.room.participants.first(where: { member in
             member.id == expert.participantID && member.contextConversationID == expert.contextConversationID && member.agentRevision == expert.agentRevision
@@ -594,10 +594,8 @@ struct ChatView: View {
     }
     @State private var expertDirectory: [IOSPersistentAgent] = []
     @State private var expertDirectoryError: String?
-    @State private var expertSubmission: IOSRoomSubmissionWorkspace?
+    @State private var expertLocalRoom: IOSConversationRoomAssociation?
     @State private var expertSendError: String?
-    @State private var expertMessageTimes: [UUID: Int64] = [:]
-    @StateObject private var agentRoomWorkspace = IOSAgentRoomWorkspace()
     @State private var imSearch = ""
     @State private var searchScrollTargetMessageID: UUID?
     @State private var reviewPermissionID: String?
@@ -1455,44 +1453,26 @@ struct ChatView: View {
             }
     }
 
-    private func loadExpertMessageTimes(for owner: UUID, priority: TaskPriority) async throws {
-        guard let store = container.conversationStore else { return }
-        let times: [UUID: Int64] = try await Task.detached(priority: priority) {
-            let messages = try store.getMessages(conversationId: owner, limit: 1000)
-            var result: [UUID: Int64] = [:]
-            for message in messages {
-                result[message.id] = Int64(message.createdAt.timeIntervalSince1970 * 1000)
-            }
-            return result
-        }.value
-        guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
-        expertMessageTimes = times
-    }
-
-    private func restoreExpertWorkspace() async {
-        guard let owner = container.chatManager.currentConversationId else { return }
-        prepareExpertWorkspace()
-        await expertSubmission?.restoreConversation(owner.uuidString)
-        guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
-        applyExpertHistoryContinuation()
-        guard let association = expertSubmission?.conversationAssociation else { return }
+    /// The experts of a chat on this phone. Any message can add one.
+    private func loadExpertRoom() async {
+        let owner = container.chatManager.currentConversationId?.uuidString
+        if expertLocalRoom?.conversationID != owner { expertLocalRoom = nil }
+        guard let owner else { return }
+        let service = IOSAgentRoomService(runtime: container.applicationRuntime)
         do {
-            try agentRoomWorkspace.open(association.room, container: container)
-            try await loadExpertMessageTimes(for: owner, priority: .userInitiated)
+            let room = try await Task.detached { try service.forConversation(owner) }.value
+            guard !Task.isCancelled, container.chatManager.currentConversationId?.uuidString == owner else { return }
+            expertLocalRoom = room
         } catch {
-            guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
+            guard !Task.isCancelled, container.chatManager.currentConversationId?.uuidString == owner else { return }
             expertSendError = error.localizedDescription
         }
     }
 
     private var chatPrimaryContent: some View {
         configuredChatContent
-            .task(id: container.chatManager.currentConversationId) { await restoreExpertWorkspace() }
-            .onChange(of: MessageListIdentity(messages)) { _, _ in
-                guard expertSubmission?.conversationAssociation != nil || !expertSelection.isEmpty,
-                      let id = container.chatManager.currentConversationId else { return }
-                Task { try? await loadExpertMessageTimes(for: id, priority: .utility) }
-            }
+            .task(id: container.chatManager.currentConversationId) { await loadExpertRoom(); applyExpertHistoryContinuation() }
+            .onChange(of: MessageListIdentity(messages)) { _, _ in Task { await loadExpertRoom() } }
             .onChange(of: container.chatManager.currentConversationId) { oldOwner, newOwner in
                 pendingCommand = nil
                 commandError = nil
@@ -1556,7 +1536,7 @@ struct ChatView: View {
     private var chatWithInspector: some View {
         ChatRenderSection { chatPrimaryContent }
             .environment(\.expertMentionProfile, mentionProfile)
-            .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner == .local)
+            .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner != .unavailable)
             .environment(\.iosOpenAttachmentPreview, $inspectorPreviewURL)
             .inspector(isPresented: Binding(
                 get: { inspectorPreviewURL != nil },
@@ -1739,7 +1719,7 @@ struct ChatView: View {
         case .imSearch:
             ChatIMSearchSheetView(
                 searchText: $imSearch,
-                messages: messages + agentRoomWorkspace.rows.map(\.message),
+                messages: messages,
                 onSelectMessage: { messageID in
                     activeSheet = nil
                     imSearch = ""
@@ -1857,9 +1837,8 @@ struct ChatView: View {
 
     private func chatMainContent(showsHistoryToggle: Bool) -> some View {
         let owner = container.chatManager.currentConversationId
-        let activeRoom = expertSubmission.flatMap { $0.conversationAssociation?.conversationID == owner?.uuidString ? $0 : nil }
         let loadFailed = conversationLoadRecovery.failure.map { $0.conversationID == owner } ?? false
-        let emptyTimeline = messages.isEmpty && selectedModel == nil && activeRoom == nil && !loadFailed && slashCommandOutput == nil
+        let emptyTimeline = messages.isEmpty && selectedModel == nil && !loadFailed && slashCommandOutput == nil
         let execution = container.chatManager.currentConversationId.flatMap {
             container.chatManager.executionForConversation($0)
         }
@@ -1885,11 +1864,7 @@ struct ChatView: View {
                     }
                 }.padding(8)
             }
-            if let submission = activeRoom {
-                IOSUnifiedExpertConversation(workspace: agentRoomWorkspace, submission: submission,
-                    ordinaryMessages: messages, ordinaryMessageTimes: expertMessageTimes, conversationID: container.chatManager.currentConversationId)
-                    .environmentObject(container)
-            } else if messages.isEmpty && loadFailed {
+            if messages.isEmpty && loadFailed {
                 Spacer(minLength: 0)
             } else if messages.isEmpty, let result = slashCommandOutput {
                 commandResult(result, compact: false)
@@ -3585,7 +3560,7 @@ struct ChatView: View {
               container.chatManager.currentConversationId == request.parentID else { return }
         do {
             guard try container.applicationRuntime.conversationSourceOwner(conversationID: request.parentID.uuidString) == .local,
-                  let association = expertSubmission?.conversationAssociation else {
+                  let association = expertLocalRoom else {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "expert.history.unavailable"))
             }
             let member = try request.participant(in: association)
@@ -3714,7 +3689,7 @@ struct ChatView: View {
         let candidates = expertDirectory.filter { $0.availability == "active" &&
             (query.isEmpty || $0.matches(query)) }
             .map { ExpertMentionCandidate(id: $0.id, name: $0.displayName, detail: $0.displayDescription) }
-        let association = expertRemoteSource == nil ? expertSubmission?.conversationAssociation : expertRemoteRoom
+        let association = expertRemoteSource == nil ? expertLocalRoom : expertRemoteRoom
         let members = association.flatMap { $0.conversationID == container.chatManager.currentConversationId?.uuidString ? $0.room.room.participants : nil } ?? []
         return ExpertMentionCandidate.ordered(candidates, members: Set(members.filter(\.active).map(\.agentID)))
     }
@@ -3733,7 +3708,7 @@ struct ChatView: View {
 
     private func selectCandidate(_ agent: IOSPersistentAgent, range: NSRange, choosingDirectoryVersion: Bool = false) {
         let owner = container.chatManager.currentConversationId
-        let association = expertRemoteSource != nil ? expertRemoteRoom : expertSubmission?.conversationAssociation
+        let association = expertRemoteSource != nil ? expertRemoteRoom : expertLocalRoom
         let member = association.flatMap { $0.conversationID == owner?.uuidString ? $0.room.room.participants.first { $0.active && $0.agentID == agent.id } : nil }
         if let owner, let member, member.agentRevision == nil || (choosingDirectoryVersion && member.agentRevision != agent.revision) {
             activeAlert = .expertRejoin(.init(agent: agent, owner: owner, draftOwner: composerDrafts.selected, text: inputText, query: .init(range: range, query: "")))
@@ -3923,19 +3898,6 @@ struct ChatView: View {
         }
     }
 
-    private func prepareExpertWorkspace() {
-        if expertSubmission == nil {
-            let execution = IOSRoomExecutionService(runtime: container.applicationRuntime, manager: container.chatManager)
-            let submission = IOSRoomSubmissionWorkspace(service: IOSAgentRoomService(runtime: container.applicationRuntime),
-                executeOwner: { try await execution.execute($0, intent: $1) })
-            submission.prepareOwner = { try await execution.prepare($0) }
-            submission.resumePreparedExpertOwner = { try await container.chatManager.resumePreparedExpertConversation($0) }
-            submission.recoverOwner = { try await execution.recover($0, intent: $1) }
-            submission.cancelPreparedOwner = { try await execution.cancelPrepared($0) }
-            expertSubmission = submission
-        }
-    }
-
     /// Selection is captured as typed guidance for the ordinary main Run.
     /// Core validates revision pins and admits any missing room membership.
     private func capturedMainExperts() throws -> [AppleMainExpertSelectionEntry] {
@@ -3955,7 +3917,8 @@ struct ChatView: View {
             return
         }
 
-        if expertSourceOwner == .local,
+        // Core replaces the turn here and, for a chat of a paired computer, on that computer too.
+        if expertSourceOwner != .unavailable,
            let owner = container.chatManager.currentConversationId,
            let messageRevision = precedingUser.canonicalMessageRevision,
            let sourceRevision = try? container.applicationRuntime.loadConversationHeader(id: owner.uuidString)?.revision {
@@ -3969,7 +3932,6 @@ struct ChatView: View {
             )
             let submission = AppleMessageEditSubmission(
                 operationID: draft.operationID,
-                targetConversationID: draft.targetConversationID,
                 createdAtMs: draft.createdAtMs,
                 sourceConversationID: owner.uuidString,
                 sourceMessageID: draft.sourceMessageID,

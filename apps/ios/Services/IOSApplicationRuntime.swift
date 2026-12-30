@@ -200,7 +200,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     let dataSourceContentDirectory: URL
     private let lock = NSLock()
     private let pendingCommandJournal: ApplePendingCommandJournal
-    private let expertHostJournal: ApplePendingCommandJournal
     #if canImport(NolaCore)
     private var handle: OpaquePointer?
     #endif
@@ -245,13 +244,9 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         #endif
     }
 
-    private let expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)?
-
-    init(databaseURL: URL, expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)? = nil) throws {
-        self.expertHostAcknowledgementObserver = expertHostAcknowledgementObserver
+    init(databaseURL: URL) throws {
         self.databaseURL = databaseURL.standardizedFileURL
-        pendingCommandJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .application, validateOwners: IOSPendingCommandOwner.validateJournalOwners)
-        expertHostJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .expertHost, validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
+        pendingCommandJournal = ApplePendingCommandJournal(databaseURL: databaseURL, validateOwners: IOSPendingCommandOwner.validateJournalOwners)
         dataSourceContentDirectory = databaseURL.deletingLastPathComponent().appendingPathComponent("DataSourceContent", isDirectory: true)
         #if canImport(NolaCore)
         let abi = nola_core_application_abi_version()
@@ -538,33 +533,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return revision.uint64Value
     }
 
-    /// A fixed, pure Application query. It neither creates a command receipt nor stages a pending mutation file.
-    func admitHostOutput(routes: [AgentCoreJSONValue], preference: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        #if canImport(NolaCore)
-        struct Arguments: Encodable { let routes: [AgentCoreJSONValue]; let preference: AgentCoreJSONValue }
-        let arguments = try Self.encodeToFoundation(Arguments(routes: routes, preference: preference))
-        let requestID = UUID().uuidString.lowercased()
-        let input: [String: Any] = [
-            "protocol_version": nola_core_application_service_protocol_version(),
-            "client_id": "ios-application", "request_id": requestID,
-            "command": ["type": "admit_host_output", "arguments": arguments],
-        ]
-        lock.lock(); defer { lock.unlock() }
-        let receipt = try transmitEnvelope(input)
-        switch receipt["status"] as? String {
-        case "committed":
-            guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-            return try AgentCoreJSONValue(foundationValue: result)
-        case "rejected":
-            throw IOSApplicationRuntimeError.rejected((receipt["error"] as? [String: Any])?["message"] as? String ?? "Output admission rejected")
-        default:
-            throw IOSApplicationRuntimeError.outcomePending(requestID)
-        }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
     // MARK: - Transport & Receipt Submission
 
     private func submitReceipt<Command: Encodable>(_ command: Command, expectedRevision: UInt64? = nil, requestID: String) throws -> [String: Any] {
@@ -743,168 +711,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             NSLog("[IOSApplicationReceipt] %@", Self.receiptFailureDiagnostic(response, input: input))
             throw error
         }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
-    // MARK: - Expert Host Operations
-
-    func expertHostOperation<Result: Decodable>(_ operation: AppleExpertHostOperation<AgentCoreJSONValue>) throws -> Result {
-        guard let original = try Self.encodeToFoundation(operation) as? [String: Any] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        return try executeExpertHostOperation(original, isReadOnly: operation.isReadOnly)
-    }
-
-    private func loadPendingExpertOperations() throws -> [String: [String: Any]] {
-        let transaction = try expertHostJournal.beginTransaction()
-        defer { transaction.close() }
-        let pending = try transaction.load()
-        for (id, envelope) in pending {
-            guard envelope["request_id"] as? String == id, envelope["client_id"] as? String == "native-expert-host",
-                  (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-        return pending
-    }
-
-    func reconcilePendingExpertAdmission(_ input: AppleAdmitExpertConversationMessage) throws -> AppleExpertMessageManifest<AgentCoreJSONValue>? {
-        let expectedInput = try Self.encodeToFoundation(input)
-        let currentAuthority = try Self.encodeToFoundation(AppleExpertTemplateAuthority.local())
-        for envelope in try loadPendingExpertOperations().values {
-            let operation = try AppleExpertHostIntentScope.operation(in: envelope)
-            guard operation["kind"] as? String == "admit", let saved = operation["input"] as? [String: Any],
-                  NSDictionary(dictionary: saved).isEqual(expectedInput),
-                  NSDictionary(dictionary: try AppleExpertHostIntentScope.authority(operation)).isEqual(currentAuthority) else { continue }
-            return try executeExpertHostOperation(operation, isReadOnly: false)
-        }
-        return nil
-    }
-
-    func reconcilePendingExpertPeerAdmission(_ input: AppleExpertPeerInput, authority: AppleExpertTemplateAuthority) throws -> AppleExpertPeerMaterial<AgentCoreJSONValue>? {
-        let expectedAuthority = try Self.encodeToFoundation(authority)
-        for envelope in try loadPendingExpertOperations().values {
-            let operation = try AppleExpertHostIntentScope.operation(in: envelope)
-            guard operation["kind"] as? String == "admit_peer",
-                  try Self.decodeFoundation(AppleExpertPeerInput.self, from: operation["input"] ?? NSNull()) == input,
-                  NSDictionary(dictionary: try AppleExpertHostIntentScope.authority(operation)).isEqual(expectedAuthority) else { continue }
-            return try executeExpertHostOperation(operation, isReadOnly: false)
-        }
-        return nil
-    }
-
-    private func executeExpertHostOperation<Result: Decodable>(_ original: [String: Any], isReadOnly: Bool) throws -> Result {
-        #if canImport(NolaCore)
-        lock.lock(); defer { lock.unlock() }
-        guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-        let transaction = isReadOnly ? nil : try expertHostJournal.beginTransaction()
-        defer { transaction?.close() }
-        var pending = try transaction?.load() ?? [:]
-        var requestID = UUID().uuidString.lowercased()
-        var actual = original
-        let authority = try AppleExpertHostIntentScope.authority(original)
-        guard NSDictionary(dictionary: authority).isEqual(try Self.encodeToFoundation(AppleExpertTemplateAuthority.local())) else {
-            throw IOSApplicationRuntimeError.rejected("Expert template actor changed")
-        }
-        if !isReadOnly {
-            let expected = try AppleExpertHostIntentScope.stableIdentity(original)
-            for (id, envelope) in pending {
-                guard envelope["request_id"] as? String == id, envelope["client_id"] as? String == "native-expert-host",
-                      (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true else {
-                    throw IOSApplicationRuntimeError.invalidResponse
-                }
-                let retained = try AppleExpertHostIntentScope.operation(in: envelope)
-                if try AppleExpertHostIntentScope.stableIdentity(retained) == expected { requestID = id; actual = retained }
-                else if AppleExpertHostIntentScope.intersects(original, retained) { throw IOSApplicationRuntimeError.outcomePending(id) }
-            }
-            pending[requestID] = ["request_id": requestID, "client_id": "native-expert-host",
-                "protocol_version": Self.expectedServiceProtocol,
-                "command": ["type": "host_expert_template_operation", "arguments": ["operation": actual]]]
-            try transaction?.save(pending)
-        }
-        var confirmed = false
-        do {
-            let bytes = try JSONSerialization.data(withJSONObject: ["request_id": requestID, "operation": actual], options: [.sortedKeys])
-            let pointer = bytes.withUnsafeBytes { nola_core_application_expert_host_operation(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-            guard let pointer else { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            defer { nola_core_free_c_string(pointer) }
-            guard let reply = try JSONSerialization.jsonObject(with: Data(String(cString: pointer).utf8)) as? [String: Any],
-                  let ok = reply["ok"] as? Bool else { throw IOSApplicationRuntimeError.invalidResponse }
-            let failure = reply["error"] as? [String: Any]
-            guard (reply["request_id"] as? String ?? failure?["request_id"] as? String) == requestID else {
-                throw IOSApplicationRuntimeError.outcomePending(requestID)
-            }
-            if !ok, failure?["outcome_pending"] as? Bool != false { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            let decoded: Result? = ok ? try Self.decodeFoundation(Result.self, from: reply["result"] ?? NSNull()) : nil
-            if ok, let expertHostAcknowledgementObserver {
-                try expertHostAcknowledgementObserver(
-                    JSONSerialization.data(withJSONObject: actual, options: [.sortedKeys]),
-                    JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys]))
-            }
-            if ok, !isReadOnly {
-                let resultData = try JSONSerialization.data(withJSONObject: reply["result"] ?? NSNull())
-                switch actual["kind"] as? String {
-                case "admit":
-                    guard let input = actual["input"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                    let expected = try Self.decodeFoundation(AppleAdmitExpertConversationMessage.self, from: input)
-                    let manifest = try AppleJSONCodec.decoder.decode(AppleExpertMessageManifest<AgentCoreJSONValue>.self, from: resultData)
-                    guard manifest.version == 1, manifest.input == expected,
-                          manifest.entries.map(\.participant) == expected.selected_participants,
-                          Set(manifest.entries.map(\.child_submission_id)).count == manifest.entries.count else {
-                        throw IOSApplicationRuntimeError.invalidResponse
-                    }
-                case "prepare_edited_resend":
-                    guard let input = actual["input"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                    let expected = try Self.decodeFoundation(ApplePrepareEditedResend.self, from: input)
-                    let prepared = try AppleJSONCodec.decoder.decode(ApplePreparedExpertResend<AgentCoreJSONValue>.self, from: resultData)
-                    guard prepared.input == expected, !prepared.entries.isEmpty,
-                          Set(prepared.entries.map { $0.prepared.run_id }).count == prepared.entries.count else {
-                        throw IOSApplicationRuntimeError.invalidResponse
-                    }
-                default: try IOSExpertHostMutationValidation.validate(resultData, operation: actual)
-                }
-            }
-            if transaction != nil { pending.removeValue(forKey: requestID); try transaction?.save(pending) }
-            confirmed = true
-            guard ok else {
-                switch failure?["code"] as? String {
-                case "expert_worker_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.expert_worker_unavailable"))
-                case "configuration_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.configuration_unavailable"))
-                default: throw IOSApplicationRuntimeError.rejected(failure?["message"] as? String ?? "Expert template authorization failed")
-                }
-            }
-            guard let decoded else { throw IOSApplicationRuntimeError.invalidResponse }
-            return decoded
-        } catch {
-            if !isReadOnly && !confirmed { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            throw error
-        }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
-    func attestEditedResendHostPolicy(conversationID: String, coreConfig: AgentCoreJSONValue, submission: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        #if canImport(NolaCore)
-        let target = Data(conversationID.utf8)
-        let config = try AppleJSONCodec.encoder.encode(AgentCoreJSONValue.object(["core_config": coreConfig, "submission": submission]))
-        lock.lock(); defer { lock.unlock() }
-        guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-        let pointer = target.withUnsafeBytes { tb in
-            config.withUnsafeBytes { cb in
-                nola_core_application_attest_resend_host_policy(handle, tb.bindMemory(to: UInt8.self).baseAddress, tb.count, cb.bindMemory(to: UInt8.self).baseAddress, cb.count)
-            }
-        }
-        guard let pointer else { throw IOSApplicationRuntimeError.invalidResponse }
-        defer { nola_core_free_c_string(pointer) }
-        struct Reply: Decodable { let ok: Bool; let result: AgentCoreJSONValue? }
-        let reply = try AppleJSONCodec.decoder.decode(Reply.self, from: Data(String(cString: pointer).utf8))
-        guard reply.ok, let result = reply.result else {
-            throw IOSApplicationRuntimeError.rejected("The fresh resend Host configuration could not be verified")
-        }
-        return result
         #else
         throw IOSApplicationRuntimeError.applicationUnavailable
         #endif

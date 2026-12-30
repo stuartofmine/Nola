@@ -1,16 +1,12 @@
 /* 日本語 */
-"room.title" = "エージェントチャット";
 "room.members" = "メンバー";
-"room.remove" = "削除";
 "room.create_agent" = "エキスパートを作成";
 "room.agent_name" = "エキスパート名";
 "room.create" = "チャットを作成";
 "room.name" = "チャット名";
 "room.done" = "完了";
 "room.select_model" = "先に具体的なAPIまたはローカルモデルを選択してください。";
-"room.sent_to" = "あなた → %@";
 "alert.title" = "アラート";
-"app.name" = "Nola";
 "chat.context.metric.occupancy_unknown" = "確定済みのコンテキスト使用量はまだありません";
 "chat.context.metric.cache_hit_rate" = "会話全体のキャッシュヒット率";
 "chat.context.metric.cache_reported" = "使用量報告済みのリクエスト";
@@ -35,16 +31,7 @@
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "温度";
 "model.parameters.save" = "パラメータを保存";
-"model.parameters.length_label" = "長さ";
 "chat.ai_thinking" = "AIが考えています...";
-"chat.state.completed" = "完了";
-"chat.state.error_format" = "エラー：%1$@";
-"chat.state.idle" = "準備完了";
-"chat.state.loading_local" = "ローカルモデルを読み込み中...";
-"chat.state.processing_cloud" = "クラウドモデルで処理中...";
-"chat.state.processing_local" = "ローカルモデルで処理中...";
-"chat.state.streaming_format" = "処理中（%d%%）";
-"chat.thinking.short" = "思考プロセス";
 "chat.thinking.process" = "思考過程";
 "chat.title" = "チャット";
 "chat.conversation.default_title" = "会話";
@@ -58,7 +45,6 @@
 "chat.empty.subtitle" = "質問するか、覚えておきたいことを教えてください";
 "chat.input.placeholder" = "メッセージを入力…";
 "chat.send" = "送信";
-"chat.clear.action" = "削除";
 "common.back" = "戻る";
 "common.cancel" = "キャンセル";
 "common.close" = "閉じる";
@@ -66,7 +52,6 @@
 "common.copied" = "コピーしました";
 "model.picker.search" = "モデルを検索";
 "common.delete" = "削除";
-"common.description" = "説明";
 "common.done" = "完了";
 "common.edit" = "編集";
 "common.name" = "名前";
@@ -84,7 +69,6 @@
 "datasource.calendars.subtitle" = "イベントと会議";
 "datasource.contacts.subtitle" = "誕生日と重要な連絡先";
 "datasource.reminders.subtitle" = "やること";
-"error.network.unauthorized" = "未承認 (401)。";
 "error.no_data" = "利用可能なデータがありません。";
 "error.parse_failed" = "解析に失敗しました：%1$@";
 "history.details.title" = "履歴の詳細";
@@ -166,33 +150,8 @@
 "permission.denied" = "拒否";
 "permission.go_to_settings" = "設定を開く";
 "permission.requesting" = "要求中...";
-"prompt.basic.info" = "基本情報";
-"prompt.builtin" = "組み込みテンプレート";
-"prompt.content.title" = "プロンプトコンテンツ";
-"prompt.current" = "現在のテンプレート";
-"prompt.estimate.tokens" = "~ %d トークン";
-"prompt.template.edit_title" = "テンプレートを編集";
-"prompt.template.new_title" = "新しいテンプレート";
-"prompt.templates.section.current" = "使用中";
-"prompt.templates.section.builtin_count" = "組み込み · %@";
-"prompt.templates.section.custom" = "カスタム";
-"prompt.templates.section.custom_detail" = "カスタムテンプレートは編集、複製、削除できます。";
-"prompt.templates.search" = "テンプレートを検索";
-"prompt.templates.add" = "テンプレートを追加";
-"prompt.templates.empty.title" = "テンプレートはまだありません";
-"prompt.templates.empty.message" = "よく行う作業のために再利用可能な指示を作成します。";
-"prompt.templates.search.empty.title" = "一致するテンプレートはありません";
-"prompt.templates.search.empty.message" = "別の名前、説明、言語、指示内容を試してください。";
-"prompt.templates.search.clear" = "検索をクリア";
-"prompt.templates.delete.title" = "プロンプトテンプレートを削除しますか？";
-"prompt.templates.delete.detail" = "この操作は取り消せません。";
-"prompt.templates.selected" = "選択済み";
 "prompt.title" = "プロンプトテンプレート";
 "prompt.use" = "使用";
-"prompt.view" = "表示";
-"prompt.save_as_template" = "テンプレートとして保存";
-"prompt.variables" = "利用可能な変数:";
-"prompt.warning" = "警告";
 
 "relative.days_ago" = "%d 日前";
 "relative.hours_ago" = "%d 時間前";
@@ -215,12 +174,10 @@
 "settings.logs.reload" = "再読み込み";
 "settings.logs.empty.title" = "ログがありません";
 "settings.logs.empty.description" = "アプリがいくつかの処理を行うと、ここにログが表示されます。";
-"settings.logs.footer.size_format" = "サイズ: %@";
 "settings.notification.daily" = "毎日";
 "settings.notification.immediate" = "即時";
 "settings.notification.weekly" = "毎週";
 "settings.section.data_management" = "データとエクスポート";
-"settings.section.data_sources" = "データソース";
 "timeline.added_time" = "追加された時間";
 "timeline.scheduled_notification" = "スケジュールされた通知";
 "urlsources.action.add" = "追加";
@@ -234,7 +191,6 @@
 "urlsources.format.auto_detect" = "自動";
 "urlsources.data_type.title" = "データ形式";
 "urlsources.data_type.will_detect" = "検証時に自動検出します";
-"urlsources.data_type.will_use_format" = "%1$@ 形式で解析します";
 "urlsources.section.validation" = "データソース検証";
 "urlsources.validation.ready_note" = "準備完了。保存して使用できます。";
 "urlsources.validation.failure_note" = "URL またはネットワーク接続を確認してください。";
@@ -246,8 +202,6 @@
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "一部のソースで失敗しました";
 
-"medication.title" = "薬剤検索";
-"medication.not_found" = "薬剤が見つかりませんでした";
 
 "model.cloud" = "クラウド";
 "model.preset" = "プリセット";
@@ -275,9 +229,7 @@
 "data_source_detail.permission_alert.title" = "権限が必要です";
 "data_source_detail.permission_alert.message_format" = "%1$@ へのアクセス権限が必要です。";
 "data_source_detail.error_alert.title" = "エラー";
-"data_source_detail.error.fetch_failed_format" = "データ取得に失敗しました: %1$@";
 "data_source_detail.stat.permission_status" = "権限";
-"data_source_detail.last_updated_prefix_format" = "最終更新: %1$@";
 "health.dashboard.today" = "今日";
 "health.dashboard.steps" = "歩数";
 "health.dashboard.distance" = "距離";
@@ -313,19 +265,11 @@
 "health.dashboard.unit.min" = "分";
 "health.dashboard.error.unavailable" = "このデバイスではヘルスケアデータを利用できません。";
 "permission.status.not_requested" = "未要求";
-"chat.attachment.extraction.docx" = "DOCX テキスト";
 "chat.attachment.image_reference" = "画像を視覚分析用に添付しました。";
 "chat.attachment.extraction.image" = "画像";
 "chat.attachment.extraction.local_text" = "ローカルテキスト";
 "chat.attachment.extraction.web_host" = "ホスト解析";
-"chat.attachment.extraction.unavailable" = "テキストを利用できません";
-"chat.attachment.extraction.pdf_ocr" = "PDF テキスト + OCR";
-"chat.attachment.extraction.pdf_text" = "PDF テキスト";
-"chat.attachment.warning.web_host_failed" = "ホストの解析に失敗しました：%@";
-"chat.attachment.warning.web_host_required" = "この形式のテキスト抽出にはホストへの接続が必要です。";
 "chat.attachment.warning.ocr_page_limit" = "%d ページのスキャンを OCR 処理できませんでした。";
-"chat.attachment.warning.pdf_page_limit" = "%d ページの PDF を処理できませんでした。";
-"chat.attachment.warning.no_pdf_text" = "この PDF に読み取り可能なテキストがありません。";
 "chat.attachment.warning.text_truncated" = "会話のコンテキストに収まるよう抽出テキストを短縮しました。";
 "chat.attachment.error.not_regular" = "選択した項目は通常のファイルではありません。";
 "chat.attachment.error.file_too_large_format" = "ファイルが添付上限の %d MB を超えています。";
@@ -333,17 +277,8 @@
 "chat.attachment.error.invalid_pdf" = "PDF を開けませんでした。";
 "chat.attachment.error.unreadable_text" = "ファイルに読み取り可能なテキストがありません。";
 "chat.attachment.error.image_normalization_failed" = "画像をアップロード用に処理できませんでした。";
-"office.docx.error.invalid_archive" = "DOCX アーカイブが無効です。";
-"office.docx.error.missing_body" = "DOCX の本文がありません。";
-"office.docx.error.encrypted" = "暗号化された DOCX はローカルで解析できません。";
-"office.docx.error.unsupported_compression" = "DOCX の圧縮形式はサポートされていません。";
-"office.docx.error.decompression_failed" = "DOCX 本文を展開できませんでした。";
-"office.docx.error.part_too_large" = "DOCX の文書パーツが大きすぎます。";
-"office.docx.error.invalid_xml" = "DOCX の XML が無効です。";
-"office.docx.error.no_text" = "DOCX に読み取り可能なテキストがありません。";
 
 /* Scheduled Actions */
-"scheduled_actions.title" = "スケジュールされたアクション";
 "scheduled_actions.overview.last_run" = "前回";
 "scheduled_actions.overview.status.ok" = "成功";
 "scheduled_actions.overview.status.partial" = "一部成功";
@@ -351,7 +286,6 @@
 "scheduled_actions.overview.status.failed" = "失敗";
 "scheduled_actions.run_now" = "今すぐ実行";
 "scheduled_actions.running" = "実行中…";
-"scheduled_actions.run_now.completed" = "実行完了";
 "scheduled_actions.runs.title" = "実行履歴";
 "scheduled_actions.runs.empty" = "実行記録はまだありません。";
 
@@ -403,11 +337,9 @@
 /* Added: full translations for missing keys */
 "common.confirm" = "確認";
 
-"history.processing_info.title" = "処理情報";
 
 "home.data_source.local_storage" = "データは端末内に保存";
 "home.data_source.privacy_description" = "Nola は許可されたデータソースを組み合わせて、今日の要約と提案を作成します。可能な限り、データは端末内で処理・保存されます。";
-"home.priority.percent_format" = "%d%%";
 
 "mlx.test.logs_title" = "ログ";
 "mlx.test.params_title" = "推論パラメータ";
@@ -474,16 +406,9 @@
 "autogen.NotificationDetailView.ec7b537e" = "カスタムタスク";
 "autogen.ModelDownloadView.e0dab22b" = "ダウンロード失敗";
 "autogen.ModelDownloadView.238c0cc1" = "モデルの削除に失敗しました";
-"autogen.LLMResponseValidator.211ee58e" = "不明なエラーが発生しました。";
-"autogen.LLMResponseValidator.e0bf4688" = "モデルの応答から処理可能なJSONを解析できませんでした。再試行するかモデルを切り替えてください。";
-"autogen.LLMResponseValidator.a5a04700" = "モデルはアクションを提案しませんでした（actionsが空です）。";
-"autogen.LLMResponseValidator.b352d746" = "モデルが無効なJSONを返しました。再試行するか問題を報告してください。";
-"autogen.LLMResponseValidator.89154a16" = "モデルの要約が長すぎて処理できません。";
-"autogen.LLMResponseValidator.1cf6e0d8" = "モデルが返したいくつかのアクションに dedupeKey が不足しています。";
 "autogen.LLMClient.d01e6a95" = "(応答なし)";
 "autogen.ModelService.e09bb0e6" = "シミュレーターが検出されました — MLX の代わりにプレースホルダー ローカル プロバイダーを使用";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource が有効になりました";
-"autogen.ServiceContainer.90b807d8" = "HealthDataSource がデータソース一覧に追加されました";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource が無効になりました";
 "autogen.ServiceContainer.4d294c08" = "HealthKit の認可に失敗しました";
 "autogen.ServiceContainer.8a634bbd" = "HealthKit の認可が成功し、データソースが有効化されました";
@@ -522,7 +447,6 @@
 "autogen.NolaError.f03719c5" = "LLM の応答解析に失敗しました";
 "autogen.NolaError.3d1e8609" = "モデルがロードされていません";
 "autogen.NolaError.239f2c07" = "不明な LLM エラー";
-"autogen.NolaError.adfbef7a" = "データベースのマイグレーションに失敗しました";
 "autogen.NolaError.4a919919" = "データが破損しています";
 "autogen.NolaError.3a1e2e0f" = "利用可能なデータがありません";
 "autogen.NolaError.7799860c" = "データの解析に失敗しました";
@@ -530,13 +454,9 @@
 /* Chat attachment/context parity keys */
 "chat.attachments.analysis_default" = "添付ファイルの内容に基づいて分析してください。";
 "chat.attachments.display_line_format" = "%@：%@（%@）";
-"chat.attachments.document.extract_failed" = "ドキュメントファイルは添付されましたが、この形式からローカルで可読テキストを抽出できませんでした。";
-"chat.attachments.image.multimodal_hint" = "元画像を添付しました。選択中のモデルが対応している場合、マルチモーダル入力として使用されます。";
 "chat.attachments.import_empty" = "選択したファイルから利用可能な内容を取り込めませんでした。";
 "chat.attachment.open_format" = "添付ファイル「%@」を開く";
 "chat.attachments.limit" = "最新の添付ファイル10件のみ保持されます。";
-"chat.attachments.pdf.no_selectable_text" = "PDFファイルは添付されましたが、選択可能なテキストが見つかりませんでした。";
-"chat.attachments.pdf.parse_failed" = "PDFファイルは添付されましたが、ローカルでのPDF解析に失敗しました。";
 "chat.attachments.type.document" = "ドキュメント";
 "chat.attachments.type.image" = "画像";
 "chat.composer.attach_files" = "ファイルを添付";
@@ -546,8 +466,6 @@
 "prompt.response_style.casual" = "カジュアル";
 "prompt.response_style.playful" = "遊び心";
 "autogen.DataSources.33b55947" = "数据源统计";
-"autogen.ModelDownloader.71608408" = "ModelScope (国内)";
-"autogen.ModelDownloader.0d54c9d0" = "轻量级智能模型，适合日常使用";
 "autogen.HealthDataSource.5609f5e3" = "平均歩数が低めです。健康を維持するために日常の活動量を増やしましょう。1日あたり7,000〜10,000歩を目安にしてください。食後の散歩や階段の利用、少し遠くに駐車するなどで歩数を増やせます。";
 "autogen.HealthDataSource.f4335811" = "歩数：平均 %d 歩/日";
 "autogen.HealthDataSource.6c1f3d50" = "平均歩数は概ね基準に達していますが、さらに改善の余地があります。現状を維持しつつ適度に活動量を増やしてください。";
@@ -571,8 +489,6 @@
 "autogen.HealthDataSource.9e5ab613" = "ヨガ";
 "autogen.HealthDataSource.b66f447b" = "水泳";
 "autogen.HealthDataSource.a3350811" = "エクササイズ";
-"autogen.MorningBriefService.b053fef8" = "📅 今日要事";
-"autogen.MorningBriefService.15081b04" = "今日要事";
 "autogen.NotificationService.f93b1b1c" = "重複通知をスキップ";
 "autogen.NotificationService.78d2e66d" = "1日の通知上限に達しました";
 "autogen.NotificationService.7d112e59" = "通知を送信しました";
@@ -647,14 +563,6 @@
 "autogen.PromptTemplateService.7864544e" = "期待される返却項目数";
 "autogen.PromptTemplateService.ccea14b5" = "ユーザー設定（JSON）";
 "autogen.PromptTemplateService.ce9829e6" = "追加コンテキスト（RAG 検索結果）";
-"autogen.PromptTemplateService.026d50c2" = "テンプレートを追加";
-"autogen.PromptTemplateService.6b713a80" = "組み込みテンプレートは編集できません";
-"autogen.PromptTemplateService.3eb58aa9" = "テンプレートを更新";
-"autogen.PromptTemplateService.2e2a4e49" = "組み込みテンプレートは削除できません";
-"autogen.PromptTemplateService.b31745bd" = "テンプレートを削除";
-"autogen.PromptTemplateService.b880979a" = "テンプレートを複製";
-"autogen.PromptTemplateService.860cb319" = "テンプレートを選択";
-"autogen.PromptTemplateService.67d328b4" = "利用可能なテンプレートがありません";
 "autogen.PromptTemplateService.ccb412b9" = "プロンプトを生成";
 "autogen.PromptTemplateService.db4dd68f" = "テンプレートの内容が空です";
 "autogen.PromptTemplateService.5a6d1c7f" = "テンプレートが長すぎます（10000文字を超えています）";
@@ -721,8 +629,6 @@
 "autogen.PromptTemplateService.reminder_description" = "イベントから通知/リマインダーを生成するテンプレート";
 
 /* Chat localization fallback entries (pending native ja translation) */
-"chat.context.prompt.picker" = "現在のテンプレート";
-"chat.context.sheet.subtitle" = "コンテキストの使用量を確認し、会話の記憶、長期記憶、ユーザー設定を管理できます。";
 "chat.context.sources.disabled" = "無効";
 "chat.context.title" = "コンテクスト";
 "chat.empty.greeting" = "どこから始めましょうか？";
@@ -756,8 +662,6 @@
 "chat.context.mcp.host.resources" = "リソース";
 "chat.context.mcp.host.templates" = "リソーステンプレート";
 "chat.context.mcp.host.prompts" = "プロンプト";
-"chat.generation.cancelled" = "生成を中止しました。";
-"chat.generation.cancelled_suffix" = "\n\n（生成を中止しました）";
 "chat.model.missing_config_notice" = "モデル設定が不完全です：Base URL、上流モデル ID、API Key を入力してください";
 "chat.web_host.missing_config_notice" = "ホストが設定されていません。ホストツールを使う前に、Mac の Nola からこのデバイスをペアリングしてください。";
 "chat.web_host.auth_failed" = "ホストの認証に失敗しました：%@";
@@ -785,7 +689,6 @@
 "chat.more_settings.model.not_selected" = "モデルが選択されていません";
 "chat.more_settings.response_style" = "対応スタイル";
 "chat.more_settings.skills.host_managed" = "ホストから提供されています。Mac のスキルライブラリで管理してください。";
-"chat.more_settings.subtitle" = "この会話のモデル パラメーター、エージェントの実行、コンテキスト メモリ、およびスキルを管理します。";
 "chat.more_settings.temperature.hint" = "値を高くすると創造性が高まります。値を低くすると安定性が向上します。";
 "chat.more_settings.title" = "その他の設定";
 "chat.more_settings.top_p.hint" = "候補トークンの累積確率質量を制御します。";
@@ -814,7 +717,6 @@
 "scheduled.run_detail.source.url" = "URL";
 "chat.topbar.accessibility.summary" = "%@, %@";
 "scheduled.run_detail.error.section" = "エラー・注意事項";
-"scheduled.run_detail.processing.section" = "処理";
 "scheduled.run_detail.processing.tokens" = "トークンの使用法";
 "scheduled.run_detail.processing.tokens_value" = "%d トークン";
 "scheduled.run_detail.processing.network_duration" = "ネットワーク期間";
@@ -832,30 +734,6 @@
 "scheduled_actions.run_reason.server_processing_llm_generating" = "サーバー処理: サマリーの生成";
 "scheduled_actions.run_reason.server_processing_persisting_result" = "サーバー処理: 結果の書き込み";
 "scheduled_actions.run_reason.server_processing" = "サーバー処理: タスクが開始されました";
-"url_sources.custom_sources.title" = "カスタムソース";
-"url_sources.custom_sources.empty.title" = "カスタム ソースはまだありません";
-"url_sources.custom_sources.empty.message" = "Web サイト、検索結果 URL、API、またはフィードを追加します。次に、それらをチャットで参照するか、スケジュールされた処理で使用します。";
-"url_sources.reason.not_eligible_yet" = "バックオフウィンドウがアクティブです";
-"url_sources.reason.llm_failed_tls" = "概要の生成に失敗しました (TLS/証明書エラー、プロキシまたは証明書の構成を確認してください)";
-"url_sources.reason.llm_failed" = "概要の生成に失敗しました";
-"url_sources.reason.notification_failed" = "通知の配信に失敗しました";
-"url_sources.reason.server_auth_missing" = "サーバーの実行に失敗しました: プッシュ アカウントがサインインしていません";
-"url_sources.reason.server_run_failed" = "サーバーの実行に失敗しました (ゲートウェイ/サービス エラー)";
-"url_sources.reason.server_timeout" = "サーバーの実行がタイムアウトしました (タスクはまだ後で終了し、結果がプッシュバックされる可能性があります)";
-"url_sources.reason.server_processing" = "サーバーが処理中です。結果はプッシュ通知で返されます";
-"url_sources.reason.server_processing_loading_source" = "サーバー処理: タスク設定のロード";
-"url_sources.reason.server_processing_fetching_url" = "サーバー処理: データ ソース コンテンツの読み取り";
-"url_sources.reason.server_processing_llm_generating" = "サーバー処理: サマリーの生成";
-"url_sources.reason.server_processing_persisting_result" = "サーバー処理: 結果の書き込み";
-"url_sources.reason.generic" = "理由: %@";
-"url_sources.details.events_count" = "イベント: %d";
-"url_sources.details.execution_path.server" = "実行パス: サーバー";
-"url_sources.details.execution_path.local" = "実行パス: ローカル";
-"url_sources.details.next_eligible" = "次に対象となるのは: %@";
-"url_sources.details.error" = "エラー: %@";
-"url_sources.run_now.source_line" = "出典: %@";
-"url_sources.fetch_failed.with_content_type" = "フェッチに失敗しました (HTTP %@、%@)";
-"url_sources.fetch_failed.with_status" = "フェッチに失敗しました (HTTP %@)";
 "url_sources.local_source.folder_desc" = "ローカルフォルダー: %@";
 "url_sources.local_source.file_desc" = "ローカルファイル: %@";
 "notification.detail.source.calendar" = "カレンダー";
@@ -865,17 +743,12 @@
 "chars" = "文字";
 "chat.bubble.archived_to_session" = "セッションメモリにアーカイブ済み";
 "chat.host_tool.args" = "引数";
-"chat.host_tool.loading_screenshot" = "スクリーンショットを読み込み中…";
-"chat.host_tool.open_screenshot" = "スクリーンショットを開く";
 "chat.host_tool.open_download" = "ダウンロードを開く";
 "chat.host_tool.screenshot_warning" = "スクリーンショットの警告: %@";
 "chat.host_tool.permission.allow_once" = "この操作を一度だけ許可";
 "chat.host_tool.permission.allow_conversation" = "この会話で許可";
 "chat.host_tool.permission.allow_always" = "常に許可";
 "chat.host_tool.permission.allow_always_prefix" = "「%@」を常に許可";
-"chat.host_tool.permission.args_prefix" = "引数:";
-"chat.host_tool.permission.hint" = "これは Web ホスト上で実際のツールを実行します。ログイン、認可、認証情報、削除に関わる操作では、1 回限りの確認だけが許可されます。";
-"chat.host_tool.permission.match_prefix" = "一致範囲:";
 "chat.host_tool.permission.reject" = "拒否";
 "chat.host_tool.result" = "結果";
 "chat.host_tool.sensitive_result_hidden" = "結果にはアカウント、OAuth、トークン、シークレット情報が含まれる可能性があります。iOS では機密内容とスクリーンショットを非表示にしました。";
@@ -918,13 +791,6 @@
 "data_source.url.display_name" = "読み取り可能なデータソース";
 "data_source.url.supported_events" = "Web サイト、検索結果、RSS、iCalendar、JSON、ファイル/フォルダ";
 "data_source.url.usage_description" = "Nola が読める任意のソースを参照資料として接続します: Web サイト、検索結果、フィード、API、ファイル、フォルダ。チャットコンテキストに入れることも、予定アクションで処理して結果を通知することもできます。";
-"data_sources.capability.configure_in_chat" = "チャットで設定可能";
-"data_sources.capability.context" = "チャットコンテキストに挿入";
-"data_sources.capability.local_first" = "ローカル優先ストレージ";
-"data_sources.capability.scheduled" = "スケジュールして通知";
-"data_sources.capability.section_subtitle" = "データソースは URL だけではありません。Nola が読み取り、要約、検索し、コンテキストに挿入できるあらゆるソースです。チャットで参照したり、Nola に予定アクションの作成や調整を任せたりできます。";
-"data_sources.capability.section_title" = "統合されたデータソース機能";
-"main.tab.data" = "データ";
 "model.center.cloud_models" = "クラウドモデル";
 "model.center.local_models" = "ローカルモデル";
 "model.center.host_models" = "パソコン";
@@ -932,7 +798,6 @@
 "model.center.parameters" = "パラメータ";
 "model.center.use" = "使用";
 "model.parameters.behavior" = "繰り返しとペナルティ";
-"model.parameters.cloud_hint" = "これらのパラメータは OpenAI 互換リクエストに書き込まれ、タスクごとに安定性、創造性、出力長を調整するのに役立ちます。";
 "model.parameters.cloud_title" = "クラウドモデルのパラメータ";
 "model.parameters.custom_system_prompt.hint" = "任意: 組み込み system prompt の後に追加されます。出力形式、トーン、優先順位など安定した長期設定に使います。";
 "model.parameters.frequency_penalty" = "頻度ペナルティ";
@@ -979,13 +844,7 @@
 "url_sources.form.local_file_note" = "ファイルとフォルダは、チャットコンテキストまたはローカル予定アクションのためにこのデバイス上でのみ読み取られます。";
 "url_sources.form.pick_file" = "ローカルファイルを選択";
 "url_sources.form.pick_folder" = "ローカルフォルダを選択";
-"url_sources.form.section_source" = "ソース";
 "url_sources.form.source_kind" = "ソース種別";
-"url_sources.navigation.title" = "データソース";
-"url_sources.readable.section_subtitle" = "URL/API 経由で読めるソースを管理します: Web サイト、検索結果ページ、JSON API、RSS、iCalendar。チャットコンテキストに挿入したり、通知付きの予定アクションで使用できます。";
-"url_sources.readable.section_title" = "読み取り可能なソース";
-"url_sources.run_now_log.source_prefix" = "ソース: ";
-"url_sources.run_now_log.title" = "今すぐ実行ログ";
 "chat.more_settings.native_browser.title" = "ネイティブ Chrome";
 "chat.more_settings.native_browser.capacity" = "Chrome ブリッジ";
 "chat.more_settings.native_browser.capacity_format" = "%d ホスト • 保留 %d • 実行中 %d";
@@ -1025,19 +884,6 @@
 "data_sources.runtime.action.retry" = "再試行";
 "data_sources.runtime.action.turn_on" = "オンにして更新";
 
-"onboarding.core.brand_subtitle" = "あなたと共に育つコンテキスト";
-"onboarding.core.loop_eyebrow" = "ただのチャットではありません";
-"onboarding.core.loop_title" = "あなたのコンテキストを役立つ知性へ";
-"onboarding.core.loop_body" = "選んだ情報をつなぎ、回答の根拠を示し、長く覚える価値のある内容だけを残します。";
-"onboarding.core.source_title" = "接続";
-"onboarding.core.source_detail" = "デバイスデータ、文書、ツール";
-"onboarding.core.answer_title" = "理解";
-"onboarding.core.answer_detail" = "実際に使った情報源に基づく回答";
-"onboarding.core.learn_title" = "改善";
-"onboarding.core.learn_detail" = "設定や長期的な事実はいつでも編集可能";
-"onboarding.core.local_note" = "基本体験はローカル優先です。ホストは機能を追加しますが必須ではありません。";
-"onboarding.core.sources_eyebrow" = "大切なものから始める";
-"main.tab.intelligence" = "インテリジェンス";
 
 "chat.learning.title" = "Nolaにあなたをもっと理解させる";
 "chat.learning.subtitle" = "この修正は回答に紐づけて保存されます。許可した場合のみ、今後の設定として記憶されます。";
@@ -1071,7 +917,6 @@
 "chat.host_pairing.forget" = "このパソコンの登録を解除";
 "chat.permission.action.read_calendar" = "カレンダーの予定を共有";
 "model.web_host.missing_token" = "手動で接続する場合は、パソコンに表示されたアクセストークンを入力してください。";
-"chat.tool_activity.failed_format" = "%d 件失敗";
 "chat.attachments.partial_failure" = "選択したファイルのうち%d件を読み込めませんでした。ほかのファイルは使用できます。";
 "chat.permission.action.location" = "位置情報を共有";
 "model.web_host.public_http_forbidden" = "公開アドレスには HTTPS が必要です。HTTP はこの端末またはプライベートネットワーク内でのみ使用できます。";
@@ -1106,7 +951,6 @@
 "model.web_host.connect.accessibility_hint" = "パソコンを確認してから接続を保存します。";
 "model.web_host.invalid_url" = "ペアリングリンクを貼り付けるか、HTTP または HTTPS で始まるパソコンのアドレスを入力してください。";
 "chat.model.group.device" = "デバイス上";
-"chat.host_pairing.transport.encrypted_lan" = "暗号化 LAN ブリッジ";
 "chat.host_pairing.identity" = "ペアリング済みのパソコン";
 "chat.tool_activity.completed_format" = "%d 件完了";
 "chat.error.dismiss" = "閉じる";
@@ -1132,8 +976,6 @@
 "model.web_host.recheck" = "再確認";
 "chat.permission.action.write_clipboard" = "クリップボードを更新";
 "chat.model.group.cloud" = "クラウド";
-"chat.host_pairing.transport" = "通信セキュリティ";
-"chat.host_pairing.transport.system_https" = "システム HTTPS";
 "model.web_host.token" = "アクセストークン";
 "chat.more_settings.hybrid_device_tools" = "パソコンからこの端末の機能の使用をリクエストできるようにする";
 "chat.hybrid.calendar" = "カレンダー";
@@ -1143,54 +985,13 @@
 "chat.scope.across_conversations" = "会話をまたいで";
 
 // MARK: - First-run guide v2
-"onboarding.guide.step_format" = "%2$d ステップ中 %1$d";
-"onboarding.guide.runtime.eyebrow" = "モデルを接続";
-"onboarding.guide.runtime.title" = "会話の前にモデルを設定";
-"onboarding.guide.runtime.body" = "ガイドの後、「接続」で接続を追加するかローカルモデルをダウンロードし、会話用のモデルを選びます。";
 "onboarding.guide.runtime.auto" = "モデル接続";
 "onboarding.guide.runtime.auto_detail" = "「接続」で接続を追加し、モデルを有効にして選択します。";
-"onboarding.guide.runtime.device" = "ローカルモデル";
-"onboarding.guide.runtime.device_detail" = "ローカル推論の前に、モデル画面で対応モデルをダウンロードします。";
-"onboarding.guide.runtime.host" = "ホストを接続";
-"onboarding.guide.runtime.host_detail" = "モデル設定で Host に接続すると Mac や CLI のツールを使えます。ツールの権限は Host 側で管理します。";
-"onboarding.guide.runtime.note" = "このガイドではサービスへの接続、モデルのダウンロード、権限付与は行いません。会話には実際に選んだモデルと Host を使います。";
-"onboarding.guide.sources.title" = "必要なときにソースを接続";
-"onboarding.guide.sources.body" = "必要な機能を使うときにソースを追加します。システム権限と会話へのアクセスは別設定です。データアクセスを拒否してもチャットできます。";
-"onboarding.guide.sources.permission_note" = "システム権限はデータの読み取りを許可します。モデルのコンテキストに含めるかは、ソースのアクセスポリシーと会話の選択で決まります。";
-"onboarding.guide.source.documents" = "文書";
-"onboarding.guide.source.documents_detail" = "必要なメッセージにファイルを直接添付";
-"onboarding.guide.source.calendar" = "カレンダー";
-"onboarding.guide.source.health" = "ヘルスケア";
-"onboarding.guide.source.workspace" = "ワークスペース";
-"onboarding.guide.source.workspace_detail" = "選択したフォルダのファイルを扱う";
-"onboarding.guide.source.web" = "Web 情報源";
-"onboarding.guide.source.web_detail" = "更新履歴を確認できるページを保存";
-"onboarding.guide.source.iphone" = "iPhone データ";
-"onboarding.guide.source.iphone_detail" = "同期されたヘルスケア概要と端末コンテキストを利用";
-"onboarding.guide.ready.eyebrow" = "実際のタスクを始める準備";
-"onboarding.guide.ready.title" = "機能ではなく成果から始める";
-"onboarding.guide.ready.body" = "「接続」で接続とモデルの選択を済ませ、最初のメッセージを送ります。ソースとツールは各アクセス方針に従います。";
-"onboarding.guide.task.day" = "今日を計画";
-"onboarding.guide.task.day_detail" = "予定と未完了タスクを実行可能な計画にまとめる";
-"onboarding.guide.task.document" = "文書を処理";
-"onboarding.guide.task.document_detail" = "ファイルを添付して抽出、比較、確認を依頼";
-"onboarding.guide.task.research" = "テーマを調査";
-"onboarding.guide.task.research_detail" = "最新情報を検索し、根拠を引用";
-"onboarding.guide.task.project" = "プロジェクトを確認";
-"onboarding.guide.task.project_detail" = "ワークスペースを調べ、リスクと計画を提示";
-"onboarding.guide.ready.memory_note" = "長期記憶は任意で、表示・編集できます。Nola はあなたと共に学び、勝手には学びません。";
-"onboarding.guide.action.start" = "Nola を使い始める";
-"onboarding.guide.action.next" = "続ける";
-"onboarding.guide.back" = "戻る";
-"onboarding.guide.source.calendar_detail" = "予定の計画やスケジュールの回答に直近のイベントを使用";
 "chat.assistant.processing" = "Nola が処理しています";
 "chat.assistant.phase.planning" = "次の手順を計画しています";
 "chat.assistant.phase.compacting" = "コンテキストを整理中";
 "chat.assistant.phase.searching" = "情報源を検索しています";
-"chat.assistant.phase.tools" = "ツールを使用しています";
 "chat.assistant.phase.verifying" = "結果を確認しています";
-"chat.assistant.phase.composing" = "回答を作成しています";
-"chat.assistant.phase.waiting" = "確認を待っています";
 "chat.host_tool.resource.operation.read" = "読み取り";
 "chat.host_tool.resource.operation.unknown" = "操作は未宣言です";
 "chat.host_tool.resource.operation.create" = "作成";
@@ -1209,7 +1010,6 @@
 "data_source.policy.title" = "デフォルトのアクセス";
 "data_source.policy.section" = "コンテキストアクセス";
 "data_source.policy.note" = "自動使用、会話ごとの有効化、関連時のみ確認、またはブロックを選択します。";
-"data_source.contract.title" = "検証済み読み取り契約";
 "data_source.contract.summary" = "%d 件 · %d 分後に更新";
 "data_source.contract.verified" = "検証済み";
 "data_source.contract.needs_validation" = "検証が必要";
@@ -1231,7 +1031,6 @@
 "model.parameters.local_context_memory_hint" = "64K を推奨コンテキスト目標とします。実際のメモリ使用量はモデル構造と KV キャッシュ精度にも依存します。メモリが限られる端末では 0.8B、高メモリ端末では 4B を選択してください。";
 "model.center.local_selected_format" = "%@ を選択しました。ローカルで実行するときに起動してください。";
 "model.center.remote_selected_format" = "%@ を有効にしました。";
-"settings.section.privacy" = "プライバシー";
 
 /* macOS データ・機能センター */
 
@@ -1241,9 +1040,6 @@
 "chat.context.delete" = "削除";
 "chat.context.skills.delete_title" = "この Skill を削除しますか？";
 "chat.context.skills.delete_message" = "今後の会話には挿入されなくなります。";
-"chat.context.mcp.delete_title" = "この MCP エンドポイントを削除しますか？";
-"chat.context.mcp.delete_message" = "このエンドポイントのツールとリソースは利用できなくなります。";
-"chat.context.mcp.endpoint_required" = "エンドポイントが必要です";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1280,7 +1076,6 @@
 "Waiting for log entries" = "ログを待機中";
 "Detailed logging is active. New runtime events will appear here automatically." = "詳細ログは有効です。新しい実行イベントが自動的に表示されます。";
 "Detailed logging is off." = "詳細ログはオフです。";
-"Only warnings and errors are recorded until debug logging is enabled in Settings." = "デバッグログを有効にするまでは警告とエラーのみ記録されます。";
 "Warnings & Errors" = "警告とエラー";
 "Ready" = "準備完了";
 "Search templates" = "テンプレートを検索";
@@ -1292,7 +1087,6 @@
 "Cached Content" = "キャッシュ内容";
 "Refreshing" = "更新中";
 "Enable %@" = "%@を有効にする";
-"settings.section.reset" = "リセット";
 "settings.notifications.status.updating" = "権限を確認中…";
 "settings.notifications.status.disabled" = "Nola でオフ";
 "settings.notifications.status.ready" = "iOS で許可済み";
@@ -1379,7 +1173,6 @@
 "scheduled.actions.toggle.accessibility" = "%@を有効にする";
 "scheduled_actions.journal.storage_unavailable" = "ローカルの結果ストレージを利用できません。";
 "scheduled_actions.journal.not_found" = "この実行結果は利用できなくなりました。";
-"url_sources.row.toggle.accessibility" = "%@を有効にする";
 "url_sources.preview.title" = "検証済みプレビュー";
 "url_sources.discard.title" = "変更を破棄しますか？";
 "url_sources.discard.confirm" = "破棄";
@@ -1390,7 +1183,6 @@
 /* Personal intelligence capabilities */
 "personal.capabilities.title" = "機能ライブラリ";
 "personal.capabilities.gateway.count" = "有効";
-"personal.capabilities.subtitle" = "会話をまたいで利用できるワークフローと接続ツールです。";
 "personal.capabilities.skills" = "スキル";
 "personal.capabilities.type" = "機能タイプ";
 "personal.capabilities.search" = "機能を検索";
@@ -1398,8 +1190,6 @@
 "personal.capabilities.add_mcp" = "MCP を追加";
 "personal.capabilities.no_results" = "一致する機能がありません";
 "personal.capabilities.no_results.detail" = "別の検索語をお試しください。";
-"personal.capabilities.empty" = "機能はまだありません";
-"personal.capabilities.empty.detail" = "作成すると会話をまたいで利用できます。";
 "personal.capabilities.untitled_skill" = "名称未設定のスキル";
 "personal.capabilities.saved" = "変更を保存しました";
 "personal.capabilities.edit" = "編集";
@@ -1430,8 +1220,6 @@
 "Open in New Window" = "新しいウインドウで開く";
 "Rename…" = "名前を変更…";
 "What should we work on?" = "何から始めますか？";
-"Ask a question, open a workspace, or bring in a document." = "質問するか、ワークスペースを開くか、文書を追加してください。";
-"Copy as Markdown" = "Markdown としてコピー";
 "Quick Look" = "クイックルック";
 "Open" = "開く";
 "Reveal in Finder" = "Finderで表示";
@@ -1470,7 +1258,6 @@
 "model.parameters.frequency_penalty.hint" = "単語やフレーズの繰り返しを減らします。";
 "model.parameters.presence_penalty.hint" = "新しい話題を取り入れやすくします。";
 "model.parameters.repetition_penalty.hint" = "ローカル推論での繰り返しを制御します。";
-"model.parameters.top_k.hint" = "可能性の高い候補トークンだけからサンプリングします。";
 "scheduled.runs.load_failed" = "実行履歴は一時的に利用できません";
 "scheduled.runs.loading" = "実行履歴を読み込み中…";
 "settings.notifications.frequency" = "通知頻度";
@@ -1525,10 +1312,7 @@
 "data_source.policy.summary.ask_when_relevant" = "このソースが必要になったとき、Nola が使用前に確認します。";
 "data_source.policy.summary.blocked" = "会話やオートメーションには提供されません。";
 "personal.capabilities.gateway.summary" = "%d件のスキル · %d件のMCP";
-"prompt.templates.discard.action" = "変更を破棄";
-"prompt.templates.discard.title" = "未保存の変更を破棄しますか？";
 "settings.logs.clear" = "ログを消去";
-"settings.logs.clear.confirm.message" = "ローカルの診断ログファイルを完全に削除します。";
 "settings.logs.clear.confirm.title" = "すべてのログを消去しますか？";
 "settings.logs.search" = "ログを検索";
 "settings.logs.share" = "ログを共有";
@@ -1542,7 +1326,6 @@
 "chat.task.guidance.send" = "指示を送信";
 "model.web_host.setup" = "アドレスとトークンを入力";
 "model.web_host.setup.start" = "パソコンの Nola で「接続」を開き、他の端末からの操作を許可してスマホ用の QR コードを作成します。";
-"model.web_host.setup.copy" = "スマートフォンまたはタブレット用のコードとリンクを作成します。ここでスキャンするかリンクを貼り付け、接続を確認します。どちらも他人に教えないでください。";
 "model.web_host.checking" = "パソコンを確認中…";
 "model.web_host.checking.detail" = "パソコンの識別情報と接続権限を確認してからペアリング情報を保存します。";
 "model.web_host.error.protocol" = "このパソコンの権限プロトコルには対応していません。パソコンの Nola を更新して再度お試しください。";
@@ -1558,7 +1341,6 @@
 "model.host.messaging.summary" = "%1$lld / %2$lld 接続済み · バックグラウンドワーカー %3$@";
 "model.host.messaging.running" = "実行中";
 "model.host.messaging.stopped" = "停止中";
-"model.host.messaging.providers" = "Telegram · WhatsApp · WeChat公式アカウント · WeCom";
 "model.host.messaging.manage" = "ホストで管理";
 "chat.execution_unit.choose" = "実行ユニットを選択";
 "chat.execution_unit.not_installed" = "未インストール";
@@ -1586,9 +1368,6 @@
 "Configure API and local models" = "API とローカルモデルを設定";
 "Skills & MCP" = "スキルと MCP";
 "Browse and configure available capabilities" = "利用可能な機能を閲覧・設定";
-"Create reusable instructions for conversations and automations." = "会話やオートメーションで再利用できる指示を作成します。";
-"onboarding.guide.selection.selected" = "選択済み";
-"onboarding.guide.selection.not_selected" = "未選択";
 
 "personal.intelligence.page.subtitle" = "長期記憶、再利用できる機能、学習の根拠。";
 "chat.host_pairing.verified" = "確認済み";
@@ -1608,7 +1387,6 @@
 
 "chat.empty.configure_host" = "ホストを設定";
 
-"chat.host.connection.unavailable" = "ホストに接続できません。Mac で Nola が起動しており、両方のデバイスが同じネットワーク上にあることを確認してください。";
 
 "chat.model.host_checking" = "ホストに接続中";
 
@@ -1616,7 +1394,6 @@
 
 "chat.empty.mode.host_checking" = "パソコンに接続して利用可能なツールを確認しています…";
 
-"chat.empty.mode.host_unavailable" = "パソコンに接続できません。ネットワークと、パソコンで Nola が起動して共有がオンになっているかを確認してください。";
 
 "chat.empty.retry_host" = "接続を再試行";
 
@@ -1629,13 +1406,11 @@
 "chat.style.inherit_model" = "モデルの既定値を使用";
 "chat.more_settings.model_output.scoped_footer" = "会話の上限はこの会話だけに適用されます。詳細な既定値はこのモデルを使うすべての会話に適用されます。";
 "chat.more_settings.conversation_model_limits" = "この会話のモデル上限";
-"chat.more_settings.conversation_model_limits_hint" = "コンテキストと出力の上限を変更するか、モデルの既定値を継承します。";
 "chat.more_settings.conversation_model_limits_footer" = "未設定の上限はモデルの既定値を継承します。この設定は現在の会話とモデルにのみ適用されます。";
 "model.parameters.max_context_length" = "コンテキストウィンドウ";
 "model.parameters.max_output_tokens" = "出力トークン上限";
 "chat.task.state.sealed" = "実行が終了しました";
 "chat.host_tool.status.pending" = "待機中";
-"chat.host_tool.status.waiting_input" = "入力が必要";
 "chat.host_tool.status.sealed" = "確定済み";
 "chat.tool_reader.open" = "リーダーで開く";
 "chat.tool_reader.snapshot" = "開いた時点のテキストです。更新を見るには開き直してください。";
@@ -1708,14 +1483,12 @@
 "Historical content" = "履歴コンテンツ";
 "Incomplete" = "未完了";
 "Retry" = "再試行";
-"64–1,000,000" = "64–1,000,000";
 
 /* Shared execution and history UI. */
 "Conversation %@" = "会話 %@";
 "The result is still unconfirmed. Refresh before trying again." = "結果を確認できていません。再試行する前に更新してください。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "リクエスト %@ は受理されましたが、結果は未確認です。再送信する前に更新してください。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作は %@ の新しいリビジョンと競合しました（想定 %llu、現在 %llu）。";
-"chat.execution_process" = "実行過程";
 "chat.context.auxiliary.refresh_unavailable" = "ローカル状態を読み込みました。現在のモデルアダプターでは元の補助呼び出し元を更新できません。";
 "chat.context.auxiliary.refresh_report" = "補助呼び出し元：更新済み %d、未確認 %d、別のホストのためスキップ %d、失敗 %d。";
 "chat.context.auxiliary.refresh_more" = "ほかにも呼び出し元があります。再読み込みすると次のバッチを更新します。";
@@ -1731,24 +1504,16 @@
 "chat.permission_state.unavailable" = "この会話の権限を確認できませんでした。権限設定を確認してから、もう一度お試しください。";
 "room.model" = "モデル";
 "room.older_messages" = "以前のメッセージ";
-"room.latest" = "最新のメッセージ";
-"room.stop" = "停止";
 "room.resume" = "再開";
 "Invalid model configuration field: %@" = "モデル設定のフィールドが無効です：%@";
 
 /* Localization coverage for current runtime UI. */
 "@" = "@";
-"Acknowledge A" = "Aを確認";
 "Anthropic Messages" = "Anthropic メッセージ";
 "Chat Completions" = "チャット補完";
 "Responses" = "応答";
-"Room permission fixture" = "ルーム権限テスト";
-"Save the draft before sending." = "送信する前に下書きを保存してください。";
-"Submission status not confirmed. Retry checks the same request." = "送信状態を確認できません。同じリクエストを再試行して確認します。";
-"Switch to B" = "Bに切り替え";
 "The mentioned assistant is unavailable. Remove or replace the mention." = "指定したアシスタントは利用できません。メンションを削除するか置き換えてください。";
 "Unknown startup error" = "不明な起動エラー";
-"移除未执行的表单操作" = "未実行のフォーム操作を削除";
 "chat.context.compact.completed" = "コンテキストの整理が完了しました。";
 "chat.context.host.compacted" = "コンテキストを圧縮しました。";
 "chat.context.host.no_history" = "容量を削減できなかったため、会話をそのまま保持しました。";
@@ -1774,27 +1539,10 @@
 "model.connections.endpoint" = "APIエンドポイント";
 "model.connections.name" = "接続名";
 "model.connections.protocol" = "プロトコル";
-"room.accepted" = "受信済み · 割り当て待ち";
 "room.agent_description" = "役割と得意分野";
-"room.blocked" = "対応が必要です";
-"room.cancel_pending" = "保留中のメッセージをキャンセル";
-"room.cancelled" = "キャンセル済み";
-"room.completed" = "完了";
-"room.executing" = "処理中";
-"room.failed" = "完了できませんでした";
-"room.incomplete" = "未完了";
-"room.member_unavailable" = "利用できないアシスタント";
-"room.message_placeholder" = "メッセージを入力、@ でアシスタントを指定";
-"room.remove_mention" = "メンションを削除";
-"room.retry" = "再試行";
-"room.selected" = "受信済み · 開始待ち";
-"room.sending" = "送信中…";
-"room.status_unknown" = "状態を確認できません";
 "Unable to open Nola data" = "Nolaのデータを開けません";
 "Your existing data has been preserved. No database was reset or converted." = "既存のデータは保持されています。データベースのリセットや変換は行われていません。";
 "Experts" = "エキスパート";
-"No available experts" = "利用できるエキスパートはいません";
-"Retry expert reply" = "エキスパートの返信を再試行";
 "Search experts" = "エキスパートを検索";
 
 "chat.mention.no_matches" = "一致する専門家がいません";
@@ -1825,13 +1573,6 @@
 "chat.more_settings.computer_use.disconnected" = "デスクトップホスト未接続";
 
 // Local composer commands
-"composer.command.model" = "モデル";
-"composer.command.experts" = "エキスパート";
-"composer.command.resources" = "リソース";
-"composer.command.permissions" = "権限";
-"composer.command.plan" = "計画";
-"composer.command.search" = "検索";
-"composer.command.stop" = "停止";
 "composer.command.help" = "コマンド";
 
 "workspace.title" = "ワークスペース";
@@ -1841,15 +1582,7 @@
 "workspace.records" = "履歴";
 
 /* Current prototype: Today, expert presentation and message actions. */
-"workspace.today.title" = "今日";
-"workspace.today.waiting" = "あなたの応答待ち";
-"workspace.today.underway" = "進行中";
-"workspace.today.updates" = "最近の更新";
 "workspace.today.recent" = "最近の会話";
-"workspace.today.markRead" = "既読にする";
-"workspace.today.empty" = "対応が必要な項目はありません";
-"workspace.today.emptyDetail" = "新しい更新や応答が必要な会話がここに表示されます。";
-"workspace.today.manage" = "ワークスペースを管理";
 "workspace.models" = "モデル";
 "workspace.settings" = "設定";
 "expert.color.title" = "吹き出しの色";
@@ -1864,24 +1597,16 @@
 "expert.color.pink" = "ピンク";
 "chat.message.edit" = "編集して再送信";
 "chat.message.editWait" = "編集する前に現在の応答を停止するか、完了を待ってください。";
+"chat.message.editStale" = "会話が更新されました。会話を開き直してから、このメッセージを編集してください。";
 "chat.message.editPreservesOriginal" = "このメッセージ以降を同じ会話内で置き換えて再送信します。入力中の下書きは保持されます。";
 "chat.message.saveResend" = "保存して再送信";
 "chat.message.resendUnavailable" = "元の実行設定を確認するまで、このメッセージは再送信できません。";
 
-"workspace.today.upNext" = "次の予定";
-"workspace.today.noQueuedPlans" = "待機中の予約実行はありません。";
-"workspace.today.queuedInstance" = "待機中の予約実行";
 "workspace.today.needsResponse" = "回答を待っています";
 
-"workspace.today.moreFacts" = "会話と計画にほかの項目があります";
 
-"workspace.today.attention" = "確認が必要";
 
-"workspace.today.expertDestinationUnconfirmed" = "一部の専門家タスクの所属する会話を確認できません。";
 
-"room.pending_expert_message" = "専門家の処理が開始を待っています。";
-"room.resume_complete_experts" = "元の専門家メッセージを再開";
-"room.retry_expert_reply" = "専門家の返信を再試行";
 
 // Expert directory management
 "experts.manage" = "エキスパートを管理";
@@ -1897,7 +1622,6 @@
 
 "experts.savedModelUnavailable" = "保存済みモデル（利用不可）";
 
-"experts.savedTemplateUnavailable" = "保存済みテンプレート（読み取り不可）";
 
 "experts.templateUnavailable" = "選択したテンプレートを読み取れません。";
 
@@ -1941,17 +1665,14 @@
 "model.setup.saved" = "保存して既定に設定済み · 未テスト";
 "model.setup.configured" = "設定済みのモデル";
 "model.setup.source" = "モデルのソース";
-"model.setup.service" = "サービスのアドレス";
 "model.setup.missing" = "下書きは残ります。設定が終わったら、ここに戻って送信してください。";
 "model.setup.discover" = "モデルを検索";
 "model.setup.discovered" = "検出されたモデルを選択";
-"model.setup.choose" = "モデルを選択";
 "model.setup.discovery_empty" = "モデルが返されませんでした。モデルIDを手動で入力できます。";
 "model.setup.discovery_manual" = "モデルIDを手動で入力して保存することもできます。";
 "model.setup.api_key" = "APIキー";
 "model.setup.show_key" = "API キーを表示";
 "model.setup.hide_key" = "API キーを隠す";
-"model.connections.add" = "モデル提供元を追加";
 "model.connections.edit" = "接続を編集";
 "model.connections.delete" = "接続を削除";
 "model.connections.delete_hint" = "この接続とそのすべてのモデルをこのデバイスから削除します。チャットは残ります。";
@@ -1973,7 +1694,6 @@
 "Response stopped" = "応答を停止しました";
 "activity.agent" = "エージェント";
 "activity.all" = "すべて";
-"activity.conversation" = "チャット";
 "activity.loadMore" = "さらに読み込む";
 "activity.openSource" = "元の会話を開く";
 "activity.plan" = "計画";
@@ -2008,13 +1728,8 @@
 "a2ui.history.version" = "内容を表示";
 "activity.emptyResponse" = "現在、応答が必要な項目はありません";
 "activity.fullResultInSource" = "結果の全文は元の会話を開いて確認してください。";
-"activity.localScope" = "受信したリモートの結果を含む、このデバイスに保存された実行記録です。";
-"activity.localSummaries" = "ローカルの要約";
-"activity.planHistory" = "計画の履歴";
 "activity.reviewSource" = "元の会話で確認または応答";
 "activity.search" = "タイトル、出典、結果の状態を検索";
-"activity.sourceActions" = "承認、入力、復旧には元の会話の現在の操作項目を使用します。";
-"activity.sourceUnavailable" = "このデバイスでは元の会話にアクセスできません。";
 "activity.unavailable" = "この実行記録は利用できなくなりました。";
 "appearance.system" = "システム設定に従う";
 "chat.message.checkOriginalRequest" = "元のリクエストを確認";
@@ -2028,7 +1743,6 @@
 "information.memory.detail" = "分類、根拠、信頼度";
 "information.plans.detail" = "スケジュール、状態、実行履歴";
 "information.sources.detail" = "文書、接続、アクセスポリシー";
-"information.subtitle" = "大切なものを、ひとつに。";
 "model.execution.reasoning" = "推論の要約";
 "personal.intelligence.memories.load_more" = "記憶をさらに読み込む";
 "prompt.templates.error.catalog" = "テンプレート一覧に競合する識別情報があります。";
@@ -2037,7 +1751,6 @@
 "prompt.templates.error.identity" = "このテンプレートには有効なアクセス識別情報がありません。";
 "prompt.templates.error.missing" = "選択したテンプレートは利用できません。利用可能なテンプレートを選択してください。";
 "prompt.templates.error.unavailable" = "テンプレート一覧を読み取れませんでした。";
-"workspace.today.subtitle" = "会話、最新情報、今後の計画。";
 "Task conversation · Read only" = "タスクの会話 · 読み取り専用";
 "Load earlier messages" = "以前のメッセージを読み込む";
 "Task instructions" = "タスクの指示";
@@ -2045,7 +1758,6 @@
 "Reasoning" = "推論";
 "Task result" = "タスクの結果";
 "composer.command.noRun" = "実行中のタスクはありません。";
-"composer.command.invalid" = "コマンドまたは引数が無効です。/ を入力すると使用可能なコマンドを表示できます。";
 
 /* Execution ownership and context scope */
 "activity.execution" = "今回の実行";
@@ -2055,14 +1767,10 @@
 "activity.context.task" = "タスクの説明、選択した参照、独立した作業履歴。元の会話全体はコピーされません。";
 "activity.context.conversation" = "この会話に保持されたコンテキストと許可済みの参照。他の会話の非公開記録は含まれません。";
 "activity.context.unavailable" = "この記録のコンテキストの所属を確認できません";
-"activity.executionBoundary" = "実行が終わっても、目標全体が達成されたとは限りません。";
 
 /* Core-admitted reasoning tiers */
 "model.parameters.reasoning_tier" = "推論の強度";
 "model.parameters.reasoning_tier.automatic" = "モデルの既定値";
-"model.parameters.reasoning_tier.concise" = "簡単";
-"model.parameters.reasoning_tier.balanced" = "標準";
-"model.parameters.reasoning_tier.detailed" = "複雑";
 
 "navigation.directoryComputerHint" = "表示するチャット一覧だけを切り替えます。既定のパソコンとモデルは変わりません。";
 "navigation.directoryPairFirst" = "まずペアリングして、パソコンのチャットを引き継ぐ";
@@ -2080,9 +1788,7 @@
 "mcp.permission.http_server" = "設定済み HTTP サーバー";
 "mcp.permission.server_and_model" = "HTTP サーバーと選択中のモデル";
 
-"execution.scope.local" = "ツールはこの端末で実行され、この端末の利用可能なツールとファイルを使用します。";
 "execution.scope.host" = "この端末から指示を送ると、パソコンの Nola がそのパソコンのファイルとツールで作業します。";
-"execution.scope.child" = "子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。";
 "execution.scope.noApprovalBridge" = "Nola の承認連携はありません。確認が必要な操作は実行側の権限により拒否される場合があります。";
 
 // Software update
@@ -2097,15 +1803,12 @@
 "softwareUpdate.failed" = "更新に失敗しました。再試行してください。";
 "softwareUpdate.verified" = "ダウンロード完了。署名と整合性を確認済み";
 "softwareUpdate.dataHint" = "インストール前に実行中のタスクを終了してください。会話データを自動変換・再作成しません。";
-"softwareUpdate.hostHint" = "接続中の Nola Host を更新します。ブラウザー UI は Host と一緒に配布されます。";
-"softwareUpdate.downloadRequested" = "ダウンロードを要求しました。検証後に保存されます。失敗はダウンロード画面に表示されます。";
 "softwareUpdate.status.disabled" = "更新の配信元が未設定です";
 "softwareUpdate.status.not_checked" = "まだ確認していません";
 "softwareUpdate.status.up_to_date" = "公開されている最新版です";
 "softwareUpdate.status.ahead" = "現在のビルドは公開版より新しいです";
 "softwareUpdate.status.unavailable" = "このプラットフォーム用の更新はありません";
 "softwareUpdate.status.available" = "新しいバージョンがあります";
-"softwareUpdate.installPermission" = "必要に応じて Nola のアプリインストールを許可し、戻ってもう一度開いてください。";
 "softwareUpdate.status.incompatible_data" = "新しいデータ形式が異なるため更新を停止しました。既存データは保持されます。";
 
 "model.delete.failed" = "モデルを削除できませんでした。もう一度お試しください。";
@@ -2141,16 +1844,12 @@
 // Compact bibliography and live process headings.
 "chat.sources.all" = "すべての出典を表示";
 "chat.sources.fewer" = "出典を折りたたむ";
-"chat.processing" = "処理中";
 "chat.skill.deep_research" = "詳細調査";
 
 "model.protocol.guidance" = "ツールと推論を併用する場合は、サービスが対応していれば Responses を選択してください。一部の Chat Completions モデルでは推論を明示的に無効にする必要があります。";
 
-"information.recentKnowledge" = "最近の知見";
 
-"information.recentConversations" = "最近の会話";
 
-"activity.recentLoaded" = "件の最近の記録";
 
 /* Model connection draft protection */
 "model.setup.discard_title" = "保存していない変更を破棄しますか？";
@@ -2164,9 +1863,7 @@
 "experts.useModelDefaults" = "モデルのデフォルト設定を使用";
 "experts.reasoning.inherit" = "モデル設定を継承";
 "experts.reasoning.unknown" = "このモデルは推論レベルを宣言していないため、既定の設定を継承します。";
-"experts.role.details" = "プロンプト、ツールと Skill";
 "experts.role.tools" = "ツールパック";
-"experts.role.permissions" = "これらの機能は役割の説明です。ツールの実行には引き続き該当する権限が必要です。";
 "experts.mention.changed" = "このエキスパートは変更またはアーカイブされました。更新された一覧から選び直してください。";
 "experts.mention.rejoin_title" = "最新のエキスパート設定を使用しますか？";
 "experts.mention.rejoin_message" = "この会話では古い設定が使われています。再追加すると、以降のメッセージは最新設定を使い、以前のメッセージは保持されます。";
@@ -2192,7 +1889,6 @@
 "expert.history.unavailable" = "履歴を読み込めません";
 "expert.history.changed" = "エキスパートの会話が変更されました。更新して再試行してください。";
 "expert.history.unsupportedParent" = "この会話は iOS では続行できません。作成したクライアントで開いてください。";
-"expert.history.peerName" = "エキスパート";
 
 "experts.mainHostUpgrade" = "メインの会話から専門家を利用するには、接続した Host を更新してください。";
 
@@ -2224,16 +1920,12 @@
 "chat.host.reconnect_bound" = "この会話を続けるには、接続設定で元のパソコンに再接続してください。";
 "chat.host.source_unavailable" = "この会話の接続元 Host を確認できません。";
 
-"composer.command.goal" = "目標";
 "chat.composer.attach_photos" = "写真";
 "model.center.start_blocked_hint" = "別のローカルモデルが実行中です。先に停止してから開始してください。";
 "model.web_host.forget_pairing" = "このパソコンの登録を解除";
 "model.web_host.forget_pairing.footer" = "このパソコンのペアリング情報とトークンを削除します。次に接続するときは再度ペアリングが必要です。";
-"chat.context.mcp.empty" = "利用可能な MCP サーバーはまだありません。";
-"chat.context.mcp.local.footer" = "「%1$@ → %2$@」でローカル MCP サーバーを管理できます。";
 
 "onboarding.first_chat.body" = "始め方を選びます。後で「%@」から変更できます。";
-"onboarding.first_chat.choose_model" = "モデルを選ぶ";
 "chat.context.documents.read_error" = "保存済みの書類を読み込めません。この画面を閉じて開き直してください。";
 "chat.context.documents.conflict" = "別の場所で書類が変更されました。この画面を開き直して最新の一覧を編集してください。";
 "chat.context.import.limit" = "30件の上限に達しました。次のファイルは追加されませんでした：%@";
@@ -2242,8 +1934,6 @@
 "chat.context.documents.blank" = "%@ に本文を入力するか、空の書類を削除してください。";
 
 "chat.history.otherClientReadOnly" = "読み取り専用です。会話を続けるには、作成したクライアントで開いてください。";
-"chat.history.ambiguousIDs" = "大文字と小文字だけが異なる会話 ID が存在します。作成したクライアントで開いてください。";
-"experts.executor.requiresHost" = "このコーディングエージェントを実行するホストに接続し、ホストの会話でエキスパートを選択してください。";
 
 "harness.plugins" = "プラグイン";
 "harness.host" = "接続済みのパソコンを選択してください";
@@ -2273,15 +1963,10 @@
 "model.setup.preset.custom" = "手動で入力";
 "model.setup.presets" = "プロバイダーのプリセット";
 "onboarding.capability.cloud.detail" = "ChatGPT にログインするか、API キーでサービスに接続します。";
-"onboarding.capability.cloud.title" = "クラウド API";
 "onboarding.capability.host.detail" = "パソコンの会話を引き継ぎます。タスクは引き続きパソコンで実行されます。";
-"onboarding.capability.host.title" = "Mac の Nola Server";
 "onboarding.capability.local.detail" = "モデルをダウンロードして、このデバイスでオフラインで使えます。";
-"onboarding.capability.local.title" = "端末内のプライベートモデル";
 "settings.about.version" = "アプリのバージョン";
 "settings.diagnostics.logs" = "診断ログ";
-"settings.group.about_diagnostics" = "このアプリと診断";
-"workspace.plans.empty_subtitle" = "実行予定のプランはありません";
 "chat.context.pane.picker" = "会話の詳細";
 "chat.context.metric.measurement" = "コンテキスト";
 "chat.context.metric.estimated_request" = "次回リクエストの推定値";
@@ -2379,13 +2064,10 @@
 "chat.context.skills.category.workspace" = "ワークスペースとコード";
 "chat.context.skills.category.custom" = "その他";
 "chat.context.mcp.default_name" = "MCP サーバー";
-"chat.context.field.description_optional" = "説明（任意）";
 "chat.context.skills.untitled" = "無題のスキル";
 "chat.context.skills.enabled_desc" = "有効。以降の会話で利用できます";
 "chat.context.skills.disabled_desc" = "無効。コンテキストを消費しません";
-"chat.context.skills.host.header" = "接続先ホストのスキル";
 "chat.context.skills.host.enabled" = "ホストで有効";
-"chat.context.skills.host.disabled" = "ホストで無効";
 "chat.context.use" = "使う";
 "chat.context.skills.invocation.default_name" = "スキル";
 "chat.context.skills.invocation.format" = "「%@」スキルを使用：";
@@ -2420,7 +2102,6 @@
 "chat.task.stall_timeout" = "応答がなかったため、サブエージェントがタイムアウトしました。";
 "experts.bubble_color.title" = "吹き出しカラー";
 "experts.empty.search" = "一致するエキスパートがありません";
-"experts.empty.search_hint" = "別のキーワードを試すか、新しいエキスパートを作成してください。";
 "experts.empty.subtitle" = "上のロールカードをタップしてすばやく作成するか、モデル・プロンプト・吹き出しカラーを最初からカスタマイズできます。";
 "experts.empty.title" = "カスタムエキスパートはまだありません";
 "experts.preview.placeholder_desc" = "チャットやグループスレッドで専用の識別吹き出しを使って返信します";
@@ -2434,7 +2115,6 @@
 "experts.section.model" = "モデルと推論";
 "experts.section.role" = "テンプレートとシステムプロンプト";
 "experts.section.tools" = "ツールセットとサブエージェント";
-"experts.starter_roles.hint" = "タップして使用";
 "experts.starter_roles.title" = "クイック作成 · おすすめロール";
 "experts.subagent.caption" = "メインアシスタントが複雑なタスクをこのエキスパートに直接委任し、そのプロンプトとツールセットを引き継げます。";
 "experts.subagent.toggle" = "サブエージェントとしての直接呼び出しを許可";
@@ -2481,7 +2161,6 @@
 "model.local.downloads_count" = "%@ ダウンロード";
 "chat.more_settings.select_conversation_first" = "パラメータを編集する前に会話を選択してください";
 "chat.context.reload_memory_before_saving" = "保存する前にメモリプロファイルを再読み込みしてください";
-"chat.more_settings.conversation_model_limits.invalid" = "許可された範囲内の有効なトークン上限を入力してください（コンテキスト: 512–4,000,000、出力: 64–1,000,000）。";
 "chat.host.waiting_submission_confirmation" = "ホストによる元の送信確認を待っています。再送せずにキャンセルできます。";
 "error.networking.server_error" = "サーバーエラー (%d)";
 "error.networking.unknown" = "ネットワークエラー: %@";
@@ -2517,7 +2196,6 @@
 "chat.host_workspace.select" = "使用";
 "chat.host_workspace.loading" = "ディレクトリを読み込み中…";
 "chat.host_workspace.empty_dirs" = "共有可能なディレクトリがありません。ホストで共有ルートディレクトリを設定してください。";
-"model.host.manager.title" = "マイコンピュータ";
 "model.host.back_paired" = "ペアリング済みのパソコンに戻る";
 "model.host.add_host" = "パソコンを追加";
 "model.host.lan.discover" = "同じネットワークのパソコンを探す";
@@ -2526,14 +2204,11 @@
 "model.host.lan.none_found" = "パソコンが見つかりません。両方の端末が同じネットワークにあるか確認するか、下にペアリングリンクを貼り付けてください。";
 "model.host.lan.select" = "使用";
 "model.host.lan.section_title" = "同じネットワークのパソコン";
-"model.host.roster.current_section" = "現在の接続";
 "model.host.roster.previous_section" = "ほかのペアリング済みパソコン";
 "model.host.roster.reconnect" = "再接続";
 "model.host.status.online" = "オンライン";
 "model.host.status.offline" = "オフライン";
-"model.host.status.connecting" = "接続中";
 "model.host.card.models_count_format" = "%@ 他 %lld 件";
-"model.host.card.view_models" = "表示";
 "chat.composer.placeholder_host" = "%@ にメッセージを送信…";
 "chat.host_sheet.tab.directory" = "ディレクトリ";
 "chat.host_sheet.tab.models" = "ホストモデル";
@@ -2570,9 +2245,6 @@
 "personal.capabilities.github.close" = "完了";
 
 "host.permission.review_missing" = "ホストから操作の詳細が提供されませんでした。この要求は拒否できます。";
-"expert.host.expert_worker_unavailable" = "このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。";
-"expert.host.configuration_unavailable" = "専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。";
-"activity.emptyFiltered" = "フィルターまたは検索語を調整してください。";
 "activity.resetFilters" = "フィルターをリセット";
 "chat.history.loadEarlier" = "以前のメッセージを読み込む";
 "activity.tab.attention" = "要対応";
@@ -2580,31 +2252,12 @@
 "activity.section.attention" = "対応が必要";
 "activity.section.running" = "実行中";
 "activity.section.outcomes" = "最近の成果";
-"activity.action.viewProgress" = "進捗を見る";
-"activity.action.open" = "開く";
 "activity.technicalDetails" = "技術詳細";
-"activity.section.personal" = "近日の予定・誕生日";
-"activity.personal.birthday" = "誕生日";
-"activity.personal.calendar" = "予定";
-"activity.personal.reminder" = "リマインダー";
-"activity.personal.today" = "今日";
-"activity.personal.tomorrow" = "明日";
-"activity.personal.inDays" = "%d 日後";
-"information.hero.total" = "ライブラリ合計";
-"information.hero.notSynced" = "未更新";
-"information.stat.knowledge" = "知識";
-"information.stat.memory" = "記憶";
-"information.stat.sources" = "データソース";
 "information.hero.attention" = "確認が必要";
 "information.hero.attentionSources" = "%d 件のデータソースで確認または同期が必要です";
-"information.hero.attentionEmpty" = "ファイルやデータソースを追加して背景知識を充実させましょう";
-"information.hero.attentionHealthy" = "すべて正常 · 知識とデータソースは最新です";
-"information.section.entries" = "ライブラリ項目";
 "reply.attribution.expert" = "エキスパート";
 "reply.attribution.external_agent" = "外部エージェント";
-"reply.attribution.via_backend" = "%@ 経由";
 "model.chatgpt.account" = "ChatGPT アカウント";
-"model.chatgpt.title" = "ChatGPT でサインイン";
 "model.chatgpt.subtitle" = "別途 API キーを用意する必要はありません。";
 "model.connections.api_title" = "API でモデルを追加";
 "model.connections.api_detail" = "プロバイダを選ぶか、独自の URL を入力します。";
@@ -2641,7 +2294,6 @@
 "chat.context.cache.hit_ratio_format" = "命中 %@ / 入力 %@";
 "chat.context.cache.no_data" = "キャッシュデータはまだありません";
 "chat.execution.steps_count" = "%d ステップ";
-"chat.execution.stage.analyzing.completed" = "分析完了";
 "chat.execution.stage.exploring.active" = "コードベースを探索中…";
 "chat.execution.stage.editing.active" = "ファイルを編集中…";
 "chat.execution.stage.command.active" = "コマンドを実行して検証中…";
@@ -2663,29 +2315,16 @@
 "chat.execution.stage.delegating.group" = "サブタスク委任";
 "chat.execution.stage.analyzing.group" = "分析・計画";
 "chat.execution.stage.working.group" = "アクション";
-"chat.execution.stage.exploring.completed_count" = "%d 件探索";
-"chat.execution.stage.editing.completed_count" = "%d 件編集";
-"chat.execution.stage.command.completed_count" = "%d 件実行";
-"chat.execution.stage.web.completed_count" = "%d 件検索";
-"chat.execution.stage.memory.completed_count" = "メモリ %d 件";
-"chat.execution.stage.delegating.completed_count" = "%d 件委任";
-"chat.execution.stage.analyzing.completed_count" = "%d 件分析";
-"chat.execution.stage.working.completed_count" = "%d 件完了";
 "chat.more_settings.permissions_and_data.hint" = "グローバル信頼レベル、PIIマスキング、ツールポリシー、保存済みルールを管理します。";
 "chat.more_settings.global.header" = "セキュリティとグローバル設定";
-"chat.more_settings.global.footer" = "グローバルなセキュリティ、プライバシー、データ境界のルールは「設定 → 権限とデータ」で管理されます。";
 "chat.execution.stage.reading.active" = "ファイルを読み込み中…";
 "chat.execution.stage.reading.group" = "読み込み";
-"chat.execution.stage.reading.completed_count" = "%d 件読み込み";
 "chat.execution.stage.searching.active" = "コードベースを検索中…";
 "chat.execution.stage.searching.group" = "検索";
-"chat.execution.stage.searching.completed_count" = "%d 件検索";
 "chat.execution.stage.git.active" = "Git の状態を確認中…";
 "chat.execution.stage.git.group" = "Git";
-"chat.execution.stage.git.completed_count" = "Git %d 件";
 "chat.execution.stage.compacting.active" = "コンテキストを圧縮中…";
 "chat.execution.stage.compacting.group" = "コンテキスト圧縮";
-"chat.execution.stage.compacting.completed_count" = "%d 回圧縮";
 "chat.execution.stage.drafting.active" = "返信を作成中…";
 "chat.suggest.schedule.title" = "計画して実行";
 "chat.suggest.signals.title" = "最近の更新を確認";
@@ -2745,8 +2384,6 @@
 "tools.field.driver" = "ドライバー";
 "tools.field.activation_mode" = "有効化モード";
 "tools.field.read_only_only" = "読み取り専用ツールのみ";
-"tools.field.builtin_tools" = "内蔵ツール（カンマ区切り）";
-"tools.field.mcp_servers" = "MCP サーバー（カンマ区切り）";
 "tools.field.excluded_tools" = "除外ツール（カンマ区切り）";
 "tools.field.http_method" = "HTTP メソッド";
 "tools.field.url_template" = "URL テンプレート";
@@ -2797,12 +2434,6 @@
 "tools.ui.duplicate" = "複製";
 "tools.ui.advanced" = "詳細設定";
 "tools.ui.search" = "ツールを検索";
-"tools.ui.excluded" = "除外するツール";
-"tools.ui.newExpert" = "エキスパートを作成";
-"tools.ui.templates" = "組み込みエキスパート";
-"tools.ui.mine" = "マイエキスパート";
-"tools.ui.name" = "名前";
-"tools.ui.responsibility" = "役割";
 "tools.ui.sets" = "ツールセット";
 "tools.ui.default_set" = "既定のツール";
 "tools.ui.inherit" = "既定のツールを使用";
@@ -2816,10 +2447,7 @@
 "personal.intelligence.memory.other" = "その他";
 "chat.execution.stage.savingMemory.active" = "記憶を保存中…";
 "chat.execution.stage.savingMemory.group" = "記憶を保存";
-"chat.execution.stage.savingMemory.completed_count" = "記憶を%d件保存";
 
-"llm.error.invalid_non_json_response" = "上流サービスから解析できない非 JSON レスポンスが返されました。";
-"llm.error.invalid_api_base_url" = "無効な API ベース URL です";
 "The request could not be completed." = "リクエストを完了できませんでした。";
 "chat.permission.hybrid_session" = "このホストセッションのみ";
 "chat.permission.sticky_banner.title" = "操作が必要です — 権限を確認";
@@ -2835,9 +2463,7 @@
 "Enter a number" = "数値を入力";
 "Update service unavailable" = "アップデートサービスは利用できません";
 "%@, icon could not be rendered" = "%@、アイコンを描画できませんでした";
-"host.error.unsupported_permission_protocol" = "接続先のホストは未対応の権限プロトコルバージョンを使用しています。";
 "host.error.identity_changed" = "接続先ホストの ID が変更されました。再接続する前に既存のホストペアリングを削除してください。";
-"chat.room.retry_original_conversation" = "保留中のエキスパートメッセージは元の会話で再試行してください。";
 "model.parameters.token_range" = "%d ... %d トークン";
 "context.error.text_too_long" = "%@ は %d 文字以内にしてください。";
 "context.field.long_term_memory" = "長期メモリ";
@@ -2869,12 +2495,6 @@
 "context.suggestion.healthy.detail" = "現時点で圧縮は不要です。そのまま作業を続けられます。";
 "context.search.source.compact_snapshot" = "圧縮スナップショット";
 "context.search.source.archived_message" = "折りたたみ済みメッセージ";
-"llm.error.invalid_json_output" = "LLM の応答内容を期待される JSON としてデコードできませんでした（先頭サンプル: %@）";
-"llm.error.empty_choices" = "Chat completion の choices が空でした";
-"llm.error.unsupported_tool_calls" = "Chat completion が tool_calls を返しましたが、このフローでは未対応です";
-"llm.error.missing_message_content" = "Chat completion の最初の choice に message.content がありません";
-"llm.error.bad_request" = "リクエスト形式が不正です";
-"llm.error.upstream_error" = "上流サービスがエラーを返しました";
 "permission.error.denied" = "%@ の権限が拒否されました";
 "permission.error.request_failed" = "%@ の権限リクエストに失敗しました: %@";
 "health.workout.inactivity_reminder" = "%d 日間運動していません。健康維持のため、週に少なくとも 150 分の中強度の有酸素運動をおすすめします。";
@@ -2912,7 +2532,6 @@
 "sources.file.invalid_utf8" = "%@ を UTF-8 テキストとして読み取れません。";
 "chat.execution.stage.toolLookup.active" = "ツールを検索中…";
 "chat.execution.stage.toolLookup.group" = "ツール検索";
-"chat.execution.stage.toolLookup.completed_count" = "ツール検索 %d 回";
 "chat.action.listAutomations" = "自動化タスクの一覧";
 "chat.action.automationCount" = "自動化タスク %d 件";
 "chat.action.toolCount" = "見つかったツール %d 件";
@@ -2923,8 +2542,6 @@
 "chat.execution.stage.desktop.active" = "デスクトップアプリを操作中…";
 "chat.execution.stage.desktop.group" = "デスクトップ操作";
 
-"chat.thinking.live_seconds" = "思考中 · %d秒";
-"chat.thinking.thought_for_seconds" = "%d秒間思考しました";
 "chat.conversations.default_workspace" = "デフォルトワークスペース";
 "settings.conversations.group_by_workspace" = "ワークスペース別に会話を分類";
 "settings.conversations.auto_archive" = "非アクティブな会話を自動アーカイブ";
@@ -2983,8 +2600,6 @@
 "hub.connectedCount" = "%d 件接続済み";
 "hub.pairHostTitle" = "パソコンを接続";
 "hub.pairHostSubtitle" = "パソコンでの会話をここで続けられます。";
-"hub.hostConnected" = "接続済み";
-"hub.hostOffline" = "未接続";
 "hub.statusSynced" = "同期済み";
 "hub.statusNeedsAuth" = "要確認";
 "hub.statusDisabled" = "オフ";
@@ -3006,9 +2621,7 @@
 "hub.upcomingPlans" = "今後のスケジュール";
 
 "model.setup.step_provider" = "プロバイダを選択";
-"model.setup.step_credentials" = "接続情報";
 "model.setup.endpoint_title" = "接続先と API キー";
-"model.setup.step_model" = "モデル";
 "model.setup.pick_model" = "モデルを検索または選択";
 "model.setup.discovery_choice" = "提供元から一覧を取得するか、候補から選ぶか、モデル ID を入力してください。";
 "model.setup.found_count" = "利用可能なモデル（%lld）";
@@ -3023,13 +2636,6 @@
 "verify.empty" = "ここで発行したコードを別のコンピュータに入力すると、ホストからのタスクを受信できます。";
 "verify.mine" = "このチャットのタスク";
 "verify.active" = "連携中のタスク %1$d 件";
-"verify.coding" = "準備中";
-"verify.verifying" = "検証中";
-"verify.fixing" = "修正中";
-"verify.awaiting" = "レビュー待ち";
-"verify.approved" = "承認済み";
-"verify.failed" = "失敗";
-"verify.cancelled" = "キャンセル済み";
 "verify.pending" = "ホストの更新待ち";
 "verify.action_error" = "ホストからの確認がありません。更新して結果を確認してください。";
 "verify.running" = "実行中";

@@ -452,12 +452,13 @@ pub(super) fn paired_run_observation(
     let (status, worker, recovery) = if !seal.is_null() { ("sealed", "absent", "terminal") }
         else if active { ("running", "running", "observe") }
         else { ("running", "absent", "inconsistent") };
+    let usage = crate::daemon::local_context_usage_record(store, &saved["admission"]["identity"]).map_err(|(_, e)| e)?;
     Ok(envelope(json!({
         "protocol_version": 1, "client_id": client, "conversation_id": conv, "run_id": run,
         "assistant_message_id": id["assistant_message_id"], "status": status,
         "worker": {"state": worker, "generation": null}, "recovery": recovery,
         "permissions": permissions, "can_submit": !seal.is_null() && !worker_present,
-        "admission": saved["admission"], "terminal_seal": seal, "context_usage": null, "submission_receipt": saved
+        "admission": saved["admission"], "terminal_seal": seal, "context_usage": usage, "submission_receipt": saved
     })))
 }
 

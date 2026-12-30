@@ -188,9 +188,6 @@ data class ChatUiState(
     val modelRetry: String? = null,
     val error: String? = null,
     val pendingCommandId: String? = null,
-    val pendingExpertHostAdmission: com.nola.data.local.AndroidPendingExpertAdmission? = null,
-    val expertHostConfirmationStatus: String? = null,
-    val checkingExpertHostAdmission: Boolean = false,
     val userQuestionQueue: List<V2UserQuestionPrompt> = emptyList(),
     val submittingUserQuestionId: String? = null,
     val v2UiSurfaces: List<JsonObject> = emptyList(),
@@ -326,9 +323,6 @@ internal fun ChatUiState.beginAssistantTurn(
     error = null,
     queueErrorRes = null,
     pendingCommandId = null,
-    pendingExpertHostAdmission = null,
-    expertHostConfirmationStatus = null,
-    checkingExpertHostAdmission = false,
 )
 
 /** The page may have no row yet for a reply that Core already writes. */

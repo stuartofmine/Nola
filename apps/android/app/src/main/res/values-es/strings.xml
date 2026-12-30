@@ -751,7 +751,6 @@
     <string name="ui_version_readonly">Solo lectura</string>
     <string name="ui_version_unavailable">Esta versión no está disponible</string>
     <string name="ui_version_view">Ver contenido</string>
-    <string name="chat_resume_expert_message">Reanudar el mensaje original a expertos</string>
     <string name="canonical_part_error">Este paso ha fallado.</string>
     <string name="canonical_message_owner_error">Esta respuesta pertenece a una conversación no válida y no se puede mostrar.</string>
     <string name="tab_information">Biblioteca</string>
@@ -786,7 +785,6 @@
     <string name="model_attempt_details">Detalles técnicos</string>
     <string name="scheduled_result_delegated">Delegada</string>
     <string name="chat_copy_manually">Selecciona y copia el texto</string>
-    <string name="chat_edit_expert_delivery_progress">Entrega a expertos confirmada: %1$d/%2$d. Los expertos restantes conservan esta misma intención de edición.</string>
     <string name="chat_edit_preserves_original">Se reemplazarán este mensaje y todo lo posterior en la misma conversación. Se conservará tu borrador.</string>
     <string name="chat_previous_turn_settling">La solicitud anterior aún está finalizando. Tu entrada se conserva; vuelve a enviarla cuando termine.</string>
     <string name="chat_task_details">Detalles de la tarea · Solo lectura</string>
@@ -795,9 +793,6 @@
     <string name="expert_archive">Archivar</string>
     <string name="expert_archived">Archivado</string>
     <string name="expert_color_preview">Vista previa de la respuesta de este experto.</string>
-    <string name="expert_host_awaiting_confirmation">Esperando confirmación. Se conservan la solicitud original y el borrador.</string>
-    <string name="expert_host_check_original">Revisar solicitud original</string>
-    <string name="expert_host_reopen_confirmation">Esperando confirmación. Revisa la solicitud original para restablecer la conexión local.</string>
     <string name="expert_manage_source_local">Expertos en este dispositivo</string>
     <string name="expert_model_unavailable">Modelo no disponible: %1$s</string>
     <string name="expert_source_unavailable">Los expertos de esta conversación no están disponibles. Comprueba la conexión con el Host e inténtalo de nuevo.</string>
@@ -925,7 +920,6 @@
     <string name="expert_mention_needs_text">Escribe lo que quieres que haga el experto.</string>
     <string name="expert_mention_plain">Usar como texto normal</string>
     <string name="expert_mention_upgrade_host">Actualiza el host conectado para mencionar expertos. También puedes enviar texto normal.</string>
-    <string name="expert_executor_requires_host">Conecta el equipo que ejecuta este agente de programación y selecciona al experto en una conversación de ese equipo.</string>
     <string name="chat_permission_install_github_skill">Descargar y activar un Skill de %1$s para futuros chats en este teléfono.</string>
     <string name="harness_plugins">Plugins</string>
     <string name="harness_device_note">Conecta el equipo donde se ejecutan tus plugins para usarlos aquí.</string>
@@ -1037,9 +1031,6 @@
     <string name="models_local_search_hint">Buscar modelos GGUF o pegar URL / owner/repo</string>
     <string name="models_local_search_empty">No se encontraron modelos GGUF.</string>
     <string name="models_local_import_url">Descargar URL GGUF personalizada</string>
-    <string name="expert_plain_text_only">Los mensajes solo para expertos actualmente admiten únicamente texto sin formato. Elimina los archivos adjuntos e inténtalo de nuevo.</string>
-    <string name="expert_retrying_original_selection">Reintentando este mensaje con su selección original de expertos.</string>
-    <string name="expert_messages_unconfirmed">No se pudieron confirmar los mensajes de los expertos</string>
     <string name="chat_save_failed_detail">Error al guardar: %1$s</string>
     <string name="common_open_link_failed">No se pudo abrir el enlace o el archivo.</string>
     <string name="settings_system_language">Ajustes de idioma del sistema</string>
@@ -1125,8 +1116,6 @@
     <string name="skill_github_install_action">Instalar</string>
     <string name="skill_github_source_required">Introduce un repositorio o una URL de GitHub.</string>
     <string name="skill_github_installed_success">Habilidad «%1$s» instalada.</string>
-    <string name="expert_host_expert_worker_unavailable">Este anfitrión no puede ejecutar al experto. Continúa en la conversación principal o cambia a un anfitrión compatible.</string>
-    <string name="expert_host_configuration_unavailable">Elige un modelo disponible en la biblioteca de expertos y vuelve a añadir al experto a la conversación.</string>
     <string name="activity_tab_attention">Pendientes</string>
     <string name="activity_section_attention">Requiere tu atención</string>
     <string name="activity_section_running">En curso</string>
@@ -1303,7 +1292,6 @@
     <string name="chat_error_select_model_before_starting">Selecciona un modelo antes de empezar</string>
     <string name="automation_error_no_default_model">Elige primero un modelo predeterminado para que las tareas puedan ejecutarse en segundo plano</string>
     <string name="chat_error_config_changed">La configuración de la conversación cambió. Recarga antes de enviar; tu borrador se conserva.</string>
-    <string name="chat_error_waiting_execution_resource">Esperando el recurso de ejecución del dispositivo.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Esperando el recurso de ejecución del dispositivo. Tu borrador se conserva.</string>
     <string name="chat_conversation_copy_title">%1$s (copia)</string>
     <string name="chat_error_permission_denied">Permiso denegado por el usuario o el sistema</string>

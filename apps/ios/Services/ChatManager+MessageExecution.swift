@@ -65,7 +65,7 @@ extension ChatManager {
             remoteObservationUnresolved = false
             remoteRunObservationError = nil
         }
-        guard roomRemoteReplayIdentity != nil || (!remoteObservationUnresolved && observedRemoteRun == nil) else {
+        guard !remoteObservationUnresolved && observedRemoteRun == nil else {
             throw IOSApplicationRuntimeError.rejected("The existing Host Run must be observed or resumed before another input")
         }
         knownUnsubmittedConversationID = nil
@@ -76,7 +76,7 @@ extension ChatManager {
         if isWebProvider { remoteStreamGeneration = myGeneration }
         defer {
             if remoteStreamGeneration == myGeneration { remoteStreamGeneration = nil }
-            if !roomRemotePreparationOnly, activeGenerationId == myGeneration,
+            if activeGenerationId == myGeneration,
                (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
                 Task { [weak self] in await self?.restoreRemoteJournalIfNeeded() }
             }
@@ -86,7 +86,7 @@ extension ChatManager {
 
         let resolvedUserMessageID = userMessageID ?? UUID()
         let turnIdentity: IOSCanonicalAgentTurnIdentity
-        if let roomCanonicalIdentity { turnIdentity = roomCanonicalIdentity }
+        if let editedTurn { turnIdentity = editedTurn.identity }
         else if let queuedUIInput { turnIdentity = queuedUIInput.identity }
         else if let remoteQueuedUIIdentity { turnIdentity = remoteQueuedUIIdentity }
         else if let assistantMessageID {
@@ -111,9 +111,6 @@ extension ChatManager {
             let error = ChatManagerError.noModelSelected
             processingState = .error(error.errorDescription ?? L10n.chatErrorUnknown)
             throw error
-        }
-        guard (!roomRemotePreparationOnly && roomRemoteReplayIdentity == nil) || model.isWebBackend else {
-            throw IOSApplicationRuntimeError.rejected("Room remote execution cannot switch to a device model")
         }
         if !model.isWebBackend && !IOSApplicationRuntime.isAvailable { throw IOSApplicationRuntimeError.applicationUnavailable }
         let useAutomaticDeviceAgent = !model.isWebBackend
@@ -156,24 +153,22 @@ extension ChatManager {
         }
         defer { if activeGenerationId == myGeneration { activeHostConversationId = nil } }
 
-        var uiParams = try roomPreparedModel?.parameters ?? generationParameters(for: model, conversationID: generationConversationId)
-        if roomPreparedModel == nil,
-           let conv = conversation(),
+        var uiParams = try generationParameters(for: model, conversationID: generationConversationId)
+        if let conv = conversation(),
            conv.botIdentity != nil,
            (uiParams.reasoningPreference?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
            let botEffort = conv.botReasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines),
            !botEffort.isEmpty, botEffort.lowercased() != "automatic" {
             uiParams.reasoningPreference = botEffort
         }
-        let resolvedResponseStyle = roomPreparedModel?.parameters.responseStyle ?? responseStyle ?? conversation()?.promptResponseStyle ?? uiParams.responseStyle
+        let resolvedResponseStyle = responseStyle ?? conversation()?.promptResponseStyle ?? uiParams.responseStyle
         let thinkingEnabled = uiParams.showThinking
         guard ModelParameterLimits.remoteContextTokens.contains(uiParams.maxContextLength),
               ModelParameterLimits.outputTokens.contains(uiParams.maxOutputTokens) else {
             throw NolaError.llm(.invalidInput(reason: "Invalid conversation model limits"))
         }
         let preparedRunModel: IOSPreparedRunModel?
-        if let roomPreparedModel { preparedRunModel = roomPreparedModel }
-        else if useAutomaticDeviceAgent {
+        if useAutomaticDeviceAgent {
             preparedRunModel = try IOSPreparedRunModel.prepare(model: model, parameters: uiParams, using: container.applicationRuntime)
         } else { preparedRunModel = nil }
 
@@ -189,7 +184,7 @@ extension ChatManager {
             var promptToSend = message
             var preparedCorePayload: CorePreparedOutboundPayload?
             var preparedPromptComposition: AgentCorePromptComposition?
-            if roomRemoteReplayIdentity == nil, let ctx = effectiveContextManager, let convId = generationConversationId {
+            if let ctx = effectiveContextManager, let convId = generationConversationId {
                 do {
                     logger.log(.debug, "ChatManager", ">>> Building context", metadata: ["conversationId": convId.uuidString])
                     let customInstructions = uiParams.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -200,11 +195,7 @@ extension ChatManager {
                         userInstructionFragments.append(.init(id: "ios:user-custom-instructions", layer: .responseStyle, trust: .userInstruction, cacheable: false, content: customInstructions))
                     }
                     var components: [AgentCoreContextComponent] = []
-                    if let entry = roomExpertEntry {
-                        guard let definitions = roomCapturedInstructions else { throw IOSApplicationRuntimeError.invalidResponse }
-                        userInstructionFragments = definitions.map { .init(id: $0.component_id, layer: .responseStyle, trust: .userInstruction, cacheable: false, content: $0.content) }
-                        components = definitions.map { .init(kind: .promptTemplate, id: $0.component_id, content: .string($0.content), source: .init(platform: .ios, title: entry.display_name, mimeType: "text/plain")) }
-                    } else if let store = container.conversationStore, let conversation = try store.getConversation(conversationId: convId), let templates = container.promptTemplates {
+                    if let store = container.conversationStore, let conversation = try store.getConversation(conversationId: convId), let templates = container.promptTemplates {
                         let template: PromptTemplate?
                         if let id = conversation.selectedPromptTemplateID { template = try templates.instructionTemplate(id: id) }
                         else if let language = conversation.language { template = try templates.getTemplate(for: language) }
@@ -251,7 +242,7 @@ extension ChatManager {
                     history: (preparedCorePayload?.preparedContextHistory ?? []) + preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
                     conversationId: generationConversationId, preparedModel: preparedRunModel, turnIdentity: turnIdentity,
                     persistedUserText: expertMentions == nil ? message : (displayMessage ?? message),
-                    userContentJSON: roomExpertEntry == nil ? (try? String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self)) : nil,
+                    userContentJSON: try? String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self),
                     attachments: attachments, inputOrigin: inputOrigin, expectedConfigurationRevision: submittedConfigurationRevision,
                     expectedParentMessageID: submittedParentMessageID,
                     contextComponents: (preparedCorePayload?.contextComponents ?? []) + (try mainExpertSelectionComponents(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions)),
@@ -279,18 +270,15 @@ extension ChatManager {
                     throw IOSChatModelChanged()
                 }
             }
-            let existingRoomRequest = try roomRemoteReplayIdentity.flatMap { try remoteStore.remoteSubmissionIntent(conversationID: $0.conversation_id) }
-            if existingRoomRequest == nil {
-                try remoteStore.prepareRemoteSubmission(.init(
-                    sourceHostID: try requireJournalSourceHost(journalProvider),
-                    clientID: try requireJournalClient(journalProvider),
-                    conversationID: owner.uuidString, conversationTitle: submittedConfiguration.title ?? "",
-                    identity: turnIdentity, userText: expertMentions == nil ? message : (displayMessage ?? message),
-                    userContentJSON: try String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self),
-                    queuedMessageID: queuedMessageID,
-                    contextCheckpointID: nil, createdAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-                ))
-            }
+            try remoteStore.prepareRemoteSubmission(.init(
+                sourceHostID: try requireJournalSourceHost(journalProvider),
+                clientID: try requireJournalClient(journalProvider),
+                conversationID: owner.uuidString, conversationTitle: submittedConfiguration.title ?? "",
+                identity: turnIdentity, userText: expertMentions == nil ? message : (displayMessage ?? message),
+                userContentJSON: try String(decoding: AppleJSONCodec.encoder.encode(canonicalUserMessageMeta), as: UTF8.self),
+                queuedMessageID: queuedMessageID,
+                contextCheckpointID: nil, createdAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            ))
             canonicalRemoteTurnStore = remoteStore
             activeHostConversationId = owner.uuidString
             journalConsumer = try IOSAssistantJournalConsumer(provider: journalProvider, store: remoteStore,
@@ -390,30 +378,23 @@ extension ChatManager {
             }
             let frozenPayload: AgentCoreJSONValue
             let bound: IOSRemoteSubmissionIntent
-            if let replay = roomRemoteReplayIdentity {
-                guard intent.identity == replay, let digest = intent.request_digest else { throw IOSApplicationRuntimeError.rejected("Room bound request identity changed") }
-                frozenPayload = try remoteStore.remoteSubmissionRequest(identity: replay, digest: digest)
-                bound = intent
-            } else {
-                let sourceWitness = try remoteStore.confirmedTerminalOwner(conversationID: conversationID, observedMessage: submittedConversation.messages.last)
-                var payload = journalProvider.makeHostAgentPayload(input: input)
-                if let queuedMessageID { payload["queued_message_id"] = queuedMessageID }
-                if roomRemotePreparationOnly { payload.removeValue(forKey: "expert_dispatch") }
-                do {
-                    let semanticRequest = try await journalProvider.prepareHostToolPlan(payload, sourceRunID: sourceWitness?.run_id, sourceAssistantMessageID: sourceWitness?.assistant_message_id)
-                    guard myGeneration == activeGenerationId else { throw CancellationError() }
-                    frozenPayload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: semanticRequest))
-                    bound = try remoteStore.bindRemoteSubmissionRequest(identity: intent.identity, request: semanticRequest)
-                } catch {
-                    _ = try? remoteStore.abandonPreparedSubmission(intent.identity)
-                    remoteSubmissionRetired = true
-                    throw error
-                }
+            let sourceWitness = try remoteStore.confirmedTerminalOwner(conversationID: conversationID, observedMessage: submittedConversation.messages.last)
+            var payload = journalProvider.makeHostAgentPayload(input: input)
+            if let queuedMessageID { payload["queued_message_id"] = queuedMessageID }
+            if let turns = editedTurn?.replacement { payload["replacement"] = ["from_run_id": turns.from_run_id, "latest_run_id": turns.latest_run_id] }
+            do {
+                let semanticRequest = try await journalProvider.prepareHostToolPlan(payload, sourceRunID: sourceWitness?.run_id, sourceAssistantMessageID: sourceWitness?.assistant_message_id)
+                guard myGeneration == activeGenerationId else { throw CancellationError() }
+                frozenPayload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: semanticRequest))
+                bound = try remoteStore.bindRemoteSubmissionRequest(identity: intent.identity, request: semanticRequest)
+            } catch {
+                _ = try? remoteStore.abandonPreparedSubmission(intent.identity)
+                remoteSubmissionRetired = true
+                throw error
             }
             guard bound.phase == "bound", let digest = bound.request_digest else { throw IOSApplicationRuntimeError.rejected("Remote submission is not dispatchable") }
             boundIdentity = bound.identity
             remoteSubmissionProviders[conversationID] = journalProvider
-            if roomRemotePreparationOnly { processingState = .idle; return "" }
 
             let eventStream = journalProvider.generateAgentEventStream(input: input, boundRequestDigest: digest, frozenPayload: frozenPayload)
             var sourceDispatchError: String?
@@ -443,6 +424,7 @@ extension ChatManager {
                         if queuedMessageID != nil, receipt.rejection_code == IOSStaleQueuedMessage.code {
                             throw IOSStaleQueuedMessage()
                         }
+                        if receipt.rejection_code == IOSStaleMessageEdit.code { throw IOSStaleMessageEdit() }
                         throw IOSApplicationRuntimeError.rejected(sourceDispatchError ?? receipt.rejection_code ?? "The original submission was cancelled before admission")
                     }
                 case .coreTurnTerminal(let terminal, let trace):
@@ -680,7 +662,7 @@ extension ChatManager {
             logger.log(.info, "ChatManager", "Message processing sealed", metadata: ["responseLength": String(finalClean.count)])
             return finalClean
         } catch {
-            if error is IOSStaleQueuedMessage, queuedMessageID != nil, !sourceAdmitted, !remoteSubmissionRetired {
+            if (error is IOSStaleQueuedMessage && queuedMessageID != nil) || error is IOSStaleMessageEdit, !sourceAdmitted, !remoteSubmissionRetired {
                 // A typed 409 precedes any receipt. Only retire our own bound
                 // intent. The store rejects other owners and admitted turns.
                 if let boundIdentity, let store = canonicalRemoteTurnStore {
@@ -980,8 +962,7 @@ extension ChatManager {
         inputOrigin: AgentCoreInputOrigin, expectedConfigurationRevision: Int64? = nil,
         expectedParentMessageID: String? = nil, contextComponents: [AgentCoreContextComponent] = [],
         promptComposition: AgentCorePromptComposition? = nil, automationLease: IOSAutomationExecutionLease? = nil,
-        automationSpec: IOSAutomationExecutionSpec? = nil, recovering: IOSExactRunInvocation? = nil,
-        queuedUserAdmission: IOSQueuedUserAdmission? = nil, freshResendTarget: String? = nil,
+        automationSpec: IOSAutomationExecutionSpec? = nil, queuedUserAdmission: IOSQueuedUserAdmission? = nil,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
         expectedModel: ModelInfo? = nil,
         onConfirmedCompletion: (@MainActor () -> Void)? = nil

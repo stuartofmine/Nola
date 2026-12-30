@@ -67,7 +67,7 @@ internal interface ExpertManagementDataSource {
         conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String,
         description: String, snapshot: AgentDirectory,
     ): AgentDirectory
-    fun refreshConversationExperts(restoreSelection: Boolean)
+    fun refreshConversationExperts()
 }
 
 /** Directory management only: no room creation or independent chat admission. */
@@ -90,7 +90,7 @@ internal fun ExpertManagementPanel(viewModel: ChatViewModel, localDirectory: Boo
                 withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).createAgent(name, defaults, snapshot, description, agentId, color) }
             override suspend fun updateAgent(conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String, description: String, snapshot: AgentDirectory) =
                 withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).updateAgent(original, name, description, snapshot) }
-            override fun refreshConversationExperts(restoreSelection: Boolean) { if (!localDirectory) viewModel.refreshConversationExperts(restoreSelection) }
+            override fun refreshConversationExperts() { if (!localDirectory) viewModel.refreshConversationExperts() }
         }
     }
     ExpertManagementPanel(state, dataSource, viewModel::availableToolsets, isFullScreen = localDirectory, onBack = onBack)
@@ -522,7 +522,7 @@ internal fun ExpertManagementPanel(
                                                         check(orig.revision == agent.revision && orig.availability == agent.availability) { conflictMsg }
                                                         directory = dataSource.updateAgent(state.conversationId, editorScope?.storeEpoch,
                                                             orig.copy(availability = if (archived) "active" else "archived"), orig.name, orig.description, snap)
-                                                        dataSource.refreshConversationExperts(false)
+                                                        dataSource.refreshConversationExperts()
                                                     }
                                                 },
                                             )
@@ -588,7 +588,7 @@ internal fun ExpertManagementPanel(
                                 if (recovered?.agents?.any { confirmsExpertDefinition(it, attempted) } != true) throw f
                                 recovered
                             }
-                            dataSource.refreshConversationExperts(false); editing = false; editingID = null
+                            dataSource.refreshConversationExperts(); editing = false; editingID = null
                         }
                     },
                 ) { Text(stringResource(R.string.common_save)) }

@@ -187,6 +187,81 @@ fn read_partial_output(
     Ok((text, reasoning, tools))
 }
 
+/// One record per turn, written with the message that starts it. It is how a
+/// client that lost the answer learns that a turn was already accepted.
+/// An edit takes the turns it replaces with it.
+pub(crate) fn record_admitted(
+    tx: &nola_store::StoreTx<'_>, conv: &str, run: &str, assistant: &str, at_ms: i64,
+) -> Result<(), nola_store::StoreError> {
+    let key = format!("run_identity:{run}");
+    // A client that missed the answer may send the same turn again. It must not run twice.
+    if tx.get_kv(&key)?.is_some() { return Err(nola_store::StoreError::Conflict("This message was already sent.".into())); }
+    forgetting_its_name(tx, conv, || tx.cut_for_edit(conv, run))?;
+    tx.set_kv(&key, &json!({
+        "conversation_id": conv, "run_id": run, "assistant_message_id": assistant, "admitted_at_ms": at_ms,
+    }))
+}
+
+/// When the question that gave the chat its name goes, the name goes too. The next question names it.
+fn forgetting_its_name<T>(
+    tx: &nola_store::StoreTx<'_>, conv: &str, cut: impl FnOnce() -> Result<T, nola_store::StoreError>,
+) -> Result<T, nola_store::StoreError> {
+    let first_title = || tx.first_user_value(conv, |_, payload| Some(nola_engine::conversation_title::message_title(payload)));
+    let named_by = first_title()?.flatten();
+    let done = cut()?;
+    if named_by.is_some() && first_title()?.is_none() {
+        if let Some(mut session) = tx.get_session(conv)?.filter(|s| Some(&s.title) == named_by.as_ref()) {
+            session.title.clear();
+            tx.upsert_session(&session)?;
+        }
+    }
+    Ok(done)
+}
+
+/// Put an edited question in the place of the one at `from` and of everything after it, in one
+/// write. False when `latest` is no longer the last question.
+pub(crate) fn replace_question(store: &Store, conv: &str, from: i64, latest: i64, event: Value) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !forgetting_its_name(tx, conv, || tx.take_out_turns(conv, from, latest))? { return Ok(false); }
+        match tx.get_session(conv)? {
+            Some(session) => append_question(tx, session, "chat_user", event)?,
+            None => tx.append_event(conv, "chat_user", event, 50_000)?,
+        };
+        Ok(true)
+    })
+}
+
+/// The question joins the chat. A chat that has no name yet, or is new, is named after it.
+pub(crate) fn append_question(
+    tx: &nola_store::StoreTx<'_>, mut new_chat: nola_types::Session, kind: &str, event: Value,
+) -> Result<nola_types::SessionEvent, nola_store::StoreError> {
+    use nola_engine::conversation_title::{auto_title_if_placeholder, message_title, user_display_text};
+    let conv = new_chat.id.clone();
+    match tx.get_session(&conv)? {
+        None => {
+            new_chat.title = message_title(&event).unwrap_or_default();
+            tx.upsert_session(&new_chat)?;
+        }
+        Some(mut session) => {
+            let title = auto_title_if_placeholder(tx, &conv, Some(&session.title), user_display_text(&event))?;
+            if let Some(title) = title.filter(|title| !title.is_empty() && *title != session.title) {
+                session.title = title;
+                session.updated_at_ms = now_ms();
+                tx.upsert_session(&session)?;
+            }
+        }
+    }
+    tx.append_event(&conv, kind, event, 50_000)
+}
+
+/// Turns from before that record existed are known by the receipt of their end.
+pub(super) fn admitted(store: &Store, run: &str) -> Result<Option<Value>, nola_store::StoreError> {
+    if let Some(record) = store.get_kv(&format!("run_identity:{run}"))? { return Ok(Some(record)); }
+    Ok(store.get_kv(&format!("run_terminal:{run}"))?.map(|end| json!({
+        "conversation_id": end["conversation_id"], "run_id": end["run_id"], "assistant_message_id": end["assistant_message_id"],
+    })))
+}
+
 /// The host process died without emitting its final transcript event. Keep the
 /// exact journal attached to the interrupted message when the client reopens.
 pub(super) fn finish_dead_host_worker(

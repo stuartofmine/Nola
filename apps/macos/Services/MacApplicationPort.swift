@@ -1851,9 +1851,6 @@ nonisolated final class MacApplicationPort:
     func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? {
         try executeOptionalRPC("read_remote_submission_intent", ["conversation_id": conversationID])
     }
-    func remoteSubmissionRequest(identity: MacRemoteSubmissionIdentity, digest: String) throws -> MacCanonicalJSONValue {
-        try executeRPC("read_remote_submission_request", ["identity": identity, "request_digest": digest])
-    }
     func acceptRemoteSubmissionReceipt(_ receipt: MacSourceSubmissionReceipt) throws -> MacRemoteSubmissionIntent {
         try executeRPC("accept_remote_submission_receipt", ["receipt": receipt])
     }
@@ -1926,32 +1923,6 @@ nonisolated final class MacApplicationPort:
 
     func prepareInPlaceResend(_ input: ApplePrepareInPlaceResend) throws -> ApplePreparedInPlaceResend {
         try execute(Command(type: "prepare_in_place_resend", input: input))
-    }
-
-    func prepareEditedResend(_ input: ApplePrepareEditedResend) throws -> ApplePreparedEditedResend<MacCanonicalJSONValue> {
-        try execute(Command(type: "prepare_edited_resend", input: input))
-    }
-
-    func loadPreparedEditedResend(_ conversationID: String) throws -> ApplePreparedEditedResend<MacCanonicalJSONValue>? {
-        try executeOptionalRPC("load_prepared_edited_resend", ["conversation_id": conversationID])
-    }
-
-    func resumePendingExpertAdmission<Result: Decodable>(_ input: AppleAdmitExpertConversationMessage) throws -> Result? {
-        try serviceClient.resumePendingExpertAdmission(input)
-    }
-
-    func executeExpertHost<Result: Decodable>(_ operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws -> Result {
-        try serviceClient.expertHostOperation(operation)
-    }
-
-    func expertMessageSource(conversationID: String, messageID: String) throws -> AppleExpertMessageManifest<MacCanonicalJSONValue>? {
-        try executeExpertHost(.loadManifest(conversationID: conversationID, messageID: messageID, authority: .local()))
-    }
-    func loadPreparedExpertResend(_ conversationID: String) throws -> ApplePreparedExpertResend<MacCanonicalJSONValue>? {
-        try executeExpertHost(.loadPreparedResend(conversationID: conversationID, authority: .local()))
-    }
-    func expertChildInstructions(conversationID: String, expectedRunID: String) throws -> [AppleExpertPromptDefinition<MacCanonicalJSONValue>]? {
-        try executeExpertHost(.loadChildInstructions(conversationID: conversationID, expectedRunID: expectedRunID, authority: .local()))
     }
 
     func listActivity(_ query: AppleActivityQuery) throws -> AppleActivityPage {

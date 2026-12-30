@@ -773,7 +773,6 @@
     <string name="chat_edit_preserves_original">Questo messaggio e tutto ciò che segue verranno sostituiti nella stessa conversazione. La tua bozza di input viene conservata.</string>
     <string name="chat_save_resend">Salva e invia di nuovo</string>
     <string name="chat_message_copied">Copiato</string>
-    <string name="chat_resume_expert_message">Riprendi il messaggio originale dell\'esperto</string>
     <string name="expert_actions">Azioni per %1$s</string>
     <string name="expert_archive">Archivia</string>
     <string name="expert_restore">Ripristina</string>
@@ -797,10 +796,6 @@
     <string name="model_attempt_details">Dettagli tecnici</string>
     <string name="model_attempt_provider_field">Campo provider: %1$s</string>
     <string name="model_attempt_next_provider_field">Campo del provider successivo: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Consegna agli esperti confermata: %1$d/%2$d. Gli esperti rimanenti mantengono lo stesso intento di modifica.</string>
-    <string name="expert_host_check_original">Verifica la richiesta originale</string>
-    <string name="expert_host_awaiting_confirmation">In attesa di conferma. La richiesta originale e la bozza vengono conservate.</string>
-    <string name="expert_host_reopen_confirmation">In attesa di conferma. Controlla la richiesta originale per ripristinare la connessione locale.</string>
     <string name="chat_loading_conversation">Caricamento conversazione…</string>
     <string name="canonical_part_error">Questo passaggio non è riuscito.</string>
     <string name="canonical_message_owner_error">Questa risposta ha un proprietario della conversazione non valido e non può essere visualizzata.</string>
@@ -916,7 +911,6 @@
     <string name="expert_mention_needs_text">Scrivi cosa vorresti che facesse l\'esperto.</string>
     <string name="expert_mention_plain">Usa come testo semplice</string>
     <string name="expert_mention_upgrade_host">Aggiorna l\'Host connesso per menzionare gli esperti oppure invia testo normale.</string>
-    <string name="expert_executor_requires_host">Connettiti all\'host che esegue questo agente di codifica, quindi seleziona l\'esperto in una conversazione dell\'host.</string>
     <string name="chat_permission_install_github_skill">Scarica e attiva una Skill da %1$s per le chat future su questo telefono.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Collega il computer che esegue i tuoi plugin per usarli qui.</string>
@@ -1028,9 +1022,6 @@
     <string name="models_local_search_hint">Cerca modelli GGUF o incolla URL / owner/repo</string>
     <string name="models_local_search_empty">Nessun modello GGUF corrispondente trovato.</string>
     <string name="models_local_import_url">Scarica URL GGUF personalizzato</string>
-    <string name="expert_plain_text_only">I messaggi solo per esperti attualmente supportano solo testo semplice. Rimuovi gli allegati e riprova.</string>
-    <string name="expert_retrying_original_selection">Nuovo tentativo per questo messaggio con la selezione originale di esperti.</string>
-    <string name="expert_messages_unconfirmed">Impossibile confermare i messaggi dell\'esperto</string>
     <string name="chat_save_failed_detail">Salvataggio non riuscito: %1$s</string>
     <string name="common_open_link_failed">Impossibile aprire il collegamento o il file.</string>
     <string name="settings_system_language">Impostazioni lingua di sistema</string>
@@ -1113,8 +1104,6 @@
     <string name="skill_github_install_action">Installa</string>
     <string name="skill_github_source_required">Inserisci un repository GitHub o un URL.</string>
     <string name="skill_github_installed_success">Competenza “%1$s” installata.</string>
-    <string name="expert_host_expert_worker_unavailable">Questo host non può eseguire questo esperto. Continua nella conversazione principale o passa a un host che supporta le attività degli esperti.</string>
-    <string name="expert_host_configuration_unavailable">Apri la libreria degli esperti e seleziona un modello disponibile per questo esperto. Quindi aggiungi di nuovo l\'esperto alla conversazione.</string>
     <string name="activity_tab_attention">Richiede attenzione</string>
     <string name="activity_section_attention">Richiede la tua attenzione</string>
     <string name="activity_section_running">In esecuzione ora</string>
@@ -1291,7 +1280,6 @@
     <string name="chat_error_select_model_before_starting">Seleziona un modello prima di iniziare</string>
     <string name="automation_error_no_default_model">Scegli prima un modello predefinito, così le attività possono essere eseguite in background</string>
     <string name="chat_error_config_changed">La configurazione della conversazione è cambiata. Ricarica prima di inviare; la tua bozza è conservata.</string>
-    <string name="chat_error_waiting_execution_resource">In attesa della risorsa di esecuzione del dispositivo.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">In attesa della risorsa di esecuzione del dispositivo. La tua bozza è conservata.</string>
     <string name="chat_conversation_copy_title">%1$s (copia)</string>
     <string name="chat_error_permission_denied">Autorizzazione negata dall\'utente o dal sistema</string>

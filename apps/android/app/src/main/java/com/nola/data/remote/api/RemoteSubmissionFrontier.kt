@@ -3,7 +3,8 @@ package com.nola.data.remote.api
 
 import kotlinx.serialization.json.*
 
-data class RemoteSubmissionFrontier(val configurationRevision: Long?, val parentMessageId: String?)
+/** Null: the computer does not have this conversation yet. */
+data class RemoteSubmissionFrontier(val configurationRevision: Long?)
 
 fun remoteSubmissionFrontierRequest(hostId: String, clientId: String, conversationId: String,
     owner: RemoteRunKey?): JsonObject = buildJsonObject {
@@ -39,5 +40,5 @@ fun decodeRemoteSubmissionFrontier(response: JsonObject, hostId: String, clientI
     require(parent == displayedParentMessageId) {
         "Host conversation changed. Reload before submitting; your draft is retained."
     }
-    return RemoteSubmissionFrontier(revision, parent)
+    return RemoteSubmissionFrontier(revision)
 }

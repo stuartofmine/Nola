@@ -773,7 +773,6 @@
     <string name="chat_edit_preserves_original">Pesan ini dan semua setelahnya akan diganti dalam percakapan yang sama. Draf input Anda tetap disimpan.</string>
     <string name="chat_save_resend">Simpan dan kirim ulang</string>
     <string name="chat_message_copied">Disalin</string>
-    <string name="chat_resume_expert_message">Lanjutkan pesan pakar asli</string>
     <string name="expert_actions">Tindakan untuk %1$s</string>
     <string name="expert_archive">Arsipkan</string>
     <string name="expert_restore">Pulihkan</string>
@@ -797,10 +796,6 @@
     <string name="model_attempt_details">Detail teknis</string>
     <string name="model_attempt_provider_field">Kolom penyedia: %1$s</string>
     <string name="model_attempt_next_provider_field">Bidang penyedia penerus: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Pengiriman pakar dikonfirmasi: %1$d/%2$d. Pakar yang tersisa tetap mempertahankan maksud pengeditan yang sama.</string>
-    <string name="expert_host_check_original">Periksa permintaan awal</string>
-    <string name="expert_host_awaiting_confirmation">Menunggu konfirmasi. Permintaan awal dan draf tetap disimpan.</string>
-    <string name="expert_host_reopen_confirmation">Menunggu konfirmasi. Periksa permintaan awal untuk memulihkan koneksi lokal.</string>
     <string name="chat_loading_conversation">Memuat percakapan…</string>
     <string name="canonical_part_error">Langkah ini gagal.</string>
     <string name="canonical_message_owner_error">Balasan ini memiliki pemilik percakapan yang tidak valid dan tidak dapat ditampilkan.</string>
@@ -916,7 +911,6 @@
     <string name="expert_mention_needs_text">Tulis apa yang ingin Anda minta dilakukan oleh ahli.</string>
     <string name="expert_mention_plain">Gunakan sebagai teks biasa</string>
     <string name="expert_mention_upgrade_host">Perbarui Host yang terhubung untuk menyebut pakar, atau kirim teks biasa.</string>
-    <string name="expert_executor_requires_host">Hubungkan ke host yang menjalankan agen pengodean ini, lalu pilih pakar di percakapan host.</string>
     <string name="chat_permission_install_github_skill">Unduh dan aktifkan Skill dari %1$s untuk obrolan mendatang di ponsel ini.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Hubungkan komputer yang menjalankan plugin Anda untuk menggunakannya di sini.</string>
@@ -1028,9 +1022,6 @@
     <string name="models_local_search_hint">Cari model GGUF atau tempel URL / owner/repo</string>
     <string name="models_local_search_empty">Tidak ada model GGUF yang cocok ditemukan.</string>
     <string name="models_local_import_url">Unduh URL GGUF kustom</string>
-    <string name="expert_plain_text_only">Pesan khusus pakar saat ini hanya mendukung teks biasa. Hapus lampiran dan coba lagi.</string>
-    <string name="expert_retrying_original_selection">Mencoba ulang pesan ini dengan pilihan pakar aslinya.</string>
-    <string name="expert_messages_unconfirmed">Pesan pakar tidak dapat dikonfirmasi</string>
     <string name="chat_save_failed_detail">Gagal menyimpan: %1$s</string>
     <string name="common_open_link_failed">Tidak dapat membuka tautan atau file.</string>
     <string name="settings_system_language">Pengaturan Bahasa Sistem</string>
@@ -1113,8 +1104,6 @@
     <string name="skill_github_install_action">Instal</string>
     <string name="skill_github_source_required">Masukkan repositori GitHub atau URL.</string>
     <string name="skill_github_installed_success">Keahlian “%1$s” terinstal.</string>
-    <string name="expert_host_expert_worker_unavailable">Host ini tidak dapat menjalankan pakar ini. Lanjutkan di percakapan utama atau beralih ke host yang mendukung tugas pakar.</string>
-    <string name="expert_host_configuration_unavailable">Buka pustaka pakar dan pilih model yang tersedia untuk pakar ini. Lalu tambahkan pakar ke percakapan lagi.</string>
     <string name="activity_tab_attention">Perlu Perhatian</string>
     <string name="activity_section_attention">Perlu Perhatian Anda</string>
     <string name="activity_section_running">Sedang Berjalan</string>
@@ -1291,7 +1280,6 @@
     <string name="chat_error_select_model_before_starting">Pilih model sebelum memulai</string>
     <string name="automation_error_no_default_model">Pilih model default terlebih dahulu agar tugas dapat berjalan di latar belakang</string>
     <string name="chat_error_config_changed">Konfigurasi percakapan berubah. Muat ulang sebelum mengirim; draf Anda tetap disimpan.</string>
-    <string name="chat_error_waiting_execution_resource">Menunggu sumber daya eksekusi perangkat.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Menunggu sumber daya eksekusi perangkat. Draf Anda tetap tersimpan.</string>
     <string name="chat_conversation_copy_title">%1$s (salinan)</string>
     <string name="chat_error_permission_denied">Izin ditolak oleh pengguna atau sistem</string>

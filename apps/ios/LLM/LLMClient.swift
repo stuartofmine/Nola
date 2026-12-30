@@ -135,7 +135,6 @@ public enum LLMAuxiliaryInvocationScope: Sendable {
 }
 
 public enum LLMAuxiliaryInvocationScenario: String, Sendable {
-    case roomRouting = "room_routing"
     case contextSummary = "context_summary"
     case eventSummary = "event_summary"
     case eventProcessing = "event_processing"

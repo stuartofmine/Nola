@@ -2,7 +2,7 @@
 //! Client-side paired submissions. The receipt must match the frozen request and
 //! its admission before the conversation can acquire a remote source.
 use super::canonical_json_value;
-use crate::json_args::{pick_str, pick_val, JsonValueExt, StorageErrExt};
+use crate::json_args::{pick_str, JsonValueExt, StorageErrExt};
 use nola_store::{db::ConversationSourceOwner, Store, StoreError, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
@@ -105,8 +105,21 @@ fn clear_if_current(tx: &StoreTx<'_>, conv: &str, id: &Value) -> Result<(), Stor
     Ok(())
 }
 
+/// The turns an edit replaces, as the computer knows them. `None` when it never took any of them.
+pub(super) fn replaced_turns(store: &Store, prepared: &Value) -> Result<Option<Value>, StoreError> {
+    let Some(conv) = prepared["conversation_id"].as_str() else { return Ok(None) };
+    let mut taken = Vec::new();
+    for run in prepared["rewind"]["runs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let known = store.get_kv(&format!("remote_sub_receipt:{conv}:{run}"))?.is_some_and(|r| r["phase"] == "admitted")
+            || store.get_kv(&format!("observed_remote_run:{conv}:{run}"))?.is_some();
+        if known { taken.push(run); }
+    }
+    Ok(taken.first().zip(taken.last()).map(|(from, latest)| json!({"from_run_id": from, "latest_run_id": latest})))
+}
+
 // A queued draft is provisional until the source confirms that the same
-// item was still at the head. Keep it within the existing intent transaction,
+// item was still at the head, and so is an edit: the turns it replaces stay until
+// the source has it. Keep it within the existing intent transaction,
 // out of both the public intent and the conversation projection.
 fn public_intent(mut intent: Value) -> Value {
     if let Some(map) = intent.as_object_mut() { map.remove("pending_queue"); }
@@ -181,8 +194,10 @@ fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value
         }
         let mut intent = json!({"identity":identity, "request_digest":digest, "phase":"bound"});
         if let Some(pending) = previous.get("pending_queue") {
+            let queued = !pending["queued_message_id"].is_null();
             if pending["queued_message_id"] != request["queued_message_id"]
-                || pending["user_text"] != crate::turn_context::chat_request_text(request)
+                || pending["replacement"] != request["replacement"]
+                || queued && pending["user_text"] != crate::turn_context::chat_request_text(request)
             {
                 return Err(conflict());
             }
@@ -194,54 +209,6 @@ fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value
         tx.set_kv(&key, &intent)?;
         Ok(public_intent(intent))
     })
-}
-
-fn read_request(store: &Store, input: &Value, args: &Value) -> CommandResult<Value> {
-    let identity = pick_val(&[input, args], &["identity"]);
-    let conv = identity
-        .and_then(|i| i.str_non_empty(&["conversation_id"]))
-        .or_else(|| input.str_non_empty(&["conversation_id"]))
-        .ok_or(("invalid_argument", "missing conversation_id".into()))?;
-    let digest = pick_str(&[input, args], &["request_digest"]);
-    let run = identity
-        .and_then(|i| i.str_non_empty(&["submission_id"]))
-        .unwrap_or("default");
-    store
-        .with_read_snapshot(|view| {
-            if let Some(id) = identity {
-                let intent = view.get_kv(&format!("remote_sub_intent:{conv}"))?;
-                let record = if intent.as_ref().is_some_and(|v| v["identity"] == *id) {
-                    intent
-                } else {
-                    view.get_kv(&format!("remote_sub_receipt:{conv}:{run}"))?
-                };
-                if record.is_none_or(|r| r["identity"] != *id || digest.is_some_and(|d| r["request_digest"] != d)) {
-                    return Ok(Value::Null);
-                }
-            }
-            let request = if let Some(d) = digest {
-                if !valid_digest(d) {
-                    return Ok(Value::Null);
-                }
-                view.get_kv(&format!("remote_sub_req_digest:{conv}:{d}"))?
-            } else {
-                None
-            };
-            let request = match request {
-                Some(v) => v,
-                None => view
-                    .get_kv(&format!("remote_sub_req:{conv}:{run}"))?
-                    .unwrap_or(Value::Null),
-            };
-            if request.is_null()
-                || identity.is_some_and(|i| !request_matches(i, &request))
-                || digest.is_some_and(|d| sha256_hex(canonical_json_value(&request).to_string().as_bytes()) != d)
-            {
-                return Ok(Value::Null);
-            }
-            Ok(request)
-        })
-        .storage_err()
 }
 
 fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value> {
@@ -294,6 +261,9 @@ fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value
                 if previous["identity"] != *id || previous["request_digest"] != *digest || previous["phase"] != "bound" {
                     return Err(conflict());
                 }
+                super::host_run::record_admitted(tx, conv, run, id["assistant_message_id"].as_str().unwrap_or_default(), now_ms())?;
+                // What an edit removes takes the mark of the running turn with it. This one runs.
+                update_active(tx, id, digest, observe)?;
                 admit_user(tx, id, pending, &pending["created_at_ms"])?;
             }
         } else if !tx.snapshot().conversation_source_owner(conv)?.allows_host(host) {
@@ -409,7 +379,6 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 .unwrap_or(Value::Null))
         }
         "bind_remote_submission_request" => bind(store, field("identity")?, field("request")?),
-        "read_remote_submission_request" => read_request(store, input, args),
         "accept_remote_submission_receipt" => receive(store, field("receipt")?, false),
         "adopt_observed_remote_run" => receive(store, field("receipt")?, true),
         "abandon_prepared_remote_submission" => abandon(store, field("identity")?),
@@ -444,8 +413,13 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 {
                     return Err(("invalid_argument", "invalid_submission_request".into()));
                 }
+            }
+            let edit = store.get_kv(&format!("prepared_in_place_resend_op:{sub_id}")).storage_err()?
+                .filter(|record| record["rewind"].is_object());
+            if queued_id.is_some() || edit.is_some() {
+                let replacement = edit.as_ref().map(|record| replaced_turns(store, record)).transpose().storage_err()?.flatten();
                 intent["pending_queue"] = json!({
-                    "queued_message_id": item_id, "user_text": input["user_text"],
+                    "queued_message_id": queued_id, "user_text": input["user_text"], "replacement": replacement,
                     "user_content_json": input["user_content_json"], "created_at_ms": intent["created_at_ms"]
                 });
             }
@@ -475,7 +449,7 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                 if tx.get_kv(&format!("remote_sub_receipt:{conv_id}:{sub_id}"))?.is_some() {
                     return Err(conflict());
                 }
-                if queued_id.is_none() {
+                if intent["pending_queue"].is_null() {
                     admit_user(tx, &identity, input, &intent["created_at_ms"])?;
                 }
                 tx.set_kv(&intent_key, &intent)?;

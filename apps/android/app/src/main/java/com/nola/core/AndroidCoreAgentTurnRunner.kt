@@ -108,7 +108,7 @@ internal object AndroidCoreAgentTurnRunner {
         applicationRuntime: AndroidApplicationRuntime, hostExecutor: AndroidAgentHostExecutor,
         request: AndroidAgentTurnRequest, model: AndroidTurnModelSnapshot, systemPrompt: String, enableThinking: Boolean,
         turnContextComponents: List<AgentCoreContextComponent> = emptyList(), preparedReferences: List<AgentCoreMessage> = emptyList(),
-        isEditedResend: Boolean = false, planMode: Boolean = false,
+        planMode: Boolean = false,
     ): CoreTurnStartResult {
         val d = request.canonicalTurn
         val sysPrompt = composeEffectiveSystemPrompt(systemPrompt, turnContextComponents, preparedReferences)
@@ -126,8 +126,6 @@ internal object AndroidCoreAgentTurnRunner {
             if (mediaJson.isNotEmpty()) put("media", mediaJson)
             val docs = request.attachments.documentAttachments()
             if (docs.isNotEmpty()) put("attachments", docs)
-            put("resume", !isEditedResend)
-            if (isEditedResend) { put("is_edited_resend", true); d.editedResendOperationId?.let { put("edited_resend_operation_id", it) } }
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
             put("persist_user_message", true)
             put("locale", java.util.Locale.getDefault().toLanguageTag())

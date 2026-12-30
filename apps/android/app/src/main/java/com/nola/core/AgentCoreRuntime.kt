@@ -72,8 +72,6 @@ internal object AgentCoreNative {
     external fun nativeApplicationOpen(path: ByteArray): Long
     external fun nativeApplicationLastOpenError(): String?
     external fun nativeApplicationExecute(handle: Long, command: ByteArray): ByteArray?
-    external fun nativeApplicationExpertHostOperation(handle: Long, operation: ByteArray): ByteArray?
-    external fun nativeApplicationAttestEditedResendHostPolicy(handle: Long, target: ByteArray, config: ByteArray): ByteArray?
     external fun nativeApplicationProtocolVersion(): Int
     external fun nativeApplicationSubmit(handle: Long, envelope: ByteArray): ByteArray?
     external fun nativeApplicationFree(handle: Long)

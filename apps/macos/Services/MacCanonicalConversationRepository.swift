@@ -447,7 +447,6 @@ final class MacCanonicalConversationRepository {
         MacAgentRoomService(runtime: store)
     }
 
-    @MainActor func makeRoomRoutingService() -> MacRoomRoutingService { MacRoomRoutingService(application: store) }
     @MainActor func agentModelDefaults() throws -> MacCanonicalJSONValue {
         let catalog = try MacChatModelCatalog.load(application: store)
         let resolution = try MacDefaultChatModelStore(application: store).resolve(candidates: catalog.candidates)
@@ -483,12 +482,6 @@ final class MacCanonicalConversationRepository {
             from: JSONSerialization.data(withJSONObject: declaration))
         guard configuration.control == .effort else { return [] }
         return configuration.options.filter { ["none", "minimal", "low", "medium", "high", "xhigh", "max"].contains($0) }
-    }
-
-    @MainActor func makeRoomExecutionOwner(contextID: String,
-        localRuntime: any MacLocalAgentRuntime, remoteHost: any MacRemoteAgentRunning) -> MacWorkspaceModel {
-        MacWorkspaceModel(initialConversationID: contextID, canonicalRepository: self,
-            localAgentRuntime: localRuntime, remoteHost: remoteHost, modelApplication: store)
     }
 
     init(store: MacApplicationPort,
@@ -800,17 +793,11 @@ final class MacCanonicalConversationRepository {
         )
     }
 
-    func adoptMessageTitle(conversationID: String, title: String, editedMessageID: String? = nil) throws -> Bool {
+    func adoptMessageTitle(conversationID: String, title: String) throws -> Bool {
         struct Settings: Decodable { let titleSource: MacConversationTitleSource? }
         guard !title.isEmpty, let metadata = try store.loadConversationMetadata(conversationID) else { return false }
         let settings = try JSONDecoder().decode(Settings.self, from: Data((metadata.settingsJSON ?? "{}").utf8))
         guard settings.titleSource != .user else { return false }
-        if let editedMessageID {
-            guard settings.titleSource == .firstMessage || settings.titleSource == .automatic else { return false }
-            let page = try store.loadConversationProjectionPageV1(conversationID, offset: 0, limit: 1)
-            guard page.messages.first?.messageID == editedMessageID, page.messages.first?.role == .user else { return false }
-            if page.title == title { return true }
-        }
         return try store.renameConversation(conversationID, title: title, source: .firstMessage,
             expectedRevision: UInt64(metadata.revision), updatedAtMs: Self.milliseconds(.now))
     }
@@ -1187,14 +1174,6 @@ final class MacCanonicalConversationRepository {
     }
     @discardableResult func commitContextCheckpoint(_ input: MacCanonicalContextCommit) throws -> MacCanonicalContextAggregate { try store.commitContextCheckpoint(input) }
     nonisolated func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
-    func cachedRemotePeers(_ contextIDs: Set<String>, parentID: String) async -> Set<String> {
-        guard !contextIDs.isEmpty else { return [] }
-        let store = store
-        return await Task.detached {
-            guard let parent = try? store.conversationSourceOwner(conversationID: parentID), case .remote = parent else { return [] }
-            return contextIDs.filter { (try? store.conversationSourceOwner(conversationID: $0)) == parent }
-        }.value
-    }
     func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? { try store.loadSessionProjection(conversationID) }
     func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? { try await readAsync { try $0.loadSessionProjection(conversationID) } }
     func conversationPlanAsync(conversationID: String) async throws -> MacCanonicalConversationPlan? { try await readAsync { try $0.conversationPlan(conversationID) } }

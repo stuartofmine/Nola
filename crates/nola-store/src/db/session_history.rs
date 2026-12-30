@@ -363,12 +363,7 @@ impl Store {
         })
     }
 
-    /// Delete events at or after `from_seq` within `scope` (for Edit & Resend / Regenerate).
-    pub fn truncate_events_from(&self, scope: &str, from_seq: i64) -> Result<usize, StoreError> {
-        self.truncate_at(scope, HistoryBoundary::Sequence(from_seq), false)
-            .map(|(_, count)| count)
-    }
-
+    /// Delete the turn at `boundary` and everything after it; `keep` leaves that turn.
     pub fn truncate_at(
         &self,
         scope: &str,
@@ -403,59 +398,85 @@ impl Store {
         })
     }
 
-    /// Rewind and commit the edited user input in one transaction. Monotonic user
-    /// sequences reject stale windows and repeated submissions of the same edit.
-    pub fn replace_user_turn(&self, scope: &str, from: i64, latest_user: i64, payload: Value)
-        -> Result<bool, StoreError>
-    {
-        self.with_write_tx(|store| {
-            let tx = store.tx;
-            let (found, latest): (bool, Option<i64>) = tx.query_row(
-                "SELECT count(CASE WHEN seq=?2 THEN 1 END)>0, max(seq) FROM events
-                 WHERE scope=?1 AND kind IN ('chat_user','user_message')",
-                params![scope, from], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            if !found || latest != Some(latest_user) { return Ok(false); }
-            // Preserve superseded events outside the visible transcript and FTS.
-            // Session deletion clears owner-bound msg_admission records.
-            tx.execute(
-                "INSERT INTO kv(key,value_json,updated_at_ms)
-                 SELECT ?3 || seq, json_object('conversation_id',?1,'seq',seq,'kind',kind,
-                     'payload',json(payload_json),'created_at_ms',created_at_ms),?4
-                 FROM events WHERE scope=?1 AND seq>=?2",
-                params![scope,from,format!("msg_admission:{scope}:superseded:"),now_ms()])?;
-            truncate(tx, scope, from)?;
-            store.append_event(scope, "chat_user", payload, 50_000)?;
-            Ok(true)
-        })
+    /// A paired client knows its turns by run, not by sequence. `None` when the first run is
+    /// not here, or when somebody asked something after the last one.
+    pub fn turns_between_runs(&self, scope: &str, from: &str, latest: &str) -> Result<Option<(i64, i64)>, StoreError> {
+        let (first, last, last_known): (Option<i64>, Option<i64>, Option<i64>) = self.with_read_conn(|conn| Ok(conn.query_row(
+            "SELECT min(CASE WHEN json_extract(payload_json,'$.run_id')=?2 THEN seq END), max(seq),
+                    max(CASE WHEN json_extract(payload_json,'$.run_id')=?3 THEN seq END)
+             FROM events WHERE scope=?1 AND kind IN ('chat_user','user_message')",
+            params![scope, from, latest], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?))?;
+        Ok(first.zip(last.filter(|_| last == last_known)))
     }
 
-    /// Publish the prepared operation and its rewind together, so retries never
-    /// truncate the replacement turn after a partial write.
-    pub fn prepare_resend(
-        &self,
-        scope: &str,
-        from: Option<HistoryBoundary<'_>>,
-        operation_key: &str,
-        latest_key: &str,
-        prepared: Value,
-    ) -> Result<Value, StoreError> {
+    /// Whether the question at `from` is still there and `latest` is still the last one.
+    pub fn is_last_question(&self, scope: &str, from: i64, latest: i64) -> Result<bool, StoreError> {
+        let (found, last): (bool, Option<i64>) = self.with_read_conn(|conn| question_bounds(conn, scope, from))?;
+        Ok(found && last == Some(latest))
+    }
+
+    /// Check an edit and keep it under its run. The old turns stay where they are until
+    /// `StoreTx::cut_for_edit`, so an edit that never starts costs nothing.
+    pub fn prepare_edit(&self, scope: &str, from: HistoryBoundary<'_>, run: &str, mut prepared: Value) -> Result<Value, StoreError> {
         self.run_write_tx(|tx| {
-            if let Some(existing) =
-                query_json_opt(tx, "SELECT value_json FROM kv WHERE key=?1", [operation_key])?
-            {
-                return Ok(existing);
-            }
-            if let Some(boundary) = from {
-                truncate(tx, scope, boundary.resolve_for_rewind(tx, scope)?)?;
-            }
+            let key = format!("prepared_in_place_resend_op:{run}");
+            let known = query_json_opt(tx, "SELECT value_json FROM kv WHERE key=?1", [&key])?;
+            if let Some(done) = known.filter(|record: &Value| record["rewind"].is_null()) { return Ok(done); }
+            let from = from.resolve_for_rewind(tx, scope)?;
+            let runs: Vec<String> = tx.prepare(
+                concat!("SELECT json_extract(payload_json,'$.run_id') AS run FROM events WHERE scope=?1 AND seq>=?2 AND run IS NOT NULL
+                 AND kind IN ", visible_turn_kinds!(), " GROUP BY run ORDER BY min(seq)"))?
+                .query_map(params![scope, from], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            prepared["rewind"] = serde_json::json!({"from_seq": from, "last_seq": last_turn(tx, scope)?, "runs": runs});
             let raw = serde_json::to_string(&prepared)?;
-            let ts = now_ms();
-            for key in [operation_key, latest_key] {
-                upsert_kv_raw(tx, key, &raw, ts)?;
-            }
+            for key in [key, format!("prepared_in_place_resend:{scope}")] { upsert_kv_raw(tx, &key, &raw, now_ms())?; }
             Ok(prepared)
         })
     }
+}
+
+impl super::StoreTx<'_> {
+    /// Take out the turns from `from` on. Monotonic user sequences reject stale windows and
+    /// repeated submissions of the same edit.
+    pub fn take_out_turns(&self, scope: &str, from: i64, latest_user: i64) -> Result<bool, StoreError> {
+        let (found, latest) = question_bounds(self.tx, scope, from)?;
+        if !found || latest != Some(latest_user) { return Ok(false); }
+        // Preserve superseded events outside the visible transcript and FTS.
+        // Session deletion clears owner-bound msg_admission records.
+        self.tx.execute(
+            "INSERT INTO kv(key,value_json,updated_at_ms)
+             SELECT ?3 || seq, json_object('conversation_id',?1,'seq',seq,'kind',kind,
+                 'payload',json(payload_json),'created_at_ms',created_at_ms),?4
+             FROM events WHERE scope=?1 AND seq>=?2",
+            params![scope,from,format!("msg_admission:{scope}:superseded:"),now_ms()])?;
+        truncate(self.tx, scope, from)?;
+        Ok(true)
+    }
+
+    /// The run of an edit begins: what it replaces leaves in the same write.
+    pub fn cut_for_edit(&self, scope: &str, run: &str) -> Result<(), StoreError> {
+        let key = format!("prepared_in_place_resend_op:{run}");
+        let Some(mut prepared) = self.get_kv(&key)?.filter(|record| record["rewind"].is_object()) else { return Ok(()) };
+        let rewind = prepared["rewind"].take();
+        if prepared["conversation_id"] != scope { return Err(StoreError::Conflict("The edit belongs to another chat.".into())); }
+        if rewind["last_seq"].as_i64() != last_turn(self.tx, scope)? {
+            return Err(StoreError::Conflict("The chat went on. Open the message again to edit it.".into()));
+        }
+        truncate(self.tx, scope, rewind["from_seq"].as_i64().ok_or_else(|| StoreError::Other("invalid_edit_boundary".into()))?)?;
+        self.set_kv(&key, &prepared)?;
+        self.set_kv(&format!("prepared_in_place_resend:{scope}"), &prepared)
+    }
+}
+
+fn question_bounds(conn: &Connection, scope: &str, from: i64) -> Result<(bool, Option<i64>), StoreError> {
+    Ok(conn.query_row(
+        "SELECT count(CASE WHEN seq=?2 THEN 1 END)>0, max(seq) FROM events
+         WHERE scope=?1 AND kind IN ('chat_user','user_message')",
+        params![scope, from], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+fn last_turn(tx: &Transaction<'_>, scope: &str) -> Result<Option<i64>, StoreError> {
+    Ok(tx.query_row(concat!("SELECT max(seq) FROM events WHERE scope=?1 AND kind IN ", visible_turn_kinds!()), [scope], |row| row.get(0))?)
 }
 
 fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64) -> Result<usize, StoreError> {

@@ -198,12 +198,10 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     let socketURL: URL
     let clientID: String
     private var ownsSupervisorReference: Bool = false
-    private let expertHostJournal: ApplePendingCommandJournal
 
     init(databaseURL: URL) throws {
         try Self.requireLinkedContract()
         self.databaseURL = databaseURL
-        self.expertHostJournal = Self.makeExpertHostJournal(databaseURL)
         let hash = Self.databaseIdentityHash(for: databaseURL)
         self.socketURL = Self.serviceSocketURL(for: databaseURL)
         self.clientID = Self.serviceClientID(hash: hash)
@@ -219,7 +217,6 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
 
     private init(databaseURL: URL, socketURL: URL, clientID: String? = nil, retainsSupervisor: Bool = false) {
         self.databaseURL = databaseURL
-        self.expertHostJournal = Self.makeExpertHostJournal(databaseURL)
         self.socketURL = socketURL
         self.clientID = clientID ?? Self.serviceClientID(for: databaseURL)
         self.ownsSupervisorReference = retainsSupervisor
@@ -389,131 +386,6 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             }
         }
         NolaRelayClientTransport.installTunnelHooks(starter: starter, stopper: stopper)
-    }
-
-    private static func makeExpertHostJournal(_ database: URL) -> ApplePendingCommandJournal {
-        ApplePendingCommandJournal(databaseURL: database, namespace: .expertHost, validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
-    }
-
-    func expertHostOperation<Result: Decodable>(_ operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws -> Result {
-        try Self.requireLinkedContract()
-        try MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL)
-        guard let encoded = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(operation)) as? [String: Any] else {
-            throw MacApplicationServiceError.invalidResponse
-        }
-        func rejected(_ error: [String: Any]?) -> MacApplicationServiceError {
-            switch error?["code"] as? String {
-            case "expert_worker_unavailable": return .rejected(String(localized: "expert.host.expert_worker_unavailable", table: "Chat"))
-            case "configuration_unavailable": return .rejected(String(localized: "expert.host.configuration_unavailable", table: "Chat"))
-            default: return .rejected(error?["message"] as? String ?? "Expert Host operation rejected")
-            }
-        }
-        func decode(_ response: [String: Any], requestID: String) throws -> Result {
-            guard matchesEnvelope(response, requestID: requestID) else { throw MacApplicationServiceError.outcomePending(requestID: requestID) }
-            guard response["status"] as? String == "committed" else { throw MacApplicationServiceError.invalidResponse }
-            let data = try JSONSerialization.data(withJSONObject: response["result"] ?? NSNull(), options: [.fragmentsAllowed])
-            if !operation.isReadOnly { try Self.validateExpertMutationResult(data, operation: operation) }
-            return try AppleJSONCodec.decoder.decode(Result.self, from: data)
-        }
-        func request(_ id: String) -> [String: Any] {
-            makeEnvelope(requestID: id, commandType: "host_expert_template_operation", arguments: ["operation": encoded])
-        }
-        if operation.isReadOnly {
-            let id = UUID().uuidString.lowercased()
-            let response = try send(request(id))
-            if response["status"] as? String == "rejected" {
-                guard matchesEnvelope(response, requestID: id), AppleApplicationErrorReceipt.validated(response["error"]) != nil else {
-                    throw MacApplicationServiceError.invalidResponse
-                }
-                throw rejected(response["error"] as? [String: Any])
-            }
-            return try decode(response, requestID: id)
-        }
-        let scope = try expertHostJournal.beginTransaction()
-        defer { scope.close() }
-        var pending = try scope.load()
-        let stable = try AppleExpertHostIntentScope.stableIdentity(encoded)
-        var existing: (String, [String: Any])?
-        for key in pending.keys.sorted() {
-            guard let saved = pending[key], saved["client_id"] as? String == clientID,
-                  saved["protocol_version"] as? Int == Self.protocolVersion else {
-                throw MacApplicationServiceError.outcomePending(requestID: key)
-            }
-            let original = try AppleExpertHostIntentScope.operation(in: saved)
-            if try AppleExpertHostIntentScope.stableIdentity(original) == stable { existing = (key, saved) }
-            else if AppleExpertHostIntentScope.intersects(original, encoded) { throw MacApplicationServiceError.outcomePending(requestID: key) }
-        }
-        let hadPending = existing != nil
-        let id: String
-        let envelope: [String: Any]
-        if let existing { id = existing.0; envelope = existing.1 }
-        else { id = UUID().uuidString.lowercased(); envelope = request(id); pending[id] = envelope; try scope.save(pending) }
-        let response: [String: Any]
-        do {
-            if hadPending, let receipt = try recoverReceipt(requestID: id) { response = receipt }
-            else { response = try send(envelope) }
-        } catch { throw MacApplicationServiceError.outcomePending(requestID: id) }
-        guard matchesEnvelope(response, requestID: id) else { throw MacApplicationServiceError.outcomePending(requestID: id) }
-        switch response["status"] as? String {
-        case "committed":
-            let value: Result
-            do { value = try decode(response, requestID: id) } catch { throw MacApplicationServiceError.outcomePending(requestID: id) }
-            pending[id] = nil; try scope.save(pending)
-            return value
-        case "rejected":
-            let failure = response["error"] as? [String: Any]
-            guard let checked = AppleApplicationErrorReceipt.validated(failure), !Self.expertOutcomeNeedsReopen(checked.code) else {
-                throw MacApplicationServiceError.outcomePending(requestID: id)
-            }
-            pending[id] = nil; try scope.save(pending)
-            throw rejected(failure)
-        default: throw MacApplicationServiceError.outcomePending(requestID: id)
-        }
-    }
-
-    func resumePendingExpertAdmission<Result: Decodable>(_ input: AppleAdmitExpertConversationMessage) throws -> Result? {
-        let scope = try expertHostJournal.beginTransaction()
-        let pending: [String: [String: Any]]
-        do { pending = try scope.load(); scope.close() } catch { scope.close(); throw error }
-        let authority = AppleExpertTemplateAuthority.local()
-        let replay = AppleExpertHostOperation<MacCanonicalJSONValue>.admit(
-            input: input, context: .init(actor: authority.actor, request_host_id: authority.request_host_id, selections: [], builtins: [])
-        )
-        guard let encoded = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(replay)) as? [String: Any] else {
-            throw MacApplicationServiceError.invalidResponse
-        }
-        let stable = try AppleExpertHostIntentScope.stableIdentity(encoded)
-        var found = false
-        for key in pending.keys.sorted() {
-            guard let saved = pending[key], saved["client_id"] as? String == clientID,
-                  saved["protocol_version"] as? Int == Self.protocolVersion else {
-                throw MacApplicationServiceError.outcomePending(requestID: key)
-            }
-            if try AppleExpertHostIntentScope.stableIdentity(AppleExpertHostIntentScope.operation(in: saved)) == stable { found = true }
-        }
-        guard found else { return nil }
-        return try expertHostOperation(replay)
-    }
-
-    private static func expertOutcomeNeedsReopen(_ code: String) -> Bool {
-        ["command_transaction_commit_outcome_unknown", "runtime_reconciliation_commit_outcome_unknown",
-         "command_transaction_commit_failed", "runtime_transaction_commit_failed", "runtime_adoption_failed",
-         "runtime_reopen_required", "reopen_required", "command_transaction_rollback_failed",
-         "command_savepoint_rollback_failed", "command_savepoint_release_failed"].contains(code)
-    }
-
-    private static func validateExpertMutationResult(_ data: Data, operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws {
-        switch operation {
-        case .admit(let input, _):
-            let value = try AppleJSONCodec.decoder.decode(AppleExpertMessageManifest<MacCanonicalJSONValue>.self, from: data)
-            guard value.version == 1, value.input == input, value.entries.map(\.participant) == input.selected_participants else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-        case .prepareResend(let input, _):
-            let value = try AppleJSONCodec.decoder.decode(ApplePreparedExpertResend<MacCanonicalJSONValue>.self, from: data)
-            guard value.input == input else { throw MacApplicationServiceError.invalidResponse }
-        default: throw MacApplicationServiceError.invalidResponse
-        }
     }
 
     private func recoverReceipt(requestID: String) throws -> [String: Any]? {

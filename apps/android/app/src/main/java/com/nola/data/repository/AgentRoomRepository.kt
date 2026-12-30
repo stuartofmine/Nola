@@ -59,30 +59,6 @@ data class PersistentAgent(
 @Serializable
 data class AgentDirectory(val revision: Long?, val agents: List<PersistentAgent>)
 
-@Serializable
-data class RoomSubmissionInput(
-    @SerialName("room_id") val roomId: String,
-    @SerialName("submission_id") val submissionId: String,
-    @SerialName("expected_room_revision") val expectedRoomRevision: Long,
-    val text: String,
-    @SerialName("participant_id") val participantId: String?,
-    @SerialName("at_ms") val atMs: Long,
-    @SerialName("parent_message_id") val parentMessageId: String? = null,
-    @SerialName("conversation_id") val conversationId: String? = null,
-) {
-    init { require((parentMessageId == null) == (conversationId == null)) { "Canonical parent and conversation owner must be supplied together" } }
-}
-
-@Serializable
-data class RoomSubmission(val input: RoomSubmissionInput, val state: String,
-    @SerialName("context_conversation_id") val contextConversationId: String?,
-    @SerialName("selected_participant_id") val selectedParticipantId: String?, val revision: Long,
-    @SerialName("failure_code") val failureCode: String?,
-    @SerialName("execution_id") val executionId: String?, val terminal: JsonElement? = null)
-
-@Serializable
-data class RoomExecutionClaim(val submission: RoomSubmission, @SerialName("dispatch_permitted") val dispatchPermitted: Boolean)
-
 /** Canonical Application transport only: no Room/SharedPreferences shadow database. */
 class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
     internal var remoteHostId: String? = null
@@ -99,65 +75,16 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         execute(buildJsonObject { put("type", "agent_room"); put("command", body) })
     )
 
-    fun peerExchanges(parentConversationId: String, limit: Int = 100, offset: Int = 0): JsonObject = command(buildJsonObject {
-        put("type", "peer_exchanges"); put("conversation_id", parentConversationId); put("limit", limit); put("offset", offset)
-    })
-
     fun directory(): AgentDirectory = command(buildJsonObject { put("type", "directory") })
 
     fun roleTemplates(): ExpertRoleCatalog = command<ExpertRoleCatalog>(buildJsonObject { put("type", "role_templates") }, NolaJson.Default).validated()
-
-    fun ensureForConversation(conversationId: String, atMs: Long = System.currentTimeMillis()): ConversationRoomAssociation =
-        command(buildJsonObject {
-            put("type", "ensure_for_conversation"); put("conversation_id", conversationId); put("at_ms", atMs)
-        })
 
     fun forConversation(conversationId: String): ConversationRoomAssociation? = command(buildJsonObject {
         put("type", "for_conversation"); put("conversation_id", conversationId)
     })
 
-    fun submission(roomId: String, submissionId: String): RoomSubmission? = command(buildJsonObject {
-        put("type", "submission"); put("room_id", roomId); put("submission_id", submissionId)
-    })
-
-    fun submissions(roomId: String): List<RoomSubmission> = command(buildJsonObject {
-        put("type", "submissions"); put("room_id", roomId); put("limit", 100); put("offset", 0)
-    })
-
-    fun claimExecution(value: RoomSubmission): RoomExecutionClaim = command(buildJsonObject {
-        put("type", "claim_execution"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("expected_revision", value.revision); put("at_ms", System.currentTimeMillis())
-    })
-    fun executionIntent(value: RoomSubmission): JsonObject? = command(buildJsonObject {
-        put("type", "execution_intent"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-    })
-    fun prepareExecution(value: RoomSubmission, intent: JsonObject): RoomSubmission = command(buildJsonObject {
-        put("type", "prepare_execution"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("expected_revision", value.revision); put("intent", intent); put("at_ms", System.currentTimeMillis())
-    })
-    fun hasExecution(runId: String): Boolean = execute(buildJsonObject { put("type", "load_run_identity"); put("run_id", runId) }) != JsonNull
-
-    fun observeExecution(value: RoomSubmission): RoomSubmission = command(buildJsonObject {
-        put("type", "reconcile_execution"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("at_ms", System.currentTimeMillis())
-    })
-
-    fun fail(value: RoomSubmission, code: String): RoomSubmission = command(buildJsonObject {
-        put("type", "fail_submission"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("expected_revision", value.revision); put("code", code); put("at_ms", System.currentTimeMillis())
-    })
-
     fun load(roomId: String): AgentRoomSnapshot? = command(buildJsonObject {
         put("type", "read"); put("room_id", roomId)
-    })
-
-    fun join(agent: PersistentAgent, room: AgentRoomSnapshot): AgentRoomSnapshot = command(buildJsonObject {
-        put("type", "join")
-        put("input", buildJsonObject {
-            put("room_id", room.room.id); put("expected_room_revision", room.revision)
-            put("agent_id", agent.id); put("expected_agent_revision", agent.revision)
-            put("at_ms", System.currentTimeMillis())
-        })
     })
 
     fun rejoin(agent: PersistentAgent, room: AgentRoomSnapshot): AgentRoomSnapshot = command(buildJsonObject {

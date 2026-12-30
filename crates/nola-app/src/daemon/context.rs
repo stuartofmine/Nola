@@ -516,6 +516,14 @@ pub(crate) fn context_usage_with_preloaded_state(
 ) -> Value {
     let read = if preloaded_head.is_none() { state_heads(store, std::iter::once(conv_id)).remove(conv_id) } else { None };
     let state = preloaded_head.flatten().or(read.as_deref()).unwrap_or(&Value::Null);
+    // A chat that runs on a computer has no model state here. Show what the computer said.
+    if state.is_null() {
+        if let Some(mut seen) = super::remote_context_usage(store, conv_id) {
+            seen["conversation_id"] = json!(conv_id);
+            seen["measured_at_revision"] = json!(rev.max(1));
+            return seen;
+        }
+    }
     let usage: nola_types::TokenUsage = state
         .get("usage")
         .filter(|v| !v.is_null())

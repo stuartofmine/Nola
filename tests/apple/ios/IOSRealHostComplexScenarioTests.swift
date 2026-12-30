@@ -1547,9 +1547,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertNil(payload["api_key"])
         XCTAssertEqual(payload["model"] as? String, model.id)
         XCTAssertEqual(payload["endpoint"] as? String, model.baseURL)
-        let route = try prepared.prepareHostInvocation().route.objectFields
-        XCTAssertEqual(route?["protocol"], .string("siwc_responses"))
-        XCTAssertEqual(route?["credential_source"]?.objectFields?["account_id"]?.stringScalar, model.baseURL)
+        XCTAssertEqual(payload["protocol"] as? String, "openai_responses")
+        XCTAssertEqual(prepared.cloudProfile?.chatGPTPlan?.account, model.baseURL)
         XCTAssertTrue(prepared.supportsToolCalls)
 
         // The catalog is intact but the credential expired and has no refresh
@@ -2132,7 +2131,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         // Interrupt a draft save before delivery. A second real conversation
         // must still accept writes without replaying or dropping the first.
         let other = try store.createConversation(title: "独立草稿", language: "zh-Hans").id.uuidString
-        let journal = ApplePendingCommandJournal(databaseURL: runtime.databaseURL, namespace: .application,
+        let journal = ApplePendingCommandJournal(databaseURL: runtime.databaseURL,
                                                  validateOwners: IOSPendingCommandOwner.validateJournalOwners)
         let requestID = UUID().uuidString.lowercased()
         let arguments: [String: Any] = ["conversation_id": id, "patch": ["draft_text": "原草稿"]]

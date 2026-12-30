@@ -790,7 +790,6 @@
     <string name="chat_edit_preserves_original">This message and everything after it will be replaced in the same conversation. Your input draft is kept.</string>
     <string name="chat_save_resend">Save and resend</string>
     <string name="chat_message_copied">Copied</string>
-    <string name="chat_resume_expert_message">Resume original expert message</string>
     <string name="expert_actions">Actions for %1$s</string>
     <string name="expert_archive">Archive</string>
     <string name="expert_restore">Restore</string>
@@ -814,10 +813,6 @@
     <string name="model_attempt_details">Technical details</string>
     <string name="model_attempt_provider_field">Provider field: %1$s</string>
     <string name="model_attempt_next_provider_field">Successor provider field: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Expert delivery confirmed: %1$d/%2$d. Remaining experts retain this same edit intent.</string>
-    <string name="expert_host_check_original">Check original request</string>
-    <string name="expert_host_awaiting_confirmation">Awaiting confirmation. The original request and draft are kept.</string>
-    <string name="expert_host_reopen_confirmation">Awaiting confirmation. Check the original request to restore the local connection.</string>
     <string name="chat_loading_conversation">Loading conversation…</string>
     <string name="canonical_part_error">This step failed.</string>
     <string name="canonical_message_owner_error">This reply has an invalid conversation owner and cannot be displayed.</string>
@@ -936,7 +931,6 @@
     <string name="expert_mention_needs_text">Write what you would like the expert to do.</string>
     <string name="expert_mention_plain">Use as plain text</string>
     <string name="expert_mention_upgrade_host">Update the connected Host to mention experts, or send ordinary text.</string>
-    <string name="expert_executor_requires_host">Connect to the host that runs this coding agent, then select the expert in a host conversation.</string>
     <string name="chat_permission_install_github_skill">Download and enable a Skill from %1$s for future chats on this phone.</string>
     <string name="harness_plugins">Plugins</string>
     <string name="harness_device_note">Connect the computer that runs your plugins to use them here.</string>
@@ -1048,9 +1042,6 @@
     <string name="models_local_search_hint">Search GGUF models or paste URL / owner/repo</string>
     <string name="models_local_search_empty">No matching GGUF models found.</string>
     <string name="models_local_import_url">Download custom GGUF URL</string>
-    <string name="expert_plain_text_only">Expert-only messages currently support plain text only. Remove attachments and try again.</string>
-    <string name="expert_retrying_original_selection">Retrying this message with its original expert selection.</string>
-    <string name="expert_messages_unconfirmed">Expert messages could not be confirmed</string>
     <string name="chat_save_failed_detail">Save failed: %1$s</string>
     <string name="common_open_link_failed">Unable to open link or file.</string>
     <string name="settings_system_language">System Language Settings</string>
@@ -1136,8 +1127,6 @@
     <string name="skill_github_install_action">Install</string>
     <string name="skill_github_source_required">Enter a GitHub repository or URL.</string>
     <string name="skill_github_installed_success">Installed skill “%1$s”.</string>
-    <string name="expert_host_expert_worker_unavailable">This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks.</string>
-    <string name="expert_host_configuration_unavailable">Open the expert library and select an available model for this expert. Then add the expert to the conversation again.</string>
     <string name="activity_tab_attention">Needs Attention</string>
     <string name="activity_section_attention">Needs Your Attention</string>
     <string name="activity_section_running">Running Now</string>
@@ -1314,7 +1303,6 @@
     <string name="chat_error_select_model_before_starting">Select a model before starting</string>
     <string name="automation_error_no_default_model">Choose a default model first, so that tasks can run in the background</string>
     <string name="chat_error_config_changed">Conversation configuration changed. Reload before submitting; your draft is retained.</string>
-    <string name="chat_error_waiting_execution_resource">Waiting for the device execution resource.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Waiting for the device execution resource. Your draft is retained.</string>
     <string name="chat_conversation_copy_title">%1$s (copy)</string>
     <string name="chat_error_permission_denied">Permission denied by user or system</string>

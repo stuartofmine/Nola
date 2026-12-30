@@ -1,7 +1,6 @@
 {
     "observations": [
         "active_run",
-        "admit_host_output",
         "archive_directory_revision",
         "assistant_defaults",
         "assistant_journal_reception_state",
@@ -40,7 +39,6 @@
         "list_ui_surfaces",
         "load_activity_detail",
         "load_auxiliary_source_slot",
-        "load_child_instructions",
         "load_conversation",
         "load_conversation_context_usage_v1",
         "load_conversation_export_page",
@@ -56,7 +54,6 @@
         "load_exact_run_invocation",
         "load_goal_control_observation",
         "load_goal_execution_owner",
-        "load_prepared_edited_resend",
         "load_prepared_in_place_resend",
         "load_run_identity",
         "load_session_projection",
@@ -104,12 +101,10 @@
         "read_conversation_text_range",
         "read_conversation_tool_source_range",
         "read_conversation_tool_sources",
-        "read_expert_exchange_capability",
         "read_historical_part",
         "read_local_assistant_run_terminal_manifest",
         "read_permission_configuration",
         "read_remote_submission_intent",
-        "read_remote_submission_request",
         "read_run_message_admissions",
         "read_ui_capability",
         "read_ui_surface_changes",
@@ -193,17 +188,14 @@
         "plugin_page_sidebar_patch",
         "plugin_storage_delete",
         "plugin_storage_set",
-        "prepare_edited_resend",
         "prepare_goal_execution",
         "prepare_in_place_resend",
         "prepare_remote_submission",
         "put_product_setting",
         "put_product_setting_checked",
         "receive_assistant_journal_record",
-        "receive_remote_expert_parent_admission",
         "receive_run_message_admissions",
         "reconcile_automation_execution",
-        "reconcile_room_routing",
         "reduce_and_commit_idle_submission",
         "relay_client_start",
         "relay_client_stop",
@@ -240,7 +232,6 @@
         "toolset_delete",
         "toolset_import",
         "toolset_update",
-        "truncate_conversation",
         "upsert_permission_grant",
         "external_terminal_input",
         "external_terminal_resize",
@@ -258,7 +249,6 @@
             "child_conversations",
             "child_history",
             "directory",
-            "execution_intent",
             "for_conversation",
             "get",
             "get_room",
@@ -266,14 +256,9 @@
             "list_experts",
             "list_role_templates",
             "list_rooms",
-            "load_manifest",
-            "manifest",
-            "parent",
-            "peer_exchanges",
             "read",
-            "role_templates",
-            "submission",
-            "submissions"
+            "readable_templates",
+            "role_templates"
         ],
         "automation": [
             "definition.get",
@@ -306,26 +291,6 @@
             "list_usage",
             "resolve_for_conversation"
         ],
-        "host_expert_template_operation": [
-            "derive_peer_authority",
-            "get",
-            "list",
-            "list_templates",
-            "load_child_instructions",
-            "load_manifest",
-            "load_peer",
-            "load_peer_for_effect",
-            "load_peer_for_submission",
-            "load_prepared_resend",
-            "peer_directory",
-            "peer_task_action.directory",
-            "peer_task_action.read",
-            "peer_task_action.wait",
-            "preview",
-            "preview_capture",
-            "preview_peer",
-            "readable_templates"
-        ],
         "mcp": [
             "get",
             "list"
@@ -347,26 +312,6 @@
             "list_accounts",
             "list_connections",
             "list_profiles"
-        ],
-        "native_expert_host_operation": [
-            "derive_peer_authority",
-            "get",
-            "list",
-            "list_templates",
-            "load_child_instructions",
-            "load_manifest",
-            "load_peer",
-            "load_peer_for_effect",
-            "load_peer_for_submission",
-            "load_prepared_resend",
-            "peer_directory",
-            "peer_task_action.directory",
-            "peer_task_action.read",
-            "peer_task_action.wait",
-            "preview",
-            "preview_capture",
-            "preview_peer",
-            "readable_templates"
         ],
         "runtime_task": [
             "get",
@@ -404,7 +349,6 @@
         "command.conversation_id|command.id|input.conversation_id|input.id|conversation_id|id": [
             "conversation_plan"
         ],
-        "config.session_id|session_id|conversation_id": [],
         "conversation_id": [
             "apply_pending_task_notice",
             "branch_conversation",
@@ -412,8 +356,7 @@
             "delete_conversation",
             "list_ui_surfaces",
             "rename_conversation",
-            "step_goal",
-            "truncate_conversation"
+            "step_goal"
         ],
         "conversation_id|session_id|id": [
             "conversation_control_patch",
@@ -471,7 +414,6 @@
         "input.record.header.identity.conversation_id": [
             "stage_assistant_journal_content"
         ],
-        "input.run_id": [],
         "input.session_id": [
             "acquire_session_run_lease",
             "enqueue_agent_command"
@@ -492,7 +434,6 @@
         "record.identity.conversation_id": [
             "accept_remote_run_context_usage"
         ],
-        "scope|conversation_id": [],
         "seal.identity.conversation_id": [
             "begin_receive_assistant_run_terminal",
             "commit_received_assistant_run_terminal"

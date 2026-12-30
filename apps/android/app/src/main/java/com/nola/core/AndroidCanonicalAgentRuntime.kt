@@ -73,7 +73,6 @@ data class AndroidCanonicalTurnDescriptor(
     val expectedConfigurationRevision: Long? = null,
     val expectedParentMessageId: String? = null,
     val queuedUserAdmission: AndroidQueuedUserAdmission? = null,
-    val editedResendOperationId: String? = null,
     val mainExpertSelection: JsonObject? = null,
     val queuedMessageId: String? = null,
 )

@@ -402,50 +402,6 @@ struct AppleExpertRoleToolsGrid: View {
     }
 }
 
-struct AppleResumableExpertMessageCard: View {
-    let previewText: String
-    let errorMessage: String?
-    let isResuming: Bool
-    let resumeIdentifier: String?
-    let onResume: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(LocalizedStringKey("room.pending_expert_message")).font(.caption).foregroundStyle(.secondary)
-            Text(previewText).font(.callout).lineLimit(3)
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color("NolaDanger")) }
-            Button(LocalizedStringKey("room.resume_complete_experts"), action: onResume)
-                #if os(iOS)
-                .frame(minHeight: 44)
-                #endif
-                .disabled(isResuming).accessibilityIdentifier(resumeIdentifier ?? "")
-        }
-    }
-}
-
-/// Shared sender avatar + name column rendered beside expert replies on macOS and iOS.
-struct AppleExpertIdentityColumn: View {
-    let name: String
-    let color: AppleIdentityColor
-    let avatarSize: CGFloat
-    let columnWidth: CGFloat
-    let showsSender: Bool
-    var topPadding: CGFloat = 0
-    var nameIdentifier: String? = nil
-
-    var body: some View {
-        VStack(spacing: 6) {
-            AppleExpertAvatar(name: name, size: avatarSize, tint: color)
-            AppleExpertName(name: name, alignment: .center)
-                .accessibilityIdentifier(nameIdentifier ?? "")
-        }
-        .frame(width: columnWidth)
-        .padding(.top, topPadding)
-        .opacity(showsSender ? 1 : 0)
-        .accessibilityHidden(!showsSender)
-    }
-}
-
 /// Shared subagent-callable toggle used by both macOS and iOS expert editors.
 struct AppleExpertSubagentToggle: View {
     @Binding var isOn: Bool
@@ -510,30 +466,5 @@ nonisolated enum AppleExpertDraftHelpers {
             || configuration != originalDraft
             || hasRemovedModelOverrides
             || bubbleColor != savedBubbleColor
-    }
-}
-
-/// Preserve canonical source order even with missing/skewed wall clocks.
-nonisolated enum AppleExpertTimelineOrder {
-    static func attach<Item>(
-        ordinary: [Item],
-        replies: [Item],
-        ordinaryID: (Item) -> String?,
-        parentID: (Item) -> String?
-    ) -> [Item] {
-        var consumed = Set<Int>()
-        var result: [Item] = []
-        for item in ordinary {
-            result.append(item)
-            guard let id = ordinaryID(item) else { continue }
-            for (index, reply) in replies.enumerated() where !consumed.contains(index) {
-                guard let parent = parentID(reply), parent == id ||
-                    (UUID(uuidString: parent) != nil && UUID(uuidString: parent) == UUID(uuidString: id)) else { continue }
-                result.append(reply)
-                consumed.insert(index)
-            }
-        }
-        result.append(contentsOf: replies.enumerated().filter { !consumed.contains($0.offset) }.map(\.element))
-        return result
     }
 }

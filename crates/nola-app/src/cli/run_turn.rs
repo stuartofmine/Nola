@@ -940,6 +940,17 @@ fn run_canonical_mac_host_turn(
                 conversation: conv_id, run: &run_id, user_message: &user, assistant_message: &assistant_msg_id, config_digest: &inv_digest,
             })?;
         }
+        if tx.conversation_deleted(conv_id)? { return Err(nola_store::StoreError::Other("conversation_deleted".into())); }
+        let now = now_ms();
+        crate::daemon::host_run::record_admitted(tx, conv_id, &run_id, &assistant_msg_id, now)?;
+        // The question joins the chat with the run that answers it, so neither is ever there alone.
+        if !prompt.trim().is_empty() {
+            let id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
+            crate::daemon::host_run::append_question(tx, nola_types::Session {
+                id: conv_id.to_string(), title: String::new(), workspace_root: workspace.to_string_lossy().to_string(),
+                model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
+            }, "chat_user", json!({"id": id, "message_id": id, "run_id": run_id, "content": prompt}))?;
+        }
         tx.set_kv(&owner_key, &json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
             "kind": "conversation", "status": "running", "host_worker_pid": std::process::id(),
@@ -1014,24 +1025,6 @@ fn run_canonical_mac_host_turn(
     let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
     let (mut visible_text_acc, mut committed_visible_text_len) = (String::new(), 0usize);
 
-    if !prompt.trim().is_empty() {
-        let now = now_ms();
-        let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
-        store.with_write_tx(|tx| {
-            if tx.conversation_deleted(conv_id)? {
-                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
-            }
-            if tx.get_session(conv_id)?.is_none() {
-                tx.upsert_session(&nola_types::Session {
-                    id: conv_id.to_string(), title: prompt.trim().chars().take(60).collect(),
-                    workspace_root: workspace.to_string_lossy().to_string(),
-                    model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
-                })?;
-            }
-            // append_event already touches the session inside this transaction.
-            tx.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), 50_000)
-        }).map_err(|e| e.to_string())?;
-    }
     let effective_prompt = input.render(prompt, attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
         json!({

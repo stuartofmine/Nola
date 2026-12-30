@@ -6,10 +6,13 @@ use nola_store::Store;
 use reqwest::{blocking::Client, Method};
 use serde_json::{json, Value};
 
-struct App { _process: ChildGuard, http: Client, base: String, store: Store, suite: std::sync::Arc<nola_modules::ModulesSuite>, _root: tempfile::TempDir }
+pub(super) struct App {
+    _process: ChildGuard, pub(super) http: Client, pub(super) base: String, pub(super) store: Store,
+    pub(super) suite: std::sync::Arc<nola_modules::ModulesSuite>, pub(super) _root: tempfile::TempDir,
+}
 
 impl App {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap();
         let (ws, db) = (home.join("work"), home.join("chat.db"));
@@ -21,7 +24,7 @@ impl App {
         let (process, http, base) = isolated_conversation_web(&home, &db, &ws);
         Self { _process: process, http, base, store, suite, _root: root }
     }
-    fn web(&self, method: Method, path: &str, body: Value) -> Value {
+    pub(super) fn web(&self, method: Method, path: &str, body: Value) -> Value {
         let mut request = self.http.request(method.clone(), format!("{}{path}", self.base));
         if method != Method::GET { request = request.header("Origin", &self.base).json(&body); }
         let response = request.send().unwrap();
@@ -29,11 +32,11 @@ impl App {
         assert!(status.is_success(), "{method} {path}: {status} {text}");
         serde_json::from_str(&text).unwrap()
     }
-    fn native(&self, command: &str, args: Value) -> Value {
+    pub(super) fn native(&self, command: &str, args: Value) -> Value {
         nola_app::daemon::dispatch_command(&self.store, &self.suite, command, &args).unwrap_or_else(|e| panic!("{command}: {e:?}"))
     }
     fn models(&self, limits: [u64; 2]) { self.models_at("http://127.0.0.1:9/v1", limits) }
-    fn models_at(&self, address: &str, limits: [u64; 2]) {
+    pub(super) fn models_at(&self, address: &str, limits: [u64; 2]) {
         let current = self.web(Method::GET, "/api/model-profiles", Value::Null);
         let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
             .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
@@ -633,7 +636,7 @@ fn real_reply_is_followed_live_from_another_screen_e2e() {
 }
 
 /// A model that opens `plan.txt` when it can, and keeps everything it was sent.
-fn curious_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+pub(super) fn curious_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let address = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -653,6 +656,83 @@ fn curious_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
         )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
     });
     (address, seen)
+}
+
+/// A chat that a phone holds on a computer: the phone shows how full the context is as the
+/// computer counts it, after every answer and after a restart.
+#[test]
+fn real_context_use_of_a_paired_chat_follows_the_computer_e2e() {
+    let app = App::new();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    app.models_at(&format!("http://{}/v1", server.server_addr().to_ip().unwrap()), [32_000, 64_000]);
+    std::thread::spawn(move || for (request, input) in server.incoming_requests().zip([2_100, 5_300, 900]) {
+        let _ = request.respond(tiny_http::Response::from_string(format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"index": 0, "delta": {"content": "Yes."}, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": input, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": input / 2}}}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    let host = app.store.get_kv("host_id").unwrap().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let phone_db = root.path().join("phone.db");
+    let phone = Store::open(&phone_db).unwrap();
+    let on = |store: &Store, command: &str, args: Value| {
+        let suite = nola_modules::ModulesSuite::new(store.clone(), root.path().to_path_buf(), None);
+        nola_app::daemon::dispatch_command(store, &suite, command, &args)
+    };
+    let used = |store: &Store| on(store, "load_conversation_context_usage_v1", json!({"conversation_id": "trip"})).unwrap();
+    let id = json!({"source_host_id": host, "client_id": "phone", "conversation_id": "trip", "submission_id": "one",
+        "assistant_message_id": "one:assistant", "user_message_id": "one:user"});
+    let mut request = json!({"expected_host_id": host, "client_id": "phone", "conversation_id": "trip", "submission_id": "one",
+        "user_message_id": "one:user", "assistant_message_id": "one:assistant", "content": "Is it sunny?", "permission_profile": "cautious"});
+    phone.upsert_session(&nola_types::Session {
+        id: "trip".into(), title: "Trip".into(), workspace_root: String::new(), model_connection: None, model_id: None,
+        created_at_ms: nola_types::now_ms(), updated_at_ms: nola_types::now_ms(),
+    }).unwrap();
+    on(&phone, "prepare_remote_submission", json!({"input": id})).unwrap();
+    let bound = on(&phone, "bind_remote_submission_request", json!({"identity": id, "request": request})).unwrap();
+    app.web(Method::POST, "/api/chat/conversations/trip", json!({"operation": "prepare", "identity": id, "request": request}));
+    request["request_digest"] = bound["request_digest"].clone();
+    let send = |request: &Value| app.http.post(format!("{}/api/chat/conversations/trip/messages", app.base)).header("Origin", &app.base)
+        .header("Accept", "text/event-stream").json(request).send().unwrap().text().unwrap();
+    let reply = send(&request);
+    let receipt = reply.lines().filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data:")?.trim()).ok())
+        .find(|v| v["type"] == "submission_receipt").unwrap_or_else(|| panic!("{reply}"))["receipt"].clone();
+    on(&phone, "accept_remote_submission_receipt", json!({"receipt": receipt})).unwrap();
+    let record = || {
+        let answer = app.web(Method::POST, "/api/chat/conversations",
+            json!({"operation": "context_usage", "expected_host_id": host, "identity": receipt["admission"]["identity"]}));
+        assert_eq!(answer["source_host_id"], host, "{answer}");
+        answer["result"].clone()
+    };
+    let take = |store: &Store, host: &Value, record: &Value| on(store, "accept_remote_run_context_usage", json!({"source_host_id": host, "record": record}));
+
+    let first = record();
+    let before = on(&phone, "changes_since", json!({})).unwrap()["cursor"].clone();
+    assert_eq!(take(&phone, &host, &first).unwrap(), first);
+    let told = on(&phone, "changes_since", json!({"cursor": before})).unwrap()["topics"].to_string();
+    assert!(told.contains("conversation_state"), "{told}");
+    let (here, there) = (used(&phone), used(&app.store));
+    assert_eq!((here["used_tokens"].clone(), here["context_window_tokens"].clone(), here["estimated"].clone()), (json!(2_100), json!(32_000), json!(false)));
+    for key in ["usage", "context_breakdown", "conversation_cache_usage", "prompt_token_limit", "auto_compact_threshold", "cache_hit_rate"] {
+        assert_eq!(here[key], there[key], "{key}");
+    }
+
+    // The computer goes on with the chat. An older record that arrives late changes nothing,
+    // and nobody else can speak for the computer.
+    send(&json!({"content": "And tomorrow?"}));
+    let second = record();
+    take(&phone, &host, &second).unwrap();
+    take(&phone, &host, &first).unwrap();
+    assert!(take(&phone, &json!("someone-else"), &first).is_err());
+    let mut empty = second.clone();
+    empty["usage"].as_object_mut().unwrap().remove("context");
+    assert!(take(&phone, &host, &empty).is_err());
+    assert_eq!(used(&Store::open(&phone_db).unwrap())["used_tokens"], 5_300);
+    let session = phone.get_session("trip").unwrap().unwrap();
+    assert_eq!(nola_app::web_api::sessions_to_conversation_json(&phone, &[session])[0]["tokenUsage"]["used_tokens"], 5_300);
+
+    phone.delete_session("trip").unwrap();
+    assert!(phone.list_kv_prefix("remote_context_usage").unwrap().is_empty());
 }
 
 /// Every value of the model form reaches the model: from a chat on the Web, from a catalog that an

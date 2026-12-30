@@ -93,19 +93,6 @@ JNI_METHOD(jstring, ApplicationLastOpenError)(JNIEnv* env, jobject) {
     return env->NewStringUTF(error);
 }
 
-JNI_METHOD(jbyteArray, ApplicationAttestEditedResendHostPolicy)(
-    JNIEnv* env, jobject, jlong handle, jbyteArray target, jbyteArray config
-) {
-    if (!handle) return nullptr;
-    Bytes targetBytes(env, target);
-    if (!targetBytes.data()) return nullptr;
-    Bytes configBytes(env, config);
-    if (!configBytes.data()) return nullptr;
-    return consume_json(env, nola_core_application_attest_resend_host_policy(
-        from_handle<NolaCoreApplication>(handle),
-        targetBytes.data(), targetBytes.size(), configBytes.data(), configBytes.size()));
-}
-
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_nola_core_AgentCoreContextNative_nativeContextPrepare(JNIEnv* env, jobject, jbyteArray input) {
     return request(env, input, nola_core_context_prepare);
@@ -207,7 +194,6 @@ JNI_METHOD(jlong, RemoteHostStreamStart)(JNIEnv* env, jobject, jbyteArray input)
 
 HANDLE_REQUEST(ApplicationSubmit, NolaCoreApplication, nola_core_application_submit)
 HANDLE_REQUEST(ApplicationExecute, NolaCoreApplication, nola_core_application_execute)
-HANDLE_REQUEST(ApplicationExpertHostOperation, NolaCoreApplication, nola_core_application_expert_host_operation)
 HANDLE_REQUEST(ApplicationIntelligenceIngest, NolaCoreApplication, nola_core_application_intelligence_ingest)
 HANDLE_REQUEST(ApplicationIntelligenceRecall, NolaCoreApplication, nola_core_application_intelligence_recall)
 HANDLE_REQUEST(MobileMcpHost, NolaCoreApplication, nola_core_mobile_mcp_host)

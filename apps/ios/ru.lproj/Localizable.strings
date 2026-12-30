@@ -1,16 +1,12 @@
 /* Русский */
-"room.title" = "Чаты агентов";
 "room.members" = "Участники";
-"room.remove" = "Удалить";
 "room.create_agent" = "Создать эксперта";
 "room.agent_name" = "Имя эксперта";
 "room.create" = "Создать чат";
 "room.name" = "Название чата";
 "room.done" = "Готово";
 "room.select_model" = "Сначала выберите конкретную API- или локальную модель.";
-"room.sent_to" = "Вы → %@";
 "alert.title" = "Предупреждение";
-"app.name" = "Nola";
 "chat.context.metric.occupancy_unknown" = "Подтверждённое использование контекста пока неизвестно";
 "chat.context.metric.cache_hit_rate" = "Доля попаданий в кэш диалога";
 "chat.context.metric.cache_reported" = "Запросы с отчётом";
@@ -35,16 +31,7 @@
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "Температура";
 "model.parameters.save" = "Сохранить параметры";
-"model.parameters.length_label" = "Длина";
 "chat.ai_thinking" = "ИИ думает...";
-"chat.state.completed" = "Завершено";
-"chat.state.error_format" = "Ошибка: %1$@";
-"chat.state.idle" = "Готов";
-"chat.state.loading_local" = "Загрузка локальной модели...";
-"chat.state.processing_cloud" = "Обработка облачной моделью...";
-"chat.state.processing_local" = "Обработка локальной моделью...";
-"chat.state.streaming_format" = "Обработка (%d%%)";
-"chat.thinking.short" = "Процесс мышления";
 "chat.thinking.process" = "Процесс мышления";
 "chat.title" = "Чат";
 "chat.conversation.default_title" = "Диалог";
@@ -58,7 +45,6 @@
 "chat.empty.subtitle" = "Задайте вопрос или скажите, о чём нужно напомнить";
 "chat.input.placeholder" = "Введите сообщение…";
 "chat.send" = "Отправить";
-"chat.clear.action" = "Очистить";
 "common.back" = "Назад";
 "common.cancel" = "Отмена";
 "common.close" = "Закрыть";
@@ -66,7 +52,6 @@
 "common.copied" = "Скопировано";
 "model.picker.search" = "Поиск моделей";
 "common.delete" = "Удалить";
-"common.description" = "Описание";
 "common.done" = "Готово";
 "common.edit" = "Редактировать";
 "common.name" = "Имя";
@@ -84,7 +69,6 @@
 "datasource.calendars.subtitle" = "События и встречи";
 "datasource.contacts.subtitle" = "Дни рождения и важные контакты";
 "datasource.reminders.subtitle" = "Задачи";
-"error.network.unauthorized" = "Не авторизовано (401).";
 "error.no_data" = "Данные недоступны.";
 "error.parse_failed" = "Разбор не удался: %1$@";
 "history.details.title" = "Детали истории";
@@ -163,33 +147,8 @@
 "notification.undo" = "Отменить";
 "notification.view_in_browser" = "Просмотреть полное содержимое в браузере";
 "onboarding.complete" = "Все готово";
-"prompt.basic.info" = "Основная информация";
-"prompt.builtin" = "Встроенные шаблоны";
-"prompt.content.title" = "Содержимое промпта";
-"prompt.current" = "Текущий шаблон";
-"prompt.estimate.tokens" = "~ %d токенов";
-"prompt.template.edit_title" = "Редактировать шаблон";
-"prompt.template.new_title" = "Новый шаблон";
-"prompt.templates.section.current" = "Текущий";
-"prompt.templates.section.builtin_count" = "Встроенные · %@";
-"prompt.templates.section.custom" = "Пользовательские";
-"prompt.templates.section.custom_detail" = "Пользовательские шаблоны можно редактировать, копировать и удалять.";
-"prompt.templates.search" = "Поиск шаблонов";
-"prompt.templates.add" = "Добавить шаблон";
-"prompt.templates.empty.title" = "Шаблонов пока нет";
-"prompt.templates.empty.message" = "Создайте набор повторно используемых инструкций для частых задач.";
-"prompt.templates.search.empty.title" = "Подходящих шаблонов нет";
-"prompt.templates.search.empty.message" = "Попробуйте другое имя, описание, язык или текст инструкции.";
-"prompt.templates.search.clear" = "Очистить поиск";
-"prompt.templates.delete.title" = "Удалить шаблон промпта?";
-"prompt.templates.delete.detail" = "Это действие нельзя отменить.";
-"prompt.templates.selected" = "Выбрано";
 "prompt.title" = "Шаблоны промптов";
 "prompt.use" = "Использовать";
-"prompt.view" = "Просмотреть";
-"prompt.save_as_template" = "Сохранить как шаблон";
-"prompt.variables" = "Доступные переменные:";
-"prompt.warning" = "Предупреждение";
 
 "relative.days_ago" = "%d дней назад";
 "relative.hours_ago" = "%d часов назад";
@@ -211,12 +170,10 @@
 "settings.logs.reload" = "Обновить";
 "settings.logs.empty.title" = "Журналов пока нет";
 "settings.logs.empty.description" = "Журналы появятся здесь после выполнения действий в приложении.";
-"settings.logs.footer.size_format" = "Размер: %@";
 "settings.notification.daily" = "Ежедневно";
 "settings.notification.immediate" = "Немедленно";
 "settings.notification.weekly" = "Еженедельно";
 "settings.section.data_management" = "Управление данными";
-"settings.section.data_sources" = "Источники данных";
 "timeline.added_time" = "Время добавления";
 "timeline.scheduled_notification" = "Запланированное уведомление";
 "urlsources.action.add" = "Добавить";
@@ -229,7 +186,6 @@
 "urlsources.format.auto_detect" = "Авто";
 "urlsources.data_type.title" = "Формат данных";
 "urlsources.data_type.will_detect" = "Будет определён автоматически при проверке";
-"urlsources.data_type.will_use_format" = "Будет разобрано как %1$@";
 "urlsources.section.validation" = "Проверка источника данных";
 "urlsources.validation.ready_note" = "Готово. Можно сохранить и использовать.";
 "urlsources.validation.failure_note" = "Проверьте URL или подключение к сети.";
@@ -242,8 +198,6 @@
 
 "home.dashboard.partial_sources_failed.title" = "Некоторые источники недоступны";
 
-"medication.title" = "Поиск лекарств";
-"medication.not_found" = "Лекарство не найдено";
 
 "model.cloud" = "Облако";
 "model.preset" = "Пресет";
@@ -276,9 +230,7 @@
 "data_source_detail.permission_alert.title" = "Требуется разрешение";
 "data_source_detail.permission_alert.message_format" = "Требуется доступ к %1$@.";
 "data_source_detail.error_alert.title" = "Ошибка";
-"data_source_detail.error.fetch_failed_format" = "Не удалось получить данные: %1$@";
 "data_source_detail.stat.permission_status" = "Разрешение";
-"data_source_detail.last_updated_prefix_format" = "Последнее обновление: %1$@";
 "health.dashboard.today" = "Сегодня";
 "health.dashboard.steps" = "Шаги";
 "health.dashboard.distance" = "Расстояние";
@@ -314,19 +266,11 @@
 "health.dashboard.unit.min" = "мин";
 "health.dashboard.error.unavailable" = "Данные Здоровья недоступны на этом устройстве.";
 "permission.status.not_requested" = "Не запрошено";
-"chat.attachment.extraction.docx" = "Текст DOCX";
 "chat.attachment.image_reference" = "Изображение прикреплено для визуального анализа.";
 "chat.attachment.extraction.image" = "Изображение";
 "chat.attachment.extraction.local_text" = "Локальный текст";
 "chat.attachment.extraction.web_host" = "Анализатор хоста";
-"chat.attachment.extraction.unavailable" = "Текст недоступен";
-"chat.attachment.extraction.pdf_ocr" = "Текст PDF + OCR";
-"chat.attachment.extraction.pdf_text" = "Текст PDF";
-"chat.attachment.warning.web_host_failed" = "Ошибка анализа на хосте: %@";
-"chat.attachment.warning.web_host_required" = "Для извлечения текста из этого формата требуется подключённый хост.";
 "chat.attachment.warning.ocr_page_limit" = "%d отсканированных страниц не обработаны OCR.";
-"chat.attachment.warning.pdf_page_limit" = "%d страниц PDF не обработаны.";
-"chat.attachment.warning.no_pdf_text" = "В этом PDF не найден читаемый текст.";
 "chat.attachment.warning.text_truncated" = "Извлечённый текст сокращён для контекста беседы.";
 "chat.attachment.error.not_regular" = "Выбранный объект не является обычным файлом.";
 "chat.attachment.error.file_too_large_format" = "Файл превышает лимит вложения %d МБ.";
@@ -334,17 +278,8 @@
 "chat.attachment.error.invalid_pdf" = "Не удалось открыть PDF.";
 "chat.attachment.error.unreadable_text" = "Файл не содержит читаемого текста.";
 "chat.attachment.error.image_normalization_failed" = "Не удалось подготовить изображение к отправке.";
-"office.docx.error.invalid_archive" = "Архив DOCX повреждён.";
-"office.docx.error.missing_body" = "В DOCX отсутствует тело документа.";
-"office.docx.error.encrypted" = "Зашифрованные DOCX нельзя разобрать локально.";
-"office.docx.error.unsupported_compression" = "DOCX использует неподдерживаемое сжатие.";
-"office.docx.error.decompression_failed" = "Не удалось распаковать содержимое DOCX.";
-"office.docx.error.part_too_large" = "Часть документа DOCX слишком велика.";
-"office.docx.error.invalid_xml" = "XML документа DOCX повреждён.";
-"office.docx.error.no_text" = "В DOCX не найден читаемый текст.";
 
 /* Scheduled Actions */
-"scheduled_actions.title" = "Запланированные действия";
 "scheduled_actions.overview.last_run" = "Последний";
 "scheduled_actions.overview.status.ok" = "Успех";
 "scheduled_actions.overview.status.partial" = "Частично";
@@ -352,7 +287,6 @@
 "scheduled_actions.overview.status.failed" = "Неудача";
 "scheduled_actions.run_now" = "Запустить сейчас";
 "scheduled_actions.running" = "Выполняется…";
-"scheduled_actions.run_now.completed" = "Запуск завершён";
 "scheduled_actions.runs.title" = "Запуски";
 "scheduled_actions.runs.empty" = "Пока нет записей о запусках.";
 
@@ -404,11 +338,9 @@
 /* Added: full translations for missing keys */
 "common.confirm" = "Подтвердить";
 
-"history.processing_info.title" = "Информация об обработке";
 
 "home.data_source.local_storage" = "Данные хранятся на устройстве";
 "home.data_source.privacy_description" = "Nola объединяет разрешённые источники данных, чтобы создавать сегодняшнюю сводку и предложения. По умолчанию данные по возможности обрабатываются и хранятся на устройстве.";
-"home.priority.percent_format" = "%d%%";
 
 "mlx.test.logs_title" = "Журналы";
 "mlx.test.params_title" = "Параметры инференса";
@@ -475,16 +407,9 @@
 "autogen.NotificationDetailView.ec7b537e" = "Пользовательская задача";
 "autogen.ModelDownloadView.e0dab22b" = "Загрузка не удалась";
 "autogen.ModelDownloadView.238c0cc1" = "Не удалось удалить модель";
-"autogen.LLMResponseValidator.211ee58e" = "Произошла неизвестная ошибка.";
-"autogen.LLMResponseValidator.e0bf4688" = "Не удалось извлечь корректный JSON из ответа модели; попробуйте снова или выберите другую модель.";
-"autogen.LLMResponseValidator.a5a04700" = "Модель не вернула действий (actions пуст).";
-"autogen.LLMResponseValidator.b352d746" = "Модель вернула некорректный JSON; повторите попытку или сообщите об ошибке.";
-"autogen.LLMResponseValidator.89154a16" = "Сводка от модели слишком длинна для обработки.";
-"autogen.LLMResponseValidator.1cf6e0d8" = "Некоторым действиям от модели не хватает dedupeKey.";
 "autogen.LLMClient.d01e6a95" = "(нет ответа)";
 "autogen.ModelService.e09bb0e6" = "Обнаружен симулятор — используется заглушка локального провайдера вместо MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource включён";
-"autogen.ServiceContainer.90b807d8" = "HealthDataSource добавлен в список источников данных";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource отключён";
 "autogen.ServiceContainer.4d294c08" = "Авторизация HealthKit не удалась";
 "autogen.ServiceContainer.8a634bbd" = "Авторизация HealthKit успешна и источник данных включён";
@@ -523,7 +448,6 @@
 "autogen.NolaError.f03719c5" = "Не удалось разобрать ответ LLM";
 "autogen.NolaError.3d1e8609" = "Модель не загружена";
 "autogen.NolaError.239f2c07" = "Неизвестная ошибка LLM";
-"autogen.NolaError.adfbef7a" = "Миграция базы данных не удалась";
 "autogen.NolaError.4a919919" = "Повреждение данных";
 "autogen.NolaError.3a1e2e0f" = "Нет доступных данных";
 "autogen.NolaError.7799860c" = "Разбор данных не удался";
@@ -531,13 +455,9 @@
 /* Chat attachment/context parity keys */
 "chat.attachments.analysis_default" = "Пожалуйста, выполните анализ на основе вложений.";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.attachments.document.extract_failed" = "Файл документа прикреплён, но Nola не смогла локально извлечь читаемый текст из этого формата.";
-"chat.attachments.image.multimodal_hint" = "Исходное изображение прикреплено; при поддержке выбранной модели оно будет использовано как мультимодальный ввод.";
 "chat.attachments.import_empty" = "Из выбранных файлов не удалось импортировать пригодное содержимое.";
 "chat.attachment.open_format" = "Открыть вложение %@";
 "chat.attachments.limit" = "Сохраняются только последние 10 вложений.";
-"chat.attachments.pdf.no_selectable_text" = "PDF-файл прикреплён, но выделяемый текст не найден.";
-"chat.attachments.pdf.parse_failed" = "PDF-файл прикреплён, но локальный разбор PDF не удался.";
 "chat.attachments.type.document" = "Документ";
 "chat.attachments.type.image" = "Изображение";
 "chat.composer.attach_files" = "Прикрепить файлы";
@@ -547,8 +467,6 @@
 "prompt.response_style.casual" = "Повседневный";
 "prompt.response_style.playful" = "Игривый";
 "autogen.DataSources.33b55947" = "Статистика источников данных";
-"autogen.ModelDownloader.71608408" = "ModelScope (локально)";
-"autogen.ModelDownloader.0d54c9d0" = "Лёгкая интеллектуальная модель, подходящая для повседневного использования";
 "autogen.HealthDataSource.5609f5e3" = "Ваш средний дневной показатель шагов низкий. Рекомендуется увеличить активность — цель 7 000–10 000 шагов в день. Попробуйте: прогулки после еды, использование лестницы вместо лифта, парковка дальше от входа и т.д.";
 "autogen.HealthDataSource.f4335811" = "Шаги: в среднем %d в день";
 "autogen.HealthDataSource.6c1f3d50" = "Ваш средний дневной показатель шагов в целом соответствует норме, но есть возможность улучшения. Поддерживайте и слегка увеличивайте активность.";
@@ -572,8 +490,6 @@
 "autogen.HealthDataSource.9e5ab613" = "Йога";
 "autogen.HealthDataSource.b66f447b" = "Плавание";
 "autogen.HealthDataSource.a3350811" = "Тренировка";
-"autogen.MorningBriefService.b053fef8" = "📅 Приоритеты дня";
-"autogen.MorningBriefService.15081b04" = "Приоритеты дня";
 "autogen.NotificationService.f93b1b1c" = "Пропустить дублирующие уведомления";
 "autogen.NotificationService.78d2e66d" = "Достигнут дневной лимит уведомлений";
 "autogen.NotificationService.7d112e59" = "Уведомление отправлено";
@@ -648,14 +564,6 @@
 "autogen.PromptTemplateService.7864544e" = "Ожидаемое количество возвращаемых элементов";
 "autogen.PromptTemplateService.ccea14b5" = "Настройки пользователя (JSON)";
 "autogen.PromptTemplateService.ce9829e6" = "Дополнительный контекст (результаты RAG-поиска)";
-"autogen.PromptTemplateService.026d50c2" = "Добавить шаблон";
-"autogen.PromptTemplateService.6b713a80" = "Нельзя изменять встроенные шаблоны";
-"autogen.PromptTemplateService.3eb58aa9" = "Обновить шаблон";
-"autogen.PromptTemplateService.2e2a4e49" = "Нельзя удалить встроенные шаблоны";
-"autogen.PromptTemplateService.b31745bd" = "Удалить шаблон";
-"autogen.PromptTemplateService.b880979a" = "Копировать шаблон";
-"autogen.PromptTemplateService.860cb319" = "Выбрать шаблон";
-"autogen.PromptTemplateService.67d328b4" = "Шаблонов нет";
 "autogen.PromptTemplateService.ccb412b9" = "generate Prompt";
 "autogen.PromptTemplateService.db4dd68f" = "Содержимое шаблона пусто";
 "autogen.PromptTemplateService.5a6d1c7f" = "Шаблон слишком длинный (более 10000 символов)";
@@ -722,8 +630,6 @@
 "autogen.PromptTemplateService.reminder_description" = "Шаблон для генерации структурированных напоминаний из событий";
 
 /* Chat localization fallback entries (pending native ru translation) */
-"chat.context.prompt.picker" = "Текущий шаблон";
-"chat.context.sheet.subtitle" = "Проверяйте расход контекста и управляйте памятью чата, долговременной памятью и настройками.";
 "chat.context.sources.disabled" = "Неполноценный";
 "chat.context.title" = "Контекст";
 "chat.empty.greeting" = "С чего начнём?";
@@ -757,8 +663,6 @@
 "chat.context.mcp.host.resources" = "Ресурсы";
 "chat.context.mcp.host.templates" = "Шаблоны ресурсов";
 "chat.context.mcp.host.prompts" = "Промпты";
-"chat.generation.cancelled" = "Генерация остановлена.";
-"chat.generation.cancelled_suffix" = "\n\n(Генерация остановлена)";
 "chat.model.missing_config_notice" = "Модель настроена не полностью: укажите Base URL, ID upstream-модели и API Key";
 "chat.web_host.missing_config_notice" = "Хост не настроен. Сначала свяжите это устройство через Nola на Mac.";
 "chat.web_host.auth_failed" = "Ошибка аутентификации хоста: %@";
@@ -786,7 +690,6 @@
 "chat.more_settings.model.not_selected" = "Модель не выбрана";
 "chat.more_settings.response_style" = "Стиль ответа";
 "chat.more_settings.skills.host_managed" = "Предоставляется хостом; управляйте этим в библиотеке навыков на Mac.";
-"chat.more_settings.subtitle" = "Управляйте параметрами модели, выполнением агента, контекстной памятью и навыками для этого разговора.";
 "chat.more_settings.temperature.hint" = "Высшие ценности повышают креативность; более низкие значения улучшают стабильность.";
 "chat.more_settings.title" = "Дополнительные настройки";
 "chat.more_settings.top_p.hint" = "Управляет совокупной вероятностной массой токенов-кандидатов.";
@@ -815,7 +718,6 @@
 "scheduled.run_detail.source.url" = "URL-адрес";
 "chat.topbar.accessibility.summary" = "%@, %@";
 "scheduled.run_detail.error.section" = "Ошибка/Примечания";
-"scheduled.run_detail.processing.section" = "Обработка";
 "scheduled.run_detail.processing.tokens" = "Использование токена";
 "scheduled.run_detail.processing.tokens_value" = "%d токенов";
 "scheduled.run_detail.processing.network_duration" = "Продолжительность сети";
@@ -833,30 +735,6 @@
 "scheduled_actions.run_reason.server_processing_llm_generating" = "Серверная обработка: создание сводки";
 "scheduled_actions.run_reason.server_processing_persisting_result" = "Серверная обработка: запись результата";
 "scheduled_actions.run_reason.server_processing" = "Обработка сервера: задача запущена";
-"url_sources.custom_sources.title" = "Пользовательские источники";
-"url_sources.custom_sources.empty.title" = "Пользовательских источников пока нет";
-"url_sources.custom_sources.empty.message" = "Добавляйте веб-сайты, URL-адреса результатов поиска, API или каналы. Затем укажите их в чате или используйте в запланированной обработке.";
-"url_sources.reason.not_eligible_yet" = "Окно отсрочки активно";
-"url_sources.reason.llm_failed_tls" = "Не удалось создать сводку (ошибка TLS/сертификата, проверьте конфигурацию прокси или сертификата)";
-"url_sources.reason.llm_failed" = "Не удалось создать сводку.";
-"url_sources.reason.notification_failed" = "Доставка уведомления не удалась";
-"url_sources.reason.server_auth_missing" = "Ошибка выполнения сервера: вход в push-аккаунт не выполнен.";
-"url_sources.reason.server_run_failed" = "Ошибка выполнения сервера (ошибка шлюза/службы)";
-"url_sources.reason.server_timeout" = "Тайм-аут выполнения сервера (задача может завершиться позже и вернуть результаты)";
-"url_sources.reason.server_processing" = "Сервер обрабатывает; результаты будут возвращены через push-уведомление";
-"url_sources.reason.server_processing_loading_source" = "Серверная обработка: загрузка конфигурации задачи";
-"url_sources.reason.server_processing_fetching_url" = "Серверная обработка: чтение содержимого источника данных";
-"url_sources.reason.server_processing_llm_generating" = "Серверная обработка: создание сводки";
-"url_sources.reason.server_processing_persisting_result" = "Серверная обработка: запись результата";
-"url_sources.reason.generic" = "Причина: %@";
-"url_sources.details.events_count" = "События: %d";
-"url_sources.details.execution_path.server" = "Путь выполнения: сервер";
-"url_sources.details.execution_path.local" = "Путь выполнения: локальный";
-"url_sources.details.next_eligible" = "Следующий допуск: %@";
-"url_sources.details.error" = "Ошибка: %@";
-"url_sources.run_now.source_line" = "Источник: %@";
-"url_sources.fetch_failed.with_content_type" = "Не удалось получить (HTTP %@, %@)";
-"url_sources.fetch_failed.with_status" = "Не удалось получить (HTTP %@)";
 "url_sources.local_source.folder_desc" = "Локальная папка: %@";
 "url_sources.local_source.file_desc" = "Локальный файл: %@";
 "notification.detail.source.calendar" = "Календарь";
@@ -866,17 +744,12 @@
 "chars" = "символов";
 "chat.bubble.archived_to_session" = "Архивировано в память сессии";
 "chat.host_tool.args" = "Аргументы";
-"chat.host_tool.loading_screenshot" = "Загрузка снимка экрана…";
-"chat.host_tool.open_screenshot" = "Открыть снимок экрана";
 "chat.host_tool.open_download" = "Открыть загрузку";
 "chat.host_tool.screenshot_warning" = "Предупреждение о скриншоте: %@";
 "chat.host_tool.permission.allow_once" = "Разрешить эту операцию один раз";
 "chat.host_tool.permission.allow_conversation" = "Разрешить в этом разговоре";
 "chat.host_tool.permission.allow_always" = "Разрешать всегда";
 "chat.host_tool.permission.allow_always_prefix" = "Всегда разрешать «%@»";
-"chat.host_tool.permission.args_prefix" = "Аргументы:";
-"chat.host_tool.permission.hint" = "Это запустит реальный инструмент на Web-хосте. Для чувствительных действий, связанных со входом, авторизацией, учетными данными или удалением, разрешается только одноразовое подтверждение.";
-"chat.host_tool.permission.match_prefix" = "Область совпадения:";
 "chat.host_tool.permission.reject" = "Отклонить";
 "chat.host_tool.result" = "Результат";
 "chat.host_tool.sensitive_result_hidden" = "Результат может содержать данные аккаунта, OAuth, токены или секреты. Чувствительное содержимое и снимки экрана скрыты на iOS.";
@@ -919,13 +792,6 @@
 "data_source.url.display_name" = "Читаемый источник данных";
 "data_source.url.supported_events" = "Сайты, результаты поиска, RSS, iCalendar, JSON, файлы/папки";
 "data_source.url.usage_description" = "Подключайте любые источники, которые Nola может читать, как справочные материалы: сайты, результаты поиска, ленты, API, файлы или папки. Они могут попадать в контекст чата или обрабатываться запланированными действиями с уведомлениями о результате.";
-"data_sources.capability.configure_in_chat" = "Настраивается в чате";
-"data_sources.capability.context" = "Добавлять в контекст чата";
-"data_sources.capability.local_first" = "Локальное хранение по умолчанию";
-"data_sources.capability.scheduled" = "Планировать и уведомлять";
-"data_sources.capability.section_subtitle" = "Источники данных — это не только URL. Это любые источники, которые Nola может читать, резюмировать, искать и добавлять в контекст. На них можно ссылаться в чате или поручить Nola создавать и настраивать запланированные действия.";
-"data_sources.capability.section_title" = "Единые возможности источников данных";
-"main.tab.data" = "Данные";
 "model.center.cloud_models" = "Облачные модели";
 "model.center.local_models" = "Локальные модели";
 "model.center.host_models" = "Компьютер";
@@ -933,7 +799,6 @@
 "model.center.parameters" = "Параметры";
 "model.center.use" = "Использовать";
 "model.parameters.behavior" = "Повторы и штрафы";
-"model.parameters.cloud_hint" = "Эти параметры записываются в OpenAI-совместимые запросы и помогают настраивать стабильность, креативность и длину вывода под задачу.";
 "model.parameters.cloud_title" = "Параметры облачной модели";
 "model.parameters.custom_system_prompt.hint" = "Необязательно: добавляется после встроенного system prompt. Используйте устойчивые долгосрочные предпочтения, например формат вывода, тон и приоритеты.";
 "model.parameters.frequency_penalty" = "Штраф частоты";
@@ -980,13 +845,7 @@
 "url_sources.form.local_file_note" = "Файлы и папки читаются только на этом устройстве для контекста чата или локальных запланированных действий.";
 "url_sources.form.pick_file" = "Выбрать локальный файл";
 "url_sources.form.pick_folder" = "Выбрать локальную папку";
-"url_sources.form.section_source" = "Источник";
 "url_sources.form.source_kind" = "Тип источника";
-"url_sources.navigation.title" = "Источники данных";
-"url_sources.readable.section_subtitle" = "Управляйте источниками, читаемыми через URL/API: сайты, страницы результатов поиска, JSON API, RSS и iCalendar. Их можно добавлять в контекст чата и использовать в запланированных действиях с уведомлениями.";
-"url_sources.readable.section_title" = "Читаемые источники";
-"url_sources.run_now_log.source_prefix" = "Источник: ";
-"url_sources.run_now_log.title" = "Журнал немедленного запуска";
 "chat.more_settings.native_browser.title" = "Нативный Chrome";
 "chat.more_settings.native_browser.capacity" = "Мост Chrome";
 "chat.more_settings.native_browser.capacity_format" = "%d хостов • %d ожидает • %d выполняется";
@@ -1026,19 +885,6 @@
 "data_sources.runtime.action.retry" = "Повторить";
 "data_sources.runtime.action.turn_on" = "Включить и обновить";
 
-"onboarding.core.brand_subtitle" = "Контекст, который становится лучше вместе с вами";
-"onboarding.core.loop_eyebrow" = "НЕ ПРОСТО ЕЩЁ ОДИН ЧАТ";
-"onboarding.core.loop_title" = "Ваш контекст становится полезным интеллектом";
-"onboarding.core.loop_body" = "Nola связывает выбранную информацию, показывает источники ответов и хранит только важные долговременные детали.";
-"onboarding.core.source_title" = "Подключить";
-"onboarding.core.source_detail" = "Данные устройства, документы и инструменты";
-"onboarding.core.answer_title" = "Понять";
-"onboarding.core.answer_detail" = "Ответы на основе реально использованных источников";
-"onboarding.core.learn_title" = "Улучшать";
-"onboarding.core.learn_detail" = "Настройки и долговременные факты можно редактировать";
-"onboarding.core.local_note" = "Основной опыт работает локально. Хост добавляет возможности, но не обязателен.";
-"onboarding.core.sources_eyebrow" = "НАЧНИТЕ С ВАЖНОГО";
-"main.tab.intelligence" = "Интеллект";
 
 "chat.learning.title" = "Помогите Nola лучше понимать вас";
 "chat.learning.subtitle" = "Исправление останется связано с ответом. Оно станет постоянным предпочтением только с вашего разрешения.";
@@ -1072,7 +918,6 @@
 "chat.host_pairing.forget" = "Забыть этот компьютер";
 "chat.permission.action.read_calendar" = "Поделиться событиями календаря";
 "model.web_host.missing_token" = "Для подключения вручную введите токен доступа, указанный на компьютере.";
-"chat.tool_activity.failed_format" = "Ошибок: %d";
 "chat.attachments.partial_failure" = "Не удалось импортировать выбранные файлы: %d. Остальные готовы.";
 "chat.permission.action.location" = "Поделиться местоположением";
 "model.web_host.public_http_forbidden" = "Для общедоступных адресов требуется HTTPS. HTTP можно использовать только на этом устройстве или в частной сети.";
@@ -1107,7 +952,6 @@
 "model.web_host.connect.accessibility_hint" = "Проверяет компьютер перед сохранением подключения.";
 "model.web_host.invalid_url" = "Вставьте ссылку для сопряжения или укажите адрес компьютера, начинающийся с HTTP или HTTPS.";
 "chat.model.group.device" = "На устройстве";
-"chat.host_pairing.transport.encrypted_lan" = "Зашифрованный LAN-мост";
 "chat.host_pairing.identity" = "Сопряжённый компьютер";
 "chat.tool_activity.completed_format" = "Завершено: %d";
 "chat.error.dismiss" = "Закрыть";
@@ -1133,8 +977,6 @@
 "model.web_host.recheck" = "Проверить снова";
 "chat.permission.action.write_clipboard" = "Обновить буфер обмена";
 "chat.model.group.cloud" = "Облако";
-"chat.host_pairing.transport" = "Безопасность транспорта";
-"chat.host_pairing.transport.system_https" = "Системный HTTPS";
 "model.web_host.token" = "Токен доступа";
 "chat.more_settings.hybrid_device_tools" = "Разрешить компьютеру запрашивать доступ к функциям устройства";
 "chat.hybrid.calendar" = "Календарь";
@@ -1144,54 +986,13 @@
 "chat.scope.across_conversations" = "Между диалогами";
 
 // MARK: - First-run guide v2
-"onboarding.guide.step_format" = "Шаг %1$d из %2$d";
-"onboarding.guide.runtime.eyebrow" = "ПОДКЛЮЧЕНИЕ МОДЕЛИ";
-"onboarding.guide.runtime.title" = "Настройте модель перед чатом";
-"onboarding.guide.runtime.body" = "После руководства откройте «Связь», добавьте подключение или скачайте локальную модель и выберите её для чата.";
 "onboarding.guide.runtime.auto" = "Подключения моделей";
 "onboarding.guide.runtime.auto_detail" = "Добавьте подключение в «Связь», затем включите и выберите модель.";
-"onboarding.guide.runtime.device" = "Локальные модели";
-"onboarding.guide.runtime.device_detail" = "Для локального инференса сначала скачайте совместимую модель на странице моделей.";
-"onboarding.guide.runtime.host" = "Подключение хоста";
-"onboarding.guide.runtime.host_detail" = "Подключите Host в настройках модели для инструментов Mac или CLI. Доступ к инструментам управляется на этом Host.";
-"onboarding.guide.runtime.note" = "Руководство не подключает службы, не скачивает модели и не выдаёт разрешения. Чат использует фактически выбранные модель и Host.";
-"onboarding.guide.sources.title" = "Подключайте источники по мере необходимости";
-"onboarding.guide.sources.body" = "Добавляйте источники по мере использования. Системное разрешение и доступ чата настраиваются отдельно; отказ в доступе к данным не мешает чату.";
-"onboarding.guide.sources.permission_note" = "Системное разрешение позволяет читать данные. Включение в контекст модели по-прежнему определяется политикой источника и выбором в чате.";
-"onboarding.guide.source.documents" = "Документы";
-"onboarding.guide.source.documents_detail" = "Прикрепляйте файлы к сообщению, которому они нужны";
-"onboarding.guide.source.calendar" = "Календарь";
-"onboarding.guide.source.health" = "Здоровье";
-"onboarding.guide.source.workspace" = "Рабочая папка";
-"onboarding.guide.source.workspace_detail" = "Работайте с файлами в выбранной папке";
-"onboarding.guide.source.web" = "Web-источники";
-"onboarding.guide.source.web_detail" = "Сохраняйте обновляемые страницы с видимой историей";
-"onboarding.guide.source.iphone" = "Данные iPhone";
-"onboarding.guide.source.iphone_detail" = "Используйте синхронизированные сводки здоровья и контекст устройства";
-"onboarding.guide.ready.eyebrow" = "ГОТОВО К РЕАЛЬНОЙ ЗАДАЧЕ";
-"onboarding.guide.ready.title" = "Начните с результата";
-"onboarding.guide.ready.body" = "Подключите и выберите модель в «Связь», затем отправьте сообщение. Источники и инструменты используют свои политики доступа.";
-"onboarding.guide.task.day" = "Спланировать день";
-"onboarding.guide.task.day_detail" = "Объединить расписание и открытые задачи в практичный план";
-"onboarding.guide.task.document" = "Обработать документ";
-"onboarding.guide.task.document_detail" = "Прикрепить файл и попросить извлечь, сравнить или проверить";
-"onboarding.guide.task.research" = "Исследовать тему";
-"onboarding.guide.task.research_detail" = "Найти актуальные источники и привести ссылки";
-"onboarding.guide.task.project" = "Проверить проект";
-"onboarding.guide.task.project_detail" = "Изучить рабочую папку, найти риски и предложить план";
-"onboarding.guide.ready.memory_note" = "Долгая память необязательна, видима и редактируема. Nola учится вместе с вами, а не в обход вас.";
-"onboarding.guide.action.start" = "Начать работу с Nola";
-"onboarding.guide.action.next" = "Продолжить";
-"onboarding.guide.back" = "Назад";
-"onboarding.guide.source.calendar_detail" = "Использовать ближайшие события при планировании и ответах о расписании";
 "chat.assistant.processing" = "Nola обрабатывает запрос";
 "chat.assistant.phase.planning" = "Планирование следующего шага";
 "chat.assistant.phase.compacting" = "Сжатие контекста";
 "chat.assistant.phase.searching" = "Поиск источников";
-"chat.assistant.phase.tools" = "Использование инструментов";
 "chat.assistant.phase.verifying" = "Проверка результата";
-"chat.assistant.phase.composing" = "Подготовка ответа";
-"chat.assistant.phase.waiting" = "Ожидание подтверждения";
 "chat.host_tool.resource.operation.read" = "Прочитано";
 "chat.host_tool.resource.operation.unknown" = "Операция не объявлена";
 "chat.host_tool.resource.operation.create" = "Создано";
@@ -1210,7 +1011,6 @@
 "data_source.policy.title" = "Доступ по умолчанию";
 "data_source.policy.section" = "Доступ к контексту";
 "data_source.policy.note" = "Выберите автоматическое использование, включение для диалога, запрос при необходимости или блокировку.";
-"data_source.contract.title" = "Проверенный контракт чтения";
 "data_source.contract.summary" = "Записей %d · Обновить через %d мин";
 "data_source.contract.verified" = "Проверено";
 "data_source.contract.needs_validation" = "Нужна проверка";
@@ -1232,7 +1032,6 @@
 "model.parameters.local_context_memory_hint" = "64K — рекомендуемый объём контекста. Фактический расход памяти также зависит от архитектуры и точности KV-кэша: для устройств с ограниченной памятью выбирайте 0,8B, для более мощных — 4B.";
 "model.center.local_selected_format" = "Модель %@ выбрана. Запустите её, когда будете готовы к локальному запуску.";
 "model.center.remote_selected_format" = "Модель %@ активна.";
-"settings.section.privacy" = "Конфиденциальность";
 
 /* Центр данных и возможностей macOS */
 
@@ -1242,9 +1041,6 @@
 "chat.context.delete" = "Удалить";
 "chat.context.skills.delete_title" = "Удалить этот Skill?";
 "chat.context.skills.delete_message" = "Он больше не будет добавляться в будущие диалоги.";
-"chat.context.mcp.delete_title" = "Удалить эту точку MCP?";
-"chat.context.mcp.delete_message" = "Инструменты и ресурсы этой точки станут недоступны.";
-"chat.context.mcp.endpoint_required" = "Укажите адрес сервера";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1281,7 +1077,6 @@
 "Waiting for log entries" = "Ожидание записей журнала";
 "Detailed logging is active. New runtime events will appear here automatically." = "Подробное журналирование включено. Новые события появятся автоматически.";
 "Detailed logging is off." = "Подробное журналирование отключено.";
-"Only warnings and errors are recorded until debug logging is enabled in Settings." = "До включения отладочного журнала записываются только предупреждения и ошибки.";
 "Warnings & Errors" = "Предупреждения и ошибки";
 "Ready" = "Готово";
 "Search templates" = "Поиск шаблонов";
@@ -1293,7 +1088,6 @@
 "Cached Content" = "Кэшированное содержимое";
 "Refreshing" = "Обновление";
 "Enable %@" = "Включить %@";
-"settings.section.reset" = "Сброс";
 "settings.notifications.status.updating" = "Проверка разрешения…";
 "settings.notifications.status.disabled" = "Выключены в Nola";
 "settings.notifications.status.ready" = "Разрешены в iOS";
@@ -1380,7 +1174,6 @@
 "scheduled.actions.toggle.accessibility" = "Включить %@";
 "scheduled_actions.journal.storage_unavailable" = "Локальное хранилище результатов недоступно.";
 "scheduled_actions.journal.not_found" = "Этот результат выполнения больше недоступен.";
-"url_sources.row.toggle.accessibility" = "Включить %@";
 "url_sources.preview.title" = "Проверенный предпросмотр";
 "url_sources.discard.title" = "Отменить изменения?";
 "url_sources.discard.confirm" = "Отменить";
@@ -1391,7 +1184,6 @@
 /* Personal intelligence capabilities */
 "personal.capabilities.title" = "Библиотека возможностей";
 "personal.capabilities.gateway.count" = "включено";
-"personal.capabilities.subtitle" = "Сценарии и подключённые инструменты, доступные во всех диалогах.";
 "personal.capabilities.skills" = "Навыки";
 "personal.capabilities.type" = "Тип возможности";
 "personal.capabilities.search" = "Поиск возможностей";
@@ -1399,8 +1191,6 @@
 "personal.capabilities.add_mcp" = "Добавить MCP";
 "personal.capabilities.no_results" = "Совпадений не найдено";
 "personal.capabilities.no_results.detail" = "Попробуйте другой запрос.";
-"personal.capabilities.empty" = "Возможностей пока нет";
-"personal.capabilities.empty.detail" = "Создайте возможность, чтобы использовать её в диалогах.";
 "personal.capabilities.untitled_skill" = "Навык без названия";
 "personal.capabilities.saved" = "Изменения сохранены";
 "personal.capabilities.edit" = "Изменить";
@@ -1431,8 +1221,6 @@
 "Open in New Window" = "Открыть в новом окне";
 "Rename…" = "Переименовать…";
 "What should we work on?" = "Над чем будем работать?";
-"Ask a question, open a workspace, or bring in a document." = "Задайте вопрос, откройте рабочую область или добавьте документ.";
-"Copy as Markdown" = "Копировать как Markdown";
 "Quick Look" = "Быстрый просмотр";
 "Open" = "Открыть";
 "Reveal in Finder" = "Показать в Finder";
@@ -1471,7 +1259,6 @@
 "model.parameters.frequency_penalty.hint" = "Уменьшает повторение слов и фраз.";
 "model.parameters.presence_penalty.hint" = "Побуждает модель вводить новые темы.";
 "model.parameters.repetition_penalty.hint" = "Управляет повторами при локальном выводе.";
-"model.parameters.top_k.hint" = "Ограничивает выбор наиболее вероятными токенами.";
 "scheduled.runs.load_failed" = "История запусков временно недоступна";
 "scheduled.runs.loading" = "Загрузка истории запусков…";
 "settings.notifications.frequency" = "Частота уведомлений";
@@ -1526,10 +1313,7 @@
 "data_source.policy.summary.ask_when_relevant" = "Nola запросит разрешение перед использованием источника, когда он станет уместен.";
 "data_source.policy.summary.blocked" = "Недоступен для диалогов и автоматизаций.";
 "personal.capabilities.gateway.summary" = "Навыки: %d · MCP: %d";
-"prompt.templates.discard.action" = "Отменить изменения";
-"prompt.templates.discard.title" = "Отменить несохранённые изменения?";
 "settings.logs.clear" = "Очистить журналы";
-"settings.logs.clear.confirm.message" = "Локальный файл диагностического журнала будет удалён без возможности восстановления.";
 "settings.logs.clear.confirm.title" = "Очистить все журналы?";
 "settings.logs.search" = "Поиск в журналах";
 "settings.logs.share" = "Поделиться журналами";
@@ -1543,7 +1327,6 @@
 "chat.task.guidance.send" = "Отправить указание";
 "model.web_host.setup" = "Ввести адрес и токен";
 "model.web_host.setup.start" = "В разделе «Подключения» в Nola на компьютере разрешите управление с других устройств и создайте QR-код для телефона.";
-"model.web_host.setup.copy" = "Создайте QR-код и ссылку для телефона или планшета. Отсканируйте код или вставьте ссылку здесь и подтвердите подключение. Не делитесь ими.";
 "model.web_host.checking" = "Проверка компьютера…";
 "model.web_host.checking.detail" = "Nola сохранит сопряжение после проверки компьютера и прав доступа.";
 "model.web_host.error.protocol" = "Несовместимый протокол разрешений. Обновите Nola на компьютере и повторите попытку.";
@@ -1559,7 +1342,6 @@
 "model.host.messaging.summary" = "Подключено %1$lld из %2$lld · фоновый обработчик %3$@";
 "model.host.messaging.running" = "работает";
 "model.host.messaging.stopped" = "остановлен";
-"model.host.messaging.providers" = "Telegram · WhatsApp · официальный аккаунт WeChat · WeCom";
 "model.host.messaging.manage" = "Управлять на хосте";
 "chat.execution_unit.choose" = "Выбрать модуль выполнения";
 "chat.execution_unit.not_installed" = "Не установлен";
@@ -1587,9 +1369,6 @@
 "Configure API and local models" = "Настройка API и локальных моделей";
 "Skills & MCP" = "Навыки и MCP";
 "Browse and configure available capabilities" = "Просмотр и настройка доступных возможностей";
-"Create reusable instructions for conversations and automations." = "Создавайте инструкции для повторного использования в диалогах и автоматизациях.";
-"onboarding.guide.selection.selected" = "Выбрано";
-"onboarding.guide.selection.not_selected" = "Не выбрано";
 
 "personal.intelligence.page.subtitle" = "Долговременная память, повторно используемые возможности и данные обучения.";
 "chat.host_pairing.verified" = "Проверено";
@@ -1609,7 +1388,6 @@
 
 "chat.empty.configure_host" = "Настроить хост";
 
-"chat.host.connection.unavailable" = "Не удалось подключиться к хосту. Проверьте, что Nola запущена на Mac и оба устройства находятся в одной сети.";
 
 "chat.model.host_checking" = "Подключение к хосту";
 
@@ -1617,7 +1395,6 @@
 
 "chat.empty.mode.host_checking" = "Подключение к компьютеру и проверка доступных инструментов…";
 
-"chat.empty.mode.host_unavailable" = "Не удалось подключиться к компьютеру. Проверьте сеть и убедитесь, что на компьютере запущена Nola и включён общий доступ.";
 
 "chat.empty.retry_host" = "Повторить подключение";
 
@@ -1630,13 +1407,11 @@
 "chat.style.inherit_model" = "Использовать настройку модели";
 "chat.more_settings.model_output.scoped_footer" = "Лимиты беседы действуют только здесь; расширенные настройки по умолчанию применяются ко всем беседам с этой моделью.";
 "chat.more_settings.conversation_model_limits" = "Ограничения модели для этой беседы";
-"chat.more_settings.conversation_model_limits_hint" = "Переопределите лимиты контекста и вывода или наследуйте настройки модели.";
 "chat.more_settings.conversation_model_limits_footer" = "Неуказанные лимиты наследуются от модели. Значения действуют только для этой беседы и модели.";
 "model.parameters.max_context_length" = "Окно контекста";
 "model.parameters.max_output_tokens" = "Лимит выходных токенов";
 "chat.task.state.sealed" = "Выполнение завершено";
 "chat.host_tool.status.pending" = "Ожидает";
-"chat.host_tool.status.waiting_input" = "Требуется ввод";
 "chat.host_tool.status.sealed" = "Зафиксировано";
 "chat.tool_reader.open" = "Открыть для чтения";
 "chat.tool_reader.snapshot" = "Текст на момент открытия. Откройте заново для обновления.";
@@ -1709,14 +1484,12 @@
 "Historical content" = "Историческое содержимое";
 "Incomplete" = "Не завершено";
 "Retry" = "Повторить";
-"64–1,000,000" = "64–1,000,000";
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Диалог %@";
 "The result is still unconfirmed. Refresh before trying again." = "Результат пока не подтверждён. Обновите страницу перед повторной попыткой.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "Запрос %@ принят, но результат ещё не подтверждён. Обновите данные перед повторной отправкой.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "Операция конфликтует с более новой редакцией %@ (ожидалась %llu, текущая %llu).";
-"chat.execution_process" = "Ход выполнения";
 "chat.context.auxiliary.refresh_unavailable" = "Локальное состояние загружено; текущий адаптер модели не может обновить исходные вспомогательные источники.";
 "chat.context.auxiliary.refresh_report" = "Вспомогательные источники: обновлено %d, не подтверждено %d, пропущено других хостов %d, ошибок %d.";
 "chat.context.auxiliary.refresh_more" = "Остались другие источники; загрузите снова для следующей группы.";
@@ -1732,24 +1505,16 @@
 "chat.permission_state.unavailable" = "Не удалось подтвердить разрешения для этого чата. Проверьте настройки разрешений и повторите попытку.";
 "room.model" = "Модель";
 "room.older_messages" = "Предыдущие сообщения";
-"room.latest" = "Последние сообщения";
-"room.stop" = "Остановить";
 "room.resume" = "Продолжить";
 "Invalid model configuration field: %@" = "Недопустимое поле конфигурации модели: %@";
 
 /* Localization coverage for current runtime UI. */
 "@" = "@";
-"Acknowledge A" = "Подтвердить A";
 "Anthropic Messages" = "Сообщения Anthropic";
 "Chat Completions" = "Дополнение чата";
 "Responses" = "Ответы";
-"Room permission fixture" = "Тест разрешений комнаты";
-"Save the draft before sending." = "Сохраните черновик перед отправкой.";
-"Submission status not confirmed. Retry checks the same request." = "Статус отправки не подтверждён. Повторная попытка проверит тот же запрос.";
-"Switch to B" = "Переключиться на B";
 "The mentioned assistant is unavailable. Remove or replace the mention." = "Указанный помощник недоступен. Удалите или замените упоминание.";
 "Unknown startup error" = "Неизвестная ошибка запуска";
-"移除未执行的表单操作" = "Удалить невыполненное действие формы";
 
 /* Russian localization additions. */
 "chat.context.compact.completed" = "Обслуживание контекста завершено.";
@@ -1777,25 +1542,8 @@
 "model.connections.endpoint" = "Адрес API";
 "model.connections.name" = "Название подключения";
 "model.connections.protocol" = "Протокол";
-"room.accepted" = "Получено · ожидает назначения";
 "room.agent_description" = "Обязанности и сильные стороны";
-"room.blocked" = "Требуется действие";
-"room.cancel_pending" = "Отменить ожидающее сообщение";
-"room.cancelled" = "Отменено";
-"room.completed" = "Завершено";
-"room.executing" = "Обработка";
-"room.failed" = "Не удалось выполнить";
-"room.incomplete" = "Не завершено";
-"room.member_unavailable" = "Помощник недоступен";
-"room.message_placeholder" = "Сообщение, @ для упоминания помощника";
-"room.remove_mention" = "Удалить упоминание";
-"room.retry" = "Повторить";
-"room.selected" = "Получено · ожидает запуска";
-"room.sending" = "Отправка…";
-"room.status_unknown" = "Статус не подтверждён";
 "Experts" = "Эксперты";
-"No available experts" = "Нет доступных экспертов";
-"Retry expert reply" = "Повторить ответ эксперта";
 "Search experts" = "Поиск экспертов";
 "Unable to open Nola data" = "Не удалось открыть данные Nola";
 "Your existing data has been preserved. No database was reset or converted." = "Ваши данные сохранены. База данных не сбрасывалась и не преобразовывалась.";
@@ -1828,13 +1576,6 @@
 "chat.more_settings.computer_use.disconnected" = "Хост рабочего стола не подключён";
 
 // Local composer commands
-"composer.command.model" = "Модели";
-"composer.command.experts" = "Эксперты";
-"composer.command.resources" = "Ресурсы";
-"composer.command.permissions" = "Разрешения";
-"composer.command.plan" = "Планы";
-"composer.command.search" = "Поиск";
-"composer.command.stop" = "Остановить";
 "composer.command.help" = "Команды";
 
 "workspace.title" = "Рабочая область";
@@ -1844,15 +1585,7 @@
 "workspace.records" = "История";
 
 /* Current prototype: Today, expert presentation and message actions. */
-"workspace.today.title" = "Сегодня";
-"workspace.today.waiting" = "Ожидает ответа";
-"workspace.today.underway" = "Выполняется";
-"workspace.today.updates" = "Последние обновления";
 "workspace.today.recent" = "Недавние диалоги";
-"workspace.today.markRead" = "Отметить прочитанным";
-"workspace.today.empty" = "Нет требующих внимания событий";
-"workspace.today.emptyDetail" = "Здесь появятся обновления и диалоги, требующие ответа.";
-"workspace.today.manage" = "Управление рабочей областью";
 "workspace.models" = "Модели";
 "workspace.settings" = "Настройки";
 "expert.color.title" = "Цвет сообщения";
@@ -1867,24 +1600,16 @@
 "expert.color.pink" = "Розовый";
 "chat.message.edit" = "Изменить и отправить снова";
 "chat.message.editWait" = "Перед изменением остановите текущий ответ или дождитесь завершения.";
+"chat.message.editStale" = "Беседа изменилась. Откройте её заново, прежде чем редактировать сообщение.";
 "chat.message.editPreservesOriginal" = "Это сообщение и всё после него будут заменены в том же разговоре. Черновик ввода сохранится.";
 "chat.message.saveResend" = "Сохранить и отправить";
 "chat.message.resendUnavailable" = "Повторная отправка недоступна до подтверждения исходной конфигурации выполнения.";
 
-"workspace.today.upNext" = "Далее";
-"workspace.today.noQueuedPlans" = "Нет запланированных запусков в очереди.";
-"workspace.today.queuedInstance" = "Запланированный запуск в очереди";
 "workspace.today.needsResponse" = "Ожидается ваш ответ";
 
-"workspace.today.moreFacts" = "Другие элементы доступны в беседах и планах";
 
-"workspace.today.attention" = "Требует внимания";
 
-"workspace.today.expertDestinationUnconfirmed" = "Для некоторых задач экспертов не подтверждена беседа назначения.";
 
-"room.pending_expert_message" = "Запрос экспертам ожидает запуска.";
-"room.resume_complete_experts" = "Возобновить исходный запрос экспертам";
-"room.retry_expert_reply" = "Повторить ответ эксперта";
 
 // Expert directory management
 "experts.manage" = "Управление экспертами";
@@ -1900,7 +1625,6 @@
 
 "experts.savedModelUnavailable" = "Сохранённая модель (недоступна)";
 
-"experts.savedTemplateUnavailable" = "Сохранённый шаблон (нет доступа)";
 
 "experts.templateUnavailable" = "Выбранный шаблон больше недоступен для чтения.";
 
@@ -1951,21 +1675,18 @@
 
 "model.setup.source" = "Источник модели";
 
-"model.setup.service" = "Адрес сервиса";
 "model.setup.missing" = "Черновик сохранится. После настройки вернитесь сюда и нажмите «Отправить».";
 
 "model.setup.discover" = "Найти модели";
 
 "model.setup.discovered" = "Выбрать найденную модель";
 
-"model.setup.choose" = "Выбрать модель";
 "model.setup.discovery_empty" = "Модели не получены. Можно ввести идентификатор модели вручную.";
 "model.setup.discovery_manual" = "Вы по-прежнему можете ввести идентификатор модели вручную и сохранить.";
 
 "model.setup.api_key" = "Ключ API";
 "model.setup.show_key" = "Показать ключ API";
 "model.setup.hide_key" = "Скрыть ключ API";
-"model.connections.add" = "Добавить провайдера моделей";
 "model.connections.edit" = "Изменить подключение";
 "model.connections.delete" = "Удалить подключение";
 "model.connections.delete_hint" = "Подключение и все его модели будут удалены с устройства. Ваши чаты сохранятся.";
@@ -1987,7 +1708,6 @@
 "Response stopped" = "Ответ остановлен";
 "activity.agent" = "Агент";
 "activity.all" = "Все";
-"activity.conversation" = "Чат";
 "activity.loadMore" = "Загрузить ещё";
 "activity.openSource" = "Открыть исходный диалог";
 "activity.plan" = "Планы";
@@ -2022,13 +1742,8 @@
 "a2ui.history.version" = "Просмотреть содержимое";
 "activity.emptyResponse" = "Сейчас нет запросов, требующих ответа";
 "activity.fullResultInSource" = "Откройте исходный разговор, чтобы увидеть полный результат.";
-"activity.localScope" = "Запуски, сохранённые на этом устройстве, включая полученные удалённые результаты.";
-"activity.localSummaries" = "Локальные сводки";
-"activity.planHistory" = "История плана";
 "activity.reviewSource" = "Проверить или ответить в исходном разговоре";
 "activity.search" = "Поиск по заголовку, источнику или статусу результата";
-"activity.sourceActions" = "Авторизация, ввод и восстановление выполняются через текущие элементы управления исходного разговора.";
-"activity.sourceUnavailable" = "Исходный разговор недоступен на этом устройстве.";
 "activity.unavailable" = "Этот запуск больше недоступен.";
 "appearance.system" = "Как в системе";
 "chat.message.checkOriginalRequest" = "Проверить исходный запрос";
@@ -2042,7 +1757,6 @@
 "information.memory.detail" = "Категории, подтверждения и достоверность";
 "information.plans.detail" = "Расписания, состояние и история запусков";
 "information.sources.detail" = "Документы, подключения и правила доступа";
-"information.subtitle" = "Всё важное — в одном месте.";
 "model.execution.reasoning" = "Краткое изложение рассуждений";
 "personal.intelligence.memories.load_more" = "Загрузить ещё воспоминания";
 "prompt.templates.error.catalog" = "Каталог шаблонов содержит конфликтующие идентификаторы.";
@@ -2051,7 +1765,6 @@
 "prompt.templates.error.identity" = "У этого шаблона нет действительного идентификатора доступа.";
 "prompt.templates.error.missing" = "Выбранный шаблон недоступен. Выберите доступный шаблон.";
 "prompt.templates.error.unavailable" = "Не удалось прочитать каталог шаблонов.";
-"workspace.today.subtitle" = "Ваши разговоры, обновления и предстоящие планы.";
 "Task conversation · Read only" = "Разговор задачи · Только чтение";
 "Load earlier messages" = "Загрузить предыдущие сообщения";
 "Task instructions" = "Инструкции задачи";
@@ -2059,7 +1772,6 @@
 "Reasoning" = "Рассуждение";
 "Task result" = "Результат задачи";
 "composer.command.noRun" = "Нет выполняющихся задач.";
-"composer.command.invalid" = "Неверная команда или аргументы. Введите /, чтобы увидеть доступные команды.";
 
 /* Execution ownership and context scope */
 "activity.execution" = "Это выполнение";
@@ -2069,14 +1781,10 @@
 "activity.context.task" = "Описание задачи, выбранные ссылки и отдельная история работы; исходный диалог целиком не копируется.";
 "activity.context.conversation" = "Сохранённый контекст и разрешённые ссылки этого диалога; частные записи других диалогов не включены.";
 "activity.context.unavailable" = "Не удалось определить принадлежность контекста этой записи";
-"activity.executionBoundary" = "Завершение выполнения не означает, что вся цель достигнута.";
 
 /* Core-admitted reasoning tiers */
 "model.parameters.reasoning_tier" = "Глубина рассуждений";
 "model.parameters.reasoning_tier.automatic" = "По умолчанию у модели";
-"model.parameters.reasoning_tier.concise" = "Простая";
-"model.parameters.reasoning_tier.balanced" = "Средняя";
-"model.parameters.reasoning_tier.detailed" = "Сложная";
 
 "navigation.directoryComputerHint" = "Изменится только список чатов. Компьютер и модель по умолчанию останутся прежними.";
 "navigation.directoryPairFirst" = "Сначала подключите компьютер, чтобы продолжить его чат";
@@ -2094,9 +1802,7 @@
 "mcp.permission.http_server" = "Настроенный HTTP-сервер";
 "mcp.permission.server_and_model" = "HTTP-сервер и выбранная модель";
 
-"execution.scope.local" = "Инструменты выполняются локально, используя доступные ресурсы и файлы этого устройства.";
 "execution.scope.host" = "Отправляйте команды отсюда. Nola выполняет задачу на компьютере с его файлами и инструментами.";
-"execution.scope.child" = "У подзадач отдельный контекст; их полномочия ограничены делегированными разрешениями.";
 "execution.scope.noApprovalBridge" = "Нет моста согласований Nola; собственные правила исполнителя могут запретить действия, требующие подтверждения.";
 
 // Software update
@@ -2111,15 +1817,12 @@
 "softwareUpdate.failed" = "Ошибка обновления. Повторите попытку.";
 "softwareUpdate.verified" = "Загрузка завершена; подпись и целостность проверены";
 "softwareUpdate.dataHint" = "Завершите задачи перед установкой. Данные бесед не преобразуются и не пересоздаются автоматически.";
-"softwareUpdate.hostHint" = "Обновляется подключённый Nola Host. Веб-интерфейс поставляется вместе с Host.";
-"softwareUpdate.downloadRequested" = "Загрузка запрошена. Браузер сохранит пакет после проверки; ошибки появятся в окне загрузки.";
 "softwareUpdate.status.disabled" = "Источник обновлений не настроен";
 "softwareUpdate.status.not_checked" = "Проверка ещё не выполнена";
 "softwareUpdate.status.up_to_date" = "Установлена последняя опубликованная версия";
 "softwareUpdate.status.ahead" = "Эта сборка новее опубликованной";
 "softwareUpdate.status.unavailable" = "Для этой платформы нет пакета обновления";
 "softwareUpdate.status.available" = "Доступно обновление";
-"softwareUpdate.installPermission" = "При запросе разрешите Nola устанавливать приложения, затем вернитесь и снова откройте установщик.";
 "softwareUpdate.status.incompatible_data" = "Формат данных отличается. Обновление заблокировано; данные сохранены.";
 
 "model.delete.failed" = "Не удалось удалить модель. Повторите попытку.";
@@ -2155,16 +1858,12 @@
 // Compact bibliography and live process headings.
 "chat.sources.all" = "Все источники";
 "chat.sources.fewer" = "Свернуть источники";
-"chat.processing" = "Обработка";
 "chat.skill.deep_research" = "Глубокое исследование";
 
 "model.protocol.guidance" = "Для инструментов с рассуждением выберите Responses, если сервис его поддерживает. Некоторые модели Chat Completions требуют явно отключить рассуждение.";
 
-"information.recentKnowledge" = "Последние выводы";
 
-"information.recentConversations" = "Последние беседы";
 
-"activity.recentLoaded" = "недавних записей";
 
 /* Model connection draft protection */
 "model.setup.discard_title" = "Отменить несохранённые изменения?";
@@ -2178,9 +1877,7 @@
 "experts.useModelDefaults" = "Использовать настройки модели по умолчанию";
 "experts.reasoning.inherit" = "Наследовать настройку модели";
 "experts.reasoning.unknown" = "Эта модель не объявляет уровни рассуждения. Используется её настройка по умолчанию.";
-"experts.role.details" = "Промпт, инструменты и Skills";
 "experts.role.tools" = "Набор инструментов";
-"experts.role.permissions" = "Эти возможности описывают роль. Для выполнения инструментов по-прежнему нужны соответствующие разрешения.";
 "experts.mention.changed" = "Этот эксперт изменён или архивирован. Выберите его заново в обновлённом каталоге.";
 "experts.mention.rejoin_title" = "Использовать новую конфигурацию эксперта?";
 "experts.mention.rejoin_message" = "В этом диалоге используется старая конфигурация эксперта. Повторное добавление применит новую конфигурацию к будущим сообщениям и сохранит предыдущие.";
@@ -2206,7 +1903,6 @@
 "expert.history.unavailable" = "История недоступна";
 "expert.history.changed" = "Диалог эксперта изменился. Обновите и повторите попытку.";
 "expert.history.unsupportedParent" = "Этот диалог нельзя продолжить в iOS. Откройте его в клиенте, где он был создан.";
-"expert.history.peerName" = "Эксперт";
 
 "experts.mainHostUpgrade" = "Обновите подключённый Host, чтобы использовать экспертов из основного разговора.";
 
@@ -2238,16 +1934,12 @@
 "chat.host.reconnect_bound" = "Чтобы продолжить этот чат, снова подключитесь к исходному компьютеру в настройках подключения.";
 "chat.host.source_unavailable" = "Не удалось подтвердить исходный Host.";
 
-"composer.command.goal" = "Цель";
 "chat.composer.attach_photos" = "Фото";
 "model.center.start_blocked_hint" = "Остановите запущенную локальную модель перед запуском этой.";
 "model.web_host.forget_pairing" = "Забыть этот компьютер";
 "model.web_host.forget_pairing.footer" = "Удаляет данные сопряжения и токен этого компьютера. Для повторного подключения потребуется новое сопряжение.";
-"chat.context.mcp.empty" = "Серверы MCP ещё не настроены.";
-"chat.context.mcp.local.footer" = "Управляйте локальными серверами MCP в разделе «%1$@ → %2$@».";
 
 "onboarding.first_chat.body" = "Выберите, с чего начать. Позже выбор можно изменить в разделе «%@».";
-"onboarding.first_chat.choose_model" = "Выбрать модель";
 "chat.context.documents.read_error" = "Не удалось прочитать сохранённые документы. Закройте и снова откройте эту панель.";
 "chat.context.documents.conflict" = "Документы изменились в другом окне. Откройте панель заново, чтобы редактировать актуальный список.";
 "chat.context.import.limit" = "Достигнут предел в 30 файлов. Не добавлены: %@";
@@ -2256,8 +1948,6 @@
 "chat.context.documents.blank" = "Введите текст для %@ или удалите пустой документ.";
 
 "chat.history.otherClientReadOnly" = "Только для чтения. Чтобы продолжить беседу, откройте её в клиенте, в котором она была создана.";
-"chat.history.ambiguousIDs" = "Идентификаторы двух бесед различаются только регистром. Откройте их в исходном клиенте.";
-"experts.executor.requiresHost" = "Подключитесь к хосту, на котором работает этот агент программирования, и выберите эксперта в чате этого хоста.";
 
 "harness.plugins" = "Плагины";
 "harness.host" = "Выберите подключённый компьютер";
@@ -2287,15 +1977,10 @@
 "model.setup.preset.custom" = "Ввести вручную";
 "model.setup.presets" = "Предустановки провайдеров";
 "onboarding.capability.cloud.detail" = "Войдите в ChatGPT или подключите сервис с помощью ключа API.";
-"onboarding.capability.cloud.title" = "Облачные API";
 "onboarding.capability.host.detail" = "Продолжите чат с компьютера. Задачи будут выполняться на нём.";
-"onboarding.capability.host.title" = "Nola Server на Mac";
 "onboarding.capability.local.detail" = "Скачайте модель для работы на этом устройстве без интернета.";
-"onboarding.capability.local.title" = "Локальные модели на устройстве";
 "settings.about.version" = "Версия приложения";
 "settings.diagnostics.logs" = "Журналы диагностики";
-"settings.group.about_diagnostics" = "О приложении и диагностика";
-"workspace.plans.empty_subtitle" = "Нет запланированных на ближайшее время задач";
 "chat.context.pane.picker" = "Сведения о беседе";
 "chat.context.metric.measurement" = "Контекст";
 "chat.context.metric.estimated_request" = "Оценка следующего запроса";
@@ -2393,13 +2078,10 @@
 "chat.context.skills.category.workspace" = "Рабочая область и код";
 "chat.context.skills.category.custom" = "Другие";
 "chat.context.mcp.default_name" = "Сервер MCP";
-"chat.context.field.description_optional" = "Описание (необязательно)";
 "chat.context.skills.untitled" = "Безымянный навык";
 "chat.context.skills.enabled_desc" = "Включён и доступен в следующих беседах";
 "chat.context.skills.disabled_desc" = "Отключён и не занимает контекст";
-"chat.context.skills.host.header" = "Навыки веб-хоста";
 "chat.context.skills.host.enabled" = "Включён на хосте";
-"chat.context.skills.host.disabled" = "Отключён на хосте";
 "chat.context.use" = "Использовать";
 "chat.context.skills.invocation.default_name" = "Навык";
 "chat.context.skills.invocation.format" = "Используй навык «%@»:";
@@ -2434,7 +2116,6 @@
 "chat.task.stall_timeout" = "Время ожидания субагента истекло из-за отсутствия активности.";
 "experts.bubble_color.title" = "Цвет облачка";
 "experts.empty.search" = "Подходящих экспертов не найдено";
-"experts.empty.search_hint" = "Попробуйте другой запрос или создайте нового эксперта.";
 "experts.empty.subtitle" = "Нажмите на карточку роли выше для быстрого создания или настройте модель, промпт и цвет облачка с нуля.";
 "experts.empty.title" = "Своих экспертов пока нет";
 "experts.preview.placeholder_desc" = "Отвечает в чатах и групповых обсуждениях в собственном оформленном облачке";
@@ -2448,7 +2129,6 @@
 "experts.section.model" = "Модель и рассуждение";
 "experts.section.role" = "Шаблон и системный промпт";
 "experts.section.tools" = "Набор инструментов и субагент";
-"experts.starter_roles.hint" = "Нажмите, чтобы выбрать";
 "experts.starter_roles.title" = "Быстрое создание · Готовые роли";
 "experts.subagent.caption" = "Основной ассистент может напрямую делегировать этому эксперту сложные задачи с его промптом и набором инструментов.";
 "experts.subagent.toggle" = "Разрешить прямой вызов как субагента";
@@ -2495,7 +2175,6 @@
 "model.local.downloads_count" = "%@ загрузок";
 "chat.more_settings.select_conversation_first" = "Выберите диалог перед редактированием параметров";
 "chat.context.reload_memory_before_saving" = "Перезагрузите профиль памяти перед сохранением";
-"chat.more_settings.conversation_model_limits.invalid" = "Введите допустимые лимиты токенов (контекст: 512–4 000 000, вывод: 64–1 000 000).";
 "chat.host.waiting_submission_confirmation" = "Ожидание подтверждения исходной отправки от хоста. Вы можете отменить её без повторной отправки.";
 "error.networking.server_error" = "Ошибка сервера (%d)";
 "error.networking.unknown" = "Ошибка сети: %@";
@@ -2531,7 +2210,6 @@
 "chat.host_workspace.select" = "Выбрать";
 "chat.host_workspace.loading" = "Загрузка каталогов…";
 "chat.host_workspace.empty_dirs" = "Нет доступных каталогов. Настройте общие корневые каталоги на хосте.";
-"model.host.manager.title" = "Мои компьютеры";
 "model.host.back_paired" = "К сопряжённым компьютерам";
 "model.host.add_host" = "Добавить компьютер";
 "model.host.lan.discover" = "Найти компьютеры в этой сети";
@@ -2540,14 +2218,11 @@
 "model.host.lan.none_found" = "Компьютеры не найдены. Проверьте, что оба устройства в одной сети, или вставьте ссылку для сопряжения ниже.";
 "model.host.lan.select" = "Выбрать";
 "model.host.lan.section_title" = "Компьютеры в этой сети";
-"model.host.roster.current_section" = "Текущее подключение";
 "model.host.roster.previous_section" = "Другие подключённые компьютеры";
 "model.host.roster.reconnect" = "Переподключить";
 "model.host.status.online" = "В сети";
 "model.host.status.offline" = "Не в сети";
-"model.host.status.connecting" = "Подключение";
 "model.host.card.models_count_format" = "%@ (всего %lld)";
-"model.host.card.view_models" = "Открыть";
 "chat.composer.placeholder_host" = "Сообщение для %@…";
 "chat.host_sheet.tab.directory" = "Каталог";
 "chat.host_sheet.tab.models" = "Модели хоста";
@@ -2584,9 +2259,6 @@
 "personal.capabilities.github.close" = "Готово";
 
 "host.permission.review_missing" = "Хост не предоставил сведения для проверки. Вы можете отклонить запрос.";
-"expert.host.expert_worker_unavailable" = "Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов.";
-"expert.host.configuration_unavailable" = "Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог.";
-"activity.emptyFiltered" = "Измените фильтры или поисковый запрос.";
 "activity.resetFilters" = "Сбросить фильтры";
 "chat.history.loadEarlier" = "Загрузить более ранние сообщения";
 "activity.tab.attention" = "Требуют внимания";
@@ -2594,31 +2266,12 @@
 "activity.section.attention" = "Требует вашего участия";
 "activity.section.running" = "Выполняется";
 "activity.section.outcomes" = "Недавние результаты";
-"activity.action.viewProgress" = "Ход работы";
-"activity.action.open" = "Открыть";
 "activity.technicalDetails" = "Технические детали";
-"activity.section.personal" = "Ближайшие · События и дни рождения";
-"activity.personal.birthday" = "День рождения";
-"activity.personal.calendar" = "Событие";
-"activity.personal.reminder" = "Напоминание";
-"activity.personal.today" = "Сегодня";
-"activity.personal.tomorrow" = "Завтра";
-"activity.personal.inDays" = "Через %d дн.";
-"information.hero.total" = "Всего материалов";
-"information.hero.notSynced" = "Нет обновлений";
-"information.stat.knowledge" = "Знания";
-"information.stat.memory" = "Память";
-"information.stat.sources" = "Источники";
 "information.hero.attention" = "Требует внимания";
 "information.hero.attentionSources" = "Источников, требующих проверки: %d";
-"information.hero.attentionEmpty" = "Добавьте файлы или источники, чтобы расширить контекст Nola";
-"information.hero.attentionHealthy" = "Всё готово · Знания и источники актуальны";
-"information.section.entries" = "Разделы";
 "reply.attribution.expert" = "Эксперт";
 "reply.attribution.external_agent" = "Внешний агент";
-"reply.attribution.via_backend" = "через %@";
 "model.chatgpt.account" = "Аккаунт ChatGPT";
-"model.chatgpt.title" = "Войти через ChatGPT";
 "model.chatgpt.subtitle" = "Отдельный ключ API не нужен.";
 "model.connections.api_title" = "Добавить модель через API";
 "model.connections.api_detail" = "Выберите провайдера или введите свой адрес.";
@@ -2655,7 +2308,6 @@
 "chat.context.cache.hit_ratio_format" = "Кэш %@ / Ввод %@";
 "chat.context.cache.no_data" = "Данных кэша пока нет";
 "chat.execution.steps_count" = "%d шагов";
-"chat.execution.stage.analyzing.completed" = "Анализ завершён";
 "chat.execution.stage.exploring.active" = "Изучение кодовой базы…";
 "chat.execution.stage.editing.active" = "Изменение файлов…";
 "chat.execution.stage.command.active" = "Выполнение команд проверки…";
@@ -2677,29 +2329,16 @@
 "chat.execution.stage.delegating.group" = "Делегирование";
 "chat.execution.stage.analyzing.group" = "Анализ";
 "chat.execution.stage.working.group" = "Действия";
-"chat.execution.stage.exploring.completed_count" = "Изучено: %d";
-"chat.execution.stage.editing.completed_count" = "Изменено: %d";
-"chat.execution.stage.command.completed_count" = "Команд: %d";
-"chat.execution.stage.web.completed_count" = "Запросов: %d";
-"chat.execution.stage.memory.completed_count" = "Память: %d";
-"chat.execution.stage.delegating.completed_count" = "Делегировано: %d";
-"chat.execution.stage.analyzing.completed_count" = "Анализ: %d";
-"chat.execution.stage.working.completed_count" = "Выполнено: %d";
 "chat.more_settings.permissions_and_data.hint" = "Управляйте уровнями доверия, маскированием PII, политиками инструментов и сохранёнными правилами.";
 "chat.more_settings.global.header" = "Безопасность и общие настройки";
-"chat.more_settings.global.footer" = "Глобальные правила безопасности, конфиденциальности и границ данных настраиваются в разделе Настройки → Разрешения и данные.";
 "chat.execution.stage.reading.active" = "Чтение файлов…";
 "chat.execution.stage.reading.group" = "Чтение";
-"chat.execution.stage.reading.completed_count" = "Прочитано: %d";
 "chat.execution.stage.searching.active" = "Поиск по коду…";
 "chat.execution.stage.searching.group" = "Поиск";
-"chat.execution.stage.searching.completed_count" = "Найдено: %d";
 "chat.execution.stage.git.active" = "Проверка состояния Git…";
 "chat.execution.stage.git.group" = "Git";
-"chat.execution.stage.git.completed_count" = "Git: %d";
 "chat.execution.stage.compacting.active" = "Сжатие контекста…";
 "chat.execution.stage.compacting.group" = "Сжатие контекста";
-"chat.execution.stage.compacting.completed_count" = "Сжато: %d";
 "chat.execution.stage.drafting.active" = "Подготовка ответа…";
 "chat.suggest.schedule.title" = "План и выполнение";
 "chat.suggest.signals.title" = "Обзор последних изменений";
@@ -2759,8 +2398,6 @@
 "tools.field.driver" = "Драйвер";
 "tools.field.activation_mode" = "Режим активации";
 "tools.field.read_only_only" = "Только инструменты для чтения";
-"tools.field.builtin_tools" = "Встроенные инструменты (через запятую)";
-"tools.field.mcp_servers" = "Серверы MCP (через запятую)";
 "tools.field.excluded_tools" = "Исключённые инструменты (через запятую)";
 "tools.field.http_method" = "HTTP-метод";
 "tools.field.url_template" = "Шаблон URL";
@@ -2811,12 +2448,6 @@
 "tools.ui.duplicate" = "Создать копию";
 "tools.ui.advanced" = "Дополнительные настройки";
 "tools.ui.search" = "Найти инструмент";
-"tools.ui.excluded" = "Исключённые инструменты";
-"tools.ui.newExpert" = "Создать эксперта";
-"tools.ui.templates" = "Встроенные эксперты";
-"tools.ui.mine" = "Мои эксперты";
-"tools.ui.name" = "Название";
-"tools.ui.responsibility" = "Обязанности";
 "tools.ui.sets" = "Наборы инструментов";
 "tools.ui.default_set" = "По умолчанию";
 "tools.ui.inherit" = "По умолчанию";
@@ -2830,10 +2461,7 @@
 "personal.intelligence.memory.other" = "Другое";
 "chat.execution.stage.savingMemory.active" = "Сохранение воспоминаний…";
 "chat.execution.stage.savingMemory.group" = "Сохранить воспоминания";
-"chat.execution.stage.savingMemory.completed_count" = "Сохранено записей: %d";
 
-"llm.error.invalid_non_json_response" = "Вышестоящий сервис вернул ответ не в формате JSON, который не удалось разобрать.";
-"llm.error.invalid_api_base_url" = "Недопустимый базовый URL API";
 "The request could not be completed." = "Не удалось выполнить запрос.";
 "chat.permission.hybrid_session" = "Только для этой сессии хоста";
 "chat.permission.sticky_banner.title" = "Требуется действие — проверьте разрешение";
@@ -2849,9 +2477,7 @@
 "Enter a number" = "Введите число";
 "Update service unavailable" = "Служба обновлений недоступна";
 "%@, icon could not be rendered" = "%@, не удалось отобразить значок";
-"host.error.unsupported_permission_protocol" = "Подключённый хост использует неподдерживаемую версию протокола разрешений.";
 "host.error.identity_changed" = "Идентификатор подключённого хоста изменился. Удалите существующее сопряжение перед повторным подключением.";
-"chat.room.retry_original_conversation" = "Повторите отправку ожидающего сообщения эксперта в исходном диалоге.";
 "model.parameters.token_range" = "%d ... %d токенов";
 "context.error.text_too_long" = "Поле «%@» не может превышать %d символов.";
 "context.field.long_term_memory" = "Долгосрочная память";
@@ -2883,12 +2509,6 @@
 "context.suggestion.healthy.detail" = "Сжатие сейчас не требуется — продолжайте текущую работу.";
 "context.search.source.compact_snapshot" = "Снимок сжатия";
 "context.search.source.archived_message" = "Свёрнутое сообщение";
-"llm.error.invalid_json_output" = "Содержимое ответа LLM не удалось декодировать как ожидаемый JSON (фрагмент начала: %@)";
-"llm.error.empty_choices" = "Запрос chat completion вернул пустой список choices";
-"llm.error.unsupported_tool_calls" = "Запрос chat completion вернул tool_calls, что не поддерживается в этом сценарии";
-"llm.error.missing_message_content" = "В первом варианте ответа chat completion отсутствует message.content";
-"llm.error.bad_request" = "Некорректный формат запроса";
-"llm.error.upstream_error" = "Вышестоящий сервис вернул ошибку";
 "permission.error.denied" = "В разрешении для «%@» отказано";
 "permission.error.request_failed" = "Ошибка запроса разрешения для «%@»: %@";
 "health.workout.inactivity_reminder" = "Вы не тренировались уже %d дн. Старайтесь уделять не менее 150 минут в неделю умеренной аэробной нагрузке.";
@@ -2926,7 +2546,6 @@
 "sources.file.invalid_utf8" = "Не удалось прочитать %@ как текст UTF-8.";
 "chat.execution.stage.toolLookup.active" = "Поиск инструментов…";
 "chat.execution.stage.toolLookup.group" = "Поиск инструментов";
-"chat.execution.stage.toolLookup.completed_count" = "Поисков инструментов: %d";
 "chat.action.listAutomations" = "Список автоматизаций";
 "chat.action.automationCount" = "Автоматизаций: %d";
 "chat.action.toolCount" = "Найдено инструментов: %d";
@@ -2937,8 +2556,6 @@
 "chat.execution.stage.desktop.active" = "Управление рабочим столом…";
 "chat.execution.stage.desktop.group" = "Действия на рабочем столе";
 
-"chat.thinking.live_seconds" = "Обдумываю · %d с";
-"chat.thinking.thought_for_seconds" = "Обдумывание заняло %d с";
 "chat.conversations.default_workspace" = "Рабочая область по умолчанию";
 "settings.conversations.group_by_workspace" = "Группировать диалоги по рабочим областям";
 "settings.conversations.auto_archive" = "Автоархивация неактивных диалогов";
@@ -2997,8 +2614,6 @@
 "hub.connectedCount" = "Подключено: %d";
 "hub.pairHostTitle" = "Подключить компьютер";
 "hub.pairHostSubtitle" = "Продолжайте здесь чаты с компьютера.";
-"hub.hostConnected" = "Подключено";
-"hub.hostOffline" = "Недоступен";
 "hub.statusSynced" = "Синхронизировано";
 "hub.statusNeedsAuth" = "Требует проверки";
 "hub.statusDisabled" = "Выкл";
@@ -3020,9 +2635,7 @@
 "hub.upcomingPlans" = "Ближайшие задачи";
 
 "model.setup.step_provider" = "Выберите провайдера";
-"model.setup.step_credentials" = "Доступ";
 "model.setup.endpoint_title" = "Адрес и ключ API";
-"model.setup.step_model" = "Модель";
 "model.setup.pick_model" = "Найдите или выберите модель";
 "model.setup.discovery_choice" = "Загрузите список моделей сервиса, выберите предложенную модель или введите её ID.";
 "model.setup.found_count" = "Доступные модели (%lld)";
@@ -3037,13 +2650,6 @@
 "verify.empty" = "Создайте здесь код и введите его на другом компьютере, чтобы принимать на нём задачи от хоста.";
 "verify.mine" = "Задачи этого чата";
 "verify.active" = "Активные задачи на устройствах · %1$d";
-"verify.coding" = "Подготовка";
-"verify.verifying" = "Проверка";
-"verify.fixing" = "Исправление";
-"verify.awaiting" = "На рассмотрении";
-"verify.approved" = "Одобрено";
-"verify.failed" = "Не пройдена";
-"verify.cancelled" = "Отменено";
 "verify.pending" = "Ожидание хоста";
 "verify.action_error" = "Хост не подтвердил действие. Обновите список, чтобы проверить результат.";
 "verify.running" = "Выполняется";

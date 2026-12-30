@@ -753,7 +753,6 @@
     <string name="ui_version_readonly">読み取り専用</string>
     <string name="ui_version_unavailable">このバージョンは利用できません</string>
     <string name="ui_version_view">内容を表示</string>
-    <string name="chat_resume_expert_message">元の専門家メッセージを再開</string>
     <string name="canonical_part_error">このステップは失敗しました。</string>
     <string name="canonical_message_owner_error">この返信の会話の帰属が無効なため、表示できません。</string>
     <string name="tab_information">資料</string>
@@ -788,7 +787,6 @@
     <string name="model_attempt_details">技術情報</string>
     <string name="scheduled_result_delegated">委任済み</string>
     <string name="chat_copy_manually">テキストを選択してコピー</string>
-    <string name="chat_edit_expert_delivery_progress">エキスパートへの送信を確認済み：%1$d/%2$d。残りのエキスパートにも同じ編集内容を保持します。</string>
     <string name="chat_edit_preserves_original">このメッセージ以降を同じ会話内で置き換えて再送信します。入力中の下書きは保持されます。</string>
     <string name="chat_previous_turn_settling">前のリクエストを終了処理中です。入力は保持されています。完了後にもう一度送信してください。</string>
     <string name="chat_task_details">タスクの詳細 · 読み取り専用</string>
@@ -797,9 +795,6 @@
     <string name="expert_archive">アーカイブ</string>
     <string name="expert_archived">アーカイブ済み</string>
     <string name="expert_color_preview">このエキスパートの応答のプレビュー。</string>
-    <string name="expert_host_awaiting_confirmation">確認を待っています。元のリクエストと下書きは保持されています。</string>
-    <string name="expert_host_check_original">元のリクエストを確認</string>
-    <string name="expert_host_reopen_confirmation">確認を待っています。ローカル接続を復旧するには元のリクエストを確認してください。</string>
     <string name="expert_manage_source_local">このデバイスのエキスパート</string>
     <string name="expert_model_unavailable">利用できないモデル：%1$s</string>
     <string name="expert_source_unavailable">この会話のエキスパートを読み込めません。ホスト接続を確認して再試行してください。</string>
@@ -927,7 +922,6 @@
     <string name="expert_mention_needs_text">専門家に依頼したいことを入力してください。</string>
     <string name="expert_mention_plain">通常のテキストにする</string>
     <string name="expert_mention_upgrade_host">専門家をメンションするには接続先のホストを更新してください。通常のテキストとして送ることもできます。</string>
-    <string name="expert_executor_requires_host">このコーディングエージェントを実行するホストに接続し、ホストの会話でエキスパートを選択してください。</string>
     <string name="chat_permission_install_github_skill">%1$s からスキルをダウンロードし、この端末の今後のチャットで使えるようにします。</string>
     <string name="harness_plugins">プラグイン</string>
     <string name="harness_device_note">プラグインを実行しているコンピュータに接続すると、ここで利用できます。</string>
@@ -1039,9 +1033,6 @@
     <string name="models_local_search_hint">GGUF モデルを検索、または URL / owner/repo を貼り付け</string>
     <string name="models_local_search_empty">一致する GGUF モデルが見つかりません。</string>
     <string name="models_local_import_url">カスタム GGUF URL をダウンロード</string>
-    <string name="expert_plain_text_only">エキスパート専用メッセージは現在プレーンテキストのみに対応しています。添付ファイルを削除して再試行してください。</string>
-    <string name="expert_retrying_original_selection">元のエキスパート選択でこのメッセージを再試行しています。</string>
-    <string name="expert_messages_unconfirmed">エキスパートメッセージを確認できませんでした</string>
     <string name="chat_save_failed_detail">保存に失敗しました：%1$s</string>
     <string name="common_open_link_failed">リンクまたはファイルを開けません。</string>
     <string name="settings_system_language">システムの言語設定</string>
@@ -1127,8 +1118,6 @@
     <string name="skill_github_install_action">インストール</string>
     <string name="skill_github_source_required">GitHub リポジトリまたは URL を入力してください。</string>
     <string name="skill_github_installed_success">スキル「%1$s」をインストールしました。</string>
-    <string name="expert_host_expert_worker_unavailable">このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。</string>
-    <string name="expert_host_configuration_unavailable">専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。</string>
     <string name="activity_tab_attention">要対応</string>
     <string name="activity_section_attention">対応が必要</string>
     <string name="activity_section_running">実行中</string>
@@ -1305,7 +1294,6 @@
     <string name="chat_error_select_model_before_starting">開始前にモデルを選択してください</string>
     <string name="automation_error_no_default_model">バックグラウンドでタスクを実行するには、先にデフォルトのモデルを選択してください</string>
     <string name="chat_error_config_changed">会話設定が変更されました。再読み込みしてから送信してください（下書きは保持されます）。</string>
-    <string name="chat_error_waiting_execution_resource">デバイスの実行リソースを待機しています。</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">デバイスの実行リソースを待機しています。下書きは保持されます。</string>
     <string name="chat_conversation_copy_title">%1$s（コピー）</string>
     <string name="chat_error_permission_denied">ユーザーまたはシステムにより権限が拒否されました</string>

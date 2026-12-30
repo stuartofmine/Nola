@@ -47,18 +47,6 @@ char *nola_core_application_submit(
     const uint8_t *json_ptr,
     size_t json_len
 );
-char *nola_core_application_expert_host_operation(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
-char *nola_core_application_attest_resend_host_policy(
-    NolaCoreApplication *app,
-    const uint8_t *target_ptr,
-    size_t target_len,
-    const uint8_t *config_ptr,
-    size_t config_len
-);
 
 /* Application-scoped personal intelligence (FTS5 memory backed) */
 char *nola_core_application_intelligence_ingest(

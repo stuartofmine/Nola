@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nola.R
-import com.nola.data.repository.ExpertHistorySender
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.CanonicalConversationProjector
@@ -27,11 +26,6 @@ import kotlinx.coroutines.launch
 
 private const val FOLLOW_MS = 300L
 
-internal data class ReadOnlyHistoryWindow(
-    val window: ConversationProjectionWindowV1,
-    val senders: Map<String, ExpertHistorySender> = emptyMap(),
-)
-
 /** Read an existing Core journal without selecting a chat or creating a composer. A turn that still runs is followed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,7 +36,7 @@ internal fun ReadOnlyConversationHistory(
     emptyText: String,
     failureText: String,
     transcriptTag: String,
-    load: suspend (Long?) -> ReadOnlyHistoryWindow,
+    load: suspend (Long?) -> ConversationProjectionWindowV1,
     onClose: () -> Unit,
     assistantName: String? = null,
     onContinue: (suspend () -> Unit)? = null,
@@ -50,7 +44,6 @@ internal fun ReadOnlyConversationHistory(
 ) {
     var messages by remember(owner) { mutableStateOf(emptyList<ConversationMessage>()) }
     var window by remember(owner) { mutableStateOf<ConversationProjectionWindowV1?>(null) }
-    var senders by remember(owner) { mutableStateOf(emptyMap<String, ExpertHistorySender>()) }
     var loading by remember(owner) { mutableStateOf(false) }
     var error by remember(owner) { mutableStateOf<String?>(null) }
     var continuing by remember(owner) { mutableStateOf(false) }
@@ -63,8 +56,7 @@ internal fun ReadOnlyConversationHistory(
         error = null
         val before = if (reset) null else window?.beforeOrdinal
         try {
-            val result = load(before)
-            val incoming = result.window
+            val incoming = load(before)
             check(incoming.projection.conversationId == owner)
             if (before != null) {
                 check(incoming.projection.revision == window?.projection?.revision && incoming.eventSequence == window?.eventSequence)
@@ -78,7 +70,6 @@ internal fun ReadOnlyConversationHistory(
                 val ids = earlier.mapTo(mutableSetOf()) { it.id }
                 earlier + messages.filterNot { it.id in ids }
             }
-            senders = if (before == null) result.senders else senders + result.senders
             window = incoming
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -94,11 +85,10 @@ internal fun ReadOnlyConversationHistory(
         if (loading) return
         val incoming = load(null)
         val shown = window ?: return
-        val latest = CanonicalConversationProjector.project(incoming.window.projection)
+        val latest = CanonicalConversationProjector.project(incoming.projection)
         val ids = latest.mapTo(mutableSetOf()) { it.id }
         messages = messages.filterNot { it.id in ids } + latest
-        senders = senders + incoming.senders
-        window = incoming.window.copy(beforeOrdinal = shown.beforeOrdinal, hasMore = shown.hasMore)
+        window = incoming.copy(beforeOrdinal = shown.beforeOrdinal, hasMore = shown.hasMore)
     }
 
     LaunchedEffect(owner) { read() }
@@ -181,9 +171,8 @@ internal fun ReadOnlyConversationHistory(
                         if (!loading && error == null && window != null && messages.isEmpty()) Text(emptyText)
                     }
                     items(messages, key = { it.id }) { message ->
-                        val author = senders[message.id]?.name?.takeIf { it.isNotBlank() }
-                            ?: assistantName?.takeIf { message.role == ChatRole.assistant }
-                        MessageBubble(message = message, readOnlyHistory = true, historyAuthor = author)
+                        MessageBubble(message = message, readOnlyHistory = true,
+                            historyAuthor = assistantName?.takeIf { message.role == ChatRole.assistant })
                     }
                 }
             }

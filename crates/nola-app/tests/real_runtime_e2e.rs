@@ -39,6 +39,8 @@ mod audit_20_round_invariants;
 mod media_and_messaging_e2e;
 #[path = "real_runtime_e2e/sandbox_rules.rs"]
 mod sandbox_rules;
+#[path = "real_runtime_e2e/edits.rs"]
+mod edits;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
@@ -2961,7 +2963,7 @@ fn real_mobile_directory_paging_and_pin_restart() {
     assert_eq!(warm, cold);
     assert!(std::sync::Arc::ptr_eq(&index, &check_index(200)));
     let last = writer.latest_event_sequence(scope).unwrap();
-    writer.truncate_events_from(scope, last - 4).unwrap();
+    writer.truncate_at(scope, nola_store::HistoryBoundary::Sequence(last - 4), false).unwrap();
     for (kind, payload) in [
         ("user_message", json!({"content":"Retry"})),
         ("tool_started", json!({"id":"tool-1","name":"read_file"})),
@@ -4151,7 +4153,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
     assert!(blocked_persisted, "expected persisted Plan Mode to block write_file");
     assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "old");
 
-    // 3. `attachments` (text + image data_url) and `is_edited_resend: true` (fresh history).
+    // 3. `attachments` (text + image data_url) and an edit of that question (fresh history).
     let conv_att = nola_types::new_id();
     let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let pump = CoreAgentTurnPump::start(
@@ -4225,7 +4227,11 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
     assert!(saw_text_attachment, "expected extracted_text attachment in user prompt");
     assert!(saw_image_attachment, "expected image_url attachment in user message");
 
-    // Now run an edited resend on the same conversation and verify fresh history (no prior SPEC_TOKEN_42).
+    // Edit that question: the new turn must not see what it replaces (no prior SPEC_TOKEN_42).
+    let asked = store.last_event(&conv_att, &["user_message"]).unwrap().unwrap().payload["id"].clone();
+    nola_app::daemon::dispatch_command(&store, &suite, "prepare_in_place_resend", &json!({"input": {
+        "operation_id": "edit-attachments", "conversation_id": conv_att, "message_id": asked, "edited_text": "Edited fresh prompt",
+    }})).unwrap();
     let pump = CoreAgentTurnPump::start(
         store.clone(),
         suite.clone(),
@@ -4234,7 +4240,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
             "conversation_id": conv_att,
             "route": {"mode": "local_host", "model": "device"},
             "prompt": "Edited fresh prompt",
-            "is_edited_resend": true,
+            "run_id": "edit-attachments",
             "mobile_safe_builtins": true,
             "permission_profile": "cautious",
         }),
@@ -4252,7 +4258,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
                 let serialized = serde_json::to_string(messages).unwrap();
                 assert!(
                     !serialized.contains("SPEC_TOKEN_42"),
-                    "is_edited_resend must not resume prior history: {serialized}"
+                    "an edit must not resume what it replaces: {serialized}"
                 );
                 assert!(
                     serialized.contains("Edited fresh prompt"),
@@ -5703,7 +5709,6 @@ fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canoni
     ).unwrap();
     assert_eq!(recovery["recoverable"], false, "{recovery}");
 
-    // Persist a durable subagent task WITHOUT any `session_projection:{id}` KV record.
     let task_id = "task_subagent_e2e_01";
     store
         .put_module_record(
@@ -5770,35 +5775,11 @@ fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canoni
     assert!(proj["context_usage"]["context_window_tokens"].is_u64());
     assert!(proj["context_usage"]["prompt_token_limit"].is_u64());
 
-    // A restored v2 snapshot predates worker completion. Both real read paths
-    // must keep durable identity, clear running badges and reject foreign rows.
-    let mut saved = proj;
-    let stale = &mut saved["task_projection"]["tasks"][task_id];
-    stale["owner_turn_id"] = json!("saved-turn");
-    stale["state"] = json!("running");
-    stale["active_tool"] = json!("shell");
-    stale["progress"] = json!(0.3);
-    stale["current_step"] = json!("old work");
-    saved["task_projection"]["tasks"]["foreign"] = json!({"id":"foreign","owner_session_id":"elsewhere"});
-    saved["task_projection"]["order"] = json!(["foreign",task_id,task_id]);
-    saved["task_projection"]["guidance"] = json!({
-        "foreign":{"pending":[]},
-        (task_id):{"pending":[{"parent_session_id":"elsewhere","parent_turn_id":"saved-turn","content":"elsewhere"}]}
-    });
-    saved["goal_projection"]["active"] = json!({"id":"obsolete","status":"running"});
-    store.set_kv(&format!("session_projection:{conv_id}"), &saved).unwrap();
-    for request in [json!({"conversation_id":conv_id}), json!({"conversation_id":conv_id,"view":"progress"})] {
-        let fresh = nola_app::daemon::dispatch_command(&store, &suite, "load_session_projection", &request).unwrap();
-        let tasks = &fresh["task_projection"];
-        assert_eq!(tasks["order"], json!([task_id]));
-        assert_eq!(tasks["guidance"], json!({}));
-        assert_eq!(tasks["tasks"].as_object().unwrap().len(), 1);
-        let handle = &tasks["tasks"][task_id];
-        assert_eq!(handle["owner_turn_id"], "saved-turn");
-        assert_eq!(handle["state"], "completed");
-        assert!(handle["active_tool"].is_null() && handle["progress"].is_null() && handle["current_step"].is_null());
-        assert!(fresh["goal_projection"]["active"].is_null());
-    }
+    // The full view and the progress view name the same task.
+    let progress = nola_app::daemon::dispatch_command(&store, &suite, "load_session_projection",
+        &json!({"conversation_id": conv_id, "view": "progress"})).unwrap();
+    assert_eq!(progress["task_projection"]["order"], json!([task_id]));
+    assert_eq!(progress["task_projection"]["tasks"][task_id]["state"], "completed");
 }
 
 #[test]
@@ -6325,7 +6306,15 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         events.into_iter().filter(|ev| ev.kind == "user_message")
             .map(|ev| ev.payload["content"].clone()).collect::<Vec<_>>()
     };
-    let submit = |conv: &str, run: &str, queued: Option<&str>| {
+    let asked = |store: &nola_store::Store, conv: &str| {
+        let nola_store::EventPage::Events(events) = store.events_after(conv, 0, 50).unwrap() else { panic!() };
+        events.into_iter().filter(|ev| ["chat_user", "user_message"].contains(&ev.kind.as_str()))
+            .map(|ev| ev.payload["run_id"].as_str().unwrap_or("here").to_owned()).collect::<Vec<_>>()
+    };
+    let edit = |conv: &str, run: &str, replaces: &str| command("prepare_in_place_resend", json!({"input": {
+        "operation_id": run, "conversation_id": conv, "message_id": format!("{replaces}:user"), "edited_text": "验证 ✅"}}));
+    let submit = |conv: &str, run: &str, queued: Option<&str>, replaces: Option<&str>| {
+        let before = if replaces.is_some() { remote.clone() } else { local.clone() };
         let id = identity(conv, run);
         let mut input = id.clone();
         let mut request = frozen(&id);
@@ -6334,10 +6323,24 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             request["queued_message_id"] = json!(item);
         }
         input["user_text"] = json!("验证 ✅");
+        if let Some(old) = replaces {
+            let prepared = edit(conv, run, old);
+            assert_eq!((&prepared["run_id"], &prepared["user_message_id"]), (&id["submission_id"], &id["user_message_id"]));
+            assert_eq!(prepared["replacement"], json!({"from_run_id": old, "latest_run_id": old}));
+            request["replacement"] = prepared["replacement"].clone();
+        }
         let prepared = command("prepare_remote_submission", json!({"input":input}));
         assert_eq!(prepared["identity"], id);
         assert!(prepared.get("pending_queue").is_none());
-        assert_eq!(owner(&store, conv), local);
+        assert_eq!(owner(&store, conv), before);
+        if let Some(old) = replaces {
+            // Nothing leaves before the computer has the new question, and it has to hear what goes.
+            assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![old.to_owned()], vec![old.to_owned()]));
+            let mut silent = request.clone();
+            silent.as_object_mut().unwrap().remove("replacement");
+            assert!(core(&store, "bind_remote_submission_request", json!({"identity":id,"request":silent})).is_err());
+            assert!(command("load_run_identity", json!({"run_id": run})).is_null());
+        }
         if queued.is_some() {
             assert!(authored(conv).is_empty());
             for key in ["queued_message_id", "content"] {
@@ -6348,15 +6351,14 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         }
         let bound = command("bind_remote_submission_request", json!({"identity":id,"request":request}));
         let digest = &bound["request_digest"];
-        assert_eq!(command("read_remote_submission_request", json!({"identity":id,"request_digest":digest})), request);
-        assert!(command("read_remote_submission_request", json!({"identity":id,"request_digest":"0".repeat(64)})).is_null());
+        assert_eq!(store.get_kv(&format!("remote_sub_req:{conv}:{run}")).unwrap().as_ref(), Some(&request));
         let lookup = json!({"conversation_id":conv,"run_id":run,"assistant_message_id":id["assistant_message_id"]});
         assert!(command("read_admitted_remote_run_identity", lookup.clone()).is_null());
         let path = format!("chat/conversations/{conv}");
         let prepared: Value = post(&path, &json!({"operation":"prepare","identity":id,"request":request})).json().unwrap();
         assert_eq!(prepared["result"]["request_digest"], *digest);
         assert_eq!(command("accept_remote_submission_receipt", json!({"receipt":prepared["result"]}))["phase"],"bound");
-        assert_eq!(owner(&store, conv), local);
+        assert_eq!(owner(&store, conv), before);
         if queued.is_some() { assert!(authored(conv).is_empty()); }
         let mut body = request;
         body["request_digest"] = digest.clone();
@@ -6373,19 +6375,22 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             let mut wrong = receipt.clone();
             *wrong.pointer_mut(path).unwrap() = json!("a".repeat(64));
             assert!(core(&store,"accept_remote_submission_receipt", json!({"receipt":wrong})).is_err());
-            assert_eq!(owner(&store, conv), local);
+            assert_eq!(owner(&store, conv), before);
         }
         for _ in 0..2 {
             let accepted = command("accept_remote_submission_receipt", json!({"receipt":receipt}));
             assert_eq!(accepted["phase"],"admitted");
             assert_eq!(owner(&store, conv), remote);
             assert_eq!(authored(conv), [json!("验证 ✅")]);
+            assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![run.to_owned()], vec![run.to_owned()]));
         }
+        if replaces.is_some() { assert_eq!(command("load_run_identity", json!({"run_id": run}))["conversation_id"], conv); }
         assert_eq!(command("read_admitted_remote_run_identity", lookup), id);
         assert!(core(&store, "abandon_prepared_remote_submission", json!({"identity":id})).is_err());
         assert!(core(&store, "accept_remote_submission_receipt", json!({"receipt":prepared["result"]})).is_err());
         assert_eq!(owner(&store, conv), remote);
-        core(&observer, "adopt_observed_remote_run", json!({"receipt":receipt})).unwrap();
+        // The observer still waits for the end of the run that an edit replaces.
+        if replaces.is_none() { core(&observer, "adopt_observed_remote_run", json!({"receipt":receipt})).unwrap(); }
         assert_eq!(owner(&observer, conv), remote);
         assert_eq!(owner(&source, conv), local);
         let tasks = |expected_host: &Value, expected_epoch: &Value| {
@@ -6465,9 +6470,33 @@ fn real_remote_admission_ownership_and_replay_e2e() {
 
         receipt
     };
-    let first = submit(parent, "first", None);
+    let first = submit(parent, "first", None, None);
+    submit(parent, "edited", None, Some("first"));
+
+    // Somebody asked something else on the computer. The phone has not seen it, so its edit is refused there
+    // before a receipt exists, and both sides keep what they had.
+    let asked_there = http.post(format!("{base}/api/chat/conversations/{parent}/messages")).header("Origin", &base)
+        .header("Accept", "text/event-stream").json(&json!({"content": "And on the computer?"})).send().unwrap();
+    assert!(asked_there.status().is_success());
+    asked_there.text().unwrap();
+    let there = asked(&source, parent);
+    assert_eq!(there.len(), 2);
+    let id = identity(parent, "late-edit");
+    let mut input = id.clone();
+    input["user_text"] = json!("验证 ✅");
+    let mut body = frozen(&id);
+    body["replacement"] = edit(parent, "late-edit", "edited")["replacement"].clone();
+    command("prepare_remote_submission", json!({"input":input}));
+    body["request_digest"] = command("bind_remote_submission_request", json!({"identity":id,"request":body}))["request_digest"].clone();
+    let refused = http.post(format!("{base}/api/chat/conversations/{parent}/messages")).header("Origin", &base)
+        .header("Accept", "text/event-stream").json(&body).send().unwrap();
+    assert_eq!(refused.status(), 409);
+    assert_eq!(refused.json::<Value>().unwrap()["code"], "conversation_revision_conflict");
+    assert!(source.get_kv("remote_sub_server_receipt:client-project:late-edit").unwrap().is_none());
+    command("abandon_prepared_remote_submission", json!({"identity":id}));
+    assert_eq!((asked(&store, parent), asked(&source, parent)), (vec!["edited".to_owned()], there));
     let nested_item = enqueue(nested);
-    let second = submit(nested, "second", Some(&nested_item));
+    let second = submit(nested, "second", Some(&nested_item), None);
 
     // The other device removes this item after local preparation. A real
     // Host refusal must leave neither a user bubble nor an admission record.
@@ -6515,8 +6544,8 @@ fn real_remote_admission_ownership_and_replay_e2e() {
     assert!(store.get_kv("remote_sub_req:client-project:first").unwrap().is_none());
     let mut expected_nested = frozen(&second["identity"]);
     expected_nested["queued_message_id"] = json!(nested_item);
-    assert_eq!(command("read_remote_submission_request",json!({"identity":second["identity"],
-        "request_digest":second["request_digest"]})), expected_nested);
+    let sent = store.get_kv(&format!("remote_sub_req:{nested}:{}", second["identity"]["submission_id"].as_str().unwrap()));
+    assert_eq!(sent.unwrap(), Some(expected_nested));
 
     let pending = identity("cancelled", "pending");
     command("prepare_remote_submission", json!({"input":pending}));

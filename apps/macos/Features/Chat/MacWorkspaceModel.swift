@@ -1487,9 +1487,7 @@ final class MacWorkspaceModel {
 
     var availableModelOptions: [MacChatModelOption] { configuredModelOptions + downloadedModelOptions }
 
-    @ObservationIgnored private var roomExecutionModelOverride: MacChatModelOption?
     var selectedModelOption: MacChatModelOption? {
-        if let roomExecutionModelOverride { return roomExecutionModelOverride }
         #if DEBUG
         if ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] != nil { return configuredModelOptions.first }
         #endif
@@ -4310,9 +4308,6 @@ final class MacWorkspaceModel {
         scheduleArchiveSave(conversationID: selectedConversationID)
     }
 
-    @ObservationIgnored private var editedResendModels: [String: (prepared: ApplePreparedEditedResend<MacCanonicalJSONValue>, model: MacEditedResendResolvedModel)] = [:]
-    @ObservationIgnored private var editedResendErrors: [String: String] = [:]
-
     func editedResendDraft(conversationID: String, message: MacChatMessage) async throws -> AppleMessageEditDraft {
         guard message.role == .user, let repository = canonicalRepository else { throw MacEditedResendError.sourceUnavailable }
         let projection = try await repository.displayProjectionAsync(conversationID: conversationID)
@@ -4341,7 +4336,7 @@ final class MacWorkspaceModel {
             expectedSourceRevision: conversation.revision, expectedMessageRevision: original.revision, text: text, mentions: message.expertMentions?.runs(in: text) ?? [])
     }
 
-    func performEditedResend(_ draft: AppleMessageEditDraft, expertWorkspace: MacAgentRoomWorkspace? = nil) async throws {
+    func performEditedResend(_ draft: AppleMessageEditDraft) async throws {
         guard let repository = canonicalRepository, let input = draft.inPlacePreparation() else {
             throw MacEditedResendError.sourceUnavailable
         }
@@ -4350,17 +4345,11 @@ final class MacWorkspaceModel {
             || port.canonicalRunTerminal(conversationID: input.conversation_id, runID: input.operation_id) != nil {
             let prepared = try port.prepareInPlaceResend(input)
             try await publishAdmittedRewind(prepared, repository: repository)
-            adoptEditedTitle(conversationID: input.conversation_id, messageID: prepared.user_message_id, text: input.edited_text)
             return
         }
         guard !isRunning, localRunRecovery == nil, remoteRunRecovery == nil else { throw MacEditedResendError.sourceUnavailable }
         guard repository.databaseURL.standardizedFileURL == port.databaseURL.standardizedFileURL,
-              selectedConversationID == input.conversation_id,
-              expertWorkspace?.hasUnsettledExpertWork(conversationID: input.conversation_id) != true else {
-            throw MacEditedResendError.sourceUnavailable
-        }
-        if try port.expertMessageSource(conversationID: input.conversation_id, messageID: input.message_id) != nil,
-           expertWorkspace == nil { throw MacEditedResendError.sourceUnavailable }
+              selectedConversationID == input.conversation_id else { throw MacEditedResendError.sourceUnavailable }
         let prepared = try port.prepareInPlaceResend(input)
         // Keep the original conversation and its composer selected while Core
         // admits the replacement. Rebuilding the sidebar between truncation
@@ -4368,7 +4357,7 @@ final class MacWorkspaceModel {
         send(preassignedSubmissionID: prepared.run_id,
             canonicalUserMessageID: prepared.user_message_id, preassignedText: input.edited_text, isInPlaceResend: true,
             defersSubmissionOverlay: true, editedMentions: input.expert_mentions,
-            selectedExperts: input.selected_experts ?? prepared.experts.map { .init(agentID: $0.agent_id, agentRevision: $0.agent_revision, participantID: $0.participant_id, contextConversationID: $0.context_conversation_id) })
+            selectedExperts: input.selected_experts ?? [])
         guard let ticket = runCoordinator.submissionTicket,
               ticket.identity.submissionID == prepared.run_id else { throw MacEditedResendError.admissionUnconfirmed }
         let deadline = Date().addingTimeInterval(30)
@@ -4377,7 +4366,6 @@ final class MacWorkspaceModel {
         }
         guard ticket.phase == .accepted else { throw MacEditedResendError.admissionUnconfirmed }
         try await publishAdmittedRewind(prepared, repository: repository)
-        adoptEditedTitle(conversationID: input.conversation_id, messageID: prepared.user_message_id, text: input.edited_text)
     }
 
     /// The old suffix stays in the transcript until the replacement is present in Core.
@@ -4396,72 +4384,12 @@ final class MacWorkspaceModel {
         }
         guard generation == activeGenerationID else { return }
         publishCanonicalMessages(archive.messages, conversationID: owner)
+        // Core names the chat after its new first question.
+        if let index = conversations.firstIndex(where: { $0.id == owner }) { conversations[index].title = archive.conversation.title }
         if var overlay = presentationOverlays[owner] {
             overlay.reconcileAfterRewind(archive.messages)
             overlay.acceptCanonical(archive.messages, retainPendingAssistantPresentation: isRunning && activeConversationID == owner)
             presentationOverlays[owner] = overlay.isEmpty ? nil : overlay
-        }
-    }
-
-    private func adoptEditedTitle(conversationID: String, messageID: String, text: String) {
-        let title = MacConversationTitlePolicy.normalizedTitle(text)
-        if (try? canonicalRepository?.adoptMessageTitle(conversationID: conversationID, title: title,
-                                                        editedMessageID: messageID)) == true,
-           let index = conversations.firstIndex(where: { $0.id == conversationID }) { conversations[index].title = title }
-    }
-
-    func prepareEditedRoomExecution(_ prepared: ApplePreparedEditedResend<MacCanonicalJSONValue>) async throws -> MacAgentRoomService.ExecutionIntent.Envelope {
-        try await configureEditedResendTarget(prepared)
-        return try roomExecutionEnvelope(contextID: prepared.input.target_conversation_id, text: prepared.input.edited_text)
-    }
-
-    private func configureEditedResendTarget(_ prepared: ApplePreparedEditedResend<MacCanonicalJSONValue>) async throws {
-        let resolved = try MacEditedResendModelResolver.resolve(prepared.source.model, application: modelApplication)
-        guard let option = try MacChatModelCatalog.load(application: modelApplication).entries.first(where: { $0.candidate.profileID == resolved.profileID })?.option else { throw MacEditedResendError.modelUnavailable }
-        reloadPersistentData(); selectedConversationID = prepared.input.target_conversation_id
-        useSessionSandbox(); selectModel(option)
-        try await waitForModelConfigurationCommit(conversationID: prepared.input.target_conversation_id)
-    }
-
-    func admitPreparedEditedResend(_ prepared: ApplePreparedEditedResend<MacCanonicalJSONValue>, configurationPrepared: Bool = false) async throws {
-        let port = modelApplication
-        guard let repository = canonicalRepository else { throw MacEditedResendError.sourceUnavailable }
-        guard prepared.run_id == prepared.input.operation_id, prepared.user_message_id == prepared.input.operation_id + ":user",
-              prepared.assistant_message_id == prepared.input.operation_id + ":assistant",
-              prepared.input.target_conversation_id != prepared.input.source_conversation_id,
-              prepared.source.conversation_id == prepared.input.source_conversation_id,
-              prepared.source.message_id == prepared.input.source_message_id, prepared.source.run_id != prepared.run_id,
-              prepared.admitted_run_id == nil || prepared.admitted_run_id == prepared.run_id else {
-            throw MacEditedResendError.sourceUnavailable
-        }
-        if prepared.admitted_run_id == prepared.run_id {
-            reloadPersistentData(); selectedConversationID = prepared.input.target_conversation_id
-            return
-        }
-        guard !isRunning, localRunRecovery == nil, remoteRunRecovery == nil else { throw MacEditedResendError.admissionUnconfirmed }
-        let resolved = try MacEditedResendModelResolver.resolve(prepared.source.model, application: port)
-        if !configurationPrepared { try await configureEditedResendTarget(prepared) }
-        else {
-            guard selectedConversationID == prepared.input.target_conversation_id,
-                  (selectedModelOption?.configurationID ?? selectedModelOption?.modelID) == resolved.profileID else { throw MacEditedResendError.modelUnavailable }
-        }
-        guard let target = try await repository.loadCanonicalConversationAsync(conversationID: prepared.input.target_conversation_id), target.messages.isEmpty else {
-            throw MacEditedResendError.admissionUnconfirmed
-        }
-        editedResendModels[target.id] = (prepared, resolved)
-        defer { editedResendModels[target.id] = nil }
-        editedResendErrors[target.id] = nil
-        setDraft(prepared.input.edited_text, conversationID: target.id)
-        send(preassignedSubmissionID: prepared.run_id)
-        guard let ticket = runCoordinator.submissionTicket,
-              ticket.identity.submissionID == prepared.run_id else { throw MacEditedResendError.admissionUnconfirmed }
-        let deadline = Date().addingTimeInterval(30)
-        while [.preparing, .dispatching].contains(ticket.phase) && isRunning && editedResendErrors[target.id] == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        if let failure = editedResendErrors[target.id] { throw MacApplicationPortError.rejected(failure) }
-        guard ticket.phase == .accepted, try port.loadPreparedEditedResend(target.id)?.admitted_run_id == prepared.run_id else {
-            throw MacEditedResendError.admissionUnconfirmed
         }
     }
 
@@ -4504,214 +4432,6 @@ final class MacWorkspaceModel {
         send(preassignedSubmissionID: nil, selectedExperts: selectedExperts, expertSelectionSourceEpoch: expertSelectionSourceEpoch)
     }
 
-    /// Called only on a dedicated Room owner model, never the main workspace.
-    func prepareRemoteRoomExecution(contextID: String, executionID: String, text: String,
-        capturedExpertDefinitions: [AppleExpertPromptDefinition<MacCanonicalJSONValue>]? = nil) async throws -> MacRemoteSubmissionIntent {
-        guard selectedConversationID == contextID, executionHost == .remote, executionBackend.id == "nola",
-              !isRunning, let repository = canonicalRepository, let conversation = selectedConversation,
-              let userID = UUID(uuidString: executionID),
-              let assistantID = MacCanonicalMessageIdentity.stableID("\(executionID):assistant") else {
-            throw MacApplicationPortError.rejected(String(localized: "Remote Room configuration is unavailable"))
-        }
-        if let existing = try repository.remoteSubmissionIntent(conversationID: contextID),
-           existing.identity.submission_id == executionID, existing.request_digest != nil { return existing }
-        refreshModelConfiguration()
-        guard let option = selectedModelOption, let modelIntent = try remoteModelIntentForSubmission(tier: style) else {
-            throw MacApplicationPortError.rejected(String(localized: "Select an available paired Host model"))
-        }
-        let target = try remoteHost.captureSubmissionTarget()
-        let useMemory = memoryEnabled
-        let platformSelection = platformDataService.captureContextSelection(conversationID: contextID, model: option.id)
-        let webSelection = retrievalEnabled ? webSourceStore.captureContextSelection(conversationID: contextID, model: option.id) : nil
-        var components: [MacCoreContextComponent]
-        if let capturedExpertDefinitions {
-            components = capturedExpertDefinitions.map { .init(kind: "prompt_template", id: $0.component_id, content: $0.content) }
-        } else {
-            components = [MacCoreContextComponent(kind: "prompt_template", id: "macos:response-depth", content: style.responseInstruction)]
-            if let id = selectedPromptTemplateID {
-                let template = try promptTemplateService.instructionTemplate(id: id)
-                components.append(.init(kind: "prompt_template", id: "prompt_template:\(template.id)",
-                    content: template.content.replacingOccurrences(of: PromptVariable.context.rawValue, with: "the current user request"),
-                    source: .init(title: template.name)))
-            }
-        }
-        let preferences = useMemory ? repository.userPreferences.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !preferences.isEmpty { components.append(.init(kind: "user_preference", id: "macos:user-preferences", content: preferences)) }
-        components += await platformDataService.contextItems(selection: platformSelection).filter { !$0.content.isEmpty }.map(\.coreComponent)
-        if let webSelection { components += await webSourceStore.contextComponents(selection: webSelection) }
-        try repository.prepareRemoteSubmission(conversation: conversation,
-            userMessage: .init(id: userID, role: .user, text: text, createdAt: .now),
-            assistantMessage: .init(id: assistantID, role: .assistant, text: "", createdAt: .now),
-            runID: executionID, sourceHostID: target.configuration.expectedHostID ?? "", clientID: target.clientID)
-        return try await remoteHost.prepareRoomRequest(snapshot: .init(conversationID: contextID,
-            submissionID: executionID, prompt: text, contextComponents: components, target: target),
-            modelIntent: modelIntent, modelID: option.modelID, modelProviderID: nil, memoryEnabled: useMemory)
-    }
-
-    func executeRemoteRoomRequest(_ remote: MacAgentRoomService.ExecutionIntent.Envelope.RemoteHost, text: String) async throws {
-        let context = remote.identity.conversation_id
-        if isRunning, activeConversationID == context, runCoordinator.identity?.runID == remote.identity.submission_id { return }
-        guard selectedConversationID == context, !isRunning,
-              let original = try canonicalRepository?.remoteSubmissionIntent(conversationID: context),
-              original.identity == remote.identity, original.request_digest == remote.request_digest,
-              let assistantID = MacCanonicalMessageIdentity.stableID(remote.identity.assistant_message_id) else {
-            throw MacApplicationPortError.rejected(String(localized: "The original paired Room request is unavailable"))
-        }
-        let target = try remoteHost.captureSubmissionTarget()
-        guard target.configuration.expectedHostID == remote.identity.source_host_id,
-              target.clientID == remote.identity.client_id else { throw MacRemoteHostError.invalidResponse }
-        let observed = try await remoteHost.refreshSubmission(conversationID: context, target: target,
-            cancel: false, expectedIdentity: remote.identity)
-        remoteConversationTargets[context] = target
-        if observed?.phase == .admitted {
-            recheckRemoteRun()
-            return
-        }
-        guard observed?.phase == .bound else { throw MacRemoteHostError.invalidResponse }
-        let ticket = runCoordinator.beginPreparation(identity: .init(conversationID: context,
-            runID: remote.identity.submission_id, assistantMessageID: assistantID), submissionID: remote.identity.submission_id)
-        try ticket.claimDispatch()
-        let generation = activeGenerationID
-        activeConversationID = context
-        activeAssistantMessageID = assistantID
-        activeRunExecutionLocation = .connectedHost
-        if selectedConversationID == context { v2CompactionSummary = nil }
-        isRunning = true
-        startProjectionObservation(conversationID: context, selectionRevision: conversationLoadRevision)
-        runCoordinator.replaceTask(Task {
-            var response = self.assistantText(conversationID: context, messageID: assistantID)
-            var assembler = MacSemanticStreamAssembler(existingText: response, identitySeed: assistantID.uuidString)
-            var succeeded = true
-            do {
-                let stream = await self.remoteHost.runBoundRoomRequest(identity: remote.identity,
-                    digest: remote.request_digest, target: target)
-                for try await event in stream {
-                    guard generation == self.activeGenerationID else { return }
-                    if event.canonicalRunID == remote.identity.submission_id {
-                        ticket.markAccepted()
-                        self.submissionWasAccepted(generationID: generation)
-                    }
-                    await self.consumeTracedAgentEvent(event, prompt: text, conversationID: context,
-                        modelID: "", assistantMessageID: assistantID, generationID: generation,
-                        permissionUsesLocalRuntime: false, permissionAttachmentURLs: [],
-                        response: &response, assembler: &assembler, succeeded: &succeeded)
-                    if let receipt = event.remoteSubmissionIntent, receipt.phase == .rejected || receipt.phase == .cancelled {
-                        self.isRunning = false
-                        self.activeConversationID = nil
-                        self.activeRunExecutionLocation = nil
-                        self.runCoordinator.releaseTask(generationID: generation)
-                        return
-                    }
-                }
-            } catch { self.remoteRecoveryError = error.localizedDescription }
-            guard generation == self.activeGenerationID else { return }
-            if self.runCoordinator.canFinish(generationID: generation) {
-                _ = await self.finishAssistantStream(response: &response, assembler: &assembler,
-                    conversationID: context, messageID: assistantID)
-                self.activeConversationID = nil
-                self.activeRunExecutionLocation = nil
-            } else {
-                self.noteRemoteTransportInterruption(conversationID: context, assistantMessageID: assistantID,
-                    generationID: generation, traceID: nil, afterSequence: 0)
-            }
-            self.isRunning = false
-            self.runCoordinator.releaseTask(generationID: generation)
-        })
-    }
-
-    @ObservationIgnored private var roomCapturedInstructions: [MacCoreContextComponent]?
-    @ObservationIgnored private var roomTemplateSelectionIsCaptured = false
-
-    func roomExecutionEnvelope(contextID: String, text: String) throws -> MacAgentRoomService.ExecutionIntent.Envelope {
-        guard selectedConversationID == contextID, !isRunning, !selectedModelConfigurationPending,
-              let archive = try canonicalRepository?.load(conversationID: contextID, windowed: true),
-              let revision = archive.conversation.configurationRevision else {
-            throw MacApplicationPortError.rejected(String(localized: "Room execution configuration is unavailable"))
-        }
-        // A dedicated owner can dispatch before its background presentation
-        // load finishes. Read the exact Core-owned context configuration now;
-        // this changes no Store configuration or inherited defaults.
-        if let index = conversations.firstIndex(where: { $0.id == contextID }) {
-            conversations[index] = archive.conversation
-        } else { conversations.append(archive.conversation) }
-        selectedPromptTemplateID = archive.conversation.promptTemplateID
-        refreshModelConfiguration()
-        guard let option = selectedModelOption,
-              let profile = try modelApplication.modelProfile(option.configurationID ?? option.modelID),
-              profile.enabled, profile.deletedAtMs == nil else {
-            throw MacApplicationPortError.rejected(String(localized: "Room execution model is unavailable"))
-        }
-        return .init(kind: "native", platform: "macos", conversation_configuration_revision: revision,
-            model_profile_id: profile.id, model_profile_revision: profile.revision,
-            expected_parent_message_id: try canonicalRepository?.submissionParentMessageID(conversationID: contextID), text: text)
-    }
-
-    func capturedExpertRoomEnvelope(contextID: String, text: String,
-        entry: AppleExpertMessageEntry<MacCanonicalJSONValue>) throws -> MacAgentRoomService.ExecutionIntent.Envelope {
-        roomExecutionModelOverride = availableModelOptions.first {
-            ($0.configurationID ?? $0.modelID) == entry.model_declaration.profile_id
-        }
-        defer { roomExecutionModelOverride = nil }
-        guard roomExecutionModelOverride != nil else { throw MacEditedResendError.modelUnavailable }
-        let envelope = try roomExecutionEnvelope(contextID: contextID, text: text)
-        guard let native = envelope.native, native.model_profile_id == entry.model_declaration.profile_id,
-              native.model_profile_revision == entry.model_declaration.profile_revision,
-              native.conversation_configuration_revision == entry.context_configuration_revision else {
-            throw MacApplicationPortError.rejected(String(localized: "The complete expert model declaration changed before dispatch"))
-        }
-        return envelope
-    }
-
-    func sendRoomMessage(contextID: String, intent: MacAgentRoomService.ExecutionIntent,
-                         expert: AppleExpertMessageEntry<MacCanonicalJSONValue>? = nil) async throws {
-        guard let native = intent.envelope.native else {
-            throw MacApplicationPortError.rejected(String(localized: "Remote Room execution requires its bound Host request"))
-        }
-        let text = native.text
-        let executionID = intent.execution_id
-        defer { roomCapturedInstructions = nil; roomTemplateSelectionIsCaptured = false }
-        if let expert {
-            guard expert.child_submission_id == executionID, expert.participant.context_conversation_id == contextID,
-                  expert.model_declaration.profile_id == native.model_profile_id,
-                  expert.model_declaration.profile_revision == native.model_profile_revision,
-                  expert.context_configuration_revision == native.conversation_configuration_revision else {
-                throw MacApplicationPortError.rejected(String(localized: "The complete expert definition changed before dispatch"))
-            }
-            roomTemplateSelectionIsCaptured = true
-            guard let service = canonicalRepository?.makeAgentRoomService(),
-                  let definitions = try service.expertChildInstructions(conversationID: contextID, expectedRunID: executionID) else {
-                throw MacEditedResendError.sourceUnavailable
-            }
-            roomCapturedInstructions = definitions.map { .init(kind: "prompt_template", id: $0.component_id,
-                content: $0.content, source: .init(title: "Frozen expert definition")) }
-        }
-        // An inherited default may change after prepare. The durable intent
-        // names the original profile; it is not a request to resolve again.
-        roomExecutionModelOverride = availableModelOptions.first { ($0.configurationID ?? $0.modelID) == native.model_profile_id }
-        defer { roomExecutionModelOverride = nil }
-        guard roomExecutionModelOverride != nil else {
-            throw MacApplicationPortError.rejected(String(localized: "The captured Room model is unavailable"))
-        }
-        guard selectedConversationID == contextID, UUID(uuidString: executionID) != nil,
-              !isRunning, try roomExecutionEnvelope(contextID: contextID, text: text) == intent.envelope else {
-            throw MacApplicationPortError.rejected(String(localized: "Room execution owner is unavailable"))
-        }
-        send(preassignedSubmissionID: executionID, canonicalUserMessageID: executionID + ":user", preassignedText: text)
-        guard activeConversationID == contextID,
-              let ticket = runCoordinator.submissionTicket, ticket.identity.submissionID == executionID else {
-            throw MacApplicationPortError.rejected(String(localized: "Room execution was not admitted; observe the claimed execution before retrying"))
-        }
-        let deadline = Date().addingTimeInterval(30)
-        while [.preparing, .dispatching].contains(ticket.phase), isRunning, Date() < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard ticket.phase == .accepted,
-              try canonicalRepository?.makeAgentRoomService().executionExists(contextID: contextID, executionID: executionID) == true else {
-            let failure = localSubmissionFailure?.message ?? activity.last(where: { $0.state == .failed })?.detail
-            throw MacApplicationPortError.rejected(failure ?? String(localized: "Expert execution admission remains unconfirmed; recover the original intent."))
-        }
-    }
-
     private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil, queuedMessageID: String? = nil, canonicalUserMessageID: String? = nil, preassignedText: String? = nil, isInPlaceResend: Bool = false, defersSubmissionOverlay: Bool = false, editedMentions: AppleExpertMentions? = nil, selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
         guard !selectedHandoffLocked, preassignedText != nil || temporarySideInput == nil else { return }
         guard !selectedModelConfigurationPending, !selectedPermissionHasUncommittedChanges, !selectedWorkspaceSaveFailed else { return }
@@ -4751,13 +4471,10 @@ final class MacWorkspaceModel {
             return
         }
         let submittedDraft = preassignedText ?? (queuedUserCommandID == nil ? draft : "")
-        let exactResendText = selectedConversationID.flatMap { editedResendModels[$0] }.flatMap {
-            $0.prepared.run_id == preassignedSubmissionID ? $0.prepared.input.edited_text : nil
-        }
         let submittedMentions = preassignedText == nil && queuedUserCommandID == nil ? (selectedConversationID.map(draftMentions) ?? []) : []
         let mentionSegments = editedMentions ?? AppleDraftMention.segments(submittedMentions, in: submittedDraft)
-        let text = exactResendText ?? preassignedText ?? (queuedUserCommandID == nil ? (mentionSegments == nil ? submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines) : submittedDraft) : String(localized: "Submit"))
-        let submitsComposerAttachments = exactResendText == nil && queuedUserCommandID == nil && preassignedText == nil
+        let text = preassignedText ?? (queuedUserCommandID == nil ? (mentionSegments == nil ? submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines) : submittedDraft) : String(localized: "Submit"))
+        let submitsComposerAttachments = queuedUserCommandID == nil && preassignedText == nil
         guard !isRunning, (!text.isEmpty || !attachments.isEmpty),
               (!submitsComposerAttachments || (!hasExtractingAttachments && !hasFailedAttachments)),
               let selectedConversationID else { return }
@@ -4780,11 +4497,10 @@ final class MacWorkspaceModel {
         let runResponseStyle = style
         let managedTemplate: MacCoreContextComponent?
         do {
-            if !roomTemplateSelectionIsCaptured, selectedConversation?.promptTemplateSelectionIsExplicit != true, selectedConversation?.promptTemplateID == nil {
+            if selectedConversation?.promptTemplateSelectionIsExplicit != true, selectedConversation?.promptTemplateID == nil {
                 selectedPromptTemplateID = try MacPromptLibrary.defaultTemplateID()
             }
-            if roomTemplateSelectionIsCaptured { managedTemplate = nil }
-            else if let id = selectedPromptTemplateID {
+            if let id = selectedPromptTemplateID {
                 let template = try promptTemplateService.instructionTemplate(id: id)
                 managedTemplate = .init(kind: "prompt_template", id: "prompt_template:\(template.id)",
                     content: template.content.replacingOccurrences(of: PromptVariable.context.rawValue, with: "the current user request"),
@@ -4897,13 +4613,11 @@ final class MacWorkspaceModel {
         v2CompactionSummary = nil; isRunning = true; activeConversationID = selectedConversationID
         activeRunExecutionLocation = executionLocation; conversationLoadRevision &+= 1; activeRunStartedAt = .now
 
-        let resend = editedResendModels[selectedConversationID].flatMap { $0.prepared.run_id == preassignedSubmissionID ? $0 : nil }
-        let submittedAttachments = resend == nil && queuedUserCommandID == nil && preassignedText == nil ? attachments : []
+        let submittedAttachments = queuedUserCommandID == nil && preassignedText == nil ? attachments : []
         let attachmentNames = submittedAttachments.map(\.name)
         let attachmentURLs = submittedAttachments.map(\.url)
         let preparedAttachments = submittedAttachments.map(\.prepared)
-        let userMessageID = resend.flatMap { MacCanonicalMessageIdentity.stableID($0.prepared.user_message_id) }
-            ?? canonicalUserMessageID.flatMap { MacCanonicalMessageIdentity.stableID($0) }
+        let userMessageID = canonicalUserMessageID.flatMap { MacCanonicalMessageIdentity.stableID($0) }
             ?? queuedUserCommandID.flatMap { MacCanonicalMessageIdentity.stableID("ui:\($0):user") }
             ?? preassignedSubmissionID.flatMap(UUID.init(uuidString:)) ?? UUID()
         let canonicalAssistantMessageID = "\(submissionID):assistant"
@@ -4986,10 +4700,11 @@ final class MacWorkspaceModel {
                 conversationID: selectedConversationID)
         }
         let prompt = text.isEmpty ? String(localized: "Review the attached files.") : text
-        var capturedComponents: [MacCoreContextComponent] = roomCapturedInstructions ?? MacExpertInstructionProducer.definitions(
-            style: runResponseStyle, customSystemPrompt: runModelParameters.customSystemPrompt).map {
-                .init(kind: "prompt_template", id: $0.component_id, content: $0.content)
-            }
+        var capturedComponents = [MacCoreContextComponent(kind: "prompt_template", id: "macos:response-depth", content: runResponseStyle.responseInstruction)]
+        let customInstructions = runModelParameters.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customInstructions.isEmpty {
+            capturedComponents.append(.init(kind: "prompt_template", id: "macos:user-custom-instructions", content: customInstructions))
+        }
         if let mainExpertSelectionComponent { capturedComponents.append(mainExpertSelectionComponent) }
         if let managedTemplate { capturedComponents.append(managedTemplate) }
         let userPreferences = runMemoryEnabled ? (canonicalRepository?.userPreferences ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -5063,7 +4778,6 @@ final class MacWorkspaceModel {
     }
 
     private func prepareSubmissionContext(_ snapshot: MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent] {
-        if editedResendModels[snapshot.conversation.id]?.prepared.run_id == snapshot.submissionID { return [] }
         if let contextPreparation { return try await contextPreparation(snapshot) }
         var components = snapshot.contextComponents
         let items = await platformDataService.contextItems(selection: snapshot.platformSelection)
@@ -6466,30 +6180,13 @@ final class MacWorkspaceModel {
             let workspace = try await bookmarkStore.resolveSubmissionSelection(snapshot.workspaceSelection)
             try submissionTicket.checkPreparation()
             guard generationID == activeGenerationID else { return }
-            let editedResend = editedResendModels[conversationID].flatMap { $0.prepared.run_id == submissionID ? $0 : nil }
-            if let editedResend {
-                if let nativeRevision = editedResend.model.nativeRevision {
-                    guard localModelEndpoint?.profileRevision == nativeRevision,
-                          localModelEndpoint?.modelID == editedResend.model.profileID else { throw MacEditedResendError.modelUnavailable }
-                } else if let siwc = editedResend.model.siwcProfile {
-                    guard providerConfiguration?.siwcProfile == siwc, wireProtocol == .siwcResponses,
-                          providerConfiguration?.apiKey.isEmpty == true else { throw MacEditedResendError.modelUnavailable }
-                    try MacAppleChatConfigurationStore(applicationPort: modelApplication).validateSiwcProfile(siwc)
-                } else {
-                    guard let providerConfiguration, providerConfiguration.profileID == editedResend.model.profileID else { throw MacEditedResendError.modelUnavailable }
-                    let credential = try MacAppleChatConfigurationStore(applicationPort: modelApplication).captureRunCredential(
-                        profileID: editedResend.model.profileID, endpoint: providerConfiguration.baseURL.absoluteString,
-                        model: providerConfiguration.model, apiKey: providerConfiguration.apiKey, wireProtocol: wireProtocol)
-                    guard MacEditedResendModelResolver.matchesHTTP(editedResend.model.frozen.primary, credential: credential) else { throw MacEditedResendError.modelUnavailable }
-                }
-            }
             if !isPlanMode, let selectedWorkspaceURL = snapshot.workspaceSelection.selectedURL {
                 let label = Self.turnCheckpointLabel(from: prompt)
                 _ = try? await MacWorkspaceGitService.shared.captureTurnCheckpoint(at: selectedWorkspaceURL, label: label)
             }
-            var request = try MacLocalAgentRunRequest(conversationID: conversationID, submissionID: submissionID,
+            let request = try MacLocalAgentRunRequest(conversationID: conversationID, submissionID: submissionID,
                     queuedUserCommandID: snapshot.queuedUserCommandID,
-                    userMessageID: editedResend?.prepared.user_message_id ?? snapshot.canonicalUserMessageID ?? snapshot.queuedUserCommandID.map { "ui:\($0):user" } ?? userMessageID.uuidString,
+                    userMessageID: snapshot.canonicalUserMessageID ?? snapshot.queuedUserCommandID.map { "ui:\($0):user" } ?? userMessageID.uuidString,
                     assistantMessageID: snapshot.canonicalAssistantMessageID,
                     expectedConfigurationRevision: snapshot.conversation.configurationRevision,
                     expectedParentMessageID: snapshot.expectedParentMessageID, prompt: prompt,
@@ -6500,22 +6197,18 @@ final class MacWorkspaceModel {
                     modelProviderID: modelProviderID, endpoint: providerConfiguration?.baseURL.absoluteString,
                     apiKey: providerConfiguration?.apiKey, contextWindowTokens: modelParameters.maxContextLength,
                     modelPurpose: providerConfiguration == nil ? nil : .chat,
-                    modelFallbacks: editedResend?.model.fallbacks ?? (modelConfigurationID == nil ? (routePlan?.fallbacks ?? []) : []),
+                    modelFallbacks: modelConfigurationID == nil ? (routePlan?.fallbacks ?? []) : [],
                     reasoningConfiguration: reasoningConfiguration, reasoningPreference: reasoningPreference,
                     reasoningTier: reasoningTier, modelParameters: modelParameters,
                     modelExecutionCapabilities: providerConfiguration?.executionCapabilities, wireProtocol: wireProtocol,
                     samplingOverride: samplingOverride, executionBackend: executionBackend,
                     externalSessionID: snapshot.externalSessionID,
-                    memoryEnabled: editedResend == nil ? memoryEnabled : false, permissionMode: permissionMode,
+                    memoryEnabled: memoryEnabled, permissionMode: permissionMode,
                     isPlanMode: isPlanMode, databaseURLOverride: canonicalRepository?.databaseURL
                         ?? MacApplicationPort.defaultDatabaseURL, applicationPort: modelApplication,
                     submissionTicket: submissionTicket,
                     submissionAccepted: { [weak self] in self?.submissionWasAccepted(generationID: generationID) }
                 )
-            if let editedResend {
-                request.editedResendOperationID = editedResend.prepared.input.operation_id
-                request.editedResendModel = editedResend.model.frozen
-            }
             let initialGoalStatus = (try? modelApplication.goalControlObservation(conversationID: conversationID))?.status
             observedGoalExecution = request.goalControl != nil || (
                 initialGoalStatus.map { $0 == "running" || $0 == "paused" || $0 == "needs_user" } ?? false)
@@ -6588,8 +6281,6 @@ final class MacWorkspaceModel {
             return
         } catch {
             guard generationID == activeGenerationID else { return }
-            if editedResendModels[conversationID]?.prepared.run_id == submissionID,
-               submissionTicket.phase != .accepted { editedResendErrors[conversationID] = error.localizedDescription }
             if submissionTicket.phase == .preparing || submissionTicket.phase == .abandoned
                 || submissionTicket.phase == .rejectedBeforeDispatch
                 || submissionTicket.phase == .rejectedBeforeAdmission {

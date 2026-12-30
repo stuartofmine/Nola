@@ -773,7 +773,6 @@
     <string name="chat_edit_preserves_original">इस बातचीत में यह संदेश और इसके बाद का सब कुछ बदल दिया जाएगा। आपका इनपुट ड्राफ़्ट सुरक्षित रखा गया है।</string>
     <string name="chat_save_resend">सहेजें और पुनः भेजें</string>
     <string name="chat_message_copied">कॉपी किया गया</string>
-    <string name="chat_resume_expert_message">मूल विशेषज्ञ संदेश फिर से शुरू करें</string>
     <string name="expert_actions">%1$s के लिए कार्रवाइयां</string>
     <string name="expert_archive">संग्रहीत करें</string>
     <string name="expert_restore">पुनर्स्थापित करें</string>
@@ -797,10 +796,6 @@
     <string name="model_attempt_details">तकनीकी विवरण</string>
     <string name="model_attempt_provider_field">प्रोवाइडर फ़ील्ड: %1$s</string>
     <string name="model_attempt_next_provider_field">उत्तरवर्ती प्रदाता फ़ील्ड: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">विशेषज्ञ डिलीवरी की पुष्टि हुई: %1$d/%2$d। शेष विशेषज्ञ यही संपादन आशय बनाए रखेंगे।</string>
-    <string name="expert_host_check_original">मूल अनुरोध जांचें</string>
-    <string name="expert_host_awaiting_confirmation">पुष्टि की प्रतीक्षा में। मूल अनुरोध और ड्राफ़्ट सुरक्षित रखे गए हैं।</string>
-    <string name="expert_host_reopen_confirmation">पुष्टि की प्रतीक्षा में। स्थानीय कनेक्शन बहाल करने के लिए मूल अनुरोध जांचें।</string>
     <string name="chat_loading_conversation">बातचीत लोड हो रही है…</string>
     <string name="canonical_part_error">यह चरण विफल रहा।</string>
     <string name="canonical_message_owner_error">इस उत्तर का बातचीत स्वामी अमान्य है और इसे प्रदर्शित नहीं किया जा सकता।</string>
@@ -916,7 +911,6 @@
     <string name="expert_mention_needs_text">लिखें कि आप विशेषज्ञ से क्या करवाना चाहेंगे।</string>
     <string name="expert_mention_plain">सादे टेक्स्ट के रूप में उपयोग करें</string>
     <string name="expert_mention_upgrade_host">विशेषज्ञों का उल्लेख करने के लिए कनेक्टेड Host को अपडेट करें, या सामान्य टेक्स्ट भेजें।</string>
-    <string name="expert_executor_requires_host">इस कोडिंग एजेंट को चलाने वाले होस्ट से कनेक्ट करें, फिर होस्ट बातचीत में विशेषज्ञ चुनें।</string>
     <string name="chat_permission_install_github_skill">इस फ़ोन पर भविष्य की चैट के लिए %1$s से एक Skill डाउनलोड और सक्षम करें।</string>
     <string name="harness_plugins">प्लगइन्स</string>
     <string name="harness_device_note">अपने प्लगइन चलाने वाले कंप्यूटर को यहाँ उपयोग करने के लिए कनेक्ट करें।</string>
@@ -1028,9 +1022,6 @@
     <string name="models_local_search_hint">GGUF मॉडल खोजें या URL / owner/repo पेस्ट करें</string>
     <string name="models_local_search_empty">कोई मिलान करने वाला GGUF मॉडल नहीं मिला।</string>
     <string name="models_local_import_url">कस्टम GGUF URL डाउनलोड करें</string>
-    <string name="expert_plain_text_only">केवल-विशेषज्ञ संदेश वर्तमान में केवल सादा टेक्स्ट समर्थित करते हैं। अटैचमेंट हटाएँ और पुनः प्रयास करें।</string>
-    <string name="expert_retrying_original_selection">इस संदेश को इसके मूल विशेषज्ञ चयन के साथ फिर से आज़माया जा रहा है।</string>
-    <string name="expert_messages_unconfirmed">विशेषज्ञ संदेशों की पुष्टि नहीं हो सकी</string>
     <string name="chat_save_failed_detail">सहेजना विफल रहा: %1$s</string>
     <string name="common_open_link_failed">लिंक या फ़ाइल खोली नहीं जा सकी।</string>
     <string name="settings_system_language">सिस्टम भाषा सेटिंग्स</string>
@@ -1113,8 +1104,6 @@
     <string name="skill_github_install_action">इंस्टॉल करें</string>
     <string name="skill_github_source_required">GitHub रिपॉज़िटरी या URL दर्ज करें।</string>
     <string name="skill_github_installed_success">स्किल “%1$s” इंस्टॉल हो गई।</string>
-    <string name="expert_host_expert_worker_unavailable">यह होस्ट इस विशेषज्ञ को नहीं चला सकता। मुख्य बातचीत में जारी रखें या ऐसे होस्ट पर स्विच करें जो विशेषज्ञ कार्यों का समर्थन करता हो।</string>
-    <string name="expert_host_configuration_unavailable">विशेषज्ञ लाइब्रेरी खोलें और इस विशेषज्ञ के लिए एक उपलब्ध मॉडल चुनें। फिर विशेषज्ञ को बातचीत में दोबारा जोड़ें।</string>
     <string name="activity_tab_attention">ध्यान देने की ज़रूरत है</string>
     <string name="activity_section_attention">आपके ध्यान की ज़रूरत है</string>
     <string name="activity_section_running">अभी चल रहा है</string>
@@ -1291,7 +1280,6 @@
     <string name="chat_error_select_model_before_starting">शुरू करने से पहले एक मॉडल चुनें</string>
     <string name="automation_error_no_default_model">पहले एक डिफ़ॉल्ट मॉडल चुनें, ताकि कार्य बैकग्राउंड में चल सकें</string>
     <string name="chat_error_config_changed">बातचीत कॉन्फ़िगरेशन बदल गया है। सबमिट करने से पहले रीलोड करें; आपका ड्राफ़्ट सुरक्षित है।</string>
-    <string name="chat_error_waiting_execution_resource">डिवाइस निष्पादन संसाधन की प्रतीक्षा है।</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">डिवाइस निष्पादन संसाधन की प्रतीक्षा है। आपका ड्राफ़्ट सुरक्षित है।</string>
     <string name="chat_conversation_copy_title">%1$s (प्रति)</string>
     <string name="chat_error_permission_denied">उपयोगकर्ता या सिस्टम द्वारा अनुमति अस्वीकृत</string>

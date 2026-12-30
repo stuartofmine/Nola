@@ -773,7 +773,6 @@
     <string name="chat_edit_preserves_original">سيتم استبدال هذه الرسالة وكل ما يليها في المحادثة نفسها. يتم الاحتفاظ بمسودة الإدخال الخاصة بك.</string>
     <string name="chat_save_resend">حفظ وإعادة إرسال</string>
     <string name="chat_message_copied">تم النسخ</string>
-    <string name="chat_resume_expert_message">استئناف رسالة الخبير الأصلية</string>
     <string name="expert_actions">إجراءات لـ %1$s</string>
     <string name="expert_archive">أرشفة</string>
     <string name="expert_restore">استعادة</string>
@@ -797,10 +796,6 @@
     <string name="model_attempt_details">التفاصيل التقنية</string>
     <string name="model_attempt_provider_field">حقل المزوّد: %1$s</string>
     <string name="model_attempt_next_provider_field">حقل المزوّد اللاحق: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">تم تأكيد التسليم للخبراء: %1$d/%2$d. يحتفظ الخبراء المتبقون بنفس نية التعديل هذه.</string>
-    <string name="expert_host_check_original">التحقق من الطلب الأصلي</string>
-    <string name="expert_host_awaiting_confirmation">بانتظار التأكيد. تم الاحتفاظ بالطلب الأصلي والمسودة.</string>
-    <string name="expert_host_reopen_confirmation">بانتظار التأكيد. تحقّق من الطلب الأصلي لاستعادة الاتصال المحلي.</string>
     <string name="chat_loading_conversation">جارٍ تحميل المحادثة…</string>
     <string name="canonical_part_error">فشلت هذه الخطوة.</string>
     <string name="canonical_message_owner_error">يحتوي هذا الرد على مالك محادثة غير صالح ولا يمكن عرضه.</string>
@@ -916,7 +911,6 @@
     <string name="expert_mention_needs_text">اكتب ما تود أن يفعله الخبير.</string>
     <string name="expert_mention_plain">استخدام كنص عادي</string>
     <string name="expert_mention_upgrade_host">حدّث المضيف المتصل للإشارة إلى الخبراء، أو أرسل نصًا عاديًا.</string>
-    <string name="expert_executor_requires_host">اتصل بالمضيف الذي يشغّل وكيل البرمجة هذا، ثم حدد الخبير في محادثة المضيف.</string>
     <string name="chat_permission_install_github_skill">نزّل وفعّل Skill من %1$s للدردشات المستقبلية على هذا الهاتف.</string>
     <string name="harness_plugins">الإضافات</string>
     <string name="harness_device_note">وصّل الكمبيوتر الذي يشغّل إضافاتك لاستخدامها هنا.</string>
@@ -1028,9 +1022,6 @@
     <string name="models_local_search_hint">ابحث عن نماذج GGUF أو الصق URL / owner/repo</string>
     <string name="models_local_search_empty">لم يتم العثور على نماذج GGUF مطابقة.</string>
     <string name="models_local_import_url">تنزيل رابط GGUF مخصص</string>
-    <string name="expert_plain_text_only">تدعم الرسائل الموجهة للخبراء فقط النص العادي حاليًا. أزل المرفقات وحاول مرة أخرى.</string>
-    <string name="expert_retrying_original_selection">تتم إعادة محاولة هذه الرسالة بالاختيار الأصلي للخبراء.</string>
-    <string name="expert_messages_unconfirmed">تعذر تأكيد رسائل الخبير</string>
     <string name="chat_save_failed_detail">فشل الحفظ: %1$s</string>
     <string name="common_open_link_failed">تعذّر فتح الرابط أو الملف.</string>
     <string name="settings_system_language">إعدادات لغة النظام</string>
@@ -1113,8 +1104,6 @@
     <string name="skill_github_install_action">تثبيت</string>
     <string name="skill_github_source_required">أدخل مستودع GitHub أو عنوان URL.</string>
     <string name="skill_github_installed_success">تم تثبيت المهارة “%1$s”.</string>
-    <string name="expert_host_expert_worker_unavailable">لا يمكن لهذا المضيف تشغيل هذا الخبير. تابع في المحادثة الرئيسية أو بدّل إلى مضيف يدعم مهام الخبراء.</string>
-    <string name="expert_host_configuration_unavailable">افتح مكتبة الخبراء واختر نموذجًا متاحًا لهذا الخبير. ثم أضف الخبير إلى المحادثة مجددًا.</string>
     <string name="activity_tab_attention">يتطلب انتباهك</string>
     <string name="activity_section_attention">يتطلب انتباهك</string>
     <string name="activity_section_running">قيد التشغيل الآن</string>
@@ -1291,7 +1280,6 @@
     <string name="chat_error_select_model_before_starting">اختر نموذجاً قبل البدء</string>
     <string name="automation_error_no_default_model">اختر نموذجًا افتراضيًا أولًا لتتمكن المهام من العمل في الخلفية</string>
     <string name="chat_error_config_changed">تغيّر تكوين المحادثة. أعد التحميل قبل الإرسال؛ تم الاحتفاظ بالمسودة.</string>
-    <string name="chat_error_waiting_execution_resource">في انتظار مورد تنفيذ الجهاز.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">في انتظار مورد تنفيذ الجهاز. تم الاحتفاظ بمسودتك.</string>
     <string name="chat_conversation_copy_title">%1$s (نسخة)</string>
     <string name="chat_error_permission_denied">تم رفض الإذن من قِبل المستخدم أو النظام</string>

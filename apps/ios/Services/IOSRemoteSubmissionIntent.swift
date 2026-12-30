@@ -51,10 +51,6 @@ extension ConversationRemoteTurnStore {
         try submissionCommand("bind_remote_submission_request", ["identity":try submissionValue(identity),
             "request":try JSONDecoder().decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: request))])
     }
-    func remoteSubmissionRequest(identity: IOSRemoteSubmissionIdentity, digest: String) throws -> AgentCoreJSONValue {
-        try submissionCommand("read_remote_submission_request", ["identity": try submissionValue(identity),
-            "request_digest": .string(digest)])
-    }
     func acceptRemoteSubmissionReceipt(_ receipt: IOSSourceSubmissionReceipt) throws -> IOSRemoteSubmissionIntent {
         try submissionCommand("accept_remote_submission_receipt", ["receipt":try submissionValue(receipt)])
     }

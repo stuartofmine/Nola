@@ -29,37 +29,6 @@ nonisolated protocol IOSAgentApplicationCommandStore: Sendable {
 
 extension IOSApplicationRuntime: IOSAgentApplicationCommandStore {}
 
-nonisolated enum IOSCanonicalAgentApplicationError: LocalizedError, Equatable {
-    case invalidResult(String)
-    case recoveryDecisionRequired
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidResult(let detail):
-            return "Canonical Agent Application returned an invalid result: \(detail)"
-        case .recoveryDecisionRequired:
-            return "The previous operation has an unknown outcome. Review its recovery decision before continuing."
-        }
-    }
-}
-
-/// Transport envelope only. An opaque validated binding is not a reconstructed provider.
-nonisolated struct IOSExactRunInvocation: Sendable, Equatable {
-    let conversationID: String
-    let runID: String
-    let assistantMessageID: String
-    let invocationConfigDigest: String
-    let status: String
-    let hostInvocation: AgentCoreJSONValue
-    let contextBudget: AgentCoreJSONValue
-    let remoteToolPlan: AgentCoreJSONValue
-    let coreSessionID: String?
-    let checkpointRevision: Int64?
-    let checkpointEventCursor: Int64?
-    let checkpointSHA256: String?
-    var recoveryContext: AgentCoreJSONValue? = nil
-}
-
 nonisolated struct IOSQueuedUserAdmission: Sendable {
     let commandID: String
     let leaseOwner: String
@@ -69,50 +38,6 @@ nonisolated struct IOSQueuedUserAdmission: Sendable {
 /// A turn that runs on this iPhone, by what is needed to show it and to stop it.
 nonisolated struct IOSLocalRun: Decodable, Equatable, Sendable {
     let run_id, assistant_message_id: String
-}
-
-nonisolated enum IOSCanonicalAgentApplication {
-    static func decodeExactRunInvocation(_ result: AgentCoreJSONValue, conversationID: String,
-        runID: String, assistantMessageID: String) throws -> IOSExactRunInvocation {
-        let keys: Set<String> = ["conversation_id", "run_id", "assistant_message_id", "invocation_config_digest", "status", "host_invocation", "context_budget",
-            "core_session_id", "checkpoint_revision", "checkpoint_event_cursor", "checkpoint_sha256", "remote_tool_plan"]
-        guard case .object(let value) = result, Set(value.keys).subtracting(["recovery_context"]) == keys,
-              value.string("conversation_id") == conversationID,
-              value.string("run_id") == runID,
-              value.string("assistant_message_id") == assistantMessageID,
-              let digest = value.string("invocation_config_digest"), digest.utf8.count == 64,
-              digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              let remoteToolPlan = value["remote_tool_plan"],
-              remoteToolPlan == .null || { if case .object = remoteToolPlan { return true }; return false }(),
-              let status = value.string("status"), !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              case .object(let binding)? = value["host_invocation"], !binding.isEmpty,
-              case .object(let context)? = value["context_budget"],
-              Set(context.keys) == Set(["context_window_tokens", "reserved_output_tokens", "prompt_token_limit", "auto_compact_tokens", "compaction_target_tokens", "auto_compact_percent", "compaction_target_percent"]),
-              case .number(let version)? = binding["version"], version.isFinite,
-              version >= 1, version <= Double(UInt32.max), version.rounded() == version else {
-            throw IOSCanonicalAgentApplicationError.invalidResult("Frozen Run invocation is missing or has invalid identity/shape")
-        }
-        let proofKeys = ["core_session_id", "checkpoint_revision", "checkpoint_event_cursor", "checkpoint_sha256"]
-        let hasCheckpoint = !proofKeys.allSatisfy { value[$0] == .null }
-        let coreSessionID = value.string("core_session_id")
-        let checkpointRevision = value.iosInt64("checkpoint_revision")
-        let checkpointEventCursor = value.iosInt64("checkpoint_event_cursor")
-        let checkpointSHA256 = value.string("checkpoint_sha256")
-        if hasCheckpoint {
-            guard let coreSessionID, !coreSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let checkpointRevision, checkpointRevision >= 0,
-                  let checkpointEventCursor, checkpointEventCursor >= 0,
-                  let checkpointSHA256, checkpointSHA256.utf8.count == 64,
-                  checkpointSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-                throw IOSCanonicalAgentApplicationError.invalidResult("Exact Run checkpoint witness is partial or malformed")
-            }
-        }
-        return IOSExactRunInvocation(conversationID: conversationID,
-            runID: runID, assistantMessageID: assistantMessageID,
-            invocationConfigDigest: digest, status: status, hostInvocation: .object(binding), contextBudget: .object(context), remoteToolPlan: remoteToolPlan,
-            coreSessionID: coreSessionID, checkpointRevision: checkpointRevision,
-            checkpointEventCursor: checkpointEventCursor, checkpointSHA256: checkpointSHA256, recoveryContext: value["recovery_context"])
-    }
 }
 
 nonisolated struct IOSMemoryWorkerRunReport: Equatable, Sendable {

@@ -112,7 +112,7 @@ data class ModelExecutionCapabilities(
 
 @Serializable
 data class ModelInfo(
-    val id: String, val name: String, val source: ModelSource = ModelSource.Cloud, val isVisionModel: Boolean = false,
+    val id: String, val name: String, val source: ModelSource = ModelSource.Cloud,
     val profileId: String? = null, val profileRevision: Long? = null,
     val executionCapabilities: ModelExecutionCapabilities = ModelExecutionCapabilities(toolCalls = true),
     val executionCapabilitiesDeclared: Boolean = true,

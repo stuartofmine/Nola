@@ -17,10 +17,6 @@ internal object ApplicationCommandEffect {
         var node = command
         var path = node.strField("type") ?: return false
         if (CoreCommandContract.writeGuards[path]?.any { field(command, it) != null } == true) return false
-        if (path == "native_expert_host_operation" || path == "host_expert_template_operation") {
-            val op = (command["operation"] ?: command["command"]) as? JsonObject ?: return false
-            return isExpertObservation(op, path)
-        }
         while (path !in CoreCommandContract.observations) {
             val sub = node["command"] ?: node["operation"]
             if (sub != null) {
@@ -37,15 +33,6 @@ internal object ApplicationCommandEffect {
             return path in CoreCommandContract.observations
         }
         return true
-    }
-
-    fun isExpertObservation(op: JsonObject, kind: String = "native_expert_host_operation"): Boolean {
-        val name = op.subCommandName() ?: return false
-        val path = if (name == "peer_task_action") {
-            val action = field(op, "request.payload.input.action") as? JsonPrimitive ?: return false
-            "$kind.$name.${action.content}"
-        } else "$kind.$name"
-        return path in CoreCommandContract.observations
     }
 
     private fun JsonElement.subCommandName(): String? = when (this) {

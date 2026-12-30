@@ -71,9 +71,6 @@ struct NolaApp: App {
         let runtime = try IOSApplicationRuntime(databaseURL: databaseURL)
         IOSApplicationRuntime.installShared(runtime)
         #if DEBUG
-        if environment["NOLA_REAL_IOS_UI_RESTORE_FROZEN_CREDENTIAL"] == "1" {
-            try restoreIsolatedFrozenCredential(runtime: runtime, environment: environment)
-        }
         if environment["NOLA_REAL_IOS_UI_PREPARE_CREDENTIAL"] == "1" {
             prepareIsolatedCloudCredential(runtime: runtime, environment: environment)
         }
@@ -111,78 +108,6 @@ struct NolaApp: App {
     }
 
     #if DEBUG
-    private struct FrozenCredentialFixtureError: LocalizedError {
-        let stage: String
-        var errorDescription: String? {
-            "Isolated frozen credential fixture rejected at: " + stage
-        }
-    }
-
-    private static func frozenCredentialStage<T>(_ stage: String, _ operation: () throws -> T) throws -> T {
-        do { return try operation() }
-        catch { throw FrozenCredentialFixtureError(stage: stage) }
-    }
-
-    private static func restoreIsolatedFrozenCredential(runtime: IOSApplicationRuntime,
-                                                         environment: [String: String]) throws {
-        // XCTest clones do not copy Keychain. Restore only a missing test slot;
-        // immutable canonical profiles and the admitted Run remain untouched.
-        guard isRunningUITests,
-              let namespace = environment["NOLA_UI_TEST_RUN_ID"], !namespace.isEmpty, namespace.count <= 100,
-              namespace.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-").contains($0) }),
-              let conversation = environment["NOLA_REAL_IOS_UI_FROZEN_CONVERSATION"], !conversation.isEmpty,
-              let run = environment["NOLA_REAL_IOS_UI_FROZEN_RUN"], !run.isEmpty,
-              let assistant = environment["NOLA_REAL_IOS_UI_FROZEN_ASSISTANT"], !assistant.isEmpty,
-              let secret = environment["NOLA_REAL_IOS_UI_CLOUD_KEY"], !secret.isEmpty else {
-            throw FrozenCredentialFixtureError(stage: "launch_environment")
-        }
-        let expected = URL(fileURLWithPath: "/tmp/nola-ios-" + namespace, isDirectory: true)
-            .appendingPathComponent("application.db")
-        // Foundation canonicalizes /private/tmp back to /tmp on Apple platforms.
-        // POSIX realpath proves the actual location without accepting a fixture
-        // directory or database symlink that redirects outside this namespace.
-        guard runtime.databaseURL.standardizedFileURL == expected.standardizedFileURL,
-              let resolved = realpath(runtime.databaseURL.path, nil) else {
-            throw FrozenCredentialFixtureError(stage: "isolated_database_path")
-        }
-        defer { free(resolved) }
-        guard String(cString: resolved) == "/private/tmp/nola-ios-" + namespace + "/application.db" else {
-            throw FrozenCredentialFixtureError(stage: "isolated_database_realpath")
-        }
-        let value = try frozenCredentialStage("load_exact_invocation") { try runtime.executeAgentCommand(.object([
-            "type": .string("load_exact_run_invocation"), "conversation_id": .string(conversation),
-            "expected_run_id": .string(run), "assistant_message_id": .string(assistant)])) }
-        let frozen = try frozenCredentialStage("decode_exact_invocation") { try IOSCanonicalAgentApplication.decodeExactRunInvocation(value,
-            conversationID: conversation, runID: run, assistantMessageID: assistant) }
-        let digest = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
-        guard let route = frozen.hostInvocation.objectFields?["primary"]?.objectFields,
-              route["credential_sha256"] == .string(digest),
-              let wire = route["protocol"]?.stringScalar else { throw FrozenCredentialFixtureError(stage: "frozen_route_secret_or_protocol") }
-        if (try? IOSPreparedRunModel.recover(frozen, using: runtime)) != nil { return }
-        let service = IOSModelConnectionService(application: runtime)
-        let accounts = try frozenCredentialStage("load_accounts") { try service.accounts() }
-        let owner = IOSCloudCredentialOwner.shared
-        var matches: [(String, Data)] = []
-        for snapshot in try frozenCredentialStage("load_connections", { try service.connections() }) {
-            let connection = snapshot.document.connection
-            guard connection.enabled, connection.protocols.contains(wire),
-                  let account = accounts.first(where: { $0.id == connection.account_id }),
-                  account.account.state == "ready", let reference = account.account.credential_ref else { continue }
-            let payload = try JSONSerialization.data(withJSONObject: ["connectionID": connection.id,
-                "endpoint": connection.base_url, "protocols": connection.protocols, "secret": secret])
-            let candidate = IOSCloudCredentialOwner(save: { _, _ in false },
-                read: { key in key == reference ? payload : nil }, delete: { _ in })
-            guard (try? IOSPreparedRunModel.recover(frozen, using: runtime, credentials: candidate)) != nil else { continue }
-            matches.append((reference, payload))
-        }
-        guard matches.count == 1, let match = matches.first else { throw FrozenCredentialFixtureError(stage: "unique_matching_frozen_credential") }
-        if owner.read(match.0) == nil {
-            guard owner.save(match.0, match.1) else { throw IOSCloudCredentialError.storageFailed }
-        }
-        // Existing slots are never overwritten; exact native recovery must also
-        // succeed with the actual stored credential after restoration.
-        _ = try frozenCredentialStage("recover_stored_original_credential") { try IOSPreparedRunModel.recover(frozen, using: runtime) }
-    }
 
     private static func prepareIsolatedCloudCredential(runtime: IOSApplicationRuntime, environment: [String: String]) {
         // Only a copied, UUID-scoped UI fixture may publish a test credential.
@@ -320,9 +245,7 @@ struct NolaApp: App {
             if let container {
                 if Self.isRunningUITests {
                     #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("-ui-testing-room-permission") {
-                        IOSRoomPermissionUITestFixture(container: container)
-                    } else if ProcessInfo.processInfo.arguments.contains("-ui-testing-message-reader") {
+                    if ProcessInfo.processInfo.arguments.contains("-ui-testing-message-reader") {
                         IOSMessageReaderUITestFixture(container: container)
                     } else if ProcessInfo.processInfo.arguments.contains("-ui-testing-onboarding"),
                               let runID = ProcessInfo.processInfo.environment["NOLA_UI_TEST_RUN_ID"],

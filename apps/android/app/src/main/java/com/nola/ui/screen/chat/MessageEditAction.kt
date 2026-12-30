@@ -20,12 +20,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.domain.model.ConversationMessage
-import com.nola.data.local.AndroidPrepareEditedResend
+import com.nola.data.local.AndroidPrepareInPlaceResend
 
 /** Stable presentation draft remains outside transcript rows and across target selection. */
-data class AndroidMessageEditDraft(val input: AndroidPrepareEditedResend, val originalText: String,
-    val busy: Boolean = false, val error: String? = null, val progress: String? = null,
-    val outcomePending: Boolean = false, val mentions: List<InlineExpertMention> = emptyList())
+data class AndroidMessageEditDraft(val input: AndroidPrepareInPlaceResend, val originalText: String,
+    val busy: Boolean = false, val error: String? = null, val mentions: List<InlineExpertMention> = emptyList())
 
 @Composable
 internal fun MessageEditAction(message: ConversationMessage, generating: Boolean,
@@ -49,7 +48,7 @@ internal fun MessageEditAction(message: ConversationMessage, generating: Boolean
 internal fun MessageEditDialog(draft: AndroidMessageEditDraft, onText: (String, List<InlineExpertMention>) -> Unit,
     onSubmit: () -> Unit, onCancel: () -> Unit, candidates: List<PersistentAgent> = emptyList(),
     prepare: suspend () -> Boolean = { false }, candidate: (String) -> InlineExpertMention? = { null }) {
-    var editor by remember(draft.input.sourceMessageId) { mutableStateOf(TextFieldValue(draft.input.editedText, TextRange(draft.input.editedText.length))) }
+    var editor by remember(draft.input.messageId) { mutableStateOf(TextFieldValue(draft.input.editedText, TextRange(draft.input.editedText.length))) }
     val language = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].toLanguageTag()
     val query = expertQuery(editor, draft.mentions)
     var ready by remember { mutableStateOf(false) }
@@ -66,11 +65,11 @@ internal fun MessageEditDialog(draft: AndroidMessageEditDraft, onText: (String, 
     }
     com.nola.ui.components.NolaAlertDialog(
         modifier = Modifier.dismissImeOnBlankTap().imePadding(),
-        onDismissRequest = { if (!draft.busy && !draft.outcomePending) onCancel() },
+        onDismissRequest = { if (!draft.busy) onCancel() },
         title = { Text(stringResource(R.string.chat_edit_resend)) },
-        text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+        text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
             NolaTextField(value = editor, onValueChange = { update(editExpertText(editor, it, draft.mentions)) },
-                visualTransformation = expertMentionStyle(draft.mentions), enabled = !draft.busy && !draft.outcomePending,
+                visualTransformation = expertMentionStyle(draft.mentions), enabled = !draft.busy,
                 label = { Text(stringResource(R.string.chat_edit_text)) }, minLines = 3, modifier = Modifier.fillMaxWidth().testTag("chat.message.editor.input").onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown || editor.composition != null || options.isEmpty()) false else when (event.key) {
                         Key.Escape -> { dismissed = query; true }; Key.Enter -> { choose(options[highlighted.coerceIn(options.indices)].id); true }
@@ -79,18 +78,16 @@ internal fun MessageEditDialog(draft: AndroidMessageEditDraft, onText: (String, 
                 })
             options.forEach { agent -> TextButton(onClick = { choose(agent.id) }) { Text(listOf(agent.shownName(language), descriptions[agent.id].orEmpty()).filter(String::isNotBlank).joinToString(" · ")) } }
             Text(stringResource(R.string.chat_edit_preserves_original), style = MaterialTheme.typography.bodySmall)
-            if (draft.error != null && draft.mentions.isNotEmpty() && !draft.outcomePending) {
+            if (draft.error != null && draft.mentions.isNotEmpty()) {
                 TextButton(onClick = { onText(editor.text, emptyList()); dismissed = expertQuery(editor, emptyList()) }) {
                     Text(stringResource(R.string.expert_mention_plain))
                 }
             }
             if (draft.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            draft.progress?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("chat.message.editor.progress")) }
             draft.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("chat.message.editor.error")) }
         } },
         confirmButton = { TextButton(enabled = !draft.busy && draft.input.editedText.isNotBlank(), onClick = onSubmit, modifier = Modifier.testTag("chat.message.editor.submit")) {
-            Text(stringResource(if (draft.outcomePending) R.string.expert_host_check_original else R.string.chat_save_resend)) } },
-        dismissButton = { TextButton(enabled = !draft.busy && !draft.outcomePending, onClick = onCancel, modifier = Modifier.testTag("chat.message.editor.cancel")) { Text(stringResource(R.string.common_cancel)) } })
+            Text(stringResource(R.string.chat_save_resend)) } },
+        dismissButton = { TextButton(enabled = !draft.busy, onClick = onCancel, modifier = Modifier.testTag("chat.message.editor.cancel")) { Text(stringResource(R.string.common_cancel)) } })
 }

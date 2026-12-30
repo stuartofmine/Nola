@@ -5,7 +5,7 @@ import com.nola.data.remote.api.WebHostApiService
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 
-/** Freeze one source and model for all segments of a summary or room routing request. */
+/** Freeze one source and model for all segments of a summary request. */
 internal class AuxiliaryHost(
     private val api: WebHostApiService,
     private val base: String,

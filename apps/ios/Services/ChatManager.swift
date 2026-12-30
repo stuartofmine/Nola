@@ -296,7 +296,6 @@ public final class ChatManager: ObservableObject {
     @Published public var modelFallbackNotice: String? = nil
     /// Why the live reply waits, in the words of Core. Gone as soon as it goes on.
     @Published var modelRetry: String?
-    var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     let container: ServiceContainer
     var submissionCommitted: (@MainActor @Sendable () -> Void)? {
@@ -323,12 +322,8 @@ public final class ChatManager: ObservableObject {
     var knownUnsubmittedConversationID: UUID?
     var selectedExecutionSubscriptions = Set<AnyCancellable>()
     let logger = Logger.shared
-    var roomPreparedModel: IOSPreparedRunModel?
-    var roomExpertEntry: AppleExpertMessageEntry<AgentCoreJSONValue>?
-    var roomCapturedInstructions: [AppleExpertPromptDefinition<AgentCoreJSONValue>]?
-    var roomCanonicalIdentity: IOSCanonicalAgentTurnIdentity?
-    var roomRemotePreparationOnly = false
-    var roomRemoteReplayIdentity: IOSRemoteSubmissionIdentity?
+    /// The turn Core prepared for an edited question, and the turns a paired computer has to replace.
+    var editedTurn: (identity: IOSCanonicalAgentTurnIdentity, replacement: AppleResendReplacement?)?
     var activeGenerationId: UInt64 = 0
     var committedAssistantOwner: IOSCommittedAssistantOwner?
     lazy var committedJournalReader = IOSAssistantJournalReader(store: container.applicationRuntime)
@@ -1030,18 +1025,6 @@ public final class ChatManager: ObservableObject {
         } catch {
             logger.log(.error, "ChatManager", "Failed to clear conversation", metadata: ["error": error.localizedDescription])
             throw error
-        }
-    }
-
-    public func getStateDescription() -> String {
-        switch processingState {
-        case .idle: return L10n.chatStateIdle
-        case .loadingLocalModel: return L10n.chatStateLoadingLocal
-        case .processingWithLocal: return L10n.chatStateProcessingLocal
-        case .processingWithCloud: return L10n.chatStateProcessingCloud
-        case .streaming(let progress): return String(format: L10n.chatStateStreamingFormat, Int(progress * 100))
-        case .error(let message): return String(format: L10n.chatStateErrorFormat, message)
-        case .completed: return L10n.chatStateCompleted
         }
     }
 

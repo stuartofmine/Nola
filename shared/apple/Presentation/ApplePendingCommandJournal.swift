@@ -15,11 +15,9 @@ nonisolated final class ApplePendingCommandJournal: @unchecked Sendable {
     private var storageUncertain = false
     private let validateOwners: ([String: [String: Any]]) throws -> Void
 
-    enum Namespace: Equatable { case application, expertHost }
-    init(databaseURL: URL, namespace: Namespace, validateOwners: @escaping ([String: [String: Any]]) throws -> Void) {
+    init(databaseURL: URL, validateOwners: @escaping ([String: [String: Any]]) throws -> Void) {
         self.validateOwners = validateOwners
-        let suffix = namespace == .application ? "pending-commands.json" : "expert-host-pending-commands.json"
-        url = databaseURL.appendingPathExtension(suffix)
+        url = databaseURL.appendingPathExtension("pending-commands.json")
     }
 
     /// Hold this scope across load → receipt lookup/send → save. Per-operation
