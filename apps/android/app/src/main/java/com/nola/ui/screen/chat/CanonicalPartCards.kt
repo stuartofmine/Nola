@@ -723,25 +723,26 @@ internal suspend fun loadArtifactImageBitmap(
 }
 
 private val IMAGE_ACTION_LABELS: Map<String, Array<String>> = mapOf(
-    // Order: [en, zh-Hans, zh-Hant, ja, ko, de, es, fr, ru]
-    "photos" to arrayOf("Photos", "照片", "相片", "写真", "사진", "Fotos", "Fotos", "Photos", "Фото"),
-    "share" to arrayOf("Share", "分享", "分享", "共有", "공유", "Teilen", "Compartir", "Partager", "Поделиться"),
-    "saved" to arrayOf("Saved to gallery", "已保存到相册", "已儲存至相簿", "写真に保存しました", "갤러리에 저장됨", "In Galerie gespeichert", "Guardado en la galería", "Enregistré dans la galerie", "Сохранено в галерею"),
-    "save_failed" to arrayOf("Could not save image", "无法保存图片", "無法儲存圖片", "画像を保存できませんでした", "이미지를 저장할 수 없습니다", "Bild konnte nicht gespeichert werden", "No se pudo guardar la imagen", "Impossible d'enregistrer l'image", "Не удалось сохранить изображение"),
-    "share_failed" to arrayOf("Could not share image", "无法分享图片", "無法分享圖片", "画像を共有できませんでした", "이미지를 공유할 수 없습니다", "Bild konnte nicht geteilt werden", "No se pudo compartir la imagen", "Impossible de partager l'image", "Не удалось поделиться изображением"),
-    "load_failed" to arrayOf("Failed to load image. Tap to retry", "图片加载失败，点击重试", "圖片載入失敗，點擊重試", "画像を読み込めませんでした。タップして再試行", "이미지를 불러올 수 없습니다. 탭하여 다시 시도", "Bild konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar la imagen. Toca para reintentar", "Échec du chargement de l'image. Appuyer pour réessayer", "Не удалось загрузить изображение. Нажмите для повтора"),
-    "video_loading" to arrayOf("Loading video…", "正在加载视频…", "正在載入影片…", "動画を読み込み中…", "동영상을 불러오는 중…", "Video wird geladen…", "Cargando vídeo…", "Chargement de la vidéo…", "Загрузка видео…"),
-    "video_load_failed" to arrayOf("Failed to load video. Tap to retry", "视频加载失败，点击重试", "影片載入失敗，點擊重試", "動画を読み込めませんでした。タップして再試行", "동영상을 불러올 수 없습니다. 탭하여 다시 시도", "Video konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar el vídeo. Toca para reintentar", "Échec du chargement de la vidéo. Appuyer pour réessayer", "Не удалось загрузить видео. Нажмите для повтора"),
-    "video_save_failed" to arrayOf("Could not save video", "无法保存视频", "無法儲存影片", "動画を保存できませんでした", "동영상을 저장할 수 없습니다", "Video konnte nicht gespeichert werden", "No se pudo guardar el vídeo", "Impossible d'enregistrer la vidéo", "Не удалось сохранить видео"),
-    "video_share_failed" to arrayOf("Could not share video", "无法分享视频", "無法分享影片", "動画を共有できませんでした", "동영상을 공유할 수 없습니다", "Video konnte nicht geteilt werden", "No se pudo compartir el vídeo", "Impossible de partager la vidéo", "Не удалось поделиться видео"),
-    "fullscreen" to arrayOf("Full screen", "全屏播放", "全螢幕播放", "全画面表示", "전체 화면", "Vollbild", "Pantalla completa", "Plein écran", "На весь экран"),
+    // Order: [en, zh-Hans, zh-Hant, ja, ko, de, es, fr, ru, pt-BR, ar, it, hi, id]
+    "photos" to arrayOf("Photos", "照片", "相片", "写真", "사진", "Fotos", "Fotos", "Photos", "Фото", "Fotos", "الصور", "Foto", "फ़ोटो", "Foto"),
+    "share" to arrayOf("Share", "分享", "分享", "共有", "공유", "Teilen", "Compartir", "Partager", "Поделиться", "Compartilhar", "مشاركة", "Condividi", "साझा करें", "Bagikan"),
+    "saved" to arrayOf("Saved to gallery", "已保存到相册", "已儲存至相簿", "写真に保存しました", "갤러리에 저장됨", "In Galerie gespeichert", "Guardado en la galería", "Enregistré dans la galerie", "Сохранено в галерею", "Salvo na galeria", "تم الحفظ في المعرض", "Salvato nella galleria", "गैलरी में सहेजा गया", "Disimpan ke galeri"),
+    "save_failed" to arrayOf("Could not save image", "无法保存图片", "無法儲存圖片", "画像を保存できませんでした", "이미지를 저장할 수 없습니다", "Bild konnte nicht gespeichert werden", "No se pudo guardar la imagen", "Impossible d'enregistrer l'image", "Не удалось сохранить изображение", "Não foi possível salvar a imagem", "تعذر حفظ الصورة", "Impossibile salvare l'immagine", "छवि सहेजी नहीं जा सकी", "Tidak dapat menyimpan gambar"),
+    "share_failed" to arrayOf("Could not share image", "无法分享图片", "無法分享圖片", "画像を共有できませんでした", "이미지를 공유할 수 없습니다", "Bild konnte nicht geteilt werden", "No se pudo compartir la imagen", "Impossible de partager l'image", "Не удалось поделиться изображением", "Não foi possível compartilhar a imagem", "تعذرت مشاركة الصورة", "Impossibile condividere l'immagine", "छवि साझा नहीं की जा सकी", "Tidak dapat membagikan gambar"),
+    "load_failed" to arrayOf("Failed to load image. Tap to retry", "图片加载失败，点击重试", "圖片載入失敗，點擊重試", "画像を読み込めませんでした。タップして再試行", "이미지를 불러올 수 없습니다. 탭하여 다시 시도", "Bild konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar la imagen. Toca para reintentar", "Échec du chargement de l'image. Appuyer pour réessayer", "Не удалось загрузить изображение. Нажмите для повтора", "Falha ao carregar imagem. Toque para tentar novamente", "فشل تحميل الصورة. اضغط لإعادة المحاولة", "Impossibile caricare l'immagine. Tocca per riprovare", "छवि लोड नहीं हो सकी। पुनः प्रयास करने के लिए टैप करें", "Gagal memuat gambar. Ketuk untuk mencoba lagi"),
+    "video_loading" to arrayOf("Loading video…", "正在加载视频…", "正在載入影片…", "動画を読み込み中…", "동영상을 불러오는 중…", "Video wird geladen…", "Cargando vídeo…", "Chargement de la vidéo…", "Загрузка видео…", "Carregando vídeo…", "جارٍ تحميل الفيديو…", "Caricamento video…", "वीडियो लोड हो रहा है…", "Memuat video…"),
+    "video_load_failed" to arrayOf("Failed to load video. Tap to retry", "视频加载失败，点击重试", "影片載入失敗，點擊重試", "動画を読み込めませんでした。タップして再試行", "동영상을 불러올 수 없습니다. 탭하여 다시 시도", "Video konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar el vídeo. Toca para reintentar", "Échec du chargement de la vidéo. Appuyer pour réessayer", "Не удалось загрузить видео. Нажмите для повтора", "Falha ao carregar vídeo. Toque para tentar novamente", "فشل تحميل الفيديو. اضغط لإعادة المحاولة", "Impossibile caricare il video. Tocca per riprovare", "वीडियो लोड नहीं हो सका। पुनः प्रयास करने के लिए टैप करें", "Gagal memuat video. Ketuk untuk mencoba lagi"),
+    "video_save_failed" to arrayOf("Could not save video", "无法保存视频", "無法儲存影片", "動画を保存できませんでした", "동영상을 저장할 수 없습니다", "Video konnte nicht gespeichert werden", "No se pudo guardar el vídeo", "Impossible d'enregistrer la vidéo", "Не удалось сохранить видео", "Não foi possível salvar o vídeo", "تعذر حفظ الفيديو", "Impossibile salvare il video", "वीडियो सहेजा नहीं जा सका", "Tidak dapat menyimpan video"),
+    "video_share_failed" to arrayOf("Could not share video", "无法分享视频", "無法分享影片", "動画を共有できませんでした", "동영상을 공유할 수 없습니다", "Video konnte nicht geteilt werden", "No se pudo compartir el vídeo", "Impossible de partager la vidéo", "Не удалось поделиться видео", "Não foi possível compartilhar o vídeo", "تعذرت مشاركة الفيديو", "Impossibile condividere il video", "वीडियो साझा नहीं किया जा सका", "Tidak dapat membagikan video"),
+    "fullscreen" to arrayOf("Full screen", "全屏播放", "全螢幕播放", "全画面表示", "전체 화면", "Vollbild", "Pantalla completa", "Plein écran", "На весь экран", "Tela cheia", "ملء الشاشة", "Schermo intero", "पूर्ण स्क्रीन", "Layar penuh"),
 )
 
 internal fun nolaImageActionLabel(key: String, locale: Locale = Locale.getDefault()): String {
     val row = IMAGE_ACTION_LABELS[key] ?: return key
     val idx = when (locale.language.lowercase(Locale.ROOT)) {
         "zh" -> if (locale.script.equals("Hant", true) || locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO")) 2 else 1
-        "ja" -> 3; "ko" -> 4; "de" -> 5; "es" -> 6; "fr" -> 7; "ru" -> 8; else -> 0
+        "ja" -> 3; "ko" -> 4; "de" -> 5; "es" -> 6; "fr" -> 7; "ru" -> 8
+        "pt" -> 9; "ar" -> 10; "it" -> 11; "hi" -> 12; "id", "in" -> 13; else -> 0
     }
     return row[idx]
 }

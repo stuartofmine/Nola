@@ -27,7 +27,13 @@ nonisolated private struct AppleSharedText: Sendable {
 
     init(_ locale: Locale, catalog: Catalog) {
         let language = locale.language.languageCode?.identifier ?? "en"
-        let code = language == "zh" ? (locale.language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans") : language
+        let code: String
+        switch language {
+        case "zh": code = locale.language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans"
+        case "pt": code = "pt-BR"
+        case "in": code = "id"
+        default: code = language
+        }
         fallback = catalog["en"] ?? [:]
         messages = catalog[code] ?? fallback
     }

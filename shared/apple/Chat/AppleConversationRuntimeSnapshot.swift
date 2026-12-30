@@ -365,11 +365,19 @@ nonisolated enum AppleQueueCopy {
         "es": ("En cola", "Añadir a la cola", "Enviar ahora", "Quitar de la cola"),
         "fr": ("File d’attente", "Mettre en file", "Envoyer maintenant", "Retirer de la file"),
         "ru": ("Очередь", "В очередь", "Отправить сейчас", "Убрать из очереди"),
+        "pt-BR": ("Na fila", "Enfileirar mensagem", "Enviar agora", "Remover da fila"),
+        "ar": ("في قائمة الانتظار", "إضافة إلى القائمة", "إرسال الآن", "إزالة من القائمة"),
+        "it": ("In coda", "Metti in coda", "Invia ora", "Rimuovi dalla coda"),
+        "hi": ("कतार में", "संदेश कतार में जोड़ें", "अभी भेजें", "कतार से हटाएं"),
+        "id": ("Dalam antrean", "Antrekan pesan", "Kirim sekarang", "Hapus dari antrean"),
     ]
     private static var language: String {
         let p = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        return ["zh-hant", "zh-tw", "zh-hk", "zh-mo"].contains(where: p.hasPrefix) ? "zh-Hant"
-            : p.hasPrefix("zh") ? "zh-Hans" : (["ja", "ko", "de", "es", "fr", "ru"].first(where: p.hasPrefix) ?? "en")
+        if ["zh-hant", "zh-tw", "zh-hk", "zh-mo"].contains(where: p.hasPrefix) { return "zh-Hant" }
+        if p.hasPrefix("zh") { return "zh-Hans" }
+        if p.hasPrefix("pt") { return "pt-BR" }
+        if p.hasPrefix("in") { return "id" }
+        return ["ja", "ko", "de", "es", "fr", "ru", "ar", "it", "hi", "id"].first(where: p.hasPrefix) ?? "en"
     }
     static var empty: String {
         ["zh-Hans": "队列为空。请在 /now 后输入要发送的消息。", "zh-Hant": "佇列是空的。請在 /now 後輸入要傳送的訊息。",
@@ -378,7 +386,12 @@ nonisolated enum AppleQueueCopy {
          "de": "Die Warteschlange ist leer. Geben Sie nach /now Ihre Nachricht ein.",
          "es": "La cola está vacía. Escribe el mensaje después de /now.",
          "fr": "La file d’attente est vide. Saisissez le message après /now.",
-         "ru": "Очередь пуста. Введите сообщение после /now."][language]
+         "ru": "Очередь пуста. Введите сообщение после /now.",
+         "pt-BR": "A fila está vazia. Digite uma mensagem após /now.",
+         "ar": "قائمة الانتظار فارغة. اكتب رسالة بعد /now.",
+         "it": "La coda è vuota. Digita un messaggio dopo /now.",
+         "hi": "कतार खाली है। /now के बाद संदेश लिखें।",
+         "id": "Antrean kosong. Ketik pesan setelah /now."][language]
             ?? "The queue is empty. Type a message after /now."
     }
     static var textOnly: String {
@@ -389,7 +402,12 @@ nonisolated enum AppleQueueCopy {
          "de": "Nur Text lässt sich einreihen. Senden Sie Nachrichten mit Anhängen oder @Experten nach der aktuellen Antwort.",
          "es": "La cola solo admite texto. Espera a que termine la respuesta para enviar adjuntos o mencionar a @expertos.",
          "fr": "Seul le texte peut être mis en attente. Attendez la fin de la réponse pour envoyer des pièces jointes ou mentionner des @experts.",
-         "ru": "В очередь можно добавить только текст. Сообщения с вложениями или @экспертами отправьте после завершения ответа."][language]
+         "ru": "В очередь можно добавить только текст. Сообщения с вложениями или @экспертами отправьте после завершения ответа.",
+         "pt-BR": "Apenas texto simples pode ser enfileirado. Aguarde a resposta terminar para enviar anexos ou mencionar @especialistas.",
+         "ar": "يمكن إضافة النص العادي فقط إلى قائمة الانتظار. انتظر انتهاء الرد لإرسال المرفقات أو الإشارة إلى @خبير.",
+         "it": "Solo testo semplice può essere messo in coda. Attendi la fine della risposta per inviare allegati o menzionare @esperti.",
+         "hi": "केवल सादा टेक्स्ट कतार में जोड़ा जा सकता है। अटैचमेंट या @विशेषज्ञ के लिए इस उत्तर के समाप्त होने की प्रतीक्षा करें।",
+         "id": "Hanya teks biasa yang dapat diantrekan. Tunggu balasan ini selesai sebelum mengirim lampiran atau menyebut @pakar."][language]
             ?? "Only plain text can be queued. Wait for this reply to finish before sending attachments or @expert mentions."
     }
     static var stale: String {
@@ -399,7 +417,12 @@ nonisolated enum AppleQueueCopy {
          "de": "Die Warteschlange wurde geändert. Automatischer Versand pausiert. Prüfen Sie die Warteschlange.",
          "es": "Cambió la cola de mensajes. Se pausó el envío automático. Revisa la cola.",
          "fr": "La file d’attente a changé. L’envoi automatique est suspendu. Vérifiez les messages en attente.",
-         "ru": "Очередь изменилась. Автоматическая отправка приостановлена. Проверьте очередь."][language]
+         "ru": "Очередь изменилась. Автоматическая отправка приостановлена. Проверьте очередь.",
+         "pt-BR": "A fila mudou. O envio automático foi pausado. Verifique as mensagens na fila.",
+         "ar": "تغيّرت قائمة الانتظار. تم إيقاف الإرسال التلقائي مؤقتًا. تحقّق من رسائلك المنتظرة.",
+         "it": "La coda è cambiata. L’invio automatico è in pausa. Controlla i messaggi in coda.",
+         "hi": "कतार बदल गई है। स्वचालित भेजना रोका गया है। अपने कतारबद्ध संदेश जांचें।",
+         "id": "Antrean berubah. Pengiriman otomatis dijeda. Periksa pesan dalam antrean."][language]
             ?? "The queue changed. Automatic sending is paused. Check your queued messages."
     }
     static var failure: String {
@@ -408,7 +431,12 @@ nonisolated enum AppleQueueCopy {
          "de": "Warteschlange konnte nicht aktualisiert werden. Bitte neu laden und erneut versuchen.",
          "es": "No se pudo actualizar la cola. Recarga e inténtalo de nuevo.",
          "fr": "Échec de la mise à jour de la file. Actualisez et réessayez.",
-         "ru": "Не удалось обновить очередь. Обновите страницу и повторите попытку."][language]
+         "ru": "Не удалось обновить очередь. Обновите страницу и повторите попытку.",
+         "pt-BR": "Não foi possível atualizar a fila. Atualize e tente novamente.",
+         "ar": "تعذّر تحديث قائمة الانتظار. حدّث الصفحة وحاول مرة أخرى.",
+         "it": "Impossibile aggiornare la coda. Aggiorna e riprova.",
+         "hi": "कतार अपडेट नहीं हो सकी। रीफ़्रेश करें और पुनः प्रयास करें।",
+         "id": "Tidak dapat memperbarui antrean. Muat ulang dan coba lagi."][language]
             ?? "Could not update the queue. Refresh and try again."
     }
     private static var current: (header: String, send: String, steer: String, remove: String) {
@@ -420,7 +448,8 @@ nonisolated enum AppleQueueCopy {
     static var interruptAndSend: String {
         ["zh-Hans": "中断并发送", "zh-Hant": "中斷並傳送", "ja": "中断して送信", "ko": "중단 후 전송",
          "de": "Stoppen und senden", "es": "Detener y enviar", "fr": "Arrêter et envoyer",
-         "ru": "Остановить и отправить"][language] ?? "Stop and send"
+         "ru": "Остановить и отправить", "pt-BR": "Parar e enviar", "ar": "إيقاف وإرسال",
+         "it": "Interrompi e invia", "hi": "रोकें और भेजें", "id": "Hentikan dan kirim"][language] ?? "Stop and send"
     }
     static var queueRemove: String { current.remove }
     static func queueJump(toStart: Bool) -> String {
@@ -428,7 +457,10 @@ nonisolated enum AppleQueueCopy {
             "zh-Hans": ("回到首条", "查看末条"), "zh-Hant": ("回到第一則", "查看最後一則"),
             "ja": ("先頭へ", "末尾へ"), "ko": ("처음으로", "끝으로"),
             "de": ("Zum Anfang", "Zum Ende"), "es": ("Ir al inicio", "Ir al final"),
-            "fr": ("Début de la file", "Fin de la file"), "ru": ("В начало", "В конец")
+            "fr": ("Début de la file", "Fin de la file"), "ru": ("В начало", "В конец"),
+            "pt-BR": ("Ir ao início", "Ir ao final"), "ar": ("الانتقال إلى الأول", "الانتقال إلى الأخير"),
+            "it": ("Vai all'inizio", "Vai alla fine"), "hi": ("पहले पर जाएं", "अंतिम पर जाएं"),
+            "id": ("Ke awal", "Ke akhir"),
         ][language] ?? ("Go to first", "Go to last")
         return toStart ? labels.0 : labels.1
     }

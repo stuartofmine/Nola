@@ -1,0 +1,25 @@
+/* pt-BR Localizations for Nola */
+"editor.edit" = "Editar fonte de dados";
+"editor.add" = "Adicionar fonte de dados";
+"editor.validate" = "Validar fonte";
+"editor.reopen_required" = "Reabra esta fonte antes de salvar para que sua versão mais recente possa ser verificada.";
+"editor.kind.rss" = "Feed RSS / Atom";
+"editor.kind.sqlite" = "Banco de dados SQLite local";
+"editor.kind.git" = "Repositório Git local";
+"editor.hint.rss" = "Busca itens XML RSS/Atom com indexação RAG de texto completo.";
+"editor.hint.sqlite" = "Abre arquivos .db/.sqlite locais em modo somente leitura para indexar esquemas de tabelas e linhas de exemplo.";
+"editor.hint.git" = "Indexa documentos do repositório e histórico recente de commits Git para RAG.";
+"editor.placeholder.rss" = "https://example.com/feed.xml";
+"editor.placeholder.sqlite" = "~/Documents/app.db";
+"editor.placeholder.git" = "~/Projects/my-repo";
+"editor.kind.imap" = "E-mail (Gmail / IMAP)";
+"editor.hint.imap" = "IMAP somente leitura (Senha de app do Gmail, Outlook, iCloud, QQ, 163). As senhas ficam no Vault local criptografado; códigos OTP e links de redefinição de senha são ocultados automaticamente antes de chegar à IA.";
+"editor.placeholder.imap" = "imap.gmail.com:993";
+"editor.imap.presets" = "Predefinições rápidas";
+"editor.imap.username" = "Endereço de e-mail";
+"editor.imap.username_placeholder" = "you@gmail.com";
+"editor.imap.mailbox" = "Caixa de entrada / Marcador";
+"editor.imap.password" = "Senha do app (armazenada no Cofre)";
+"editor.imap.password_saved" = "Salvo no Cofre criptografado (deixe em branco para manter)";
+"editor.imap.security_title" = "Somente leitura e protegido pelo Vault";
+"editor.imap.security_body" = "Conecta-se via IMAP somente leitura. As senhas de aplicativo são armazenadas no Vault local criptografado, e códigos de verificação OTP ou links de redefinição de senha são ocultados automaticamente antes de chegar à IA.";

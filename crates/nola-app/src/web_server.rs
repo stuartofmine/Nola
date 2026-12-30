@@ -658,7 +658,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
                 "Tipp: Noch kein Modell konfiguriert — öffne die URL oben im Browser (oder führe `nola config` aus).",
                 "Consejo: Aún no hay modelos configurados — abre la URL anterior en tu navegador (o ejecuta `nola config`).",
                 "Astuce : Aucun modèle configuré — ouvrez l’URL ci-dessus dans votre navigateur (ou lancez `nola config`).",
-                "Совет: Модель ещё не настроена — откройте адрес выше в браузере (или запустите `nola config`).",
+                "Совет: Модель ещё не настроена — откройте адрес выше в браузере (или запустите `nola config`).", "Dica: nenhum modelo está configurado ainda — abra a URL acima no navegador (ou execute `nola config`) para adicionar seu primeiro modelo.", "تلميح: لم يتم إعداد أي نموذج بعد — افتح عنوان URL أعلاه في متصفحك (أو شغّل `nola config`) لإضافة نموذجك الأول.", "Suggerimento: nessun modello è ancora configurato — apri l'URL sopra nel browser (o esegui `nola config`) per aggiungere il tuo primo modello.", "टिप: अभी कोई मॉडल कॉन्फ़िगर नहीं है — अपना पहला मॉडल जोड़ने के लिए ऊपर दिया गया URL अपने ब्राउज़र में खोलें (या `nola config` चलाएं)।", "Tips: Belum ada model yang dikonfigurasi — buka URL di atas di browser Anda (atau jalankan `nola config`) untuk menambahkan model pertama Anda.",
             ]);
             println!("{tip}");
         }

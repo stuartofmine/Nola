@@ -39,7 +39,13 @@ nonisolated enum AppleToolSummary {
         guard !summary.isEmpty, summary.utf16.prefix(4097).count <= 4096 else { return summary }
         let range = NSRange(summary.startIndex..., in: summary)
         let language = locale.language.languageCode?.identifier ?? "en"
-        let code = language == "zh" ? (locale.language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans") : language
+        let code: String
+        switch language {
+        case "zh": code = locale.language.script?.identifier == "Hant" ? "zh-Hant" : "zh-Hans"
+        case "pt": code = "pt-BR"
+        case "in": code = "id"
+        default: code = language
+        }
         for key in [capabilityID, "*"] {
             guard let entries = rules[key] else { continue }
             for rule in entries {

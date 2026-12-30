@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Koneksi browser Nola"
+  },
+  "extensionDescription": {
+    "message": "Biarkan Nola di komputer ini bekerja dengan tab Chrome Anda melalui jembatan lokal."
+  },
+  "retry": {
+    "message": "Hubungkan ulang"
+  },
+  "connecting": {
+    "message": "Menghubungkan"
+  },
+  "connectingHint": {
+    "message": "Menunggu respons bridge lokal."
+  },
+  "connected": {
+    "message": "Jembatan lokal terhubung"
+  },
+  "connectedHint": {
+    "message": "Untuk menggunakan situs tempat Anda sudah masuk, minta Nola membukanya di browser Chrome Anda saat ini."
+  },
+  "disconnected": {
+    "message": "Tidak terhubung"
+  },
+  "disconnectedHint": {
+    "message": "Buka Nola di komputer ini dan periksa apakah browser bridge telah terpasang. Ekstensi akan mencoba ulang secara otomatis."
+  },
+  "unavailable": {
+    "message": "Koneksi lokal tidak tersedia"
+  },
+  "unavailableHint": {
+    "message": "Pastikan Chrome mengizinkan ekstensi Nola berkomunikasi dengan aplikasi di komputer ini."
+  }
+}

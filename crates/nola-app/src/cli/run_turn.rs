@@ -373,7 +373,7 @@ pub(super) fn execute_agent_turn(
                 "Diese Sitzung gehört zu einer Automation oder internen Aufgabe und kann hier nicht fortgesetzt werden.",
                 "Esta sesión pertenece a una automatización o tarea interna y no puede reanudarse aquí.",
                 "Cette session appartient à une automatisation ou tâche interne et ne peut pas être reprise ici.",
-                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть продолжена здесь.",
+                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть продолжена здесь.", "Essa sessão pertence a uma automação ou tarefa interna e não pode ser retomada diretamente no chat CLI.", "تنتمي تلك الجلسة إلى أتمتة أو مهمة داخلية ولا يمكن استئنافها مباشرة في دردشة CLI.", "Questa sessione appartiene a un'automazione o a un'attività interna e non può essere ripresa direttamente nella chat CLI.", "वह सत्र किसी ऑटोमेशन या आंतरिक कार्य से संबंधित है और उसे सीधे CLI चैट में फिर से शुरू नहीं किया जा सकता।", "Sesi tersebut milik otomasi atau tugas internal dan tidak dapat dilanjutkan langsung di obrolan CLI.",
             ]).into());
         }
     }
@@ -721,7 +721,7 @@ pub(super) fn execute_agent_turn(
                     "↻ Retrying response stream…", "↻ 正在重试响应流…", "↻ 正在重試回應串流…",
                     "↻ 応答ストリームを再試行しています…", "↻ 응답 스트림을 다시 시도하는 중…",
                     "↻ Antwort-Stream wird erneut versucht…", "↻ Reintentando flujo de respuesta…",
-                    "↻ Nouvelle tentative du flux de réponse…", "↻ Повторная попытка потока ответа…",
+                    "↻ Nouvelle tentative du flux de réponse…", "↻ Повторная попытка потока ответа…", "↻ Tentando novamente o stream de resposta…", "↻ جارٍ إعادة محاولة بث الاستجابة…", "↻ Nuovo tentativo per il flusso di risposta…", "↻ प्रतिक्रिया स्ट्रीम पुनः प्रयास हो रहा है…", "↻ Mencoba ulang aliran respons…",
                 ]);
                 eprintln!("\n\x1b[2m{label}\x1b[0m");
             }
@@ -1361,7 +1361,7 @@ pub(super) fn format_user_facing_run_error(raw: &str, endpoint: &str) -> String 
                 "Verbindung zum LAN-Modelldienst ({0}) fehlgeschlagen: macOS hat den Zugriff auf das lokale Netzwerk blockiert (No route to host / os error 65). Bitte erlaube Nola unter Systemeinstellungen → Datenschutz & Sicherheit → Lokales Netzwerk oder prüfe, ob der LAN-Dienst läuft, und versuche es erneut.\n\nUrsprünglicher Fehler: {1}",
                 "No se pudo conectar al servicio de modelos LAN ({0}): macOS bloqueó el acceso a la red local (No route to host / os error 65). Permite a Nola en Ajustes del Sistema → Privacidad y seguridad → Red local, o verifica que el servicio LAN esté activo e inténtalo de nuevo.\n\nError original: {1}",
                 "Impossible de se connecter au service de modèle LAN ({0}) : macOS a bloqué l'accès au réseau local (No route to host / os error 65). Autorisez Nola dans Réglages Système → Confidentialité et sécurité → Réseau local, ou vérifiez que le service LAN est démarré puis réessayez.\n\nErreur d'origine : {1}",
-                "Не удалось подключиться к локальному сервису модели ({0}): macOS заблокировала доступ к локальной сети (No route to host / os error 65). Разрешите Nola в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть» или убедитесь, что сервис запущен, и повторите попытку.\n\nИсходная ошибка: {1}",
+                "Не удалось подключиться к локальному сервису модели ({0}): macOS заблокировала доступ к локальной сети (No route to host / os error 65). Разрешите Nola в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть» или убедитесь, что сервис запущен, и повторите попытку.\n\nИсходная ошибка: {1}", "Não foi possível conectar ao serviço de modelo na LAN ({0}): o macOS bloqueou o acesso à rede local (No route to host / os error 65). Permita o Nola em Ajustes do Sistema → Privacidade e Segurança → Rede Local, ou verifique se o serviço na LAN está em execução e tente novamente.\n\nErro original: {1}", "تعذّر الاتصال بخدمة النموذج على الشبكة المحلية ({0}): حظر macOS الوصول إلى الشبكة المحلية (No route to host / os error 65). يُرجى السماح لـ Nola في إعدادات النظام ← الخصوصية والأمان ← الشبكة المحلية، أو التحقّق من أن خدمة الشبكة المحلية قيد التشغيل ثم المحاولة مرة أخرى.\n\nالخطأ الأصلي: {1}", "Impossibile connettersi al servizio del modello in LAN ({0}): macOS ha bloccato l'accesso alla rete locale (No route to host / os error 65). Consenti Nola in Impostazioni di Sistema → Privacy e sicurezza → Rete locale, oppure verifica che il servizio LAN sia in esecuzione e riprova.\n\nErrore originale: {1}", "LAN मॉडल सेवा ({0}) से कनेक्ट करने में असमर्थ: macOS ने लोकल नेटवर्क एक्सेस को ब्लॉक कर दिया है (No route to host / os error 65)। कृपया System Settings → Privacy & Security → Local Network में Nola को अनुमति दें, या जांचें कि LAN सेवा चल रही है और फिर प्रयास करें।\n\nमूल त्रुटि: {1}", "Tidak dapat terhubung ke layanan model LAN ({0}): macOS memblokir akses jaringan lokal (No route to host / os error 65). Izinkan Nola di Pengaturan Sistem → Privasi & Keamanan → Jaringan Lokal, atau pastikan layanan LAN sedang berjalan lalu coba lagi.\n\nKesalahan asli: {1}",
             ],
             &[("{0}", endpoint), ("{1}", raw)],
         );

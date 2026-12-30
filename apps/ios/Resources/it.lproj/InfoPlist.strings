@@ -1,0 +1,10 @@
+/* it Localizations for Nola */
+"CFBundleDisplayName" = "Nola";
+"CFBundleName" = "Nola";
+"NSContactsUsageDescription" = "Nola cerca i dettagli dei contatti e i compleanni. Quando attivi questa fonte nella chat, i risultati possono essere inviati al modello selezionato, inclusi i modelli cloud.";
+"NSCalendarsFullAccessUsageDescription" = "Nola legge il tuo calendario e può aggiungere eventi su tua richiesta. Quando abiliti questa origine nella chat, i risultati possono essere inviati al modello selezionato, inclusi quelli sul cloud.";
+"NSRemindersFullAccessUsageDescription" = "Nola cerca le attività e le date di scadenza. Quando attivi questa fonte nella chat, i risultati possono essere inviati al modello selezionato, inclusi i modelli cloud.";
+"NSHealthShareUsageDescription" = "Nola legge le categorie di Salute che scegli per mostrare i riepiloghi di attività e salute. Quando Salute è attivo in una conversazione, i relativi riepiloghi vengono inviati al modello selezionato, che potrebbe essere eseguito nel cloud.";
+"NSHealthUpdateUsageDescription" = "Nola necessita dell'accesso in scrittura a HealthKit per registrare le metriche riepilogative, così potrai monitorare le tendenze e condividere informazioni con i servizi sanitari compatibili.";
+"NSLocalNetworkUsageDescription" = "Nola si connette al tuo servizio Web self-hosted sulla rete locale quando scegli un modello host Nola Web.";
+"NSCameraUsageDescription" = "Nola utilizza la fotocamera per scansionare il codice di abbinamento di un computer o scattare una foto su tua richiesta.";

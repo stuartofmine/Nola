@@ -575,7 +575,6 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 /* A saved model choice that Core can no longer route to. */
 .model-missing { margin: 0; color: var(--warning); font-size: var(--text-panel); line-height: 1.45; }
 
-/* A name at the start and its switch at the end, like the settings pages. */
 /* A dialog with a form: a title, fields that scroll, and the actions below them.
    As on the Mac, all have one inset, and a line appears only where content is cut off. */
 dialog.form-dialog { --dialog-inset: 20px; max-width: 640px; padding: 0; overflow: hidden; }
@@ -600,6 +599,35 @@ dialog.form-dialog > :is(form, .dialog-frame) { display: flex; flex-direction: c
 .dialog-foot button { min-width: 74px; }
 .dialog-foot .actions > :is(.danger, .alternative):first-child:not(:last-child) { margin-inline-end: auto; }
 @media (max-width: 600px) { dialog.form-dialog { --dialog-inset: 16px; } }
+/* A name at the start and its switch at the end, like the settings pages. */
 .switch-rows { display: grid; }
 .switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; margin: 0; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
 .switch-rows label + label { border-top: 1px solid var(--row-divider); }
+
+/* Multilingual script & RTL (Arabic) layout polish */
+:root:lang(ar), :root[dir="rtl"] {
+    --font-sans-default: 'SF Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Segoe UI', 'Noto Sans Arabic', 'Tahoma', system-ui, sans-serif;
+    --font-display: 'SF Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Nola Inter', 'Segoe UI', 'Noto Sans Arabic', system-ui, sans-serif;
+}
+:root:lang(hi) {
+    --font-sans-default: 'Kohinoor Devanagari', 'Devanagari Sangam MN', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Nirmala UI', 'Noto Sans Devanagari', system-ui, sans-serif;
+}
+:root[dir="rtl"] select,
+:root[dir="rtl"] .preferences-card > label select,
+:root[dir="rtl"] .row-list > li > select {
+    background-position: left 8px center;
+    padding-inline: 9px 28px;
+}
+:root[dir="rtl"] pre,
+:root[dir="rtl"] code,
+:root[dir="rtl"] .code-block,
+:root[dir="rtl"] .monospaced,
+:root[dir="rtl"] input[type="url"],
+:root[dir="rtl"] input[type="email"] {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+:root[dir="rtl"] pre,
+:root[dir="rtl"] .code-block {
+    text-align: left;
+}

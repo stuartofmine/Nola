@@ -1,0 +1,13 @@
+/* it Localizations for Nola */
+"reasoning.effort.title" = "Intensità di ragionamento";
+"reasoning.effort.automatic" = "Predefinito";
+"reasoning.effort.none" = "Nessuno";
+"reasoning.effort.minimal" = "Minimale";
+"reasoning.effort.low" = "Basso";
+"reasoning.effort.medium" = "Medio";
+"reasoning.effort.high" = "Alto";
+"reasoning.effort.xhigh" = "Molto alto";
+"reasoning.effort.max" = "Massimo";
+"reasoning.effort.fast" = "Veloce";
+"reasoning.effort.balanced" = "Bilanciato";
+"reasoning.effort.detailed" = "Dettagliato";

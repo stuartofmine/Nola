@@ -1,1000 +1,1540 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "Bubble & avatar accent" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Farbe für Sprechblase und Avatar"
+  "sourceLanguage": "en",
+  "strings": {
+    "Bubble & avatar accent": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Farbe für Sprechblase und Avatar"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bubble and avatar color"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bubble and avatar color"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Color del mensaje y del avatar"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Color del mensaje y del avatar"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couleur de la bulle et de l’avatar"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couleur de la bulle et de l’avatar"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "吹き出しとアバターの色"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "吹き出しとアバターの色"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "말풍선 및 아바타 색상"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "말풍선 및 아바타 색상"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Цвет сообщения и аватара"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цвет сообщения и аватара"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "气泡和头像配色"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "气泡和头像配色"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "對話框與頭像配色"
-          }
-        }
-      }
-    },
-    "Built-in experts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Integrierte Experten"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話框與頭像配色"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Built-in experts"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cor do balão e do avatar"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expertos integrados"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لون الفقاعة والصورة الرمزية"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experts intégrés"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colore fumetto e avatar"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "組み込みエキスパート"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बबल और अवतार रंग"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내장 전문가"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Встроенные эксперты"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系统内置"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "系統內置"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warna gelembung dan avatar"
           }
         }
       }
     },
-    "Customize a copy" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bearbeitbare Kopie erstellen"
+    "Built-in experts": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrierte Experten"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Customize a copy"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in experts"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear una copia editable"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expertos integrados"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer une copie modifiable"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experts intégrés"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "編集可能なコピーを作成"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "組み込みエキスパート"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "사본 사용자화"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장 전문가"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создать редактируемую копию"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Встроенные эксперты"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建可编辑副本"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统内置"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "創建可編輯副本"
-          }
-        }
-      }
-    },
-    "Define this expert's persona, workflow, and boundaries..." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Beschreibe Rolle, Arbeitsweise und Grenzen des Experten…"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統內置"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Describe this expert’s role, workflow, and limits…"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Especialistas integrados"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Describe la función, la forma de trabajar y los límites del experto…"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خبراء مدمجون"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Décrivez le rôle, la méthode de travail et les limites de cet expert…"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperti integrati"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エキスパートの役割、作業の流れ、対応範囲を入力…"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बिल्ट-इन विशेषज्ञ"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "전문가의 역할, 작업 방식, 업무 범위를 설명하세요…"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Опишите роль, порядок работы и ограничения эксперта…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "描述这位专家的角色、工作方式和职责边界…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "描述這位專家的角色、工作方式與職責範圍…"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pakar bawaan"
           }
         }
       }
     },
-    "Delete" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Löschen"
+    "Customize a copy": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bearbeitbare Kopie erstellen"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eliminar"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Customize a copy"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supprimer"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear una copia editable"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "削除"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Créer une copie modifiable"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "삭제"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集可能なコピーを作成"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Удалить"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사본 사용자화"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать редактируемую копию"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "刪除"
-          }
-        }
-      }
-    },
-    "Delete this custom expert?" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diesen eigenen Experten löschen?"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建可编辑副本"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Eliminar este experto personalizado?"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "創建可編輯副本"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Supprimer cet expert personnalisé ?"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalizar uma cópia"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このカスタムエキスパートを削除しますか？"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تخصيص نسخة"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 사용자 지정 전문가를 삭제할까요?"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Personalizza una copia"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Удалить этого эксперта?"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कॉपी कस्टमाइज़ करें"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除这个自定义专家？"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "刪除這個自定義專家？"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sesuaikan salinan"
           }
         }
       }
     },
-    "Expert Library" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expertenbibliothek"
+    "Define this expert's persona, workflow, and boundaries...": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beschreibe Rolle, Arbeitsweise und Grenzen des Experten…"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expert Library"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe this expert’s role, workflow, and limits…"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Biblioteca de expertos"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Describe la función, la forma de trabajar y los límites del experto…"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bibliothèque d’experts"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Décrivez le rôle, la méthode de travail et les limites de cet expert…"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エキスパートライブラリ"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エキスパートの役割、作業の流れ、対応範囲を入力…"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "전문가 라이브러리"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전문가의 역할, 작업 방식, 업무 범위를 설명하세요…"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Библиотека экспертов"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Опишите роль, порядок работы и ограничения эксперта…"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "专家库"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "描述这位专家的角色、工作方式和职责边界…"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "專家庫"
-          }
-        }
-      }
-    },
-    "Identity" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Identität"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "描述這位專家的角色、工作方式與職責範圍…"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Identidad"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descreva a função, o fluxo de trabalho e os limites deste especialista…"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Identité"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "صِف دور هذا الخبير وسير عمله وحدوده…"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "基本情報"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descrivi il ruolo, il flusso di lavoro e i limiti di questo esperto…"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "사용자 정보"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस विशेषज्ञ की भूमिका, वर्कफ़्लो और सीमाओं का वर्णन करें…"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Основные сведения"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "身份"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "身分資訊"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jelaskan peran, alur kerja, dan batasan pakar ini…"
           }
         }
       }
     },
-    "Model & Reasoning" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modell und Denkaufwand"
+    "Delete": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Löschen"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modelo y razonamiento"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modèle et raisonnement"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "モデルと推論"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "모델 및 추론"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "삭제"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Модель и рассуждение"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "模型与推理"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "模型與推理"
-          }
-        }
-      }
-    },
-    "My experts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Meine Experten"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "My experts"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excluir"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mis expertos"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حذف"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mes experts"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "マイエキスパート"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हटाएं"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내 전문가"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Мои эксперты"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "我的专家"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "我的專家"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hapus"
           }
         }
       }
     },
-    "No custom experts yet" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Noch keine eigenen Experten"
+    "Delete this custom expert?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen eigenen Experten löschen?"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No custom experts yet"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Eliminar este experto personalizado?"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aún no hay expertos propios"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer cet expert personnalisé ?"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucun expert personnalisé"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このカスタムエキスパートを削除しますか？"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "カスタムエキスパートはまだありません"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 사용자 지정 전문가를 삭제할까요?"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "아직 사용자 지정 전문가가 없습니다"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить этого эксперта?"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Пока нет своих экспертов"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除这个自定义专家？"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没有自建专家"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除這個自定義專家？"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "還沒有自建專家"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Excluir este especialista personalizado?"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حذف هذا الخبير المخصص؟"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminare questo esperto personalizzato?"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "क्या यह कस्टम विशेषज्ञ हटाएं?"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hapus pakar kustom ini?"
           }
         }
       }
     },
-    "No matching experts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keine passenden Experten"
+    "Expert Library": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expertenbibliothek"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No hay expertos coincidentes"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expert Library"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucun expert correspondant"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Biblioteca de expertos"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一致する専門家がいません"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bibliothèque d’experts"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "일치하는 전문가 없음"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エキスパートライブラリ"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нет подходящих экспертов"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전문가 라이브러리"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有匹配的专家"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Библиотека экспертов"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "沒有符合的專家"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专家库"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專家庫"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Biblioteca de especialistas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مكتبة الخبراء"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Libreria esperti"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "विशेषज्ञ लाइब्रेरी"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pustaka Pakar"
           }
         }
       }
     },
-    "Prompt" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anweisung"
+    "Identity": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identität"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prompt"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identidad"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inmediato"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identité"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Instruction"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基本情報"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "プロンプト"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용자 정보"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "프롬프트"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Основные сведения"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Промпт"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "身份"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提示词"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "身分資訊"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提示詞"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identidade"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الهوية"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identità"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पहचान"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identitas"
           }
         }
       }
     },
-    "Role & Prompt" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rolle und Prompt"
+    "Model & Reasoning": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modell und Denkaufwand"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rol e instrucciones"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modelo y razonamiento"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rôle et instructions"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modèle et raisonnement"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "役割とプロンプト"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルと推論"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "역할 및 프롬프트"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델 및 추론"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Роль и инструкции"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Модель и рассуждение"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "角色与提示词"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型与推理"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "角色與提示詞"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型與推理"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modelo e raciocínio"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "النموذج والاستدلال"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modello e ragionamento"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मॉडल और रीज़निंग"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model & Penalaran"
           }
         }
       }
     },
-    "Search experts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experten suchen"
+    "My experts": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meine Experten"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Buscar expertos"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My experts"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rechercher des experts"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mis expertos"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エキスパートを検索"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mes experts"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "전문가 검색"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マイエキスパート"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Поиск экспертов"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 전문가"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索专家"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мои эксперты"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜尋專家"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的专家"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的專家"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meus especialistas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خبرائي"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I miei esperti"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मेरे विशेषज्ञ"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pakar saya"
           }
         }
       }
     },
-    "This disables the expert for future conversations. Existing conversations keep their saved history." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Experte wird für künftige Unterhaltungen deaktiviert. Bestehende Verläufe bleiben erhalten."
+    "No custom experts yet": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch keine eigenen Experten"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se desactivará el experto para futuras conversaciones. Se conservarán los historiales existentes."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No custom experts yet"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’expert sera désactivé pour les futures conversations. Les historiques existants seront conservés."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no hay expertos propios"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "今後の会話ではこのエキスパートが無効になります。既存の会話履歴は保持されます。"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun expert personnalisé"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "앞으로의 대화에서 이 전문가를 사용할 수 없습니다. 기존 대화 기록은 유지됩니다."
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムエキスパートはまだありません"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Эксперт будет отключён для будущих бесед. История существующих бесед сохранится."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 사용자 지정 전문가가 없습니다"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停用后，新会话将无法使用此专家。已有会话保留历史记录。"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока нет своих экспертов"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停用後，新會話將無法使用此專家。已有會話保留歷史記錄。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有自建专家"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有自建專家"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ainda não há especialistas personalizados"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يوجد خبراء مخصصون بعد"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun esperto personalizzato ancora"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अभी तक कोई कस्टम विशेषज्ञ नहीं"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belum ada pakar kustom"
           }
         }
       }
     },
-    "Tool Suite & Subagent" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Werkzeugsatz & Subagent"
+    "No matching experts": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine passenden Experten"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tool Suite & Subagent"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay expertos coincidentes"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conjunto de herramientas y subagente"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun expert correspondant"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Boîte à outils et sous-agent"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一致する専門家がいません"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ツールセットとサブエージェント"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 전문가 없음"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "도구 모음 및 서브에이전트"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет подходящих экспертов"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Набор инструментов и субагент"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的专家"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工具集与子代理"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有符合的專家"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工具組與子代理"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhum especialista correspondente"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يوجد خبراء مطابقون"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun esperto corrispondente"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कोई मेल खाने वाला विशेषज्ञ नहीं"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidak ada pakar yang cocok"
           }
         }
       }
     },
-    "Unsaved changes" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ungespeicherte Änderungen"
+    "Prompt": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anweisung"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambios sin guardar"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modifications non enregistrées"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inmediato"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未保存の変更"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instruction"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "저장하지 않은 변경 사항"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロンプト"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Несохранённые изменения"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프롬프트"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未保存"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Промпт"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尚未保存"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示詞"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الموجّه"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "प्रॉम्प्ट"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt"
+          }
+        }
+      }
+    },
+    "Role & Prompt": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rolle und Prompt"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rol e instrucciones"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rôle et instructions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "役割とプロンプト"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "역할 및 프롬프트"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Роль и инструкции"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色与提示词"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "角色與提示詞"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Função e Prompt"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الدور والموجه"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ruolo e prompt"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "भूमिका और प्रॉम्प्ट"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peran & Prompt"
+          }
+        }
+      }
+    },
+    "Search experts": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experten suchen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscar expertos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rechercher des experts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エキスパートを検索"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전문가 검색"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск экспертов"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索专家"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋專家"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pesquisar especialistas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "البحث في الخبراء"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerca esperti"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "विशेषज्ञ खोजें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cari pakar"
+          }
+        }
+      }
+    },
+    "This disables the expert for future conversations. Existing conversations keep their saved history.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Experte wird für künftige Unterhaltungen deaktiviert. Bestehende Verläufe bleiben erhalten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se desactivará el experto para futuras conversaciones. Se conservarán los historiales existentes."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’expert sera désactivé pour les futures conversations. Les historiques existants seront conservés."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今後の会話ではこのエキスパートが無効になります。既存の会話履歴は保持されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앞으로의 대화에서 이 전문가를 사용할 수 없습니다. 기존 대화 기록은 유지됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эксперт будет отключён для будущих бесед. История существующих бесед сохранится."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用后，新会话将无法使用此专家。已有会话保留历史记录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用後，新會話將無法使用此專家。已有會話保留歷史記錄。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isso desativa o especialista para conversas futuras. As conversas existentes mantêm seu histórico salvo."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يؤدي هذا إلى تعطيل الخبير للمحادثات المستقبلية. تحتفظ المحادثات الحالية بسجلها المحفوظ."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa azione disattiva l'esperto per le conversazioni future. Le conversazioni esistenti mantengono la cronologia salvata."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इससे भविष्य की बातचीत के लिए यह विशेषज्ञ अक्षम हो जाएगा। मौजूदा बातचीत में सहेजा गया इतिहास सुरक्षित रहेगा।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ini menonaktifkan pakar untuk percakapan mendatang. Percakapan yang ada tetap menyimpan riwayatnya."
+          }
+        }
+      }
+    },
+    "Tool Suite & Subagent": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Werkzeugsatz & Subagent"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool Suite & Subagent"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conjunto de herramientas y subagente"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boîte à outils et sous-agent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ツールセットとサブエージェント"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "도구 모음 및 서브에이전트"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набор инструментов и субагент"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具集与子代理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具組與子代理"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suíte de ferramentas e subagente"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حزمة الأدوات والوكيل الفرعي"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suite di strumenti e subagente"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टूल सुइट और सबएजेंट"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rangkaian Alat & Subagen"
+          }
+        }
+      }
+    },
+    "Unsaved changes": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungespeicherte Änderungen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambios sin guardar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifications non enregistrées"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存の変更"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장하지 않은 변경 사항"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Несохранённые изменения"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未保存"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未保存"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alterações não salvas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تغييرات غير محفوظة"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifiche non salvate"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "असहेजे गए बदलाव"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perubahan belum disimpan"
           }
         }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

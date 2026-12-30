@@ -1,762 +1,1152 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "Always Allow" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Immer erlauben"
+  "sourceLanguage": "en",
+  "strings": {
+    "Always Allow": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immer erlauben"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Always Allow"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Allow"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir siempre"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir siempre"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toujours autoriser"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toujours autoriser"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "常に許可"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に許可"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "항상 허용"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항상 허용"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Разрешать всегда"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешать всегда"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终允许"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终允许"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始終允許"
-          }
-        }
-      }
-    },
-    "Always Allow \"%@\"" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "„%@“ immer erlauben"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始終允許"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Always Allow \"%@\""
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sempre permitir"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permitir siempre «%@»"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "السماح دائمًا"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toujours autoriser « %@ »"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti sempre"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%@」を常に許可"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हमेशा अनुमति दें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@” 항상 허용"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Всегда разрешать «%@»"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终允许“%@”"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始終允許「%@」"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selalu Izinkan"
           }
         }
       }
     },
-    "Checking permission status…" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Berechtigungsstatus wird geprüft…"
+    "Always Allow \"%@\"": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„%@“ immer erlauben"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Checking permission status…"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always Allow \"%@\""
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Comprobando el estado de los permisos…"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitir siempre «%@»"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérification des autorisations…"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toujours autoriser « %@ »"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "権限の状態を確認中…"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」を常に許可"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "권한 상태 확인 중…"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” 항상 허용"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверка состояния разрешений…"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всегда разрешать «%@»"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在核对权限状态…"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终允许“%@”"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在核對權限狀態…"
-          }
-        }
-      }
-    },
-    "Estimated next request" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Schätzung der nächsten Anfrage"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始終允許「%@」"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Estimated next request"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sempre permitir \"%@\""
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Estimación de la próxima solicitud"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "السماح دائمًا لـ \"%@\""
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Estimation de la prochaine requête"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti sempre \"%@\""
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次のリクエストの推定"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"%@\" को हमेशा अनुमति दें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "다음 요청 예상치"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Оценка следующего запроса"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "预计下次请求"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "預計下次請求"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selalu Izinkan \"%@\""
           }
         }
       }
     },
-    "For the next message" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Für die nächste Nachricht"
+    "Checking permission status…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Berechtigungsstatus wird geprüft…"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "For the next message"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking permission status…"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para el próximo mensaje"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando el estado de los permisos…"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pour le prochain message"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérification des autorisations…"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "次の送信に使用"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "権限の状態を確認中…"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "다음 메시지에 적용"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한 상태 확인 중…"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Для следующего сообщения"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверка состояния разрешений…"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次发送使用"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核对权限状态…"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下次發送使用"
-          }
-        }
-      }
-    },
-    "High Risk" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hohes Risiko"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核對權限狀態…"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "High Risk"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificando status da permissão…"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Alto riesgo"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ التحقق من حالة الإذن…"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Risque élevé"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica dello stato dell'autorizzazione in corso…"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "高リスク"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुमति स्थिति की जांच हो रही है…"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "고위험"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Высокий риск"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "高风险"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "高風險"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memeriksa status izin…"
           }
         }
       }
     },
-    "Measured request context" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gemessener Anfragekontext"
+    "Estimated next request": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schätzung der nächsten Anfrage"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Measured request context"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated next request"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contexto medido de la solicitud"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimación de la próxima solicitud"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contexte mesuré de la requête"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimation de la prochaine requête"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リクエストの実測コンテキスト"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のリクエストの推定"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "요청 컨텍스트 측정값"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음 요청 예상치"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Измеренный контекст запроса"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оценка следующего запроса"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请求实测上下文"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计下次请求"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請求實測上下文"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預計下次請求"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Próxima solicitação estimada"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الطلب التالي المقدّر"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prossima richiesta stimata"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुमानित अगला अनुरोध"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimasi permintaan berikutnya"
           }
         }
       }
     },
-    "Permissions active" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Für laufende Aufgabe aktiv"
+    "For the next message": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für die nächste Nachricht"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permissions active"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For the next message"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Activos para la tarea actual"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para el próximo mensaje"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Actives pour la tâche en cours"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour le prochain message"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "実行中のタスクに適用済み"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次の送信に使用"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "권한 활성화됨"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다음 메시지에 적용"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Действует для текущей задачи"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для следующего сообщения"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "当前任务已生效"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次发送使用"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "當前任務已生效"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次發送使用"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para a próxima mensagem"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "للرسالة التالية"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per il prossimo messaggio"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अगले संदेश के लिए"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untuk pesan berikutnya"
           }
         }
       }
     },
-    "Permissions saved" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Berechtigungen gespeichert"
+    "High Risk": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hohes Risiko"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permissions saved"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High Risk"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permisos guardados"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alto riesgo"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisations enregistrées"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risque élevé"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "権限を保存しました"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高リスク"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "권한 저장됨"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "고위험"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Разрешения сохранены"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Высокий риск"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "权限已保存"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高风险"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "權限已保存"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高風險"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risco alto"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "خطورة عالية"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rischio elevato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "उच्च जोखिम"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risiko Tinggi"
           }
         }
       }
     },
-    "Request" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anfrage"
+    "Measured request context": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gemessener Anfragekontext"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Request"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Measured request context"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solicitud"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contexto medido de la solicitud"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Requête"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contexte mesuré de la requête"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "リクエスト"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リクエストの実測コンテキスト"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "요청"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청 컨텍스트 측정값"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Запрос"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Измеренный контекст запроса"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请求"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求实测上下文"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請求"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請求實測上下文"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contexto medido da solicitação"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "سياق الطلب المُقاس"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contesto richiesta misurato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मापा गया अनुरोध संदर्भ"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konteks permintaan terukur"
           }
         }
       }
     },
-    "Save not confirmed. Refresh and retry." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Speichern nicht bestätigt. Aktualisieren und erneut versuchen."
+    "Permissions active": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für laufende Aufgabe aktiv"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save not confirmed. Refresh and retry."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissions active"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardado sin confirmar. Actualiza y reintenta."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activos para la tarea actual"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistrement non confirmé. Actualisez et réessayez."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actives pour la tâche en cours"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存を確認できません。更新して再試行してください。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行中のタスクに適用済み"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "저장 여부를 확인하지 못했습니다. 새로고침한 후 다시 시도하세요."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한 활성화됨"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сохранение не подтверждено. Обновите и повторите."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действует для текущей задачи"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存未确认，请刷新后重试。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前任务已生效"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存未確認，請刷新後重試。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "當前任務已生效"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissões ativas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الأذونات نشطة"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permessi attivi"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुमतियाँ सक्रिय हैं"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Izin aktif"
           }
         }
       }
     },
-    "Saved; waiting for the running task" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gespeichert; wartet auf laufende Aufgabe"
+    "Permissions saved": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Berechtigungen gespeichert"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saved; waiting for the running task"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissions saved"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardados; esperando la tarea actual"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permisos guardados"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistrées ; en attente de la tâche"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autorisations enregistrées"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保存済み・実行中のタスクの反映待ち"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "権限を保存しました"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "저장됨 · 실행 중인 작업 대기 중"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한 저장됨"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сохранено; ожидание текущей задачи"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешения сохранены"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存，等待当前任务生效"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限已保存"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存，等待當前任務生效"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "權限已保存"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissões salvas"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم حفظ الأذونات"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permessi salvati"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुमतियाँ सहेजी गईं"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Izin disimpan"
           }
         }
       }
     },
-    "Switching permissions…" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Berechtigungen werden geändert…"
+    "Request": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anfrage"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Switching permissions…"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambiando permisos…"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicitud"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modification des autorisations…"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requête"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "権限を変更中…"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リクエスト"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "권한 전환 중…"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "요청"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Изменение разрешений…"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрос"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在切换权限…"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在切換權限…"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請求"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solicitação"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "طلب"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Richiesta"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुरोध"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permintaan"
+          }
+        }
+      }
+    },
+    "Save not confirmed. Refresh and retry.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speichern nicht bestätigt. Aktualisieren und erneut versuchen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save not confirmed. Refresh and retry."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado sin confirmar. Actualiza y reintenta."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrement non confirmé. Actualisez et réessayez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存を確認できません。更新して再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장 여부를 확인하지 못했습니다. 새로고침한 후 다시 시도하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранение не подтверждено. Обновите и повторите."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存未确认，请刷新后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存未確認，請刷新後重試。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvamento não confirmado. Atualize e tente novamente."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم يتم تأكيد الحفظ. حدّث وأعد المحاولة."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvataggio non confermato. Aggiorna e riprova."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सहेजने की पुष्टि नहीं हुई। रीफ़्रेश करें और पुनः प्रयास करें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Penyimpanan belum dikonfirmasi. Muat ulang dan coba lagi."
+          }
+        }
+      }
+    },
+    "Saved; waiting for the running task": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeichert; wartet auf laufende Aufgabe"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved; waiting for the running task"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardados; esperando la tarea actual"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrées ; en attente de la tâche"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存済み・実行中のタスクの反映待ち"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장됨 · 실행 중인 작업 대기 중"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранено; ожидание текущей задачи"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存，等待当前任务生效"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存，等待當前任務生效"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvo; aguardando a tarefa em execução"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم الحفظ؛ بانتظار المهمة قيد التشغيل"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvato; in attesa dell'attività in esecuzione"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सहेजा गया; चल रहे कार्य की प्रतीक्षा में"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tersimpan; menunggu tugas yang sedang berjalan"
+          }
+        }
+      }
+    },
+    "Switching permissions…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Berechtigungen werden geändert…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switching permissions…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiando permisos…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modification des autorisations…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "権限を変更中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한 전환 중…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменение разрешений…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在切换权限…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在切換權限…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alterando permissões…"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ تبديل الأذونات…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambio delle autorizzazioni…"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अनुमतियाँ बदली जा रही हैं…"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mengganti izin…"
           }
         }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

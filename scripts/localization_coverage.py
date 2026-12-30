@@ -22,19 +22,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC_LOCALES = (
+    "ar",
     "de",
     "es",
     "fr",
+    "hi",
+    "id",
+    "it",
     "ja",
     "ko",
+    "pt-BR",
     "ru",
     "zh-Hans",
     "zh-Hant",
 )
 IOS_LOCALES = MAC_LOCALES
-CLI_LOCALES = ("en", "zh-Hans", "zh-Hant", "de", "es", "fr", "ja", "ko", "ru")
-WEB_LOCALES = ("zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru")
-WINDOWS_LOCALES = ("en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru")
+CLI_LOCALES = ("en", "zh-Hans", "zh-Hant", "de", "es", "fr", "ja", "ko", "ru", "pt-BR", "ar", "it", "hi", "id")
+WEB_LOCALES = ("zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru", "pt-BR", "ar", "it", "hi", "id")
+WINDOWS_LOCALES = ("en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru", "pt-BR", "ar", "it", "hi", "id")
 
 SWIFT_KEY_PATTERNS = (
     re.compile(r'String\(localized:\s*"([^"\\]+)"(?!\s*\+)'),
@@ -407,7 +412,7 @@ def obviously_untranslated(source: str, localized: str, locale: str) -> bool:
     # Short English fallbacks are especially visible in CJK secondary pages.
     # The previous five-word threshold let entire labels such as "Not
     # downloaded" and "OpenAI-compatible provider" ship untranslated.
-    if locale in {"ja", "ko", "zh-Hans", "zh-Hant"}:
+    if locale in {"ar", "hi", "ja", "ko", "zh-Hans", "zh-Hant"}:
         return bool(re.search(r"[A-Za-z]{2,}", source))
     return len(re.findall(r"[A-Za-z]+", source)) >= 5
 
@@ -499,11 +504,16 @@ def audit_android(quality: bool = False) -> list[str]:
     default_values = android_string_values(default_path)
     failures: list[str] = []
     locale_dirs = {
+        "ar": "values-ar",
         "de": "values-de",
         "es": "values-es",
         "fr": "values-fr",
+        "hi": "values-hi",
+        "id": "values-in",
+        "it": "values-it",
         "ja": "values-ja",
         "ko": "values-ko",
+        "pt-BR": "values-b+pt+BR",
         "ru": "values-ru",
         "zh-Hans": "values-zh",
         "zh-Hant": "values-zh-rTW",
@@ -733,7 +743,7 @@ def audit_permissions(quality: bool) -> list[str]:
 
 
 def audit_relay_pairing(quality: bool) -> list[str]:
-    """Distributed relay pairing labels stay synchronized across all 9 locales."""
+    """Distributed relay pairing labels stay synchronized across all 14 locales."""
     source = "shared/localization/relay-pairing.json"
     known: set[str] = set()
     failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
@@ -756,7 +766,7 @@ def audit_web_snapshot(snapshot: dict, quality: bool) -> list[str]:
     """Audit the actual runtime registry and current Svelte/TypeScript source."""
     failures: list[str] = []
     if snapshot.get("locales") != list(WEB_LOCALES):
-        failures.append("web: runtime supportedLocales must match the configured nine locales")
+        failures.append("web: runtime supportedLocales must match the configured 14 locales")
     for duplicate in snapshot.get("duplicateKeys", []):
         failures.append(f"web: {duplicate['file']}: duplicate catalog source key {duplicate['key']}")
     catalogs = snapshot.get("catalogs")
@@ -787,8 +797,8 @@ def windows_runtime_snapshot() -> dict:
     script = (
         "import { pathToFileURL } from 'node:url';"
         "const mod = await import(pathToFileURL(process.argv[1]).href);"
-        "const locales = ['en','zh-Hans','zh-Hant','ja','ko','de','es','fr','ru'];"
-        "const aliases = {'en-US':'en','zh-CN':'zh-Hans','zh-TW':'zh-Hant','zh-HK':'zh-Hant','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','fr-FR':'fr','ru-RU':'ru'};"
+        "const locales = ['en','zh-Hans','zh-Hant','ja','ko','de','es','fr','ru','pt-BR','ar','it','hi','id'];"
+        "const aliases = {'en-US':'en','zh-CN':'zh-Hans','zh-TW':'zh-Hant','zh-HK':'zh-Hant','ja-JP':'ja','ko-KR':'ko','de-DE':'de','es-ES':'es','fr-FR':'fr','ru-RU':'ru','pt-BR':'pt-BR','pt-PT':'pt-BR','ar-SA':'ar','it-IT':'it','hi-IN':'hi','id-ID':'id','in-ID':'id'};"
         "const catalogs = Object.fromEntries(locales.map(l => [l, mod.stringsFor(l)]));"
         "const resolvedAliases = Object.fromEntries(Object.keys(aliases).map(a => [a, mod.stringsFor(a)]));"
         "process.stdout.write(JSON.stringify({ catalogs, aliases: resolvedAliases, expectedAliases: aliases }));"
@@ -861,7 +871,8 @@ def audit_windows(quality: bool = False) -> list[str]:
         if locale != "en" and values == english:
             failures.append(f"windows: {locale}: fell back to English catalog")
         elif locale != "en":
-            non_brand = [k for k in declared_keys if k != "appName"]
+            allowed_cognates = {("it", "file")}
+            non_brand = [k for k in declared_keys if k != "appName" and (locale, k) not in allowed_cognates]
             same_count = sum(1 for k in non_brand if values.get(k) == english.get(k))
             if non_brand and same_count > 0:
                 untranslated_keys = ", ".join(sorted(k for k in non_brand if values.get(k) == english.get(k)))

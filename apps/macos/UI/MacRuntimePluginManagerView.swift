@@ -131,7 +131,8 @@ struct MacRuntimePluginManagerView: View {
 
     private static func localizedPluginText(
         zhHans: String, zhHant: String, en: String, ja: String, ko: String,
-        de: String, es: String, fr: String, ru: String
+        de: String, es: String, fr: String, ru: String,
+        ptBR: String, ar: String, it: String, hi: String, id: String
     ) -> String {
         let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
         if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
@@ -142,17 +143,22 @@ struct MacRuntimePluginManagerView: View {
         if lang.hasPrefix("es") { return es }
         if lang.hasPrefix("fr") { return fr }
         if lang.hasPrefix("ru") { return ru }
+        if lang.hasPrefix("pt") { return ptBR }
+        if lang.hasPrefix("ar") { return ar }
+        if lang.hasPrefix("it") { return it }
+        if lang.hasPrefix("hi") { return hi }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return id }
         return en
     }
 
     private func packageRow(_ package: Package, in profile: Profile) -> some View {
         let openUILabel = Self.localizedPluginText(
             zhHans: "打开界面", zhHant: "開啟介面", en: "Open UI", ja: "UI を開く", ko: "UI 열기",
-            de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI"
+            de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI", ptBR: "Abrir UI", ar: "فتح الواجهة", it: "Apri UI", hi: "UI खोलें", id: "Buka UI"
         )
         let detailsLabel = Self.localizedPluginText(
             zhHans: "详情", zhHant: "詳情", en: "Details", ja: "詳細", ko: "세부 정보",
-            de: "Details", es: "Detalles", fr: "Détails", ru: "Подробнее"
+            de: "Details", es: "Detalles", fr: "Détails", ru: "Подробнее", ptBR: "Detalhes", ar: "التفاصيل", it: "Dettagli", hi: "विवरण", id: "Detail"
         )
         return HStack(alignment: .center, spacing: 12) {
             Button {
@@ -200,7 +206,7 @@ struct MacRuntimePluginManagerView: View {
                                         zhHans: "待配置 · MCP 已暂停", zhHant: "待設定 · MCP 已暫停", en: "Setup required · MCP paused",
                                         ja: "要設定・MCP 一時停止中", ko: "설정 필요 · MCP 일시 중지됨",
                                         de: "Einrichtung nötig · MCP pausiert", es: "Configuración pendiente · MCP en pausa",
-                                        fr: "Configuration requise · MCP en pause", ru: "Требуется настройка · MCP на паузе"
+                                        fr: "Configuration requise · MCP en pause", ru: "Требуется настройка · MCP на паузе", ptBR: "Configuração necessária · MCP pausado", ar: "الإعداد مطلوب · تم إيقاف MCP مؤقتاً", it: "Configurazione richiesta · MCP in pausa", hi: "सेटअप आवश्यक है · MCP रोका गया", id: "Pengaturan diperlukan · MCP dijeda"
                                     ))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(MacDesignColor.warning)
@@ -212,7 +218,7 @@ struct MacRuntimePluginManagerView: View {
                                         zhHans: "待配置", zhHant: "待設定", en: "Setup required",
                                         ja: "要設定", ko: "설정 필요",
                                         de: "Einrichtung nötig", es: "Configuración pendiente",
-                                        fr: "Configuration requise", ru: "Требуется настройка"
+                                        fr: "Configuration requise", ru: "Требуется настройка", ptBR: "Configuração necessária", ar: "الإعداد مطلوب", it: "Configurazione richiesta", hi: "सेटअप आवश्यक है", id: "Pengaturan diperlukan"
                                     ))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(MacDesignColor.warning)
@@ -348,7 +354,8 @@ struct MacAddPluginSheet: View {
 
     private static func localized(
         zhHans: String, zhHant: String, en: String, ja: String, ko: String,
-        de: String, es: String, fr: String, ru: String
+        de: String, es: String, fr: String, ru: String,
+        ptBR: String, ar: String, it: String, hi: String, id: String
     ) -> String {
         let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
         if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
@@ -359,6 +366,11 @@ struct MacAddPluginSheet: View {
         if lang.hasPrefix("es") { return es }
         if lang.hasPrefix("fr") { return fr }
         if lang.hasPrefix("ru") { return ru }
+        if lang.hasPrefix("pt") { return ptBR }
+        if lang.hasPrefix("ar") { return ar }
+        if lang.hasPrefix("it") { return it }
+        if lang.hasPrefix("hi") { return hi }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return id }
         return en
     }
 
@@ -369,7 +381,7 @@ struct MacAddPluginSheet: View {
                     zhHans: "检索并安装插件", zhHant: "檢索並安裝外掛", en: "Search & install plugin",
                     ja: "プラグインを検索してインストール", ko: "플러그인 검색 및 설치",
                     de: "Plugin suchen & installieren", es: "Buscar e instalar plugin",
-                    fr: "Rechercher et installer une extension", ru: "Поиск и установка плагина"
+                    fr: "Rechercher et installer une extension", ru: "Поиск и установка плагина", ptBR: "Pesquisar e instalar plugin", ar: "البحث عن ملحق وتثبيته", it: "Cerca e installa plugin", hi: "प्लगइन खोजें और इंस्टॉल करें", id: "Cari & pasang plugin"
                 ))
                 .font(.title2.weight(.semibold))
                 Text(Self.localized(
@@ -381,7 +393,12 @@ struct MacAddPluginSheet: View {
                     de: "Paketnamen, GitHub-URL oder lokalen Ordner eingeben. Nola sucht, lädt und installiert kompatible Plugins automatisch ohne externe CLI.",
                     es: "Introduce un nombre de paquete, URL de GitHub o carpeta local. Nola busca, descarga e instala plugins compatibles automáticamente sin CLI externa.",
                     fr: "Saisissez un nom de paquet, une URL GitHub ou un dossier local. Nola recherche, télécharge et installe automatiquement les extensions compatibles sans CLI externe.",
-                    ru: "Введите имя пакета, URL репозитория GitHub или локальную папку. Nola автоматически найдёт, скачает и установит совместимый плагин без внешнего CLI."
+                    ru: "Введите имя пакета, URL репозитория GitHub или локальную папку. Nola автоматически найдёт, скачает и установит совместимый плагин без внешнего CLI.",
+                    ptBR: "Digite o nome do pacote, a URL do repositório GitHub ou uma pasta local. O Nola pesquisa, baixa e instala plugins compatíveis automaticamente sem CLI externa.",
+                    ar: "أدخل اسم الحزمة أو رابط مستودع GitHub أو مجلدًا محليًا. يبحث Nola عن الإضافات المتوافقة ويحمّلها ويثبّتها تلقائيًا دون الحاجة لأي CLI خارجي.",
+                    it: "Inserisci un nome pacchetto, un URL repository GitHub o una cartella locale. Nola cerca, scarica e installa automaticamente i plugin compatibili senza CLI esterna.",
+                    hi: "पैकेज नाम, GitHub रिपॉजिटरी URL या स्थानीय फ़ोल्डर दर्ज करें। Nola बिना किसी बाहरी CLI के संगत प्लगइन स्वतः खोजकर डाउनलोड और इंस्टॉल करता है।",
+                    id: "Masukkan nama paket, URL repositori GitHub, atau folder lokal. Nola otomatis mencari, mengunduh, dan memasang plugin yang kompatibel tanpa CLI eksternal."
                 ))
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -394,7 +411,7 @@ struct MacAddPluginSheet: View {
                     en: "Plugin name, repository URL, or local path",
                     ja: "プラグイン名、リポジトリ URL、またはローカルパス", ko: "플러그인 이름, 저장소 URL 또는 로컬 경로",
                     de: "Plugin-Name, Repository-URL oder lokaler Pfad", es: "Nombre del plugin, URL o ruta local",
-                    fr: "Nom du plugin, URL du dépôt ou chemin local", ru: "Имя плагина, URL или локальный путь"
+                    fr: "Nom du plugin, URL du dépôt ou chemin local", ru: "Имя плагина, URL или локальный путь", ptBR: "Nome do plugin, URL do repositório ou caminho local", ar: "اسم الإضافة أو عنوان URL للمستودع أو المسار المحلي", it: "Nome del plugin, URL del repository o percorso locale", hi: "प्लगइन नाम, रिपॉजिटरी URL या स्थानीय पथ", id: "Nama plugin, URL repositori, atau jalur lokal"
                 )
                 Text(sourceLabel).font(.headline)
                 HStack(spacing: 8) {
@@ -420,14 +437,16 @@ struct MacAddPluginSheet: View {
                 zhHans: "兼容格式", zhHant: "相容格式", en: "Plugin format",
                 ja: "プラグイン形式", ko: "플러그인 형식",
                 de: "Plugin-Format", es: "Formato de plugin",
-                fr: "Format d’extension", ru: "Формат плагина"
+                fr: "Format d’extension", ru: "Формат плагина", ptBR: "Formato do plugin", ar: "تنسيق الإضافة", it: "Formato del plugin", hi: "प्लगइन फ़ॉर्मैट", id: "Format plugin"
             )) {
                 Picker(String(localized: "Runtime"), selection: Binding(get: { destination ?? Self.autoDestinationID }, set: { destination = $0 })) {
                     Text(verbatim: Self.localized(
                         zhHans: "自动识别（推荐）", zhHant: "自動識別（推薦）", en: "Auto-detect (Recommended)",
                         ja: "自動検出（推奨）", ko: "자동 감지(권장)",
                         de: "Automatisch erkennen (Empfohlen)", es: "Detección automática (Recomendado)",
-                        fr: "Détection automatique (Recommandé)", ru: "Автоопределение (рекомендуется)"
+                        fr: "Détection automatique (Recommandé)", ru: "Автоопределение (рекомендуется)",
+                        ptBR: "Detecção automática (Recomendado)", ar: "اكتشاف تلقائي (موصى به)",
+                        it: "Rilevamento automatico (Consigliato)", hi: "स्वतः पहचानें (अनुशंसित)", id: "Deteksi otomatis (Disarankan)"
                     )).tag(Self.autoDestinationID)
                     ForEach(profiles) { Text(verbatim: $0.title).tag($0.id) }
                 }
@@ -455,7 +474,7 @@ struct MacAddPluginSheet: View {
                         de: "Plugin und Abhängigkeiten werden gesucht, geladen und installiert…",
                         es: "Buscando, descargando e instalando el plugin y sus dependencias…",
                         fr: "Recherche, téléchargement et installation de l’extension et de ses dépendances…",
-                        ru: "Поиск, загрузка и установка плагина и зависимостей…"
+                        ru: "Поиск, загрузка и установка плагина и зависимостей…", ptBR: "Pesquisando, baixando e instalando plugin e dependências…", ar: "جارٍ البحث عن الإضافة والتبعيات وتنزيلها وتثبيتها…", it: "Ricerca, download e installazione di plugin e dipendenze…", hi: "प्लगइन और डिपेंडेंसी खोज रहा है, डाउनलोड कर रहा है और इंस्टॉल कर रहा है…", id: "Mencari, mengunduh, dan memasang plugin & dependensi…"
                     ))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -478,13 +497,13 @@ struct MacAddPluginSheet: View {
                         zhHans: "正在检索并安装…", zhHant: "正在檢索並安裝…", en: "Installing…",
                         ja: "インストール中…", ko: "설치 중…",
                         de: "Wird installiert…", es: "Instalando…",
-                        fr: "Installation…", ru: "Установка…"
+                        fr: "Installation…", ru: "Установка…", ptBR: "Instalando…", ar: "جارٍ التثبيت…", it: "Installazione…", hi: "इंस्टॉल हो रहा है…", id: "Menginstal…"
                     )
                     : Self.localized(
                         zhHans: "检索并安装", zhHant: "檢索並安裝", en: "Search & install",
                         ja: "検索してインストール", ko: "검색 및 설치",
                         de: "Suchen & installieren", es: "Buscar e instalar",
-                        fr: "Rechercher et installer", ru: "Найти и установить"
+                        fr: "Rechercher et installer", ru: "Найти и установить", ptBR: "Pesquisar e instalar", ar: "البحث والتثبيت", it: "Cerca e installa", hi: "खोजें और इंस्टॉल करें", id: "Cari & pasang"
                     )
                 ) {
                     if let selected { install(selected, installableSource) }
@@ -518,7 +537,8 @@ struct MacPluginConfigurationSheet: View {
 
     private static func localized(
         zhHans: String, zhHant: String, en: String, ja: String, ko: String,
-        de: String, es: String, fr: String, ru: String
+        de: String, es: String, fr: String, ru: String,
+        ptBR: String, ar: String, it: String, hi: String, id: String
     ) -> String {
         let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
         if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
@@ -529,6 +549,11 @@ struct MacPluginConfigurationSheet: View {
         if lang.hasPrefix("es") { return es }
         if lang.hasPrefix("fr") { return fr }
         if lang.hasPrefix("ru") { return ru }
+        if lang.hasPrefix("pt") { return ptBR }
+        if lang.hasPrefix("ar") { return ar }
+        if lang.hasPrefix("it") { return it }
+        if lang.hasPrefix("hi") { return hi }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return id }
         return en
     }
 
@@ -576,7 +601,7 @@ struct MacPluginConfigurationSheet: View {
                                     de: "Einrichtung nötig · MCP pausiert. Fülle die erforderlichen Felder unten aus, um die MCP-Server zu starten.",
                                     es: "Configuración pendiente · MCP en pausa. Completa y aplica los campos obligatorios para iniciar los servidores MCP.",
                                     fr: "Configuration requise · MCP en pause. Remplissez et appliquez les champs requis ci-dessous pour démarrer les serveurs MCP.",
-                                    ru: "Требуется настройка · MCP на паузе. Заполните и примените обязательные поля ниже, чтобы запустить MCP-серверы."
+                                    ru: "Требуется настройка · MCP на паузе. Заполните и примените обязательные поля ниже, чтобы запустить MCP-серверы.", ptBR: "Configuração necessária · MCP pausado. Conclua e aplique a configuração obrigatória abaixo para iniciar os servidores MCP deste plugin.", ar: "الإعداد مطلوب · تم إيقاف MCP مؤقتاً. أكمل الإعداد المطلوب أدناه وطبّقه لبدء خوادم MCP الخاصة بهذه الإضافة.", it: "Configurazione richiesta · MCP in pausa. Completa e applica la configurazione richiesta di seguito per avviare i server MCP di questo plugin.", hi: "सेटअप आवश्यक है · MCP रोका गया। इस प्लगइन के MCP सर्वर शुरू करने के लिए नीचे दिया आवश्यक कॉन्फ़िगरेशन पूरा करें और लागू करें।", id: "Pengaturan diperlukan · MCP dijeda. Lengkapi dan terapkan konfigurasi yang diperlukan di bawah ini untuk menjalankan server MCP plugin ini."
                                 ),
                                 kind: .warning
                             )
@@ -590,7 +615,7 @@ struct MacPluginConfigurationSheet: View {
                                         en: "Plugin lifecycle hooks are active.",
                                         ja: "プラグインのライフサイクル Hook は有効です。", ko: "플러그인 수명 주기 Hook이 활성화되었습니다.",
                                         de: "Plugin-Lifecycle-Hooks sind aktiv.", es: "Los hooks de ciclo de vida del plugin están activos.",
-                                        fr: "Les hooks de cycle de vie de l’extension sont actifs.", ru: "Хуки жизненного цикла плагина активны."
+                                        fr: "Les hooks de cycle de vie de l’extension sont actifs.", ru: "Хуки жизненного цикла плагина активны.", ptBR: "Os hooks de ciclo de vida do plugin estão ativos.", ar: "خطافات دورة حياة الإضافة نشطة.", it: "Gli hook del ciclo di vita del plugin sono attivi.", hi: "प्लगइन लाइफसाइकल Hook सक्रिय हैं।", id: "Hook siklus hidup plugin aktif."
                                     )
                                     : Self.localized(
                                         zhHans: "请在「设置 → 生命周期 Hook」中启用插件 Hook 以生效。",
@@ -601,7 +626,7 @@ struct MacPluginConfigurationSheet: View {
                                         de: "Aktiviere Plugin-Hooks unter Einstellungen → Lifecycle-Hooks.",
                                         es: "Activa los hooks de plugins en Ajustes → Hooks de ciclo de vida.",
                                         fr: "Activez les hooks d’extension dans Paramètres → Hooks de cycle de vie.",
-                                        ru: "Включите хуки плагинов в Настройки → Хуки жизненного цикла."
+                                        ru: "Включите хуки плагинов в Настройки → Хуки жизненного цикла.", ptBR: "Ative os hooks de plugin em Configurações → Hooks do ciclo de vida para ativar.", ar: "فعّل خطافات الإضافات في الإعدادات ← خطافات دورة الحياة للتنشيط.", it: "Attiva gli hook dei plugin in Impostazioni → Hook del ciclo di vita per attivare.", hi: "सक्रिय करने के लिए सेटिंग्स → लाइफसाइकल Hooks में प्लगइन Hooks सक्षम करें।", id: "Aktifkan hook plugin di Pengaturan → Hook Siklus Hidup untuk mengaktifkan."
                                     )
                                 )
                                 .font(.callout)
@@ -615,7 +640,7 @@ struct MacPluginConfigurationSheet: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(Self.localized(
                                     zhHans: "插件界面", zhHant: "外掛介面", en: "Plugin UI", ja: "プラグイン UI", ko: "플러그인 UI",
-                                    de: "Plugin-Oberfläche", es: "Interfaz del plugin", fr: "Interface d’extension", ru: "Интерфейс плагина"
+                                    de: "Plugin-Oberfläche", es: "Interfaz del plugin", fr: "Interface d’extension", ru: "Интерфейс плагина", ptBR: "UI do plugin", ar: "واجهة الإضافة", it: "UI del plugin", hi: "प्लगइन UI", id: "UI Plugin"
                                 )).font(.headline)
                                 ForEach(pages) { page in
                                     HStack {
@@ -624,7 +649,7 @@ struct MacPluginConfigurationSheet: View {
                                         if let openPage {
                                             Button(Self.localized(
                                                 zhHans: "打开界面", zhHant: "開啟介面", en: "Open UI", ja: "UI を開く", ko: "UI 열기",
-                                                de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI"
+                                                de: "UI öffnen", es: "Abrir interfaz", fr: "Ouvrir l’interface", ru: "Открыть UI", ptBR: "Abrir UI", ar: "فتح الواجهة", it: "Apri UI", hi: "UI खोलें", id: "Buka UI"
                                             )) {
                                                 openPage(MacDesktopPluginPage(id: page.id, title: page.title, package: displayTitle))
                                             }
@@ -678,7 +703,7 @@ struct MacPluginConfigurationSheet: View {
                                 de: "Dieses Plugin benötigt keine zusätzliche Konfiguration und ist sofort einsatzbereit.",
                                 es: "Este plugin no requiere configuración adicional y está listo para usarse al activarlo.",
                                 fr: "Cette extension ne nécessite aucune configuration supplémentaire et est prête dès son activation.",
-                                ru: "Этому плагину не требуется дополнительная настройка — он готов к работе сразу после включения."
+                                ru: "Этому плагину не требуется дополнительная настройка — он готов к работе сразу после включения.", ptBR: "Este plugin não requer configuração extra e fica pronto para uso ao ser ativado.", ar: "لا يتطلب هذا المكوّن الإضافي أي إعدادات إضافية وهو جاهز للاستخدام عند تفعيله.", it: "Questo plugin non richiede configurazioni aggiuntive ed è pronto all'uso una volta abilitato.", hi: "इस प्लगइन को किसी अतिरिक्त कॉन्फ़िगरेशन की आवश्यकता नहीं है और सक्षम होने पर यह उपयोग के लिए तैयार है।", id: "Plugin ini tidak memerlukan konfigurasi tambahan dan siap digunakan saat diaktifkan."
                             ))
                             .font(.callout)
                             .foregroundStyle(.secondary)

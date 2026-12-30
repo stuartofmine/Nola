@@ -1843,7 +1843,7 @@ impl TuiApp {
         if let Some(active) = &self.active_expert {
             let peer = self.resolve_expert(&active.id)?.ok_or_else(|| format!("{}: {}", self.locale.pick([
                 "Expert unavailable", "专家不可用", "專家無法使用", "専門家を利用できません", "전문가를 사용할 수 없습니다",
-                "Experte nicht verfügbar", "Experto no disponible", "Expert indisponible", "Эксперт недоступен",
+                "Experte nicht verfügbar", "Experto no disponible", "Expert indisponible", "Эксперт недоступен", "Especialista indisponível", "الخبير غير متاح", "Esperto non disponibile", "विशेषज्ञ अनुपलब्ध है", "Pakar tidak tersedia",
             ]), active.name))?;
             selected.insert(peer.id);
         }
@@ -1923,7 +1923,7 @@ impl TuiApp {
             "Alle Hintergrund-Subagenten sind abgeschlossen. Fasse ihre Ergebnisse prägnant für den Benutzer zusammen.",
             "Todos los subagentes en segundo plano han finalizado. Resume sus resultados de forma concisa para el usuario.",
             "Tous les sous-agents en arrière-plan sont terminés. Résume leurs résultats de manière concise pour l'utilisateur.",
-            "Все фоновые субагенты завершены. Кратко обобщи их результаты для пользователя.",
+            "Все фоновые субагенты завершены. Кратко обобщи их результаты для пользователя.", "Todos os subagentes em segundo plano foram concluídos. Resuma suas descobertas e resultados de forma concisa para o usuário.", "اكتمل عمل جميع الوكلاء الفرعيين في الخلفية. لخّص نتائجهم وما توصّلوا إليه بإيجاز للمستخدم.", "Tutti i sotto-agenti in background hanno completato. Riassumi in modo conciso le loro scoperte e i risultati per l'utente.", "सभी बैकग्राउंड सब-एजेंट पूरे हो गए हैं। उपयोगकर्ता के लिए उनके निष्कर्षों और परिणामों का संक्षेप में सारांश दें।", "Semua subagen latar belakang telah selesai. Ringkas temuan dan hasilnya secara singkat untuk pengguna.",
         ]).to_string();
         self.submit_turn_inner(prompt, None, false, None);
         true
@@ -2293,7 +2293,7 @@ impl TuiApp {
                             (s, c, preview)
                         }).collect();
                         let has_non_empty = with_meta.iter().any(|(_, c, _)| *c > 0);
-                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ.", "msgs", "رسائل", "msg", "संदेश", "pesan"]);
                         let here_tag = self.locale.t("here", "本目录");
                         let empty_preview = self.locale.t("(no messages yet)", "（暂无消息）");
                         let live = crate::live_chats::list(&self.store, &crate::shared_conversation_runtime(), self.locale);
@@ -2346,7 +2346,7 @@ impl TuiApp {
                         self.open_or_queue_modal(ActiveModal::Picker(picker));
                     } else {
                         let now_ms = now_ms();
-                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ.", "msgs", "رسائل", "msg", "संदेश", "pesan"]);
                         let lines: Vec<String> = list.into_iter().take(15).map(|s| {
                         let mark = if s.id == self.session_id { "●" } else { " " };
                         let short_id: String = s.id.chars().take(8).collect();
@@ -2437,7 +2437,7 @@ impl TuiApp {
             command.name, crate::slash_commands::written(command, TERMINAL, self.locale), self.locale.pick(command.text), false,
         )).collect();
         self.open_picker(PickerKind::Command, self.locale.pick([
-            "Commands", "命令", "命令", "コマンド", "명령어", "Befehle", "Comandos", "Commandes", "Команды",
+            "Commands", "命令", "命令", "コマンド", "명령어", "Befehle", "Comandos", "Commandes", "Команды", "Comandos", "الأوامر", "Comandi", "कमांड्स", "Perintah",
         ]), items);
     }
 
@@ -2541,7 +2541,7 @@ impl TuiApp {
                 }
                 Ok(false) => {
                     self.cancel_message_edit();
-                    self.push_error(self.locale.pick(["Conversation changed. Reopen the message.", "会话已更新，请重新打开要编辑的消息。", "對話已更新，請重新開啟訊息。", "会話が更新されました。メッセージを開き直してください。", "대화가 변경되었습니다. 메시지를 다시 여세요.", "Unterhaltung geändert. Nachricht erneut öffnen.", "La conversación cambió. Vuelve a abrir el mensaje.", "La conversation a changé. Rouvrez le message.", "Диалог изменился. Откройте сообщение снова."]));
+                    self.push_error(self.locale.pick(["Conversation changed. Reopen the message.", "会话已更新，请重新打开要编辑的消息。", "對話已更新，請重新開啟訊息。", "会話が更新されました。メッセージを開き直してください。", "대화가 변경되었습니다. 메시지를 다시 여세요.", "Unterhaltung geändert. Nachricht erneut öffnen.", "La conversación cambió. Vuelve a abrir el mensaje.", "La conversation a changé. Rouvrez le message.", "Диалог изменился. Откройте сообщение снова.", "A conversa mudou. Reabra a mensagem.", "تغيّرت المحادثة. أعد فتح الرسالة.", "La conversazione è cambiata. Riapri il messaggio.", "बातचीत बदल गई है। संदेश फिर से खोलें।", "Percakapan berubah. Buka ulang pesan tersebut."]));
                     return;
                 }
                 Err(error) => { self.push_error(error.to_string()); return; }
@@ -3003,7 +3003,7 @@ impl TuiApp {
                 "Another command is still running. Press Esc to stop it.", "上一条命令还在运行，按 Esc 可停止。", "上一條命令還在執行，按 Esc 可停止。",
                 "前のコマンドがまだ実行中です。Esc で停止できます。", "이전 명령이 아직 실행 중입니다. Esc로 중지하세요.",
                 "Ein anderer Befehl läuft noch. Mit Esc stoppen.", "Otro comando sigue en ejecución. Pulsa Esc para detenerlo.",
-                "Une autre commande est en cours. Échap pour l’arrêter.", "Другая команда ещё выполняется. Esc — остановить.",
+                "Une autre commande est en cours. Échap pour l’arrêter.", "Другая команда ещё выполняется. Esc — остановить.", "Outro comando ainda está em execução. Pressione Esc para pará-lo.", "لا يزال هناك أمر آخر قيد التشغيل. اضغط Esc لإيقافه.", "Un altro comando è ancora in esecuzione. Premi Esc per interromperlo.", "एक अन्य कमांड अभी भी चल रहा है। इसे रोकने के लिए Esc दबाएँ।", "Perintah lain masih berjalan. Tekan Esc untuk menghentikannya.",
             ]));
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3030,7 +3030,7 @@ impl TuiApp {
 
     fn finish_user_shell(&mut self, command: String, output: String, ok: bool) {
         let cancelled = self.user_shell.take().is_some_and(|flag| flag.load(Ordering::SeqCst));
-        let shown = if output.is_empty() { self.locale.pick(["(no output)", "（无输出）", "（無輸出）", "（出力なし）", "(출력 없음)", "(keine Ausgabe)", "(sin salida)", "(aucune sortie)", "(нет вывода)"]).to_owned() } else { output.clone() };
+        let shown = if output.is_empty() { self.locale.pick(["(no output)", "（无输出）", "（無輸出）", "（出力なし）", "(출력 없음)", "(keine Ausgabe)", "(sin salida)", "(aucune sortie)", "(нет вывода)", "(sem saída)", "(لا يوجد مخرجات)", "(nessun output)", "(कोई आउटपुट नहीं)", "(tidak ada output)"]).to_owned() } else { output.clone() };
         let (kind, title) = if ok { (TranscriptKind::System, "") } else { (TranscriptKind::Error, "!") };
         self.push_entry(kind, title, shown);
         if cancelled { return; }
@@ -3053,11 +3053,11 @@ impl TuiApp {
         if items.is_empty() {
             return self.push_system(self.locale.pick([
                 "No earlier messages.", "还没有历史消息。", "還沒有歷史訊息。", "過去のメッセージはありません。", "이전 메시지가 없습니다.",
-                "Keine früheren Nachrichten.", "No hay mensajes anteriores.", "Aucun message précédent.", "Предыдущих сообщений нет.",
+                "Keine früheren Nachrichten.", "No hay mensajes anteriores.", "Aucun message précédent.", "Предыдущих сообщений нет.", "Não há mensagens anteriores.", "لا توجد رسائل سابقة.", "Nessun messaggio precedente.", "कोई पिछला संदेश नहीं है।", "Tidak ada pesan sebelumnya.",
             ]));
         }
         self.open_picker(PickerKind::History, self.locale.pick([
-            "Earlier messages", "历史消息", "歷史訊息", "過去のメッセージ", "이전 메시지", "Frühere Nachrichten", "Mensajes anteriores", "Messages précédents", "Предыдущие сообщения",
+            "Earlier messages", "历史消息", "歷史訊息", "過去のメッセージ", "이전 메시지", "Frühere Nachrichten", "Mensajes anteriores", "Messages précédents", "Предыдущие сообщения", "Mensagens anteriores", "الرسائل السابقة", "Messaggi precedenti", "पिछले संदेश", "Pesan sebelumnya",
         ]), items);
     }
 
@@ -3140,7 +3140,7 @@ impl TuiApp {
                         Ok(None) => {}
                         Err(error) => self.push_error(error),
                     },
-                    Ok(None) => self.push_error(self.locale.pick(["No matching message.", "未找到对应消息。", "找不到對應訊息。", "該当するメッセージがありません。", "해당 메시지가 없습니다.", "Keine passende Nachricht.", "Mensaje no encontrado.", "Message introuvable.", "Сообщение не найдено."])),
+                    Ok(None) => self.push_error(self.locale.pick(["No matching message.", "未找到对应消息。", "找不到對應訊息。", "該当するメッセージがありません。", "해당 메시지가 없습니다.", "Keine passende Nachricht.", "Mensaje no encontrado.", "Message introuvable.", "Сообщение не найдено.", "Nenhuma mensagem correspondente.", "لا توجد رسالة مطابقة.", "Nessun messaggio corrispondente.", "कोई मेल खाने वाला संदेश नहीं।", "Tidak ada pesan yang cocok."])),
                     Err(error) => self.push_error(error.to_string()),
                 }
             }
@@ -3188,13 +3188,13 @@ impl TuiApp {
                              "已從檢查點 {0} 復原（{1} 處檔案變更）。", "チェックポイント {0} から元に戻しました（{1} 件の変更）。",
                              "체크포인트 {0}에서 실행 취소됨 ({1}개 파일 변경).", "Änderungen von {0} rückgängig gemacht ({1} Dateiänderung(en)).",
                              "Deshecho desde {0} ({1} cambio(s) de archivo).", "Annulation appliquée depuis {0} ({1} modification(s)).",
-                             "Отменено из {0} ({1} изм. файлов)."]
+                             "Отменено из {0} ({1} изм. файлов).", "Desfazer aplicado a partir de {0} ({1} alteração(ões) de arquivo).", "تم التراجع من {0} ({1} من تغييرات الملفات).", "Annullamento applicato da {0} ({1} modifica/he ai file).", "{0} से पूर्ववत लागू किया गया ({1} फ़ाइल परिवर्तन)।", "Urungkan diterapkan dari {0} ({1} perubahan file)."]
                         } else {
                             ["Redo applied from {0} ({1} file change(s)).", "已从检查点 {0} 重做（{1} 处文件变更）。",
                              "已從檢查點 {0} 重做（{1} 處檔案變更）。", "チェックポイント {0} からやり直しました（{1} 件の変更）。",
                              "체크포인트 {0}에서 다시 실행됨 ({1}개 파일 변경).", "Änderungen von {0} wiederhergestellt ({1} Dateiänderung(en)).",
                              "Rehecho desde {0} ({1} cambio(s) de archivo).", "Rétablissement appliqué depuis {0} ({1} modification(s)).",
-                             "Повторено из {0} ({1} изм. файлов)."]
+                             "Повторено из {0} ({1} изм. файлов).", "Refazer aplicado de {0} ({1} alteração(ões) de arquivo).", "تم تطبيق الإعادة من {0} ({1} تغيير(ات) في الملفات).", "Ripetizione applicata da {0} ({1} modifica/he ai file).", "{0} से रीडू लागू किया गया ({1} फ़ाइल परिवर्तन).", "Redo diterapkan dari {0} ({1} perubahan file)."]
                         };
                         self.push_system(self.locale.fmt(msgs, &[("{0}", &id), ("{1}", &effects.len().to_string())]));
                     }
@@ -3250,7 +3250,7 @@ impl TuiApp {
         }
         crate::execution_backends::hydrate_external_provider_env_policies(&self.store);
         let external = self.locale.pick([
-            "external agent", "外部代理", "外部代理", "外部エージェント", "외부 에이전트", "externer Agent", "agente externo", "agent externe", "внешний агент",
+            "external agent", "外部代理", "外部代理", "外部エージェント", "외부 에이전트", "externer Agent", "agente externo", "agent externe", "внешний агент", "agente externo", "وكيل خارجي", "agente esterno", "बाहरी एजेंट", "agen eksternal",
         ]);
         for backend in crate::execution_backends::inventory_with_usage(false, false) {
             let Some(bid) = backend.get("id").and_then(Value::as_str) else { continue };
@@ -3290,7 +3290,7 @@ impl TuiApp {
             let active_hdr = if let Some(agent) = &self.agent {
                 self.locale.fmt([
                     "Active external agent: {0} ({1})", "当前外部代理：{0}（{1}）", "目前外部代理：{0}（{1}）", "現在の外部エージェント：{0}（{1}）", "현재 외부 에이전트: {0} ({1})",
-                    "Aktiver externer Agent: {0} ({1})", "Agente externo activo: {0} ({1})", "Agent externe actif : {0} ({1})", "Текущий внешний агент: {0} ({1})",
+                    "Aktiver externer Agent: {0} ({1})", "Agente externo activo: {0} ({1})", "Agent externe actif : {0} ({1})", "Текущий внешний агент: {0} ({1})", "Agente externo ativo: {0} ({1})", "الوكيل الخارجي النشط: {0} ({1})", "Agente esterno attivo: {0} ({1})", "सक्रिय बाहरी एजेंट: {0} ({1})", "Agen eksternal aktif: {0} ({1})",
                 ], &[("{0}", crate::execution_backends::agent_name(&agent.id)), ("{1}", agent.model.as_deref().unwrap_or(self.locale.own_default()))])
             } else {
                 self.live_route.as_ref().map_or_else(|| self.model_unavailable_notice().to_owned(), |route| format!(
@@ -3326,7 +3326,7 @@ impl TuiApp {
                     "{0} is not installed on this computer, or Nola cannot find it.", "这台电脑没有安装 {0}，或者 Nola 找不到它。", "這台電腦沒有安裝 {0}，或者 Nola 找不到它。",
                     "{0} はこのコンピューターにインストールされていないか、Nola が見つけられません。", "이 컴퓨터에 {0}이(가) 설치되어 있지 않거나 Nola가 찾을 수 없습니다.",
                     "{0} ist auf diesem Computer nicht installiert, oder Nola findet es nicht.", "{0} no está instalado en este ordenador o Nola no lo encuentra.",
-                    "{0} n'est pas installé sur cet ordinateur, ou Nola ne le trouve pas.", "{0} не установлен на этом компьютере, или Nola не может его найти.",
+                    "{0} n'est pas installé sur cet ordinateur, ou Nola ne le trouve pas.", "{0} не установлен на этом компьютере, или Nola не может его найти.", "{0} não está instalado neste computador ou o Nola não consegue encontrá-lo.", "{0} غير مثبّت على هذا الكمبيوتر، أو يتعذر على Nola العثور عليه.", "{0} non è installato su questo computer oppure Nola non riesce a trovarlo.", "{0} इस कंप्यूटर पर इंस्टॉल नहीं है, या Nola इसे ढूंढ नहीं पा रहा है।", "{0} tidak terpasang di komputer ini, atau Nola tidak dapat menemukannya.",
                 ], &[("{0}", &disp)]));
             }
             let chosen_m = ext_mid.map(ToString::to_string).or_else(|| crate::execution_backends::turn_model(&bid, None));
@@ -3350,14 +3350,14 @@ impl TuiApp {
                             "No running local model process found.", "未发现正在运行的本地模型进程。", "未發現正在執行的本機模型進程。",
                             "実行中のローカルモデルプロセスは見つかりませんでした。", "실행 중인 로컬 모델 프로세스를 찾을 수 없습니다.",
                             "Kein laufender lokaler Modellprozess gefunden.", "No se encontró ningún proceso de modelo local en ejecución.",
-                            "Aucun processus de modèle local en cours d'exécution.", "Запущенные процессы локальных моделей не найдены.",
+                            "Aucun processus de modèle local en cours d'exécution.", "Запущенные процессы локальных моделей не найдены.", "Nenhum processo de modelo local em execução encontrado.", "لم يتم العثور على عملية نموذج محلي قيد التشغيل.", "Nessun processo di modello locale in esecuzione trovato.", "कोई चलता हुआ स्थानीय मॉडल प्रोसेस नहीं मिला।", "Tidak ditemukan proses model lokal yang sedang berjalan.",
                         ]));
                     } else {
                         let count_str = count.to_string();
                         self.push_system(self.locale.fmt([
                             "Stopped {0} local model process(es).", "已停止 {0} 个本地模型进程。", "已停止 {0} 個本機模型進程。",
                             "{0} 件のローカルモデルプロセスを停止しました。", "로컬 모델 프로세스 {0}개를 중지했습니다.", "{0} lokale(n) Modellprozess(e) gestoppt.",
-                            "Se detuvieron {0} proceso(s) de modelo local.", "{0} processus de modèle local arrêté(s).", "Остановлено процессов локальных моделей: {0}.",
+                            "Se detuvieron {0} proceso(s) de modelo local.", "{0} processus de modèle local arrêté(s).", "Остановлено процессов локальных моделей: {0}.", "{0} processo(s) de modelo local interrompido(s).", "تم إيقاف {0} من عمليات النموذج المحلي.", "Arrestati {0} processi di modelli locali.", "{0} स्थानीय मॉडल प्रक्रिया(एँ) रोकी गईं।", "{0} proses model lokal dihentikan.",
                         ], &[("{0}", count_str.as_str())]));
                     }
                 }
@@ -3435,7 +3435,7 @@ impl TuiApp {
                 "已为当前会话临时切换模型为 {0}:{1}（未在已配置列表中，未写入默认配置）", "已為目前工作階段暫時切換模型為 {0}:{1}（未在已設定列表中，未寫入預設設定）",
                 "現在のセッションのモデルを一時的に {0}:{1} に切り替えました（未登録のため既定設定は未変更）", "현재 세션 모델을 {0}:{1}(으)로 임시 전환했습니다 (미등록 모델 ID; 기본 설정 유지)",
                 "Sitzungsmodell vorübergehend auf {0}:{1} umgestellt (unbekannte Modell-ID; Standard unverändert)", "Modelo de sesión cambiado temporalmente a {0}:{1} (ID no reconocido; no se sobrescribió el predeterminado)",
-                "Modèle de session temporairement changé vers {0}:{1} (ID non reconnu ; modèle par défaut conservé)", "Модель сессии временно переключена на {0}:{1} (неизвестный ID; модель по умолчанию не изменена)",
+                "Modèle de session temporairement changé vers {0}:{1} (ID non reconnu ; modèle par défaut conservé)", "Модель сессии временно переключена на {0}:{1} (неизвестный ID; модель по умолчанию не изменена)", "Modelo da sessão alterado temporaneamente para {0}:{1} (ID de modelo não reconhecido; default_model não foi sobrescrito)", "تم تبديل نموذج الجلسة مؤقتًا إلى {0}:{1} (معرف نموذج غير معروف؛ لم تتم الكتابة فوق default_model)", "Modello di sessione cambiato temporaneamente in {0}:{1} (ID modello non riconosciuto; default_model non sovrascritto)", "सत्र मॉडल अस्थायी रूप से {0}:{1} पर बदला गया (अज्ञात मॉडल ID; default_model ओवरराइट नहीं किया गया)", "Model sesi dialihkan sementara ke {0}:{1} (ID model tidak dikenali; default_model tidak ditimpa)",
             ], &[("{0}", &route.connection_id), ("{1}", &route.model)])
         };
         crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
@@ -3485,7 +3485,7 @@ impl TuiApp {
             "已透過 OSC 52 將最新助手回覆複製到剪貼簿（{0} 字元）。", "最新の回答を OSC 52 でクリップボードにコピーしました（{0} 文字）。",
             "OSC 52로 최신 어시스턴트 응답을 클립보드에 복사했습니다 ({0}자).", "Letzte Antwort per OSC 52 in die Zwischenablage kopiert ({0} Zeichen).",
             "Última respuesta copiada al portapapeles vía OSC 52 ({0} car.).", "Dernière réponse copiée dans le presse-papiers via OSC 52 ({0} car.).",
-            "Последний ответ скопирован в буфер через OSC 52 ({0} симв.).",
+            "Последний ответ скопирован в буфер через OSC 52 ({0} симв.).", "Última resposta do assistente copiada para a área de transferência via OSC 52 ({0} caracteres).", "تم نسخ أحدث رد للمساعد إلى الحافظة عبر OSC 52 ({0} حرفاً).", "Ultima risposta dell'assistente copiata negli appunti tramite OSC 52 ({0} caratteri).", "OSC 52 के माध्यम से क्लिपबोर्ड पर नवीनतम सहायक उत्तर कॉपी किया गया ({0} वर्ण)।", "Balasan asisten terbaru disalin ke papan klip via OSC 52 ({0} karakter).",
         ], &[("{0}", &chars)]));
     }
 
@@ -3685,7 +3685,7 @@ impl TuiApp {
                     self.push_system(self.locale.fmt([
                         "Approved plan rev {0} ({1}) and exited Plan Mode.", "已批准计划 v{0}（{1}）并退出计划模式。", "已核准計畫 v{0}（{1}）並退出計畫模式。",
                         "計画 v{0}（{1}）を承認し、プランモードを終了しました。", "계획 v{0} ({1}) 승인됨 — 플랜 모드를 종료합니다.", "Plan v{0} ({1}) freigegeben und Planmodus beendet.",
-                        "Plan v{0} ({1}) aprobado y Modo Plan cerrado.", "Plan v{0} ({1}) approuvé et Mode Plan quitté.", "План v{0} ({1}) утверждён, выход из режима плана.",
+                        "Plan v{0} ({1}) aprobado y Modo Plan cerrado.", "Plan v{0} ({1}) approuvé et Mode Plan quitté.", "План v{0} ({1}) утверждён, выход из режима плана.", "Plano rev {0} ({1}) aprovado e Modo de Plano encerrado.", "تمت الموافقة على مراجعة الخطة {0} ({1}) والخروج من وضع التخطيط.", "Approvata rev {0} del piano ({1}) e uscita dalla Modalità Piano.", "योजना rev {0} ({1}) स्वीकृत की गई और प्लान मोड से बाहर आ गए।", "Revisi rencana {0} ({1}) disetujui dan keluar dari Mode Rencana.",
                     ], &[("{0}", &rev_s), ("{1}", title)]));
                     if let Some(prompt) = crate::slash_commands::start_approved_plan(&self.store, &self.session_id, self.locale) {
                         if self.running { self.queue_message(prompt); } else { self.start_turn(prompt.to_owned()); }
@@ -3767,7 +3767,7 @@ impl TuiApp {
                 "找不到子智慧體 '{0}'，輸入 `/tasks` 查看目前列表。", "サブエージェント '{0}' が見つかりません。`/tasks` で一覧を確認してください。",
                 "서브에이전트 '{0}'을(를) 찾을 수 없습니다. `/tasks` 로 목록을 확인하세요.", "Subagent '{0}' nicht gefunden. `/tasks` zeigt aktive Aufgaben.",
                 "Subagente '{0}' no encontrado. Usa `/tasks` para ver la lista.", "Sous-agent '{0}' introuvable. Utilisez `/tasks` pour la liste.",
-                "Субагент '{0}' не найден. Введите `/tasks` для списка.",
+                "Субагент '{0}' не найден. Введите `/tasks` для списка.", "Subagente '{0}' não encontrado. Execute `/tasks` para listar as tarefas.", "لم يتم العثور على الوكيل الفرعي '{0}'. شغّل `/tasks` لسرد المهام.", "Sottoagente '{0}' non trovato. Esegui `/tasks` per elencare le attività.", "सबएजेंट '{0}' नहीं मिला। कार्य सूची देखने के लिए `/tasks` चलाएँ।", "Subagen '{0}' tidak ditemukan. Jalankan `/tasks` untuk melihat daftar tugas.",
             ], &[("{0}", target)]));
         }
     }
@@ -3877,7 +3877,7 @@ impl TuiApp {
                     "找不到任務 '{0}'，輸入 `/tasks` 查看目前列表。", "タスク '{0}' が見つかりません。`/tasks` で一覧を確認してください。",
                     "작업 '{0}'을(를) 찾을 수 없습니다. `/tasks` 로 목록을 확인하세요.", "Aufgabe '{0}' nicht gefunden. `/tasks` zeigt alle Aufgaben.",
                     "Tarea '{0}' no encontrada. Usa `/tasks` para ver la lista.", "Tâche '{0}' introuvable. Utilisez `/tasks` pour la liste.",
-                    "Задача '{0}' не найдена. Введите `/tasks` для списка.",
+                    "Задача '{0}' не найдена. Введите `/tasks` для списка.", "Tarefa '{0}' não encontrada. Execute `/tasks` para listar as tarefas.", "لم يتم العثور على المهمة '{0}'. شغّل `/tasks` لسرد المهام.", "Attività '{0}' non trovata. Esegui `/tasks` per elencare le attività.", "कार्य '{0}' नहीं मिला। कार्य सूची देखने के लिए `/tasks` चलाएँ।", "Tugas '{0}' tidak ditemukan. Jalankan `/tasks` untuk melihat daftar tugas.",
                 ], &[("{0}", arg)])),
             },
             "stop" => return self.cmd_stop(arg),
@@ -3955,7 +3955,7 @@ impl TuiApp {
                         "Stopped shell job {0}.", "已停止后台终端任务 {0}。", "已停止背景終端任務 {0}。",
                         "バックグラウンドジョブ {0} を停止しました。", "백그라운드 셸 작업 {0}을(를) 중지했습니다.",
                         "Shell-Job {0} gestoppt.", "Trabajo shell {0} detenido.",
-                        "Tâche shell {0} arrêtée.", "Фоновая задача {0} остановлена.",
+                        "Tâche shell {0} arrêtée.", "Фоновая задача {0} остановлена.", "Tarefa shell {0} interrompida.", "تم إيقاف مهمة shell {0}.", "Processo shell {0} arrestato.", "शेल कार्य {0} रोका गया।", "Tugas shell {0} dihentikan.",
                     ],
                     &[("{0}", target)],
                 ));
@@ -3972,7 +3972,7 @@ impl TuiApp {
                         "已停止子智慧體 {0}（狀態={1}，{2} 步）", "サブエージェント {0} を停止しました（状態={1}、{2} ステップ）",
                         "서브에이전트 {0} 중지됨 (상태={1}, {2}단계)", "Subagent {0} gestoppt (Status={1}, Schritte={2})",
                         "Subagente {0} detenido (estado={1}, pasos={2})", "Sous-agent {0} arrêté (état={1}, étapes={2})",
-                        "Субагент {0} остановлен (статус={1}, шагов={2})",
+                        "Субагент {0} остановлен (статус={1}, шагов={2})", "Subagente {0} interrompido (status={1}, etapas={2})", "تم إيقاف الوكيل الفرعي {0} (الحالة={1}، الخطوات={2})", "Sottoagente {0} arrestato (stato={1}, passaggi={2})", "सबएजेंट {0} रोका गया (स्थिति={1}, चरण={2})", "Subagen {0} dihentikan (status={1}, langkah={2})",
                     ],
                     &[("{0}", &snap.task_id), ("{1}", st), ("{2}", &steps_s)],
                 ));
@@ -4007,7 +4007,7 @@ impl TuiApp {
                 _ => return self.push_error(self.locale.fmt(
                     ["Goal '{0}' not found.", "未找到目标 '{0}'。", "找不到目標 '{0}'。", "目標 '{0}' が見つかりません。",
                      "목표 '{0}'을(를) 찾을 수 없습니다.", "Ziel '{0}' nicht gefunden.", "Objetivo '{0}' no encontrado.",
-                     "Objectif '{0}' introuvable.", "Цель '{0}' не найдена."], &[("{0}", body)],
+                     "Objectif '{0}' introuvable.", "Цель '{0}' не найдена.", "Meta '{0}' não encontrada.", "لم يتم العثور على الهدف '{0}'.", "Obiettivo '{0}' non trovato.", "लक्ष्य '{0}' नहीं मिला।", "Tujuan '{0}' tidak ditemukan."], &[("{0}", body)],
                 )),
             }
         }
@@ -4056,7 +4056,7 @@ impl TuiApp {
         let short: String = goal.id.chars().take(8).collect();
         self.push_system(self.locale.fmt(
             ["Goal set: {0} ({1})", "已设定目标：{0}（{1}）", "已設定目標：{0}（{1}）", "目標を設定しました：{0}（{1}）", "목표 설정됨: {0} ({1})",
-             "Ziel gesetzt: {0} ({1})", "Objetivo fijado: {0} ({1})", "Objectif défini : {0} ({1})", "Цель поставлена: {0} ({1})"],
+             "Ziel gesetzt: {0} ({1})", "Objetivo fijado: {0} ({1})", "Objectif défini : {0} ({1})", "Цель поставлена: {0} ({1})", "Meta definida: {0} ({1})", "تم تعيين الهدف: {0} ({1})", "Obiettivo impostato: {0} ({1})", "लक्ष्य सेट किया गया: {0} ({1})", "Tujuan ditetapkan: {0} ({1})"],
             &[("{0}", title), ("{1}", &short)],
         ));
         Some(goal)
@@ -4078,7 +4078,7 @@ impl TuiApp {
             "Working on it in the background. The result will appear here.", "正在后台处理，完成后会在这里告诉你。", "正在背景處理，完成後會在這裡告訴你。",
             "バックグラウンドで作業中です。結果はここに表示されます。", "백그라운드에서 작업 중입니다. 결과는 여기에 표시됩니다.",
             "Läuft im Hintergrund. Das Ergebnis erscheint hier.", "Trabajando en segundo plano. El resultado aparecerá aquí.",
-            "Travail en arrière-plan. Le résultat s'affichera ici.", "Выполняется в фоне. Результат появится здесь.",
+            "Travail en arrière-plan. Le résultat s'affichera ici.", "Выполняется в фоне. Результат появится здесь.", "Trabalhando nisso em segundo plano. O resultado aparecerá aqui.", "جارٍ العمل عليه في الخلفية. ستظهر النتيجة هنا.", "Elaborazione in background in corso. Il risultato apparirà qui.", "बैकग्राउंड में इस पर काम चल रहा है। परिणाम यहाँ दिखाई देगा।", "Sedang dikerjakan di latar belakang. Hasilnya akan muncul di sini.",
         ]));
         let tx = self.worker_tx.clone();
         thread::spawn(move || {
@@ -4121,7 +4121,7 @@ impl TuiApp {
                          "已新增資料來源 {0}（{1} -> {2}）。執行 `/sources index {0}` 建立索引。", "データソース {0} を追加しました（{1} -> {2}）。`/sources index {0}` でインデックス化できます。",
                          "데이터 소스 {0} 추가됨 ({1} -> {2}). `/sources index {0}` 로 인덱싱하세요.", "Datenquelle {0} hinzugefügt ({1} -> {2}). `/sources index {0}` zum Indexieren.",
                          "Fuente de datos {0} añadida ({1} -> {2}). Usa `/sources index {0}` para indexar.", "Source de données {0} ajoutée ({1} -> {2}). Lancez `/sources index {0}`.",
-                         "Добавлен источник данных {0} ({1} -> {2}). Запустите `/sources index {0}`."],
+                         "Добавлен источник данных {0} ({1} -> {2}). Запустите `/sources index {0}`.", "Fonte de dados {0} ({1} -> {2}) adicionada. Execute `/sources index {0}` para indexar.", "تمت إضافة مصدر البيانات {0} ({1} -> {2}). شغّل `/sources index {0}` للفهرسة.", "Origine dati {0} ({1} -> {2}) aggiunta. Esegui `/sources index {0}` per indicizzare.", "डेटा स्रोत {0} ({1} -> {2}) जोड़ा गया। इंडेक्स करने के लिए `/sources index {0}` चलाएँ।", "Sumber data {0} ({1} -> {2}) ditambahkan. Jalankan `/sources index {0}` untuk mengindeks."],
                         &[("{0}", &id), ("{1}", name), ("{2}", location)],
                     )),
                     Err(e) => self.push_err_t("sources add error", "添加数据源失败", e),
@@ -4133,7 +4133,7 @@ impl TuiApp {
                     Ok(chunks) => self.push_system(self.locale.fmt(
                         ["Indexed data source {0}: {1} chunk(s).", "已索引数据源 {0}：共 {1} 个片段。", "已索引資料來源 {0}：共 {1} 個片段。",
                          "データソース {0} をインデックス化しました：{1} チャンク。", "데이터 소스 {0} 인덱싱 완료: {1}개 청크.", "Datenquelle {0} indexiert: {1} Abschnitt(e).",
-                         "Fuente de datos {0} indexada: {1} fragmento(s).", "Source de données {0} indexée : {1} fragment(s).", "Источник {0} проиндексирован: {1} фрагм."],
+                         "Fuente de datos {0} indexada: {1} fragmento(s).", "Source de données {0} indexée : {1} fragment(s).", "Источник {0} проиндексирован: {1} фрагм.", "Fonte de dados {0} indexada: {1} bloco(s).", "تمت فهرسة مصدر البيانات {0}: {1} مقطع (مقاطع).", "Origine dati {0} indicizzata: {1} frammenti.", "डेटा स्रोत {0} इंडेक्स किया गया: {1} चंक।", "Sumber data {0} diindeks: {1} bagian."],
                         &[("{0}", body), ("{1}", &chunks.to_string())],
                     )),
                     Err(e) => self.push_err_t("sources index error", "索引数据源失败", e),
@@ -4148,7 +4148,7 @@ impl TuiApp {
                     Ok(_) => self.push_system(self.locale.fmt(
                         ["No document chunks matched '{0}'.", "未找到匹配 '{0}' 的文档片段。", "找不到符合 '{0}' 的文件片段。", "'{0}' に一致するドキュメントが見つかりません。",
                          "'{0}'와(과) 일치하는 문서 청크가 없습니다.", "Keine Dokumentabschnitte für '{0}' gefunden.", "No se encontraron fragmentos para '{0}'.",
-                         "Aucun fragment de document ne correspond à '{0}'.", "Фрагменты документов по запросу '{0}' не найдены."],
+                         "Aucun fragment de document ne correspond à '{0}'.", "Фрагменты документов по запросу '{0}' не найдены.", "Nenhum trecho de documento correspondeu a '{0}'.", "لم تتطابق أي مقاطع مستندات مع '{0}'.", "Nessun frammento di documento corrisponde a '{0}'.", "कोई दस्तावेज़ खंड '{0}' से मेल नहीं खाया।", "Tidak ada potongan dokumen yang cocok dengan '{0}'."],
                         &[("{0}", body)],
                     )),
                     Err(e) => self.push_err_t("sources search error", "检索数据源失败", e),
@@ -4178,7 +4178,7 @@ impl TuiApp {
                     return self.push_error(self.locale.fmt(
                         ["MCP server '{0}' not found.", "未找到 MCP 服务 '{0}'。", "找不到 MCP 服務 '{0}'。", "MCP サーバー '{0}' が見つかりません。",
                          "MCP 서버 '{0}'을(를) 찾을 수 없습니다.", "MCP-Server '{0}' nicht gefunden.", "Servidor MCP '{0}' no encontrado.",
-                         "Serveur MCP '{0}' introuvable.", "Сервер MCP '{0}' не найден."], &[("{0}", body)],
+                         "Serveur MCP '{0}' introuvable.", "Сервер MCP '{0}' не найден.", "Servidor MCP '{0}' não encontrado.", "خادم MCP '{0}' غير موجود.", "Server MCP '{0}' non trovato.", "MCP सर्वर '{0}' नहीं मिला।", "Server MCP '{0}' tidak ditemukan."], &[("{0}", body)],
                     ));
                 };
                 let Some(url) = srv.url.clone() else {
@@ -4187,7 +4187,7 @@ impl TuiApp {
                          "MCP 服務 '{0}' 未設定用於 OAuth 的 HTTP/SSE 位址。", "MCP サーバー '{0}' に OAuth 用の HTTP/SSE URL がありません。",
                          "MCP 서버 '{0}'에 OAuth용 HTTP/SSE URL이 없습니다.", "MCP-Server '{0}' hat keine HTTP/SSE-URL für OAuth.",
                          "El servidor MCP '{0}' no tiene URL HTTP/SSE para OAuth.", "Le serveur MCP '{0}' n'a pas d'URL HTTP/SSE pour OAuth.",
-                         "У сервера MCP '{0}' нет HTTP/SSE URL для OAuth."], &[("{0}", body)],
+                         "У сервера MCP '{0}' нет HTTP/SSE URL для OAuth.", "O servidor MCP '{0}' não possui uma URL HTTP/SSE para OAuth.", "خادم MCP '{0}' لا يملك عنوان HTTP/SSE URL لـ OAuth.", "Il server MCP '{0}' non ha un URL HTTP/SSE per OAuth.", "MCP सर्वर '{0}' के पास OAuth के लिए कोई HTTP/SSE URL नहीं है।", "Server MCP '{0}' tidak memiliki URL HTTP/SSE untuk OAuth."], &[("{0}", body)],
                     ));
                 };
                 let vault = match Vault::open(default_vault_path(&self.db_path)) {
@@ -4199,7 +4199,7 @@ impl TuiApp {
                     ["Open this URL to authorize MCP '{0}':\n{1}", "请打开以下链接以授权 MCP '{0}'：\n{1}", "請開啟以下連結以授權 MCP '{0}'：\n{1}",
                      "MCP '{0}' を認可するため次の URL を開いてください：\n{1}", "MCP '{0}' 인증을 위해 다음 URL을 여세요:\n{1}",
                      "Öffne diese URL zur Autorisierung von MCP '{0}':\n{1}", "Abre esta URL para autorizar MCP '{0}':\n{1}",
-                     "Ouvrez cette URL pour autoriser MCP '{0}' :\n{1}", "Откройте эту ссылку для авторизации MCP '{0}':\n{1}"],
+                     "Ouvrez cette URL pour autoriser MCP '{0}' :\n{1}", "Откройте эту ссылку для авторизации MCP '{0}':\n{1}", "Abra esta URL para autorizar o MCP '{0}':\n{1}", "افتح عنوان URL هذا لتخويل MCP '{0}':\n{1}", "Apri questo URL per autorizzare MCP '{0}':\n{1}", "MCP '{0}' को अधिकृत करने के लिए यह URL खोलें:\n{1}", "Buka URL ini untuk mengotorisasi MCP '{0}':\n{1}"],
                     &[("{0}", sid), ("{1}", auth_url)],
                 );
                 let fmt_ok = move |sid: &str| locale.fmt(
@@ -4207,7 +4207,7 @@ impl TuiApp {
                      "MCP '{0}' OAuth 授權成功，權杖已儲存至金庫。", "MCP '{0}' の OAuth 認証に成功し、トークンを保存しました。",
                      "MCP '{0}' OAuth 인증 성공, 토큰이 저장되었습니다.", "MCP-OAuth für '{0}' erfolgreich; Token im Vault gespeichert.",
                      "MCP OAuth completado para '{0}'; tokens guardados.", "OAuth MCP réussi pour '{0}' ; jetons enregistrés.",
-                     "MCP OAuth для '{0}' выполнен; токены сохранены."], &[("{0}", sid)],
+                     "MCP OAuth для '{0}' выполнен; токены сохранены.", "MCP OAuth concluído para '{0}' e tokens salvos no Vault.", "نجح MCP OAuth لـ '{0}' وتم حفظ الرموز في Vault.", "MCP OAuth riuscito per '{0}' e token salvati in Vault.", "'{0}' के लिए MCP OAuth सफल रहा और टोकन Vault में सहेजे गए।", "MCP OAuth berhasil untuk '{0}' dan token disimpan ke Vault."], &[("{0}", sid)],
                 );
                 if self.interactive {
                     let (tx, sid, client_id, scopes) = (self.worker_tx.clone(), srv.id, srv.oauth_client_id, srv.oauth_scopes);
@@ -4215,7 +4215,7 @@ impl TuiApp {
                         ["Starting MCP OAuth 2.1 flow for '{0}'...", "正在为 '{0}' 启动 MCP OAuth 2.1 授权流程...", "正在為 '{0}' 啟動 MCP OAuth 2.1 授權流程...",
                          "'{0}' の MCP OAuth 2.1 フローを開始しています...", "'{0}'의 MCP OAuth 2.1 흐름을 시작하는 중...",
                          "Starte MCP-OAuth-2.1-Flow für '{0}'...", "Iniciando flujo MCP OAuth 2.1 para '{0}'...",
-                         "Démarrage du flux MCP OAuth 2.1 pour '{0}'...", "Запуск потока MCP OAuth 2.1 для '{0}'..."], &[("{0}", &sid)],
+                         "Démarrage du flux MCP OAuth 2.1 pour '{0}'...", "Запуск потока MCP OAuth 2.1 для '{0}'...", "Iniciando fluxo MCP OAuth 2.1 para '{0}'...", "جارٍ بدء مسار MCP OAuth 2.1 لـ '{0}'...", "Avvio del flusso MCP OAuth 2.1 per '{0}'...", "'{0}' के लिए MCP OAuth 2.1 फ़्लो शुरू किया जा रहा है...", "Memulai alur MCP OAuth 2.1 untuk '{0}'..."], &[("{0}", &sid)],
                     ));
                     thread::spawn(move || {
                         let (tx_url, sid_url) = (tx.clone(), sid.clone());
@@ -4230,7 +4230,7 @@ impl TuiApp {
                                 text: locale.fmt(
                                     ["MCP OAuth failed for '{0}': {1}", "MCP '{0}' OAuth 授权失败：{1}", "MCP '{0}' OAuth 授權失敗：{1}",
                                      "MCP '{0}' の OAuth 認証に失敗：{1}", "MCP '{0}' OAuth 인증 실패: {1}", "MCP-OAuth für '{0}' fehlgeschlagen: {1}",
-                                     "Error de MCP OAuth para '{0}': {1}", "Échec OAuth MCP pour '{0}' : {1}", "Ошибка MCP OAuth для '{0}': {1}"],
+                                     "Error de MCP OAuth para '{0}': {1}", "Échec OAuth MCP pour '{0}' : {1}", "Ошибка MCP OAuth для '{0}': {1}", "Falha no MCP OAuth para '{0}': {1}", "فشل MCP OAuth لـ '{0}': {1}", "MCP OAuth non riuscito per '{0}': {1}", "'{0}' के लिए MCP OAuth विफल रहा: {1}", "MCP OAuth gagal untuk '{0}': {1}"],
                                     &[("{0}", &sid), ("{1}", &e.to_string())],
                                 ),
                             },
@@ -4285,7 +4285,7 @@ impl TuiApp {
                  "找不到專家 '{0}'，輸入 `/experts` 查看可用列表。", "エキスパート '{0}' が見つかりません。`/experts` で一覧を確認してください。",
                  "전문가 '{0}'을(를) 찾을 수 없습니다. `/experts` 로 목록을 확인하세요.", "Experte '{0}' nicht gefunden. `/experts` listet verfügbare Experten.",
                  "Experto '{0}' no encontrado. Usa `/experts` para ver los disponibles.", "Expert '{0}' introuvable. Utilisez `/experts` pour la liste.",
-                 "Эксперт '{0}' не найден. Введите `/experts` для списка."], &[("{0}", arg)],
+                 "Эксперт '{0}' не найден. Введите `/experts` для списка.", "Especialista '{0}' não encontrado. Execute `/experts` para listar os especialistas disponíveis.", "لم يتم العثور على الخبير '{0}'. شغّل `/experts` لعرض الخبراء المتاحين.", "Esperto '{0}' non trovato. Esegui `/experts` per elencare gli esperti disponibili.", "विशेषज्ञ '{0}' नहीं मिला। उपलब्ध विशेषज्ञ देखने के लिए `/experts` चलाएं।", "Pakar '{0}' tidak ditemukan. Jalankan `/experts` untuk melihat daftar pakar yang tersedia."], &[("{0}", arg)],
             )),
         }
     }
@@ -4309,7 +4309,7 @@ impl TuiApp {
         let mut lines = Vec::new();
         let pending = self.pending_questions.lock().unwrap().clone();
         if !pending.is_empty() {
-            lines.push(self.locale.pick(["Questions for you:", "待回答的提问：", "待回答的提問：", "回答待ちの質問：", "답변 대기 중인 질문:", "Offene Fragen:", "Preguntas pendientes:", "Questions en attente :", "Вопросы к вам:"]).to_string());
+            lines.push(self.locale.pick(["Questions for you:", "待回答的提问：", "待回答的提問：", "回答待ちの質問：", "답변 대기 중인 질문:", "Offene Fragen:", "Preguntas pendientes:", "Questions en attente :", "Вопросы к вам:", "Perguntas para você:", "أسئلة لك:", "Domande per te:", "आपके लिए प्रश्न:", "Pertanyaan untuk Anda:"]).to_string());
             for q in pending {
                 lines.push(format!("  [{}] {}", q.id, q.question));
                 lines.extend(q.options.iter().enumerate().map(|(i, opt)| format!("    {}. {opt}", i + 1)));
@@ -4318,7 +4318,7 @@ impl TuiApp {
         if let Ok(goals) = self.suite.list_records::<ExtendedGoalRecord>("goal") {
             let goal_qs: Vec<_> = goals.into_iter().filter(|g| g.is_needs_user()).collect();
             if !goal_qs.is_empty() {
-                lines.push(self.locale.pick(["Goals waiting for you:", "等待你处理的目标：", "等待你處理的目標：", "対応待ちの目標：", "응답을 기다리는 목표:", "Ziele, die auf dich warten:", "Objetivos que te esperan:", "Objectifs en attente de votre réponse :", "Цели, ожидающие вас:"]).to_string());
+                lines.push(self.locale.pick(["Goals waiting for you:", "等待你处理的目标：", "等待你處理的目標：", "対応待ちの目標：", "응답을 기다리는 목표:", "Ziele, die auf dich warten:", "Objetivos que te esperan:", "Objectifs en attente de votre réponse :", "Цели, ожидающие вас:", "Metas aguardando você:", "أهداف بانتظارك:", "Obiettivi in attesa:", "आपकी प्रतीक्षा कर रहे लक्ष्य:", "Tujuan yang menunggu Anda:"]).to_string());
                 lines.extend(goal_qs.into_iter().map(|g| format!("  [goal:{}] {}: {}", g.id, g.title, g.needs_user_question.as_deref().unwrap_or(""))));
             }
         }
@@ -4374,11 +4374,11 @@ impl TuiApp {
             self.pending_attachments.len(), &usage_line,
         );
         let mut add = |label: &str, value: &str| overview.push_str(&format!("\n{label}: {value}"));
-        add(self.locale.pick(["Folder", "目录", "目錄", "フォルダー", "폴더", "Ordner", "Carpeta", "Dossier", "Папка"]), &self.workspace.display().to_string());
+        add(self.locale.pick(["Folder", "目录", "目錄", "フォルダー", "폴더", "Ordner", "Carpeta", "Dossier", "Папка", "Pasta", "مجلد", "Cartella", "फ़ोल्डर", "Folder"]), &self.workspace.display().to_string());
         if let Some(route) = route {
-            add(self.locale.pick(["Endpoint", "接口地址", "介面位址", "エンドポイント", "엔드포인트", "Endpunkt", "Punto de acceso", "Point d'accès", "Адрес API"]), &route.endpoint);
+            add(self.locale.pick(["Endpoint", "接口地址", "介面位址", "エンドポイント", "엔드포인트", "Endpunkt", "Punto de acceso", "Point d'accès", "Адрес API", "Endpoint", "نقطة النهاية", "Endpoint", "एंडपॉइंट", "Endpoint"]), &route.endpoint);
         }
-        add(self.locale.pick(["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных"]), &self.db_path.display().to_string());
+        add(self.locale.pick(["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных", "Banco de dados", "قاعدة البيانات", "Database", "डेटाबेस", "Basis data"]), &self.db_path.display().to_string());
         if let Some(rules) = crate::slash_commands::project_instruction_line(self.locale, &self.workspace, ": ") {
             overview.push('\n');
             overview.push_str(&rules);
@@ -4477,7 +4477,7 @@ impl TuiApp {
                     "Diese Datei existiert bereits. Wähle einen anderen Namen.",
                     "El archivo ya existe. Elige otro nombre.",
                     "Ce fichier existe déjà. Choisissez un autre nom.",
-                    "Файл уже существует. Выберите другое имя.",
+                    "Файл уже существует. Выберите другое имя.", "Este arquivo já existe. Escolha outro nome.", "هذا الملف موجود بالفعل. اختر اسمًا آخر.", "Questo file esiste già. Scegli un altro nome.", "यह फ़ाइल पहले से मौजूद है। कोई दूसरा नाम चुनें।", "File ini sudah ada. Pilih nama lain.",
                 ])),
                 Err(e) => self.push_err_t("export error", "导出失败", e),
             };
@@ -4523,7 +4523,7 @@ impl TuiApp {
             return self.push_system(self.locale.fmt([
                 "Cleared {0} pending attachment(s).", "已清空 {0} 个待发送附件。", "已清空 {0} 個待傳送附件。",
                 "{0} 件の添付ファイルをクリアしました。", "대기 중인 첨부파일 {0}개를 비웠습니다.", "{0} ausstehende Anhänge entfernt.",
-                "Se eliminaron {0} adjunto(s) pendiente(s).", "{0} pièce(s) jointe(s) effacée(s).", "Очищено вложений: {0}.",
+                "Se eliminaron {0} adjunto(s) pendiente(s).", "{0} pièce(s) jointe(s) effacée(s).", "Очищено вложений: {0}.", "{0} anexo(s) pendente(s) removido(s).", "تم مسح {0} مرفق(ات) معلّق(ة).", "Rimossi {0} allegati in sospeso.", "{0} लंबित अटैचमेंट हटाए गए।", "Menghapus {0} lampiran tertunda.",
             ], &[("{0}", &n)]));
         }
         match load_file_attachment(&self.workspace, arg) {
@@ -4551,7 +4551,7 @@ impl TuiApp {
                     self.push_system(self.locale.fmt([
                         "Pasted {0} chars into composer.", "已向输入框粘贴 {0} 字。", "已向輸入框貼上 {0} 字。",
                         "入力欄に {0} 文字を貼り付けました。", "입력창에 {0}자를 붙여넣었습니다.", "{0} Zeichen in die Eingabe eingefügt.",
-                        "Se pegaron {0} caracteres en el editor.", "{0} caractères collés dans la saisie.", "Вставлено {0} симв. в поле ввода.",
+                        "Se pegaron {0} caracteres en el editor.", "{0} caractères collés dans la saisie.", "Вставлено {0} симв. в поле ввода.", "{0} caracteres colados no editor.", "تم لصق {0} حرف في المحرر.", "Incollati {0} caratteri nel compositore.", "कंपोज़र में {0} वर्ण पेस्ट किए गए।", "Menempel {0} karakter ke komposer.",
                     ], &[("{0}", &preview_s)]));
                 } else {
                     self.pending_attachments.push(PendingAttachment {
@@ -4564,7 +4564,7 @@ impl TuiApp {
                     self.push_system(self.locale.fmt([
                         "Attached pasted clipboard text ({0} chars) to next prompt.", "已将剪贴板文本（{0} 字）作为下条消息附件。", "已將剪貼簿文字（{0} 字）作為下則訊息附件。",
                         "クリップボードのテキスト（{0} 文字）を次の送信に添付しました。", "클립보드 텍스트({0}자)를 다음 메시지에 첨부했습니다.", "Zwischenablage-Text ({0} Zeichen) an nächste Nachricht angehängt.",
-                        "Texto del portapapeles ({0} car.) adjuntado al próximo mensaje.", "Texte du presse-papiers ({0} car.) joint au prochain message.", "Текст из буфера ({0} симв.) прикреплён к следующему сообщению.",
+                        "Texto del portapapeles ({0} car.) adjuntado al próximo mensaje.", "Texte du presse-papiers ({0} car.) joint au prochain message.", "Текст из буфера ({0} симв.) прикреплён к следующему сообщению.", "Texto colado da área de transferência ({0} caracteres) anexado ao próximo prompt.", "تم إرفاق النص الملصق من الحافظة ({0} حرفًا) بالمطالبة التالية.", "Testo incollato dagli appunti ({0} caratteri) allegato al prossimo prompt.", "क्लिपबोर्ड से चिपकाया गया टेक्स्ट ({0} अक्षर) अगले प्रॉम्प्ट में संलग्न किया गया।", "Teks papan klip yang ditempel ({0} karakter) dilampirkan ke prompt berikutnya.",
                     ], &[("{0}", &preview_s)]));
                 }
             }
@@ -4592,7 +4592,7 @@ impl TuiApp {
             self.push_system(self.locale.fmt([
                 "Message sent to room {0}. The replies will appear here.", "已发送到房间 {0}，回复会显示在这里。", "已傳送到房間 {0}，回覆會顯示在這裡。",
                 "ルーム {0} に送信しました。返信はここに表示されます。", "방 {0}에 보냈습니다. 답변은 여기에 표시됩니다.", "An Raum {0} gesendet. Die Antworten erscheinen hier.",
-                "Mensaje enviado a la sala {0}. Las respuestas aparecerán aquí.", "Message envoyé au salon {0}. Les réponses s'afficheront ici.", "Сообщение отправлено в комнату {0}. Ответы появятся здесь.",
+                "Mensaje enviado a la sala {0}. Las respuestas aparecerán aquí.", "Message envoyé au salon {0}. Les réponses s'afficheront ici.", "Сообщение отправлено в комнату {0}. Ответы появятся здесь.", "Mensagem enviada para a sala {0}. As respostas aparecerão aqui.", "تم إرسال الرسالة إلى الغرفة {0}. ستظهر الردود هنا.", "Messaggio inviato alla stanza {0}. Le risposte appariranno qui.", "संदेश रूम {0} में भेजा गया। उत्तर यहाँ दिखाई देंगे।", "Pesan dikirim ke ruang {0}. Balasan akan muncul di sini.",
             ], &[("{0}", room_id)]));
             thread::spawn(move || match RoomRuntime::send_message_to(&suite, caller, route, policy, &rid, &msg, rec.as_deref()) {
                 Ok(replies) => for r in replies {
@@ -4713,7 +4713,7 @@ impl TuiApp {
                 out.extend(wrap_beside("\x1b[38;5;240m  │ ", "\x1b[38;5;246m", &safe_body, width));
             }
             TranscriptKind::Reasoning => {
-                let thought = locale.pick(["Thought", "已思考", "已思考", "思考済み", "생각 완료", "Gedacht", "Pensó", "Réfléchi", "Обдумано"]);
+                let thought = locale.pick(["Thought", "已思考", "已思考", "思考済み", "생각 완료", "Gedacht", "Pensó", "Réfléchi", "Обдумано", "Pensamento", "التفكير", "Pensiero", "विचार", "Pemikiran"]);
                 out.push(truncate_to_width(&format!("\x1b[38;5;245m  ◦ {thought} · {} {}\x1b[0m", safe_body.chars().count(), chars_unit(locale)), width));
             }
             TranscriptKind::RunningTool { started } => {
@@ -4845,7 +4845,7 @@ impl TuiApp {
         if !has_header && self.running && self.active_tools.is_empty() && self.streaming_text.is_empty() {
             let elapsed = self.turn_started_at.map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32())).unwrap_or_default();
             view.push(vec![format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;248m{}{elapsed}\x1b[0m",
-                locale.pick(["Thinking...", "思考中...", "思考中...", "思考中...", "생각 중...", "Denkt nach...", "Pensando...", "Réflexion...", "Думает..."]))]);
+                locale.pick(["Thinking...", "思考中...", "思考中...", "思考中...", "생각 중...", "Denkt nach...", "Pensando...", "Réflexion...", "Думает...", "Pensando...", "جارٍ التفكير...", "Sto pensando...", "सोच रहा हूँ...", "Sedang berpikir..."]))]);
         }
         if !self.streaming_reasoning.is_empty() {
             if !named { view.push(author(&route_model, live_attr.as_ref())); named = true; }
@@ -4853,7 +4853,7 @@ impl TuiApp {
             if verbose {
                 view.push(wrap_beside("\x1b[38;5;240m  │ ", "\x1b[38;5;246m", &safe_r, width));
             } else {
-                let thinking = locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает"]);
+                let thinking = locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает", "Raciocínio", "التفكير", "Ragionamento", "सोच रहा है", "Berpikir"]);
                 view.push(vec![truncate_to_width(&format!("\x1b[38;5;245m  ◦ {thinking} · {} {} (^T)\x1b[0m", safe_r.chars().count(), chars_unit(locale)), width)]);
             }
         }
@@ -5010,17 +5010,17 @@ impl TuiApp {
         if fit.status > 0 {
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
             let phase = if self.running && self.cancel.load(Ordering::Acquire) {
-                self.locale.pick(["Stopping", "正在停止", "正在停止", "停止中", "중지하는 중", "Wird gestoppt", "Deteniendo", "Arrêt en cours", "Остановка"])
+                self.locale.pick(["Stopping", "正在停止", "正在停止", "停止中", "중지하는 중", "Wird gestoppt", "Deteniendo", "Arrêt en cours", "Остановка", "Interrompendo", "جارٍ الإيقاف", "Arresto in corso", "रोका जा रहा है", "Menghentikan"])
             } else if matches!(self.active_modal, Some(ActiveModal::Approval { .. } | ActiveModal::AskUser { .. })) {
-                self.locale.pick(["Waiting for you", "等待你的确认", "等待你的確認", "確認待ち", "확인 대기 중", "Wartet auf dich", "Esperando tu respuesta", "En attente de votre réponse", "Ждёт вашего ответа"])
+                self.locale.pick(["Waiting for you", "等待你的确认", "等待你的確認", "確認待ち", "확인 대기 중", "Wartet auf dich", "Esperando tu respuesta", "En attente de votre réponse", "Ждёт вашего ответа", "Aguardando você", "في انتظارك", "In attesa di te", "आपकी प्रतीक्षा है", "Menunggu Anda"])
             } else if is_compacting {
-                self.locale.pick(["Compacting context", "正在压缩上下文", "正在壓縮上下文", "コンテキスト圧縮中", "컨텍스트 압축 중", "Kontext wird komprimiert", "Compactando contexto", "Compression du contexte", "Сжатие контекста"])
+                self.locale.pick(["Compacting context", "正在压缩上下文", "正在壓縮上下文", "コンテキスト圧縮中", "컨텍스트 압축 중", "Kontext wird komprimiert", "Compactando contexto", "Compression du contexte", "Сжатие контекста", "Compactando contexto", "جارٍ ضغط السياق", "Compattazione del contesto in corso", "संदर्भ संकुचित हो रहा है", "Memadatkan konteks"])
             } else if !self.active_tools.is_empty() {
-                self.locale.pick(["Running tools", "工具执行中", "工具執行中", "ツール実行中", "도구 실행 중", "Tools laufen", "Ejecutando", "Outils actifs", "Инструменты"])
+                self.locale.pick(["Running tools", "工具执行中", "工具執行中", "ツール実行中", "도구 실행 중", "Tools laufen", "Ejecutando", "Outils actifs", "Инструменты", "Executando ferramentas", "تشغيل الأدوات", "Strumenti in esecuzione", "टूल चल रहे हैं", "Alat yang berjalan"])
             } else if !self.streaming_text.is_empty() {
-                self.locale.pick(["Responding", "输出中", "輸出中", "応答中", "응답 중", "Antwortet", "Respondiendo", "Réponse", "Отвечает"])
+                self.locale.pick(["Responding", "输出中", "輸出中", "応答中", "응답 중", "Antwortet", "Respondiendo", "Réponse", "Отвечает", "Respondendo", "جارٍ الرد", "In risposta", "जवाब दे रहा है", "Menanggapi"])
             } else {
-                self.locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает"])
+                self.locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает", "Raciocínio", "التفكير", "Ragionamento", "सोच रहा है", "Berpikir"])
             };
             let elapsed = self.turn_started_at.map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32())).unwrap_or_default();
             let tool_suffix = self.active_tools.last().map(|c| {
@@ -5031,10 +5031,10 @@ impl TuiApp {
             let sub_suffix = if active_subagents > 0 { format!(" · {active_subagents} {}", self.locale.t("agents", "子任务")) } else { String::new() };
             let status_left = if let Some(turn) = self.last_turn.as_ref().filter(|_| !self.running && !is_compacting && active_subagents == 0) {
                 let (mark, label) = match turn.outcome {
-                    "cancelled" => ("\x1b[38;5;246m◼", ["Stopped", "已停止", "已停止", "停止しました", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено"]),
-                    "failed" => ("\x1b[38;5;203m✗", ["Failed", "失败", "失敗", "失敗しました", "실패", "Fehlgeschlagen", "Error", "Échec", "Ошибка"]),
-                    "completed" => ("\x1b[38;5;78m✓", ["Done", "已完成", "已完成", "完了", "완료", "Fertig", "Listo", "Terminé", "Готово"]),
-                    _ => ("\x1b[38;5;179m◼", ["Not finished", "未完成", "未完成", "未完了", "미완료", "Nicht fertig", "Sin terminar", "Inachevé", "Не завершено"]),
+                    "cancelled" => ("\x1b[38;5;246m◼", ["Stopped", "已停止", "已停止", "停止しました", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено", "Parado", "متوقف", "Interrotto", "रुका हुआ", "Dihentikan"]),
+                    "failed" => ("\x1b[38;5;203m✗", ["Failed", "失败", "失敗", "失敗しました", "실패", "Fehlgeschlagen", "Error", "Échec", "Ошибка", "Falhou", "فشل", "Non riuscito", "विफल", "Gagal"]),
+                    "completed" => ("\x1b[38;5;78m✓", ["Done", "已完成", "已完成", "完了", "완료", "Fertig", "Listo", "Terminé", "Готово", "Concluído", "تم", "Fine", "पूर्ण", "Selesai"]),
+                    _ => ("\x1b[38;5;179m◼", ["Not finished", "未完成", "未完成", "未完了", "미완료", "Nicht fertig", "Sin terminar", "Inachevé", "Не завершено", "Não concluído", "غير مكتمل", "Non terminato", "अधूरा", "Belum selesai"]),
                 };
                 let label = self.locale.pick(label);
                 let tools = if turn.tools > 0 { format!(" · {}", self.locale.format_tools_count(turn.tools)) } else { String::new() };
@@ -5045,11 +5045,11 @@ impl TuiApp {
                 format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m", self.locale.pick([
                     "agents running", "个后台子任务运行中", "個背景子任務執行中", "件のバックグラウンドタスク実行中",
                     "개 백그라운드 작업 실행 중", "Hintergrund-Agenten aktiv", "agentes en segundo plano",
-                    "agents en arrière-plan", "фоновых агентов активно",
+                    "agents en arrière-plan", "фоновых агентов активно", "agentes em execução", "وكلاء قيد التشغيل", "agenti in esecuzione", "एजेंट चल रहे हैं", "agen berjalan",
                 ]))
             };
             let hint_right = if self.running {
-                format!("\x1b[38;5;240m{}\x1b[0m  ", self.locale.pick(["Esc stop", "Esc 停止", "Esc 停止", "Esc 停止", "Esc 중지", "Esc Stopp", "Esc detener", "Esc arrêter", "Esc стоп"]))
+                format!("\x1b[38;5;240m{}\x1b[0m  ", self.locale.pick(["Esc stop", "Esc 停止", "Esc 停止", "Esc 停止", "Esc 중지", "Esc Stopp", "Esc detener", "Esc arrêter", "Esc стоп", "Esc parar", "Esc إيقاف", "Esc interrompi", "Esc रोकें", "Esc berhenti"]))
             } else { String::new() };
             let hrw = str_display_width(&hint_right);
             let cl = truncate_with_ellipsis(&status_left, cols.saturating_sub(hrw + 1));
@@ -5093,7 +5093,7 @@ impl TuiApp {
                     None if self.running => ("\x1b[38;5;245m", self.locale.pick([
                         "Enter queues a message · /guide steers this turn", "回车加入队列 · /guide 引导本轮", "按 Enter 加入佇列 · /guide 引導本輪",
                         "Enter でキューに追加 · /guide で指示", "Enter로 대기열에 추가 · /guide로 안내", "Enter reiht ein · /guide steuert diese Runde",
-                        "Enter pone en cola · /guide guía este turno", "Entrée met en file · /guide oriente ce tour", "Enter — в очередь · /guide — направить",
+                        "Enter pone en cola · /guide guía este turno", "Entrée met en file · /guide oriente ce tour", "Enter — в очередь · /guide — направить", "Enter coloca uma mensagem na fila · /guide direciona este turno", "Enter يضع الرسالة في قائمة الانتظار · /guide يوجّه هذا الدور", "Enter mette in coda un messaggio · /guide guida questo turno", "Enter संदेश कतार में जोड़ता है · /guide इस टर्न को निर्देशित करता है", "Enter mengantrekan pesan · /guide mengarahkan giliran ini",
                     ])),
                     None => ("\x1b[38;5;245m", self.locale.t("Ask anything…", "输入消息…")),
                     Some(ActiveModal::Picker(_)) => ("\x1b[2m", self.locale.t("Type to filter…", "输入关键字过滤…")),
@@ -5137,7 +5137,7 @@ impl TuiApp {
             if tasks_count > 0 { left_parts.push(format!("{}:{tasks_count}", self.locale.t("agents", "子代理"))); }
             if !self.pending_attachments.is_empty() { left_parts.push(format!("{}:{}", self.locale.t("files", "附件"), self.pending_attachments.len())); }
             let left_status = if self.editing_turn.is_some() {
-                format!("  {}", self.locale.pick(["Enter to resend · Esc to cancel", "回车重发 · Esc 取消", "按 Enter 重送 · Esc 取消", "Enter で再送 · Esc で取消", "Enter 재전송 · Esc 취소", "Enter zum Senden · Esc zum Abbrechen", "Enter para reenviar · Esc para cancelar", "Entrée pour renvoyer · Échap pour annuler", "Enter — отправить · Esc — отменить"]))
+                format!("  {}", self.locale.pick(["Enter to resend · Esc to cancel", "回车重发 · Esc 取消", "按 Enter 重送 · Esc 取消", "Enter で再送 · Esc で取消", "Enter 재전송 · Esc 취소", "Enter zum Senden · Esc zum Abbrechen", "Enter para reenviar · Esc para cancelar", "Entrée pour renvoyer · Échap pour annuler", "Enter — отправить · Esc — отменить", "Enter para reenviar · Esc para cancelar", "Enter لإعادة الإرسال · Esc للإلغاء", "Enter per inviare di nuovo · Esc per annullare", "दोबारा भेजने के लिए Enter · रद्द करने के लिए Esc", "Enter untuk mengirim ulang · Esc untuk membatalkan"]))
             } else if let Some(ref hint) = self.completion_hint { format!("  {hint}") } else { format!("  {}", left_parts.join(" · ")) };
             let (ctx_pct, ctx_has_tokens) = self.last_usage.as_ref().map(|u| {
                 let excl = route.protocol == ModelProtocol::AnthropicMessages || u.cache_read_tokens > u.input_tokens;
@@ -5917,7 +5917,7 @@ impl TuiApp {
                     self.completion_hint = Some(self.locale.pick([
                         "Press Esc again to edit your last message", "再按一次 Esc 编辑上一条消息", "再按一次 Esc 編輯上一則訊息", "もう一度 Esc で直前のメッセージを編集",
                         "Esc를 다시 누르면 마지막 메시지 편집", "Esc erneut drücken, um die letzte Nachricht zu bearbeiten", "Pulsa Esc otra vez para editar tu último mensaje",
-                        "Appuyez encore sur Échap pour modifier le dernier message", "Нажмите Esc ещё раз, чтобы изменить последнее сообщение",
+                        "Appuyez encore sur Échap pour modifier le dernier message", "Нажмите Esc ещё раз, чтобы изменить последнее сообщение", "Pressione Esc novamente para editar sua última mensagem", "اضغط Esc مجدداً لتحرير رسالتك الأخيرة", "Premi di nuovo Esc per modificare il tuo ultimo messaggio", "अपना अंतिम संदेश संपादित करने के लिए Esc फिर से दबाएँ", "Tekan Esc lagi untuk mengedit pesan terakhir Anda",
                     ]).to_owned());
                 }
             }
@@ -5994,7 +5994,7 @@ impl TuiApp {
 }
 
 fn chars_unit(locale: TuiLocale) -> &'static str {
-    locale.pick(["chars", "字", "字", "文字", "자", "Zeichen", "car.", "car.", "симв."])
+    locale.pick(["chars", "字", "字", "文字", "자", "Zeichen", "car.", "car.", "симв.", "caract.", "أحرف", "car.", "वर्ण", "kar."])
 }
 
 fn is_subagent_tool(name: &str) -> bool {
@@ -6028,7 +6028,7 @@ fn finished_tool_row(locale: TuiLocale, name: &str, body: &str, status: Option<T
     let label = locale.tool_label(name);
     match status {
         _ if cancelled => {
-            let stopped = locale.pick(["Cancelled", "已取消", "已取消", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено"]);
+            let stopped = locale.pick(["Cancelled", "已取消", "已取消", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено", "Cancelado", "تم الإلغاء", "Annullato", "रद्द किया गया", "Dibatalkan"]);
             format!("  \x1b[38;5;246m◼ {label} · {stopped}\x1b[0m")
         }
         Some(ToolCallStatus::Failed) => format!("  \x1b[38;5;203m✗\x1b[0m \x1b[1m{label}\x1b[0m  {body}"),
@@ -6111,7 +6111,7 @@ fn session_workspace(sess: &Session, locale: TuiLocale) -> Result<PathBuf, Strin
     let path = Path::new(&sess.workspace_root);
     path.canonicalize().ok().filter(|t| path.is_absolute() && t.is_dir()).ok_or_else(|| format!("{}: {}", locale.pick([
         "Workspace unavailable", "工作区不可用", "工作區無法使用", "ワークスペースを開けません", "작업 공간을 열 수 없습니다",
-        "Arbeitsbereich nicht verfügbar", "Espacio de trabajo no disponible", "Espace de travail indisponible", "Рабочая папка недоступна",
+        "Arbeitsbereich nicht verfügbar", "Espacio de trabajo no disponible", "Espace de travail indisponible", "Рабочая папка недоступна", "Espaço de trabalho indisponível", "مساحة العمل غير متوفرة", "Spazio di lavoro non disponibile", "वर्कस्पेस अनुपलब्ध है", "Ruang kerja tidak tersedia",
     ]), path.display()))
 }
 
@@ -6169,7 +6169,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
                 "Diese Sitzung gehört zu einer Automation oder internen Aufgabe und kann hier nicht geöffnet werden.",
                 "Esta sesión pertenece a una automatización o tarea interna y no puede abrirse aquí.",
                 "Cette session appartient à une automatisation ou tâche interne et ne peut pas être ouverte ici.",
-                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть открыта здесь.",
+                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть открыта здесь.", "Essa sessão pertence a uma automação ou tarefa interna e não pode ser aberta no chat TUI.", "تنتمي تلك الجلسة إلى أتمتة أو مهمة داخلية ولا يمكن فتحها في دردشة TUI.", "Questa sessione appartiene a un'automazione o a un'attività interna e non può essere aperta nella chat TUI.", "वह सत्र किसी ऑटोमेशन या आंतरिक कार्य से संबंधित है और उसे TUI चैट में नहीं खोला जा सकता।", "Sesi tersebut milik otomasi atau tugas internal dan tidak dapat dibuka di obrolan TUI.",
             ]).into());
         }
         let exists = sess.is_some();
@@ -7402,16 +7402,16 @@ pub(crate) fn detect_git_root_for_resume(workspace: &Path) -> Option<PathBuf> { 
 pub(crate) fn format_relative_time(updated_at_ms: i64, now_ms: i64, locale: TuiLocale) -> String {
     let diff_secs = ((now_ms - updated_at_ms) / 1000).max(0);
     if diff_secs < 60 { return locale.t("just now", "刚刚").to_string(); }
-    let ago = |count: i64, texts: [&str; 9]| locale.fmt(texts, &[("{0}", &count.to_string())]);
+    let ago = |count: i64, texts: [&str; 14]| locale.fmt(texts, &[("{0}", &count.to_string())]);
     if diff_secs < 3600 {
-        return ago(diff_secs / 60, ["{0}m ago", "{0}分钟前", "{0}分鐘前", "{0}分前", "{0}분 전", "vor {0} Min.", "hace {0} min", "il y a {0} min", "{0} мин назад"]);
+        return ago(diff_secs / 60, ["{0}m ago", "{0}分钟前", "{0}分鐘前", "{0}分前", "{0}분 전", "vor {0} Min.", "hace {0} min", "il y a {0} min", "{0} мин назад", "há {0}min", "منذ {0} د", "{0}m fa", "{0} मिनट पहले", "{0}m lalu"]);
     }
     if diff_secs < 86_400 {
-        return ago(diff_secs / 3600, ["{0}h ago", "{0}小时前", "{0}小時前", "{0}時間前", "{0}시간 전", "vor {0} Std.", "hace {0} h", "il y a {0} h", "{0} ч назад"]);
+        return ago(diff_secs / 3600, ["{0}h ago", "{0}小时前", "{0}小時前", "{0}時間前", "{0}시간 전", "vor {0} Std.", "hace {0} h", "il y a {0} h", "{0} ч назад", "há {0}h", "منذ {0} س", "{0}h fa", "{0} घंटे पहले", "{0}j lalu"]);
     }
     if diff_secs < 172_800 { return locale.t("yesterday", "昨天").to_string(); }
     if diff_secs < 604_800 {
-        return ago(diff_secs / 86_400, ["{0}d ago", "{0}天前", "{0}天前", "{0}日前", "{0}일 전", "vor {0} Tagen", "hace {0} días", "il y a {0} j", "{0} дн. назад"]);
+        return ago(diff_secs / 86_400, ["{0}d ago", "{0}天前", "{0}天前", "{0}日前", "{0}일 전", "vor {0} Tagen", "hace {0} días", "il y a {0} j", "{0} дн. назад", "há {0}d", "منذ {0} ي", "{0}g fa", "{0} दिन पहले", "{0}hr lalu"]);
     }
     let iso = crate::web_api::ms_to_rfc3339(updated_at_ms);
     iso.get(5..10).unwrap_or(&iso).to_string()
@@ -7562,7 +7562,7 @@ fn compact_outcome_notice(res: Result<Value, String>, locale: TuiLocale) -> (boo
             "No space saved. Conversation unchanged.", "未节省上下文空间，已保留原对话。", "未節省上下文空間，已保留原對話。",
             "容量を削減できなかったため、会話をそのまま保持しました。", "공간을 절약할 수 없어 대화를 그대로 유지했습니다.",
             "Kein Platz gespart. Gespräch unverändert.", "No se ahorró espacio. Conversación sin cambios.",
-            "Aucun espace gagné. Conversation inchangée.", "Место не сэкономлено. Диалог не изменён.",
+            "Aucun espace gagné. Conversation inchangée.", "Место не сэкономлено. Диалог не изменён.", "Nenhum espaço economizado. Conversa inalterada.", "لم يتم توفير أي مساحة. لم تتغير المحادثة.", "Nessuno spazio risparmiato. Conversazione invariata.", "कोई स्थान नहीं बचा। बातचीत अपरिवर्तित है।", "Tidak ada ruang yang dihemat. Percakapan tidak berubah.",
         ]).to_owned()),
         Ok(val) => (false, locale.format_compacted_session(
             val["before_messages"].as_u64().unwrap_or(0), val["after_messages"].as_u64().unwrap_or(0), val["summary"].as_str().unwrap_or(""),
@@ -7593,7 +7593,7 @@ pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'stat
             "Step limit reached before completion.", "已达到步数上限，任务尚未完成。", "已達步數上限，任務尚未完成。",
             "ステップ数の上限に達したため、タスクは未完了です。", "단계 한도에 도달해 작업이 완료되지 않았습니다.",
             "Das Schrittlimit wurde vor Abschluss erreicht.", "Se alcanzó el límite de pasos antes de terminar.",
-            "La limite d’étapes a été atteinte avant la fin.", "Достигнут предел шагов. Задача не завершена.",
+            "La limite d’étapes a été atteinte avant la fin.", "Достигнут предел шагов. Задача не завершена.", "Limite de etapas atingido antes da conclusão.", "تم بلوغ حد الخطوات قبل الاكتمال.", "Limite di passaggi raggiunto prima del completamento.", "पूरा होने से पहले चरण सीमा पूरी हो गई।", "Batas langkah tercapai sebelum selesai.",
         ]),
         "empty_reply" => locale.pick([
             "The model returned an empty reply. Try again or choose another model.", "模型返回了空回复。请重试，或换一个模型。",
@@ -7602,13 +7602,13 @@ pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'stat
             "Das Modell hat eine leere Antwort geliefert. Versuche es erneut oder wähle ein anderes Modell.",
             "El modelo devolvió una respuesta vacía. Vuelve a intentarlo o elige otro modelo.",
             "Le modèle a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle.",
-            "Модель вернула пустой ответ. Повторите попытку или выберите другую модель.",
+            "Модель вернула пустой ответ. Повторите попытку или выберите другую модель.", "O modelo retornou uma resposta vazia. Tente novamente ou escolha outro modelo.", "أرجع النموذج ردًا فارغًا. حاول مرة أخرى أو اختر نموذجًا آخر.", "Il modello ha restituito una risposta vuota. Riprova o scegli un altro modello.", "मॉडल ने खाली उत्तर लौटाया। फिर से प्रयास करें या कोई अन्य मॉडल चुनें।", "Model mengembalikan balasan kosong. Coba lagi atau pilih model lain.",
         ]),
         "interrupted" => locale.pick([
             "Nola closed before this reply was finished.", "Nola 在回复完成前关闭了。", "Nola 在回覆完成前關閉了。",
             "返答が終わる前に Nola が終了しました。", "답변이 끝나기 전에 Nola가 종료되었습니다.",
             "Nola wurde beendet, bevor diese Antwort fertig war.", "Nola se cerró antes de terminar esta respuesta.",
-            "Nola s’est fermé avant la fin de cette réponse.", "Nola закрылась до завершения этого ответа.",
+            "Nola s’est fermé avant la fin de cette réponse.", "Nola закрылась до завершения этого ответа.", "O Nola foi fechado antes que esta resposta fosse concluída.", "أُغلق Nola قبل اكتمال هذا الرد.", "Nola è stato chiuso prima che questa risposta fosse completata.", "यह उत्तर पूरा होने से पहले Nola बंद हो गया।", "Nola ditutup sebelum balasan ini selesai.",
         ]),
         "no_progress" => locale.pick([
             "Repeated tool calls made no progress. The task stopped.", "工具重复调用后仍无进展，任务已停止。", "工具重複呼叫後仍無進展，任務已停止。",
@@ -7616,12 +7616,12 @@ pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'stat
             "Wiederholte Werkzeugaufrufe brachten keinen Fortschritt. Die Aufgabe wurde gestoppt.",
             "Las llamadas repetidas a herramientas no dieron resultado. La tarea se detuvo.",
             "Les appels répétés aux outils n’ont permis aucun progrès. La tâche a été arrêtée.",
-            "Повторные вызовы инструментов не дали результата. Задача остановлена.",
+            "Повторные вызовы инструментов не дали результата. Задача остановлена.", "Chamadas repetidas de ferramenta não tiveram progresso. A tarefa foi interrompida.", "لم تُحرز استدعاءات الأداة المتكررة أي تقدم. توقفت المهمة.", "Le chiamate ripetute allo strumento non hanno prodotto progressi. Attività interrotta.", "बार-बार टूल कॉल से कोई प्रगति नहीं हुई। कार्य रोक दिया गया।", "Pemanggilan alat berulang tidak membuahkan hasil. Tugas dihentikan.",
         ]),
         _ => locale.pick([
             "The task stopped before completion.", "任务提前停止。", "任務提前停止。", "完了前にタスクが停止しました。",
             "완료 전에 작업이 중단되었습니다.", "Die Aufgabe endete vorzeitig.", "La tarea se detuvo antes de terminar.",
-            "La tâche s’est arrêtée avant la fin.", "Задача остановлена до завершения.",
+            "La tâche s’est arrêtée avant la fin.", "Задача остановлена до завершения.", "A tarefa foi interrompida antes da conclusão.", "توقفت المهمة قبل اكتمالها.", "L'attività si è interrotta prima del completamento.", "कार्य पूरा होने से पहले रुक गया।", "Tugas berhenti sebelum selesai.",
         ]),
     }
 }
@@ -7631,7 +7631,7 @@ pub(crate) fn memory_revision_changed(lang: Option<&str>) -> String {
         "Memory changed. Reload and retry.", "记忆已变更，请重新读取后重试。", "記憶已變更，請重新載入後重試。",
         "メモリが変更されました。再読み込みしてください。", "메모리가 변경되었습니다. 다시 불러오세요.",
         "Erinnerung geändert. Bitte neu laden.", "El recuerdo ha cambiado. Vuelve a cargarlo.",
-        "Le souvenir a changé. Rechargez-le.", "Запись изменилась. Обновите её и повторите попытку.",
+        "Le souvenir a changé. Rechargez-le.", "Запись изменилась. Обновите её и повторите попытку.", "Memória alterada. Recarregue e tente novamente.", "تغيرت الذاكرة. أعد التحميل وحاول مجددًا.", "Memoria modificata. Ricarica e riprova.", "मेमोरी बदल गई है। पुनः लोड करें और फिर प्रयास करें।", "Memori berubah. Muat ulang dan coba lagi.",
     ]).to_owned()
 }
 
@@ -7639,7 +7639,7 @@ pub(crate) fn memory_not_found(id: &str, lang: Option<&str>) -> String {
     let message = TuiLocale::from_env_or_override(lang, None).pick([
         "Memory not found", "未找到记忆", "找不到記憶", "メモリが見つかりません",
         "메모리를 찾을 수 없습니다", "Erinnerung nicht gefunden", "No se encontró el recuerdo",
-        "Souvenir introuvable", "Запись памяти не найдена",
+        "Souvenir introuvable", "Запись памяти не найдена", "Memória não encontrada", "الذاكرة غير موجودة", "Memoria non trovata", "मेमोरी नहीं मिली", "Memori tidak ditemukan",
     ]);
     format!("{message}: {id}")
 }

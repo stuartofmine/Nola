@@ -1,6 +1,6 @@
 import { get, writable } from 'svelte/store';
 
-export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
+export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru' | 'pt-BR' | 'ar' | 'it' | 'hi' | 'id';
 
 interface LocaleBundleModule {
     messages: Record<string, string>;
@@ -18,6 +18,11 @@ const localeLoaders: Record<Locale, () => Promise<LocaleBundleModule>> = {
     es: () => import('virtual:nola-locale/es'),
     fr: () => import('virtual:nola-locale/fr'),
     ru: () => import('virtual:nola-locale/ru'),
+    'pt-BR': () => import('virtual:nola-locale/pt-BR'),
+    ar: () => import('virtual:nola-locale/ar'),
+    it: () => import('virtual:nola-locale/it'),
+    hi: () => import('virtual:nola-locale/hi'),
+    id: () => import('virtual:nola-locale/id'),
 };
 
 const messages = new Map<Locale, Record<string, string>>();
@@ -71,7 +76,11 @@ export function localizedToolName(language: Locale, name: string): string {
     return toolLabels.get(language)?.[canonical] ?? toolLabels.get('en')?.[canonical] ?? name;
 }
 
-export const supportedLocales: readonly Locale[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+export const supportedLocales: readonly Locale[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id'];
+
+export function isRtlLocale(language: Locale): boolean {
+    return language === 'ar';
+}
 const preferenceKey = 'nola.web.locale';
 const preferenceCookie = 'nola_ui_locale';
 export const locale = writable<Locale>('en');
@@ -88,6 +97,8 @@ export function normalizeLocale(value: string): Locale | undefined {
         }
         return 'zh-Hans';
     }
+    if (base === 'pt') return 'pt-BR';
+    if (base === 'in') return 'id';
     return supportedLocales.find(candidate => candidate === base);
 }
 
@@ -130,6 +141,7 @@ function commitLocale(language: Locale) {
     notifyDesktopLocale(language);
     if (typeof document !== 'undefined') {
         document.documentElement.lang = language;
+        document.documentElement.dir = isRtlLocale(language) ? 'rtl' : 'ltr';
     }
 }
 

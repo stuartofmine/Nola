@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Plugin } from 'vite';
 
-const SUPPORTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'] as const;
+const SUPPORTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id'] as const;
 type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
 const VIRTUAL_PREFIX = 'virtual:nola-locale/';

@@ -1,0 +1,10 @@
+/* id Localizations for Nola */
+"CFBundleDisplayName" = "Nola";
+"CFBundleName" = "Nola";
+"NSContactsUsageDescription" = "Nola mencari detail kontak dan tanggal lahir. Saat Anda mengaktifkan sumber ini di obrolan, hasilnya dapat dikirim ke model yang dipilih, termasuk model cloud.";
+"NSCalendarsFullAccessUsageDescription" = "Nola membaca jadwal Anda dan dapat menambahkan acara sesuai permintaan Anda. Saat Anda mengaktifkan sumber ini di obrolan, hasilnya dapat dikirim ke model yang dipilih, termasuk model cloud.";
+"NSRemindersFullAccessUsageDescription" = "Nola mencari tugas dan tenggat waktu. Saat Anda mengaktifkan sumber ini di obrolan, hasilnya dapat dikirim ke model yang dipilih, termasuk model cloud.";
+"NSHealthShareUsageDescription" = "Nola membaca kategori Kesehatan yang Anda pilih untuk menampilkan ringkasan aktivitas dan kesehatan. Saat Kesehatan diaktifkan untuk percakapan, ringkasannya dikirim ke model yang dipilih, yang mungkin berjalan di cloud.";
+"NSHealthUpdateUsageDescription" = "Nola memerlukan akses tulis HealthKit untuk mencatat metrik ringkasan agar Anda dapat melacak tren dan membagikan wawasan dengan layanan kesehatan yang kompatibel.";
+"NSLocalNetworkUsageDescription" = "Nola terhubung ke layanan Web self-hosted Anda di jaringan lokal saat Anda memilih model host Nola Web.";
+"NSCameraUsageDescription" = "Nola menggunakan kamera untuk memindai kode pemasangan komputer atau mengambil foto sesuai permintaan Anda.";

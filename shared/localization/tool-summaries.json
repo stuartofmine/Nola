@@ -11,7 +11,12 @@
         "de": "Exit-Code {1} · {2} ms{3}",
         "es": "Código de salida {1} · {2} ms{3}",
         "fr": "Code de sortie {1} · {2} ms{3}",
-        "ru": "Код выхода {1} · {2} мс{3}"
+        "ru": "Код выхода {1} · {2} мс{3}",
+        "pt-BR": "Código de saída {1} · {2} ms{3}",
+        "ar": "رمز الخروج {1} · {2} مللي ثانية{3}",
+        "it": "Codice di uscita {1} · {2} ms{3}",
+        "hi": "एग्ज़िट कोड {1} · {2} ms{3}",
+        "id": "Kode keluar {1} · {2} ms{3}"
       }
     },
     {
@@ -25,7 +30,12 @@
         "de": "Befehl nach {1} ms gestoppt",
         "es": "Comando detenido tras {1} ms",
         "fr": "Commande arrêtée après {1} ms",
-        "ru": "Команда остановлена через {1} мс"
+        "ru": "Команда остановлена через {1} мс",
+        "pt-BR": "Comando interrompido após {1} ms",
+        "ar": "توقف الأمر بعد {1} مللي ثانية",
+        "it": "Comando interrotto dopo {1} ms",
+        "hi": "कमांड {1} ms के बाद रुका",
+        "id": "Perintah berhenti setelah {1} md"
       }
     },
     {
@@ -39,7 +49,12 @@
         "de": "Zeitlimit von {1} s überschritten",
         "es": "Tiempo de espera agotado tras {1} s",
         "fr": "Délai dépassé après {1} s",
-        "ru": "Превышено время ожидания в {1} с"
+        "ru": "Превышено время ожидания в {1} с",
+        "pt-BR": "Tempo limite do comando esgotado após {1} s",
+        "ar": "انتهت مهلة الأمر بعد {1} ثانية",
+        "it": "Timeout del comando dopo {1} s",
+        "hi": "कमांड {1} s के बाद टाइम आउट हुआ",
+        "id": "Perintah kehabisan waktu setelah {1} dtk"
       }
     },
     {
@@ -53,7 +68,12 @@
         "de": "Vor Ausführung des Befehls abgebrochen",
         "es": "Cancelado antes de ejecutar el comando",
         "fr": "Annulation avant exécution de la commande",
-        "ru": "Команда отменена до запуска"
+        "ru": "Команда отменена до запуска",
+        "pt-BR": "Cancelado antes de o comando iniciar",
+        "ar": "تم الإلغاء قبل بدء الأمر",
+        "it": "Annullato prima dell'avvio del comando",
+        "hi": "कमांड शुरू होने से पहले रद्द किया गया",
+        "id": "Dibatalkan sebelum perintah dimulai"
       }
     }
   ],
@@ -69,7 +89,12 @@
         "de": "Antwort erhalten",
         "es": "Respuesta recibida",
         "fr": "Réponse reçue",
-        "ru": "Ответ получен"
+        "ru": "Ответ получен",
+        "pt-BR": "Resposta recebida",
+        "ar": "تم استلام الإجابة",
+        "it": "Risposta ricevuta",
+        "hi": "उत्तर प्राप्त हुआ",
+        "id": "Jawaban diterima"
       }
     },
     {
@@ -83,7 +108,12 @@
         "de": "Frage abgebrochen",
         "es": "Pregunta cancelada",
         "fr": "Question annulée",
-        "ru": "Вопрос отменён"
+        "ru": "Вопрос отменён",
+        "pt-BR": "Pergunta cancelada",
+        "ar": "تم إلغاء السؤال",
+        "it": "Domanda annullata",
+        "hi": "प्रश्न रद्द किया गया",
+        "id": "Pertanyaan dibatalkan"
       }
     }
   ],
@@ -99,7 +129,12 @@
         "de": "{1} · Zeilen {2}–{3} von {4}",
         "es": "{1} · Líneas {2}–{3} de {4}",
         "fr": "{1} · Lignes {2} à {3} sur {4}",
-        "ru": "{1} · Строки {2}–{3} из {4}"
+        "ru": "{1} · Строки {2}–{3} из {4}",
+        "pt-BR": "{1} · Linhas {2}–{3} de {4}",
+        "ar": "{1} · الأسطر {2}–{3} من {4}",
+        "it": "{1} · Righe {2}–{3} di {4}",
+        "hi": "{1} · {4} में से पंक्तियाँ {2}–{3}",
+        "id": "{1} · Baris {2}–{3} dari {4}"
       }
     },
     {
@@ -113,7 +148,12 @@
         "de": "{1} · Bytes {2}–{3} von {4}",
         "es": "{1} · Bytes {2}–{3} de {4}",
         "fr": "{1} · Octets {2} à {3} sur {4}",
-        "ru": "{1} · Байты {2}–{3} из {4}"
+        "ru": "{1} · Байты {2}–{3} из {4}",
+        "pt-BR": "{1} · Bytes {2}–{3} de {4}",
+        "ar": "{1} · البايتات {2}–{3} من {4}",
+        "it": "{1} · Byte {2}–{3} di {4}",
+        "hi": "{1} · {4} में से बाइट्स {2}–{3}",
+        "id": "{1} · Byte {2}–{3} dari {4}"
       }
     }
   ],
@@ -129,7 +169,12 @@
         "de": "{1} gespeichert · {2} B · {3} Zeilen\nSHA-256 {4}",
         "es": "Guardado en {1} · {2} B · {3} líneas\nSHA-256 {4}",
         "fr": "Écriture dans {1} · {2} o · {3} lignes\nSHA-256 {4}",
-        "ru": "Записано в {1} · {2} Б · {3} стр.\nSHA-256 {4}"
+        "ru": "Записано в {1} · {2} Б · {3} стр.\nSHA-256 {4}",
+        "pt-BR": "{1} salvo · {2} B · {3} linhas\\nSHA-256 {4}",
+        "ar": "تم حفظ {1} · {2} بايت · {3} سطر\\nSHA-256 {4}",
+        "it": "{1} salvato · {2} B · {3} righe\\nSHA-256 {4}",
+        "hi": "{1} सहेजा गया · {2} B · {3} पंक्तियाँ\\nSHA-256 {4}",
+        "id": "{1} tersimpan · {2} B · {3} baris\\nSHA-256 {4}"
       }
     }
   ],
@@ -145,7 +190,12 @@
         "de": "{1} → {2} Tokens",
         "es": "{1} → {2} tokens",
         "fr": "{1} → {2} jetons",
-        "ru": "Токены {1} → {2}"
+        "ru": "Токены {1} → {2}",
+        "pt-BR": "{1} → {2} tokens",
+        "ar": "{1} → {2} توكن",
+        "it": "{1} → {2} token",
+        "hi": "{1} → {2} टोकन",
+        "id": "{1} → {2} token"
       }
     }
   ],
@@ -161,7 +211,12 @@
         "de": "{1} gestartet",
         "es": "{1} iniciadas",
         "fr": "{1} lancées",
-        "ru": "Запущено: {1}"
+        "ru": "Запущено: {1}",
+        "pt-BR": "{1} iniciado",
+        "ar": "بدأ {1}",
+        "it": "{1} avviato",
+        "hi": "{1} शुरू हुआ",
+        "id": "{1} dimulai"
       }
     }
   ],
@@ -177,7 +232,12 @@
         "de": "{1} von {2} beendet",
         "es": "{1} de {2} terminadas",
         "fr": "{1} sur {2} terminées",
-        "ru": "Завершено {1} из {2}"
+        "ru": "Завершено {1} из {2}",
+        "pt-BR": "{1} de {2} concluídos",
+        "ar": "اكتمل {1} من {2}",
+        "it": "{1} di {2} completati",
+        "hi": "{2} में से {1} पूर्ण",
+        "id": "{1} dari {2} selesai"
       }
     }
   ],
@@ -193,7 +253,12 @@
         "de": "{1}",
         "es": "{1}",
         "fr": "{1}",
-        "ru": "{1}"
+        "ru": "{1}",
+        "pt-BR": "{1}",
+        "ar": "{1}",
+        "it": "{1}",
+        "hi": "{1}",
+        "id": "{1}"
       }
     }
   ],
@@ -209,7 +274,12 @@
         "de": "{1} Dateien geändert",
         "es": "{1} archivos modificados",
         "fr": "{1} fichiers modifiés",
-        "ru": "Изменено файлов: {1}"
+        "ru": "Изменено файлов: {1}",
+        "pt-BR": "{1} arquivos alterados",
+        "ar": "تم تغيير {1} ملفات",
+        "it": "{1} file modificati",
+        "hi": "{1} फ़ाइलें बदली गईं",
+        "id": "{1} file diubah"
       }
     }
   ],
@@ -225,7 +295,12 @@
         "de": "„{1}“ zusammengeführt",
         "es": "«{1}» fusionado",
         "fr": "« {1} » fusionné",
-        "ru": "«{1}» объединено"
+        "ru": "«{1}» объединено",
+        "pt-BR": "“{1}” mesclado",
+        "ar": "تم دمج «{1}»",
+        "it": "“{1}” unito",
+        "hi": "“{1}” मर्ज हो गया",
+        "id": "“{1}” digabungkan"
       }
     },
     {
@@ -239,7 +314,12 @@
         "de": "„{1}“ verworfen",
         "es": "«{1}» descartado",
         "fr": "« {1} » abandonné",
-        "ru": "«{1}» отброшено"
+        "ru": "«{1}» отброшено",
+        "pt-BR": "“{1}” descartado",
+        "ar": "تم تجاهل «{1}»",
+        "it": "“{1}” scartato",
+        "hi": "“{1}” हटा दिया गया",
+        "id": "“{1}” dibuang"
       }
     }
   ],
@@ -255,7 +335,12 @@
         "de": "Freigabeanfrage abgebrochen",
         "es": "Solicitud de permiso cancelada",
         "fr": "Demande d’autorisation annulée",
-        "ru": "Запрос разрешения отменён"
+        "ru": "Запрос разрешения отменён",
+        "pt-BR": "Aprovação cancelada",
+        "ar": "تم إلغاء الموافقة",
+        "it": "Approvazione annullata",
+        "hi": "अनुमोदन रद्द किया गया",
+        "id": "Persetujuan dibatalkan"
       }
     },
     {
@@ -269,7 +354,12 @@
         "de": "Ausführung abgebrochen",
         "es": "Ejecución cancelada",
         "fr": "Exécution annulée",
-        "ru": "Выполнение отменено"
+        "ru": "Выполнение отменено",
+        "pt-BR": "Execução cancelada",
+        "ar": "تم إلغاء التنفيذ",
+        "it": "Esecuzione annullata",
+        "hi": "निष्पादन रद्द किया गया",
+        "id": "Eksekusi dibatalkan"
       }
     }
   ]

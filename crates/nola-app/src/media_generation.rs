@@ -111,10 +111,10 @@ pub(crate) fn choices(store: &Store, config: &AppliedConfig, locale: TuiLocale) 
         let label = |route: &ModelRouteConfig| format!("{} · {}", route.model.rsplit('/').next().unwrap_or(&route.model), names.get(&route.connection_id).unwrap_or(&route.connection_id));
         let automatic = match able.first() {
             Some(route) => locale.fmt(
-                ["Automatic ({0})", "自动（{0}）", "自動（{0}）", "自動（{0}）", "자동 ({0})", "Automatisch ({0})", "Automático ({0})", "Automatique ({0})", "Автоматически ({0})"], &[("{0}", &label(route))]),
+                ["Automatic ({0})", "自动（{0}）", "自動（{0}）", "自動（{0}）", "자동 ({0})", "Automatisch ({0})", "Automático ({0})", "Automatique ({0})", "Автоматически ({0})", "Automático ({0})", "تلقائي ({0})", "Automatico ({0})", "स्वचालित ({0})", "Otomatis ({0})"], &[("{0}", &label(route))]),
             None => locale.pick(
                 ["No connected model can do this", "已连接的模型都不支持", "已連接的模型都不支援", "接続中のモデルはどれも対応していません", "연결된 모델이 지원하지 않습니다",
-                 "Kein verbundenes Modell kann das", "Ningún modelo conectado puede hacerlo", "Aucun modèle connecté ne sait le faire", "Ни одна подключённая модель этого не умеет"]).to_owned(),
+                 "Kein verbundenes Modell kann das", "Ningún modelo conectado puede hacerlo", "Aucun modèle connecté ne sait le faire", "Ни одна подключённая модель этого не умеет", "Nenhum modelo conectado pode fazer isso", "لا يمكن لأي نموذج متصل القيام بذلك", "Nessun modello connesso può farlo", "कोई भी कनेक्टेड मॉडल यह नहीं कर सकता", "Tidak ada model terhubung yang dapat melakukan ini"]).to_owned(),
         };
         let mut options = vec![json!({ "value": "", "label": automatic })];
         options.extend(able.iter().map(|route| json!({ "value": value(route), "label": label(route) })));
@@ -125,7 +125,7 @@ pub(crate) fn choices(store: &Store, config: &AppliedConfig, locale: TuiLocale) 
             selected = route.as_ref().map_or_else(|| choice.to_owned(), &value);
             if !options.iter().any(|option| option["value"] == selected.as_str()) {
                 let name = route.as_ref().map_or_else(|| locale.fmt(
-                    ["{0} (unavailable)", "{0}（不可用）", "{0}（無法使用）", "{0}（利用不可）", "{0} (사용할 수 없음)", "{0} (nicht verfügbar)", "{0} (no disponible)", "{0} (indisponible)", "{0} (недоступна)"],
+                    ["{0} (unavailable)", "{0}（不可用）", "{0}（無法使用）", "{0}（利用不可）", "{0} (사용할 수 없음)", "{0} (nicht verfügbar)", "{0} (no disponible)", "{0} (indisponible)", "{0} (недоступна)", "{0} (indisponível)", "{0} (غير متاح)", "{0} (non disponibile)", "{0} (अनुपलब्ध)", "{0} (tidak tersedia)"],
                     &[("{0}", choice)]), &label);
                 options.push(json!({ "value": selected, "label": name }));
             }

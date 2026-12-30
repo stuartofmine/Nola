@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Connessione browser di Nola"
+  },
+  "extensionDescription": {
+    "message": "Consenti a Nola su questo computer di interagire con le schede di Chrome tramite un bridge locale."
+  },
+  "retry": {
+    "message": "Riconnetti"
+  },
+  "connecting": {
+    "message": "Connessione in corso"
+  },
+  "connectingHint": {
+    "message": "In attesa della risposta del bridge locale."
+  },
+  "connected": {
+    "message": "Bridge locale connesso"
+  },
+  "connectedHint": {
+    "message": "Per usare un sito a cui hai già effettuato l'accesso, chiedi a Nola di aprirlo nel tuo browser Chrome attuale."
+  },
+  "disconnected": {
+    "message": "Non connesso"
+  },
+  "disconnectedHint": {
+    "message": "Apri Nola su questo computer e verifica che il bridge del browser sia installato. L'estensione riproverà automaticamente."
+  },
+  "unavailable": {
+    "message": "Connessione locale non disponibile"
+  },
+  "unavailableHint": {
+    "message": "Verifica che Chrome consenta all'estensione Nola di comunicare con le app su questo computer."
+  }
+}

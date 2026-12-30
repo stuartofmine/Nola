@@ -34,11 +34,16 @@ pub fn normalize_locale(raw: &str) -> &'static str {
         return "zh-Hans";
     }
     match language.split('-').next().unwrap_or("en") {
+        "ar" => "ar",
         "de" => "de",
         "es" => "es",
         "fr" => "fr",
+        "hi" => "hi",
+        "id" | "in" => "id",
+        "it" => "it",
         "ja" => "ja",
         "ko" => "ko",
+        "pt" => "pt-BR",
         "ru" => "ru",
         _ => "en",
     }
@@ -690,6 +695,13 @@ mod tests {
         assert_eq!(normalize_locale("es-419"), "es");
         assert_eq!(normalize_locale("fr-FR"), "fr");
         assert_eq!(normalize_locale("ru-RU"), "ru");
+        assert_eq!(normalize_locale("pt-BR"), "pt-BR");
+        assert_eq!(normalize_locale("pt-PT"), "pt-BR");
+        assert_eq!(normalize_locale("ar-SA"), "ar");
+        assert_eq!(normalize_locale("it-IT"), "it");
+        assert_eq!(normalize_locale("hi-IN"), "hi");
+        assert_eq!(normalize_locale("id-ID"), "id");
+        assert_eq!(normalize_locale("in-ID"), "id");
         assert_eq!(normalize_locale("unknown"), "en");
     }
 

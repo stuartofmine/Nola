@@ -46,8 +46,8 @@ test('themeTokens.ts defines all 16 canonical Light and Dark roles matching shar
     }
 });
 
-test('i18n.ts provides complete non-empty localized dictionaries for all 9 supported locales and BCP-47 prefixes', () => {
-    const locales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+test('i18n.ts provides complete non-empty localized dictionaries for all 14 supported locales and BCP-47 prefixes', () => {
+    const locales = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id'];
     const english = stringsFor('en');
     const keys = Object.keys(english).sort();
     assert.ok(keys.length >= 34);
@@ -59,7 +59,8 @@ test('i18n.ts provides complete non-empty localized dictionaries for all 9 suppo
         for (const key of keys) {
             assert.equal(typeof dict[key], 'string');
             assert.ok(dict[key].trim().length > 0, `${locale}.${key} must be non-empty`);
-            if (locale !== 'en' && key !== 'appName') {
+            const allowedCognate = locale === 'it' && key === 'file';
+            if (locale !== 'en' && key !== 'appName' && !allowedCognate) {
                 assert.notEqual(dict[key], english[key], `${locale}.${key} must not fall back to English`);
             }
             if (locale === 'zh-Hant') {
@@ -83,6 +84,13 @@ test('i18n.ts provides complete non-empty localized dictionaries for all 9 suppo
         ['es-419', 'es'],
         ['fr-CA', 'fr'],
         ['ru-RU', 'ru'],
+        ['pt-BR', 'pt-BR'],
+        ['pt-PT', 'pt-BR'],
+        ['ar-SA', 'ar'],
+        ['it-IT', 'it'],
+        ['hi-IN', 'hi'],
+        ['id-ID', 'id'],
+        ['in-ID', 'id'],
         ['unknown-XX', 'en'],
     ];
     for (const [probe, target] of prefixExpectations) {

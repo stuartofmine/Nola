@@ -1,2419 +1,3649 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "mac.settings.host.cancel_verification" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prüfung abbrechen"
+  "sourceLanguage": "en",
+  "strings": {
+    "mac.settings.host.cancel_verification": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüfung abbrechen"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cancel Verification"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel Verification"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cancelar verificación"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar verificación"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Annuler la vérification"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annuler la vérification"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "確認をキャンセル"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認をキャンセル"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "확인 취소"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인 취소"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Отменить проверку"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить проверку"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消验证"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消验证"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消驗證"
-          }
-        }
-      }
-    },
-    "mac.settings.host.detail.draft" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Überprüfe diesen Host, um die Verbindung zu sichern."
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消驗證"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verify this host to save the connection."
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar Verificação"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verifica este host para guardar la conexión."
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إلغاء التحقق"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérifiez cet hôte pour enregistrer la connexion."
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulla verifica"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このホストを検証して接続を保存します。"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सत्यापन रद्द करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "연결을 저장하려면 이 호스트를 확인하세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверьте этот хост, чтобы сохранить подключение."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "验证此宿主机后即可保存连接。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "驗證此主機後即可儲存連線。"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batalkan Verifikasi"
           }
         }
       }
     },
-    "mac.settings.host.invalid_setup" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Zwischenablage enthält keine gültige Nola-Server-Verbindungskonfiguration."
+    "mac.settings.host.detail.draft": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Überprüfe diesen Host, um die Verbindung zu sichern."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The clipboard does not contain a valid Nola Server connection setup."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify this host to save the connection."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El portapapeles no contiene una configuración de conexión válida de Nola Server."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica este host para guardar la conexión."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le presse-papiers ne contient pas de configuration de connexion Nola Server valide."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifiez cet hôte pour enregistrer la connexion."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "クリップボードに有効な Nola Server 接続設定がありません。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このホストを検証して接続を保存します。"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "클립보드에 유효한 Nola Server 연결 설정이 없습니다."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결을 저장하려면 이 호스트를 확인하세요."
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В буфере обмена нет корректных настроек подключения Nola Server."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте этот хост, чтобы сохранить подключение."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "剪贴板中没有有效的 Nola 服务器连接配置。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "验证此宿主机后即可保存连接。"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "剪貼簿中沒有有效的 Nola 伺服器連線設定。"
-          }
-        }
-      }
-    },
-    "mac.settings.host.paste_setup" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verbindungskonfiguration einsetzen"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "驗證此主機後即可儲存連線。"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Paste Connection Setup"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifique este host para salvar a conexão."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pegar configuración de conexión"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تحقّق من هذا المضيف لحفظ الاتصال."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Coller la configuration de connexion"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica questo host per salvare la connessione."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続設定をペースト"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन सहेजने के लिए इस होस्ट को सत्यापित करें।"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "연결 설정 붙여넣기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вставить настройки подключения"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "粘贴连接配置"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "貼上連線設定"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifikasi host ini untuk menyimpan koneksi."
           }
         }
       }
     },
-    "mac.settings.host.status.draft" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Änderungen nicht gesichert"
+    "mac.settings.host.invalid_setup": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zwischenablage enthält keine gültige Nola-Server-Verbindungskonfiguration."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Changes not saved"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The clipboard does not contain a valid Nola Server connection setup."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cambios sin guardar"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El portapapeles no contiene una configuración de conexión válida de Nola Server."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modifications non enregistrées"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le presse-papiers ne contient pas de configuration de connexion Nola Server valide."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更は未保存です"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリップボードに有効な Nola Server 接続設定がありません。"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "변경 사항이 저장되지 않음"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클립보드에 유효한 Nola Server 연결 설정이 없습니다."
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Изменения не сохранены"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В буфере обмена нет корректных настроек подключения Nola Server."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改尚未保存"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有有效的 Nola 服务器连接配置。"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "更改尚未儲存"
-          }
-        }
-      }
-    },
-    "mac.settings.host.transport.direct" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Direkt"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪貼簿中沒有有效的 Nola 伺服器連線設定。"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Direct"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A área de transferência não contém uma configuração de conexão válida do Nola Server."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Directo"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا تحتوي الحافظة على إعداد اتصال Nola Server صالح."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Direct"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gli appunti non contengono una configurazione di connessione a Nola Server valida."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "直接接続"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "क्लिपबोर्ड में मान्य Nola Server कनेक्शन सेटअप नहीं है।"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "직접 연결"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Напрямую"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "直连"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "直連"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Papan klip tidak berisi pengaturan koneksi Nola Server yang valid."
           }
         }
       }
     },
-    "mac.settings.host.transport.tailcat" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+    "mac.settings.host.paste_setup": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindungskonfiguration einsetzen"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste Connection Setup"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pegar configuración de conexión"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coller la configuration de connexion"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat トンネル"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続設定をペースト"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 터널"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 설정 붙여넣기"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вставить настройки подключения"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 隧道"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴连接配置"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 隧道"
-          }
-        }
-      }
-    },
-    "mac.settings.server.address_copied" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adresse kopiert"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "貼上連線設定"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Address copied"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colar configuração de conexão"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dirección copiada"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لصق إعداد الاتصال"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adresse copiée"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incolla configurazione connessione"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アドレスをコピーしました"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन सेटअप पेस्ट करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "주소를 복사했습니다"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Адрес скопирован"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "地址已复制"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "位址已複製"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempel Penyiapan Koneksi"
           }
         }
       }
     },
-    "mac.settings.server.copy_address" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adresse kopieren"
+    "mac.settings.host.status.draft": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen nicht gesichert"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Address"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes not saved"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copiar dirección"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambios sin guardar"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copier l’adresse"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifications non enregistrées"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アドレスをコピー"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更は未保存です"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "주소 복사"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경 사항이 저장되지 않음"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скопировать адрес"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменения не сохранены"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制地址"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改尚未保存"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "複製位址"
-          }
-        }
-      }
-    },
-    "mac.settings.server.copy_setup" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verbindungskonfiguration kopieren"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改尚未儲存"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Connection Setup"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alterações não salvas"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copiar configuración de conexión"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم يتم حفظ التغييرات"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copier la configuration de connexion"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifiche non salvate"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続設定をコピー"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बदलाव सहेजे नहीं गए"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "연결 설정 복사"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скопировать настройки подключения"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制连接配置"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "複製連線設定"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Perubahan tidak disimpan"
           }
         }
       }
     },
-    "mac.settings.server.copy_token" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zugriffstoken kopieren"
+    "mac.settings.host.transport.direct": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direkt"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Access Token"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copiar token de acceso"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Directo"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copier le jeton d’accès"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アクセストークンをコピー"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接接続"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "액세스 토큰 복사"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직접 연결"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скопировать токен"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Напрямую"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制访问令牌"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "複製存取權杖"
-          }
-        }
-      }
-    },
-    "mac.settings.server.detail" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andere Nola-Clients können die für diesen Nola Server konfigurierten Modelle, Werkzeuge, Skills, MCP-Server und Datenquellen verwenden."
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直連"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Other Nola clients can use the models, tools, Skills, MCP servers, and data sources configured for this Nola Server."
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direto"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Otros clientes Nola pueden usar los modelos, herramientas, Skills, servidores MCP y fuentes de datos configurados para este Nola Server."
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مباشر"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les autres clients Nola peuvent utiliser les modèles, outils, Skills, serveurs MCP et sources de données configurés pour ce Nola Server."
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diretto"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ほかの Nola クライアントから、この Nola Server に設定されたモデル、ツール、Skill、MCP サーバー、データソースを利用できます。"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डायरेक्ट"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "다른 Nola 클라이언트가 이 Nola Server에 구성된 모델, 도구, Skill, MCP 서버 및 데이터 소스를 사용할 수 있습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Другие клиенты Nola смогут использовать модели, инструменты, Skills, MCP-серверы и источники данных, настроенные для этого Nola Server."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "其他 Nola 客户端可以使用为此 Nola 服务器配置的模型、工具、技能、MCP 服务器和数据源。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "其他 Nola 用戶端可以使用為此 Nola 伺服器設定的模型、工具、技能、MCP 伺服器和資料來源。"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Langsung"
           }
         }
       }
     },
-    "mac.settings.server.failed" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server konnte nicht gestartet werden"
+    "mac.settings.host.transport.tailcat": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server could not start"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server no pudo iniciarse"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server n’a pas pu démarrer"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server を起動できませんでした"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat トンネル"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server를 시작할 수 없습니다"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 터널"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Не удалось запустить Nola Server"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 服务器无法启动"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 隧道"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 伺服器無法啟動"
-          }
-        }
-      }
-    },
-    "mac.settings.server.manual_copy" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Einzeln kopieren"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 隧道"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy separately"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copiar por separado"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تيلكات (Tailcat)"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copier séparément"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "個別にコピー"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टेलकैट (Tailcat)"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "개별 복사"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Копировать отдельно"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分别复制"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分別複製"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         }
       }
     },
-    "mac.settings.server.permission_mode" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server-Berechtigungsmodus"
+    "mac.settings.server.address_copied": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adresse kopiert"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server permission mode"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address copied"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modo de permisos del servidor"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dirección copiada"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mode d’autorisation du serveur"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adresse copiée"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サーバーの権限モード"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アドレスをコピーしました"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "서버 권한 모드"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주소를 복사했습니다"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Режим разрешений сервера"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Адрес скопирован"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "服务器权限模式"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址已复制"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "伺服器權限模式"
-          }
-        }
-      }
-    },
-    "mac.settings.server.ready" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server ist bereit"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位址已複製"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server is ready"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endereço copiado"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server está listo"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم نسخ العنوان"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server est prêt"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indirizzo copiato"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server の準備ができました"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पता कॉपी हो गया"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server 준비 완료"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server готов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 服务器已就绪"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 伺服器已就緒"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alamat disalin"
           }
         }
       }
     },
-    "mac.settings.server.retry" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erneut versuchen"
+    "mac.settings.server.copy_address": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adresse kopieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Try Again"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Address"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reintentar"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar dirección"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réessayer"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier l’adresse"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "再試行"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アドレスをコピー"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "다시 시도"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "주소 복사"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Повторить"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать адрес"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重试"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制地址"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重試"
-          }
-        }
-      }
-    },
-    "mac.settings.server.section" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diesen Mac freigeben"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製位址"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Share This Mac"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar endereço"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compartir este Mac"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ العنوان"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Partager ce Mac"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia indirizzo"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この Mac を共有"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पता कॉपी करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 Mac 공유"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Предоставить доступ к этому Mac"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "共享这台 Mac"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "共享這台 Mac"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salin Alamat"
           }
         }
       }
     },
-    "mac.settings.server.security" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur in einem vertrauenswürdigen privaten Netzwerk oder hinter HTTPS verwenden. Zugriffstoken geheim halten."
+    "mac.settings.server.copy_setup": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindungskonfiguration kopieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use only on a trusted private network or behind HTTPS. Keep the access token private."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Connection Setup"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Úsalo solo en una red privada de confianza o detrás de HTTPS. Mantén privado el token."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar configuración de conexión"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisez uniquement un réseau privé fiable ou HTTPS. Gardez le jeton confidentiel."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier la configuration de connexion"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "信頼できるプライベートネットワークまたは HTTPS でのみ使用し、トークンを秘密にしてください。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続設定をコピー"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "신뢰할 수 있는 사설 네트워크 또는 HTTPS에서만 사용하고 토큰을 비공개로 유지하세요."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 설정 복사"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Используйте только в доверенной частной сети или через HTTPS. Храните токен в секрете."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать настройки подключения"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在可信私有网络或 HTTPS 后使用，并妥善保管访问令牌。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制连接配置"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅在可信任的私人網路或 HTTPS 後使用，並妥善保管存取權杖。"
-          }
-        }
-      }
-    },
-    "mac.settings.server.setup_copied" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verbindungskonfiguration kopiert"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製連線設定"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connection setup copied"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar configuração de conexão"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Configuración de conexión copiada"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ إعداد الاتصال"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Configuration de connexion copiée"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia configurazione connessione"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続設定をコピーしました"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन सेटअप कॉपी करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "연결 설정을 복사했습니다"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Настройки подключения скопированы"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接配置已复制"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "連線設定已複製"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salin Pengaturan Koneksi"
           }
         }
       }
     },
-    "mac.settings.server.starting" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server wird gestartet…"
+    "mac.settings.server.copy_token": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriffstoken kopieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Starting Nola Server…"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Access Token"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Iniciando Nola Server…"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar token de acceso"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Démarrage de Nola Server…"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le jeton d’accès"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server を起動中…"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アクセストークンをコピー"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server 시작 중…"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "액세스 토큰 복사"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Запуск Nola Server…"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать токен"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在启动 Nola 服务器…"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制访问令牌"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在啟動 Nola 伺服器…"
-          }
-        }
-      }
-    },
-    "mac.settings.server.stopped" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server ist gestoppt"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製存取權杖"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server is stopped"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar token de acesso"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El servidor está detenido"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ رمز الوصول"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le serveur est arrêté"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia token di accesso"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サーバーは停止しています"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "एक्सेस टोकन कॉपी करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "서버 중지됨"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сервер остановлен"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "服务器已停止"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "伺服器已停止"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salin Token Akses"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.active" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+    "mac.settings.server.detail": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Andere Nola-Clients können die für diesen Nola Server konfigurierten Modelle, Werkzeuge, Skills, MCP-Server und Datenquellen verwenden."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Nola clients can use the models, tools, Skills, MCP servers, and data sources configured for this Nola Server."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otros clientes Nola pueden usar los modelos, herramientas, Skills, servidores MCP y fuentes de datos configurados para este Nola Server."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les autres clients Nola peuvent utiliser les modèles, outils, Skills, serveurs MCP et sources de données configurés pour ce Nola Server."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat トンネル"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかの Nola クライアントから、この Nola Server に設定されたモデル、ツール、Skill、MCP サーバー、データソースを利用できます。"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 터널"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 Nola 클라이언트가 이 Nola Server에 구성된 모델, 도구, Skill, MCP 서버 및 데이터 소스를 사용할 수 있습니다."
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другие клиенты Nola смогут использовать модели, инструменты, Skills, MCP-серверы и источники данных, настроенные для этого Nola Server."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 隧道"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他 Nola 客户端可以使用为此 Nola 服务器配置的模型、工具、技能、MCP 服务器和数据源。"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 隧道"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.advanced" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erweitert: Eigener Tailcat-Hilfsdienst"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他 Nola 用戶端可以使用為此 Nola 伺服器設定的模型、工具、技能、MCP 伺服器和資料來源。"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Advanced: Custom Tailcat Helper"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outros clientes Nola podem usar os modelos, ferramentas, Skills, servidores MCP e fontes de dados configurados para este Nola Server."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avanzado: asistente Tailcat personalizado"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يمكن لعملاء Nola الآخرين استخدام النماذج والأدوات وSkills وخوادم MCP ومصادر البيانات المكوّنة لهذا Nola Server."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Avancé : utilitaire Tailcat personnalisé"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altri client Nola possono usare i modelli, gli strumenti, le Skill, i server MCP e le origini dati configurati per questo Nola Server."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "詳細設定：カスタム Tailcat ヘルパー"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अन्य Nola क्लाइंट इस Nola Server के लिए कॉन्फ़िगर किए गए मॉडल, टूल, Skills, MCP सर्वर और डेटा स्रोतों का उपयोग कर सकते हैं।"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "고급: 사용자 지정 Tailcat 도우미"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Дополнительно: собственный помощник Tailcat"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "高级：自定义 Tailcat 助手"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "進階：自訂 Tailcat 輔助程式"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klien Nola lain dapat menggunakan model, alat, Skills, server MCP, dan sumber data yang dikonfigurasi untuk Nola Server ini."
           }
         }
       }
     },
-    "mac.settings.server.tailcat.badge_on" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktiv"
+    "mac.settings.server.failed": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server konnte nicht gestartet werden"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Active"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server could not start"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Activo"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server no pudo iniciarse"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Actif"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server n’a pas pu démarrer"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有効"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server を起動できませんでした"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "활성"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server를 시작할 수 없습니다"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Активен"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось запустить Nola Server"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已启用"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 服务器无法启动"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已啟用"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.bundled_note" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verwendet den integrierten nola-tailcat-Hilfsdienst, um verschlüsselte Remote-Tunnelverbindungen ohne manuelle Einrichtung anzunehmen. Zum Ändern Server stoppen."
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 伺服器無法啟動"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uses the built-in nola-tailcat helper to accept encrypted remote tunnel connections without manual setup. Stop the server to change."
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível iniciar o Nola Server"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usa el asistente integrado nola-tailcat para aceptar conexiones de túnel remoto cifradas sin configuración manual. Detén el servidor para cambiarlo."
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر بدء تشغيل Nola Server"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilise l’utilitaire intégré nola-tailcat pour accepter des connexions de tunnel distant chiffrées sans configuration manuelle. Arrêtez le serveur pour modifier."
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile avviare Nola Server"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内蔵の nola-tailcat ヘルパーを使用し、手動設定なしでリモートクライアントからの暗号化トンネル接続を受け入れます。変更するにはサーバーを停止してください。"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server शुरू नहीं हो सका"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내장 nola-tailcat 도우미를 사용하여 수동 설정 없이 원격 클라이언트의 암호화 터널 연결을 수락합니다. 변경하려면 서버를 중지하세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Использует встроенный помощник nola-tailcat для приёма зашифрованных удалённых туннельных подключений без ручной настройки. Остановите сервер для изменения."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用应用内置的 nola-tailcat 助手，开启后即可接受远程客户端的加密隧道连接，无需手动配置。停止服务后可切换。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用內建的 nola-tailcat 輔助程式，開啟後即可接受遠端用戶端的加密隧道連線，無須手動設定。停止伺服器後可切換。"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server tidak dapat dimulai"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.choose" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auswählen …"
+    "mac.settings.server.manual_copy": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einzeln kopieren"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choose…"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy separately"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Seleccionar…"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar por separado"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choisir…"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier séparément"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選択…"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "個別にコピー"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "선택…"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개별 복사"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выбрать…"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копировать отдельно"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择…"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分别复制"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇…"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.clear" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Integrierten verwenden"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分別複製"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use Built-in"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar separadamente"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usar integrado"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ بشكل منفصل"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utiliser l’intégré"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia separatamente"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内蔵を使用"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अलग से कॉपी करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내장 사용"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Использовать встроенный"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "恢复内置"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "恢復內建"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salin secara terpisah"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.compute" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 berechnen"
+    "mac.settings.server.permission_mode": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server-Berechtigungsmodus"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compute SHA-256"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server permission mode"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Calcular SHA-256"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo de permisos del servidor"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Calculer le SHA-256"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode d’autorisation du serveur"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 を計算"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーの権限モード"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 계산"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버 권한 모드"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вычислить SHA-256"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим разрешений сервера"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "计算 SHA-256"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器权限模式"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "計算 SHA-256"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.helper_path" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pfad zur Hilfsprogramm-Datei"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器權限模式"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Helper executable path"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo de permissão do servidor"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ruta del ejecutable del asistente"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "وضع أذونات الخادم"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chemin de l’exécutable de l’utilitaire"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modalità permessi del server"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ヘルパー実行ファイルのパス"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्वर अनुमति मोड"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "도우미 실행 파일 경로"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Путь к исполняемому файлу помощника"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "助手可执行文件路径"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "輔助程式執行檔路徑"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode izin server"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.helper_placeholder" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/pfad/zu/nola-tailcat"
+    "mac.settings.server.ready": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server ist bereit"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/path/to/nola-tailcat"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server is ready"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/ruta/a/nola-tailcat"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server está listo"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/chemin/vers/nola-tailcat"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server est prêt"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/パス/nola-tailcat"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server の準備ができました"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/경로/nola-tailcat"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server 준비 완료"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/путь/к/nola-tailcat"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server готов"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/路径/到/nola-tailcat"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 服务器已就绪"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "/檔案路徑/nola-tailcat"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.note" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Optional. Nimmt verschlüsselte Remote-Tunnelverbindungen über einen verifizierten Tailcat-Hilfsdienst an. Zum Bearbeiten Server stoppen."
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 伺服器已就緒"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Optional. Accepts encrypted remote tunnel connections via a verified Tailcat helper. Stop the server to edit settings."
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Nola Server está pronto"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Opcional. Acepta conexiones de túnel remoto cifradas mediante un asistente Tailcat verificado. Detén el servidor para editar la configuración."
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server جاهز"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Facultatif. Accepte des connexions de tunnel distant chiffrées via un utilitaire Tailcat vérifié. Arrêtez le serveur pour modifier les réglages."
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server è pronto"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "任意。検証済みの Tailcat ヘルパー経由でリモートクライアントからの暗号化トンネル接続を受け入れます。設定を変更するにはサーバーを停止してください。"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server तैयार है"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "선택 사항. 검증된 Tailcat 도우미를 통해 원격 클라이언트의 암호화 터널 연결을 수락합니다. 설정을 수정하려면 서버를 중지하세요."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Необязательно. Принимает зашифрованные удалённые туннельные подключения через проверенный помощник Tailcat. Остановите сервер для изменения настроек."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "可选。开启后通过已校验的 Tailcat 助手接受远程客户端的加密隧道连接。停止服务后可修改设置。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選用。開啟後透過已驗證的 Tailcat 輔助程式接受遠端用戶端的加密隧道連線。停止伺服器後可修改設定。"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server siap"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.panel_title" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat-Hilfsprogramm auswählen"
+    "mac.settings.server.retry": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erneut versuchen"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Select Tailcat Helper Executable"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Seleccionar ejecutable del asistente Tailcat"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reintentar"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sélectionner l’exécutable de l’utilitaire Tailcat"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réessayer"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat ヘルパー実行ファイルを選択"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再試行"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 도우미 실행 파일 선택"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시도"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выбрать исполняемый файл помощника Tailcat"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择 Tailcat 助手可执行文件"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇 Tailcat 輔助程式執行檔"
-          }
-        }
-      }
-    },
-    "mac.settings.server.tailcat.sha256" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 des Hilfsprogramms"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重試"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Helper SHA-256"
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tentar novamente"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 del asistente"
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حاول مرة أخرى"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 de l’utilitaire"
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprova"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ヘルパーの SHA-256"
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पुनः प्रयास करें"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "도우미 SHA-256"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SHA-256 помощника"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "助手 SHA-256"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "輔助程式 SHA-256"
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coba Lagi"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.sha256_placeholder" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64-stelliger Kleinbuchstaben-Hex-Hash"
+    "mac.settings.server.section": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen Mac freigeben"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64-character lowercase hex digest"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share This Mac"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Resumen hexadecimal de 64 caracteres en minúsculas"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir este Mac"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Empreinte hexadécimale de 64 caractères en minuscules"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partager ce Mac"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64文字の小文字16進ハッシュ値"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac を共有"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64자리 소문자 16진수 해시값"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac 공유"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64-символьный шестнадцатеричный хэш в нижнем регистре"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предоставить доступ к этому Mac"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64 位小写十六进制摘要"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享这台 Mac"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "64 位元小寫十六進位摘要"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享這台 Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartilhar este Mac"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مشاركة هذا الـ Mac"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Condividi questo Mac"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह Mac साझा करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bagikan Mac Ini"
           }
         }
       }
     },
-    "mac.settings.server.tailcat.status_active" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat-Remote-Tunnel ist aktiv."
+    "mac.settings.server.security": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur in einem vertrauenswürdigen privaten Netzwerk oder hinter HTTPS verwenden. Zugriffstoken geheim halten."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat remote tunnel is active."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use only on a trusted private network or behind HTTPS. Keep the access token private."
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El túnel remoto de Tailcat está activo."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Úsalo solo en una red privada de confianza o detrás de HTTPS. Mantén privado el token."
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le tunnel distant Tailcat est actif."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisez uniquement un réseau privé fiable ou HTTPS. Gardez le jeton confidentiel."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat リモートトンネルが有効です。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信頼できるプライベートネットワークまたは HTTPS でのみ使用し、トークンを秘密にしてください。"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 원격 터널이 활성화되었습니다."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신뢰할 수 있는 사설 네트워크 또는 HTTPS에서만 사용하고 토큰을 비공개로 유지하세요."
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Удалённый туннель Tailcat активен."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте только в доверенной частной сети или через HTTPS. Храните токен в секрете."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 远程隧道已启用。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在可信私有网络或 HTTPS 后使用，并妥善保管访问令牌。"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 遠端隧道已啟用。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅在可信任的私人網路或 HTTPS 後使用，並妥善保管存取權杖。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use apenas em uma rede privada confiável ou atrás de HTTPS. Mantenha o token de acesso em sigilo."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدمه فقط على شبكة خاصة موثوقة أو خلف HTTPS. حافظ على سرية رمز الوصول."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa solo su una rete privata attendibile o dietro HTTPS. Mantieni riservato il token di accesso."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "केवल विश्वसनीय निजी नेटवर्क पर या HTTPS के पीछे उपयोग करें। एक्सेस टोकन को निजी रखें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gunakan hanya di jaringan pribadi tepercaya atau di balik HTTPS. Jaga kerahasiaan token akses."
           }
         }
       }
     },
-    "mac.settings.server.tailcat.title" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat-Remote-Tunnel"
+    "mac.settings.server.setup_copied": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindungskonfiguration kopiert"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat Remote Tunnel"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection setup copied"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Túnel remoto de Tailcat"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuración de conexión copiada"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tunnel distant Tailcat"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration de connexion copiée"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat リモートトンネル"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続設定をコピーしました"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 원격 터널"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 설정을 복사했습니다"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Удалённый туннель Tailcat"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройки подключения скопированы"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 远程隧道"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接配置已复制"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tailcat 遠端隧道"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線設定已複製"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuração da conexão copiada"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم نسخ إعداد الاتصال"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurazione della connessione copiata"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन सेटअप कॉपी किया गया"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pengaturan koneksi disalin"
           }
         }
       }
     },
-    "mac.settings.server.toggle" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diesen Mac als Nola Server freigeben"
+    "mac.settings.server.starting": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server wird gestartet…"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Share this Mac as a Nola Server"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting Nola Server…"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compartir este Mac como Nola Server"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando Nola Server…"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Partager ce Mac comme Nola Server"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarrage de Nola Server…"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この Mac を Nola Server として共有"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server を起動中…"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 Mac을 Nola Server로 공유"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server 시작 중…"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Использовать этот Mac как Nola Server"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запуск Nola Server…"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将这台 Mac 共享为 Nola 服务器"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动 Nola 服务器…"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將這台 Mac 共享為 Nola 伺服器"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在啟動 Nola 伺服器…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando o Nola Server…"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ تشغيل Nola Server…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvio di Nola Server…"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server शुरू हो रहा है…"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memulai Nola Server…"
           }
         }
       }
     },
-    "mac.settings.server.token_copied" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zugriffstoken kopiert"
+    "mac.settings.server.stopped": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server ist gestoppt"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Access token copied"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server is stopped"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token de acceso copiado"
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El servidor está detenido"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jeton d’accès copié"
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le serveur est arrêté"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アクセストークンをコピーしました"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーは停止しています"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "액세스 토큰을 복사했습니다"
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버 중지됨"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Токен доступа скопирован"
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер остановлен"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "访问令牌已复制"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器已停止"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "存取權杖已複製"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器已停止"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O servidor está parado"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الخادم متوقف"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il server è arrestato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्वर बंद है"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server dihentikan"
           }
         }
       }
     },
-    "The Nola Server identity changed. Remove it and pair again before continuing." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Identität des Nola Servers hat sich geändert. Entfernen Sie ihn und koppeln Sie ihn erneut."
+    "mac.settings.server.tailcat.active": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Nola Server identity changed. Remove it and pair again before continuing."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La identidad de Nola Server cambió. Elimínalo y vuelve a vincularlo antes de continuar."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’identité du Nola Server a changé. Supprimez-le et associez-le de nouveau avant de continuer."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server の識別情報が変わりました。削除してから再度ペアリングしてください。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat トンネル"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server ID가 변경되었습니다. 제거한 후 다시 페어링하세요."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 터널"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Идентификатор Nola Server изменился. Удалите сервер и выполните сопряжение заново."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 服务器身份已变化。请移除后重新配对再继续。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 隧道"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola 伺服器身分已變更。請移除後重新配對再繼續。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 隧道"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تيلكات (Tailcat)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "टेलकैट (Tailcat)"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat"
           }
         }
       }
     },
-    "The Nola Server stream ended before the run reached a terminal state." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Nola Server-Stream endete, bevor der Lauf einen Endstatus erreicht hatte."
+    "mac.settings.server.tailcat.advanced": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erweitert: Eigener Tailcat-Hilfsdienst"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Nola Server stream ended before the run reached a terminal state."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced: Custom Tailcat Helper"
           }
         },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La secuencia de Nola Server terminó antes de que la ejecución alcanzara un estado terminal."
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avanzado: asistente Tailcat personalizado"
           }
         },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le flux Nola Server s’est arrêté avant que l’exécution atteigne un état terminal."
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avancé : utilitaire Tailcat personnalisé"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server ストリームが終了状態に到達する前に終了しました。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細設定：カスタム Tailcat ヘルパー"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nola Server 스트림이 종료 상태에 도달하기 전에 종료되었습니다."
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "고급: 사용자 지정 Tailcat 도우미"
           }
         },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Поток Nola Server завершился до того, как выполнение достигло терминального состояния."
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дополнительно: собственный помощник Tailcat"
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在执行到达终止状态之前，Nola Server 流已结束。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级：自定义 Tailcat 助手"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在執行到達終止狀態之前，Nola Server 串流已結束。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進階：自訂 Tailcat 輔助程式"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avançado: Auxiliar Tailcat Personalizado"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "متقدم: أداة مساعدة Tailcat مخصصة"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avanzate: helper Tailcat personalizzato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "उन्नत: कस्टम Tailcat हेल्पर"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lanjutan: Pembantu Tailcat Kustom"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.badge_on": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiv"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actif"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有効"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "활성"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Активен"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已啟用"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativo"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نشط"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attivo"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सक्रिय"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktif"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.bundled_note": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwendet den integrierten nola-tailcat-Hilfsdienst, um verschlüsselte Remote-Tunnelverbindungen ohne manuelle Einrichtung anzunehmen. Zum Ändern Server stoppen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses the built-in nola-tailcat helper to accept encrypted remote tunnel connections without manual setup. Stop the server to change."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa el asistente integrado nola-tailcat para aceptar conexiones de túnel remoto cifradas sin configuración manual. Detén el servidor para cambiarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilise l’utilitaire intégré nola-tailcat pour accepter des connexions de tunnel distant chiffrées sans configuration manuelle. Arrêtez le serveur pour modifier."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内蔵の nola-tailcat ヘルパーを使用し、手動設定なしでリモートクライアントからの暗号化トンネル接続を受け入れます。変更するにはサーバーを停止してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장 nola-tailcat 도우미를 사용하여 수동 설정 없이 원격 클라이언트의 암호화 터널 연결을 수락합니다. 변경하려면 서버를 중지하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использует встроенный помощник nola-tailcat для приёма зашифрованных удалённых туннельных подключений без ручной настройки. Остановите сервер для изменения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用应用内置的 nola-tailcat 助手，开启后即可接受远程客户端的加密隧道连接，无需手动配置。停止服务后可切换。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用內建的 nola-tailcat 輔助程式，開啟後即可接受遠端用戶端的加密隧道連線，無須手動設定。停止伺服器後可切換。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa o auxiliar integrado nola-tailcat para aceitar conexões remotas por túnel criptografado sem configuração manual. Pare o servidor para alterar."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم المساعد المدمج nola-tailcat لقبول اتصالات النفق البعيدة المشفّرة دون إعداد يدوي. أوقف الخادم للتغيير."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa l'helper integrato nola-tailcat per accettare connessioni tunnel remote crittografate senza configurazione manuale. Ferma il server per modificare."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मैन्युअल सेटअप के बिना एन्क्रिप्टेड रिमोट टनल कनेक्शन स्वीकार करने के लिए बिल्ट-इन nola-tailcat हेल्पर का उपयोग करता है। बदलने के लिए सर्वर रोकें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menggunakan pembantu bawaan nola-tailcat untuk menerima koneksi terowongan jarak jauh terenkripsi tanpa pengaturan manual. Hentikan server untuk mengubah."
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.choose": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auswählen …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisir…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolher…"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اختيار…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli…"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "चुनें…"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih…"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.clear": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrierten verwenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Built-in"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar integrado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser l’intégré"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内蔵を使用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장 사용"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использовать встроенный"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复内置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢復內建"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar integrado"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدام المدمج"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa integrato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "बिल्ट-इन का उपयोग करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gunakan Bawaan"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.compute": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 berechnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compute SHA-256"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calcular SHA-256"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculer le SHA-256"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 を計算"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 계산"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вычислить SHA-256"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计算 SHA-256"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "計算 SHA-256"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calcular SHA-256"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حساب SHA-256"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calcola SHA-256"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 की गणना करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hitung SHA-256"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.helper_path": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pfad zur Hilfsprogramm-Datei"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helper executable path"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ruta del ejecutable del asistente"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chemin de l’exécutable de l’utilitaire"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘルパー実行ファイルのパス"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "도우미 실행 파일 경로"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Путь к исполняемому файлу помощника"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手可执行文件路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輔助程式執行檔路徑"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Caminho do executável auxiliar"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مسار الملف التنفيذي للمساعد"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Percorso dell'eseguibile helper"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हेल्पर निष्पादन योग्य पथ"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jalur file eksekusi helper"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.helper_placeholder": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/pfad/zu/nola-tailcat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ruta/a/nola-tailcat"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/chemin/vers/nola-tailcat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/パス/nola-tailcat"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/경로/nola-tailcat"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/путь/к/nola-tailcat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/路径/到/nola-tailcat"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/檔案路徑/nola-tailcat"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/path/to/nola-tailcat"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.note": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional. Nimmt verschlüsselte Remote-Tunnelverbindungen über einen verifizierten Tailcat-Hilfsdienst an. Zum Bearbeiten Server stoppen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional. Accepts encrypted remote tunnel connections via a verified Tailcat helper. Stop the server to edit settings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opcional. Acepta conexiones de túnel remoto cifradas mediante un asistente Tailcat verificado. Detén el servidor para editar la configuración."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Facultatif. Accepte des connexions de tunnel distant chiffrées via un utilitaire Tailcat vérifié. Arrêtez le serveur pour modifier les réglages."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任意。検証済みの Tailcat ヘルパー経由でリモートクライアントからの暗号化トンネル接続を受け入れます。設定を変更するにはサーバーを停止してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택 사항. 검증된 Tailcat 도우미를 통해 원격 클라이언트의 암호화 터널 연결을 수락합니다. 설정을 수정하려면 서버를 중지하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Необязательно. Принимает зашифрованные удалённые туннельные подключения через проверенный помощник Tailcat. Остановите сервер для изменения настроек."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选。开启后通过已校验的 Tailcat 助手接受远程客户端的加密隧道连接。停止服务后可修改设置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選用。開啟後透過已驗證的 Tailcat 輔助程式接受遠端用戶端的加密隧道連線。停止伺服器後可修改設定。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opcional. Aceita conexões de túnel remoto criptografadas por meio de um auxiliar Tailcat verificado. Pare o servidor para editar as configurações."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اختياري. يقبل اتصالات النفق البعيد المشفرة عبر مساعد Tailcat موثق. أوقف الخادم لتعديل الإعدادات."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Facoltativo. Accetta connessioni tunnel remote crittografate tramite un helper Tailcat verificato. Arresta il server per modificare le impostazioni."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "वैकल्पिक। सत्यापित Tailcat हेल्पर के माध्यम से एन्क्रिप्टेड रिमोट टनल कनेक्शन स्वीकार करता है। सेटिंग्स संपादित करने के लिए सर्वर रोकें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opsional. Menerima koneksi terowongan jarak jauh terenkripsi melalui helper Tailcat terverifikasi. Hentikan server untuk mengedit pengaturan."
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.panel_title": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat-Hilfsprogramm auswählen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Tailcat Helper Executable"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar ejecutable del asistente Tailcat"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sélectionner l’exécutable de l’utilitaire Tailcat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat ヘルパー実行ファイルを選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 도우미 실행 파일 선택"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать исполняемый файл помощника Tailcat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 Tailcat 助手可执行文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 Tailcat 輔助程式執行檔"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecionar executável do auxiliar Tailcat"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حدد الملف التنفيذي لمساعد Tailcat"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleziona eseguibile helper Tailcat"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat हेल्पर निष्पादन योग्य फ़ाइल चुनें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih File Eksekusi Helper Tailcat"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.sha256": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 des Hilfsprogramms"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helper SHA-256"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 del asistente"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 de l’utilitaire"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヘルパーの SHA-256"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "도우미 SHA-256"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 помощника"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手 SHA-256"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輔助程式 SHA-256"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 do auxiliar"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 للمساعد"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 dell'helper"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "हेल्पर SHA-256"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SHA-256 Helper"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.sha256_placeholder": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64-stelliger Kleinbuchstaben-Hex-Hash"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64-character lowercase hex digest"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resumen hexadecimal de 64 caracteres en minúsculas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empreinte hexadécimale de 64 caractères en minuscules"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64文字の小文字16進ハッシュ値"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64자리 소문자 16진수 해시값"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64-символьный шестнадцатеричный хэш в нижнем регистре"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64 位小写十六进制摘要"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64 位元小寫十六進位摘要"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resumo hexadecimal em minúsculas de 64 caracteres"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ملخص سداسي عشري بأحرف صغيرة من 64 محرفًا"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Digest esadecimale minuscolo a 64 caratteri"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "64-अक्षरों वाला लोअरकेस हेक्स डाइजेस्ट"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ringkasan heksadesimal huruf kecil 64 karakter"
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.status_active": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat-Remote-Tunnel ist aktiv."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat remote tunnel is active."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El túnel remoto de Tailcat está activo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le tunnel distant Tailcat est actif."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat リモートトンネルが有効です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 원격 터널이 활성화되었습니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалённый туннель Tailcat активен."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 远程隧道已启用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 遠端隧道已啟用。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O túnel remoto Tailcat está ativo."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نفق Tailcat البعيد نشط."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tunnel remoto Tailcat è attivo."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat रिमोट टनल सक्रिय है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terowongan jarak jauh Tailcat aktif."
+          }
+        }
+      }
+    },
+    "mac.settings.server.tailcat.title": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat-Remote-Tunnel"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat Remote Tunnel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túnel remoto de Tailcat"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel distant Tailcat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat リモートトンネル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 원격 터널"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалённый туннель Tailcat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 远程隧道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat 遠端隧道"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Túnel remoto Tailcat"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نفق Tailcat البعيد"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel remoto Tailcat"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tailcat रिमोट टनल"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terowongan Jarak Jauh Tailcat"
+          }
+        }
+      }
+    },
+    "mac.settings.server.toggle": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen Mac als Nola Server freigeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share this Mac as a Nola Server"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir este Mac como Nola Server"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partager ce Mac comme Nola Server"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac を Nola Server として共有"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Mac을 Nola Server로 공유"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использовать этот Mac как Nola Server"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将这台 Mac 共享为 Nola 服务器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將這台 Mac 共享為 Nola 伺服器"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartilhar este Mac como servidor Nola"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مشاركة هذا الـ Mac كخادم Nola"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Condividi questo Mac come server Nola"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस Mac को Nola सर्वर के रूप में साझा करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bagikan Mac ini sebagai Server Nola"
+          }
+        }
+      }
+    },
+    "mac.settings.server.token_copied": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriffstoken kopiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access token copied"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token de acceso copiado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jeton d’accès copié"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アクセストークンをコピーしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "액세스 토큰을 복사했습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Токен доступа скопирован"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问令牌已复制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存取權杖已複製"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token de acesso copiado"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم نسخ رمز الوصول"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token di accesso copiato"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "एक्सेस टोकन कॉपी किया गया"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token akses disalin"
+          }
+        }
+      }
+    },
+    "The Nola Server identity changed. Remove it and pair again before continuing.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Identität des Nola Servers hat sich geändert. Entfernen Sie ihn und koppeln Sie ihn erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Nola Server identity changed. Remove it and pair again before continuing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La identidad de Nola Server cambió. Elimínalo y vuelve a vincularlo antes de continuar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’identité du Nola Server a changé. Supprimez-le et associez-le de nouveau avant de continuer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server の識別情報が変わりました。削除してから再度ペアリングしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server ID가 변경되었습니다. 제거한 후 다시 페어링하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идентификатор Nola Server изменился. Удалите сервер и выполните сопряжение заново."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 服务器身份已变化。请移除后重新配对再继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 伺服器身分已變更。請移除後重新配對再繼續。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A identidade do Nola Server mudou. Remova-o e emparelhe novamente antes de continuar."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تغيّرت هوية Nola Server. أزله وأعد الإقران قبل المتابعة."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'identità di Nola Server è cambiata. Rimuovilo e abbinalo di nuovo prima di continuare."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server की पहचान बदल गई है। जारी रखने से पहले इसे हटाएं और फिर से पेयर करें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identitas Nola Server telah berubah. Hapus dan pasangkan kembali sebelum melanjutkan."
+          }
+        }
+      }
+    },
+    "The Nola Server stream ended before the run reached a terminal state.": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Nola Server-Stream endete, bevor der Lauf einen Endstatus erreicht hatte."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Nola Server stream ended before the run reached a terminal state."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La secuencia de Nola Server terminó antes de que la ejecución alcanzara un estado terminal."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le flux Nola Server s’est arrêté avant que l’exécution atteigne un état terminal."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server ストリームが終了状態に到達する前に終了しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola Server 스트림이 종료 상태에 도달하기 전에 종료되었습니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поток Nola Server завершился до того, как выполнение достигло терминального состояния."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在执行到达终止状态之前，Nola Server 流已结束。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在執行到達終止狀態之前，Nola Server 串流已結束。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O stream do Nola Server terminou antes que a execução atingisse um estado final."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "انتهى بث Nola Server قبل أن يصل التشغيل إلى حالة نهائية."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo stream di Nola Server è terminato prima che l'esecuzione raggiungesse uno stato finale."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रन के अंतिम स्थिति तक पहुँचने से पहले Nola Server स्ट्रीम समाप्त हो गई।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aliran Nola Server berakhir sebelum proses mencapai status akhir."
           }
         }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

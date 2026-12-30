@@ -1070,7 +1070,7 @@ impl ToolHandler for ConversationRecallTool {
             "Prüfe die Chat-ID und die Zugriffsrechte.",
             "Comprueba el ID de conversación y los permisos.",
             "Vérifiez l’identifiant de la conversation et vos droits d’accès.",
-            "Проверьте ID и права доступа к диалогу.",
+            "Проверьте ID и права доступа к диалогу.", "Verifique o ID da sessão e as permissões de acesso.", "يرجى التحقق من معرّف الجلسة وأذونات الوصول.", "Verifica l'ID della sessione e le autorizzazioni di accesso.", "कृपया सत्र ID और एक्सेस अनुमतियों की जांच करें।", "Harap periksa ID sesi dan izin akses.",
         ], ctx.locale));
         if !permitted() { return unavailable(); }
         let finish = |events: Vec<nola_types::SessionEvent>, mut payload: Value| {
@@ -1106,7 +1106,7 @@ impl ToolHandler for ConversationRecallTool {
             payload["events"] = json!(items);
             ok_json(payload, crate::notifications::pick9([
                 "会话历史", "對話歷史", "Conversation history", "会話履歴", "대화 기록",
-                "Chatverlauf", "Historial de conversación", "Historique de conversation", "История диалога",
+                "Chatverlauf", "Historial de conversación", "Historique de conversation", "История диалога", "Histórico de conversas", "سجل المحادثات", "Cronologia delle conversazioni", "बातचीत का इतिहास", "Riwayat percakapan",
             ], ctx.locale))
         };
         match action {

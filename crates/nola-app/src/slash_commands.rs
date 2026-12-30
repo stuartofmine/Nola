@@ -171,7 +171,7 @@ pub(crate) fn list_style(place: u8, loc: TuiLocale) -> Lists {
 
 pub(crate) fn busy_text(loc: TuiLocale) -> &'static str { loc.pick(copy::BUSY) }
 
-fn labeled(loc: TuiLocale, key: [&str; 9], value: &str) -> String { format!("{}  {value}", loc.pick(key)) }
+fn labeled(loc: TuiLocale, key: [&str; 14], value: &str) -> String { format!("{}  {value}", loc.pick(key)) }
 
 /// How to write a command, and its fixed words.
 pub(crate) fn usage_text(command: &SlashCommand, place: u8, loc: TuiLocale) -> String {
@@ -339,7 +339,7 @@ pub(crate) fn execute_in(
     let no_conversation = || err_result(cmd, loc.pick(copy::SELECT_CONVERSATION));
     let limits = || nola_store::conversation_access::bot_capabilities(store, conv_id.unwrap_or_default()).map_err(storage);
     let control = |cid: &str| store.with_read_snapshot(|view| read_control(view, cid)).map_err(storage);
-    let field = |key: [&str; 9], value: &str| labeled(loc, key, value);
+    let field = |key: [&str; 14], value: &str| labeled(loc, key, value);
     let toggle = |on| loc.pick(if on { lists::ON } else { lists::OFF });
     let message = |mut text: String, changed: bool| {
         if text.len() > lists::MAX_BYTES {
@@ -379,7 +379,7 @@ pub(crate) fn execute_in(
                 "Mit //Text sendest du Text, der mit einem Schrägstrich beginnt.",
                 "Usa //texto para enviar texto que empieza con una barra.",
                 "Utilisez //texte pour envoyer un texte commençant par une barre oblique.",
-                "Чтобы отправить текст с косой чертой в начале, введите //текст.",
+                "Чтобы отправить текст с косой чертой в начале, введите //текст.", "Use //text para enviar uma mensagem que começa com uma barra.", "استخدم //text لإرسال رسالة تبدأ بشرطة مائلة.", "Usa //text per inviare un messaggio che inizia con una barra.", "स्लैश से शुरू होने वाला संदेश भेजने के लिए //text का उपयोग करें।", "Gunakan //text untuk mengirim pesan yang diawali garis miring.",
             ]);
             Ok(ok_message(cmd, "/help", format!("{}\n\n{head}", help_text(place, loc, active_run.is_some())), false))
         }
@@ -410,7 +410,7 @@ pub(crate) fn execute_in(
                         "Stoppsignal an aktiven Lauf gesendet.",
                         "Señal de detención enviada al turno activo.",
                         "Signal d'arrêt envoyé au tour actif.",
-                        "Сигнал остановки отправлен текущему ходу.",
+                        "Сигнал остановки отправлен текущему ходу.", "Sinal de parada enviado ao turno ativo.", "تم إرسال إشارة الإيقاف إلى الدور النشط.", "Segnale di arresto inviato al turno attivo.", "सक्रिय टर्न को रोकने का सिग्नल भेजा गया।", "Sinyal berhenti dikirim ke giliran aktif.",
                     ])
                 } else {
                     loc.pick([
@@ -422,7 +422,7 @@ pub(crate) fn execute_in(
                         "In diesem Gespräch läuft kein aktiver Durchlauf.",
                         "No hay ningún turno activo en esta conversación.",
                         "Aucun tour actif dans cette conversation.",
-                        "В этом диалоге нет активного выполнения.",
+                        "В этом диалоге нет активного выполнения.", "Nenhum turno ativo em execução nesta conversa.", "لا يوجد دور نشط قيد التشغيل في هذه المحادثة.", "Nessun turno attivo in esecuzione in questa conversazione.", "इस बातचीत में कोई सक्रिय टर्न नहीं चल रहा है।", "Tidak ada giliran aktif yang berjalan dalam percakapan ini.",
                     ])
                 };
                 Ok(ok_action(cmd, "stop", None, None, Some(msg.to_string()), false))

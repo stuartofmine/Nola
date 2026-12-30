@@ -15,30 +15,30 @@ use crate::ModulesSuite;
 /// Longer results are cut, so one command cannot flood a chat.
 pub const MAX_BYTES: usize = 16 * 1024;
 
-pub const ON: Text = ["On", "已开启", "已開啟", "オン", "켜짐", "Ein", "Activado", "Activé", "Включено"];
-pub const OFF: Text = ["Off", "已关闭", "已關閉", "オフ", "꺼짐", "Aus", "Desactivado", "Désactivé", "Отключено"];
-pub const RUNNING: Text = ["Running", "运行中", "執行中", "実行中", "실행 중", "Läuft", "En curso", "En cours", "Выполняется"];
-pub const COMPLETED: Text = ["Completed", "已完成", "已完成", "完了", "완료", "Fertig", "Completado", "Terminé", "Завершено"];
-pub const FAILED: Text = ["Failed", "失败", "失敗", "失敗", "실패", "Fehlgeschlagen", "Fallido", "Échec", "Ошибка"];
-pub const STOPPED: Text = ["Stopped", "已停止", "已停止", "停止済み", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено"];
-pub const INTERRUPTED: Text = ["Interrupted", "已中断", "已中斷", "中断", "중단됨", "Unterbrochen", "Interrumpido", "Interrompu", "Прервано"];
-pub const CANCELLING: Text = ["Stopping", "正在停止", "正在停止", "停止中", "중지 중", "Wird gestoppt", "Deteniendo", "Arrêt en cours", "Остановка"];
-pub const PENDING: Text = ["Queued", "等待执行", "等待執行", "待機中", "대기 중", "In Warteschlange", "En cola", "En attente", "В очереди"];
-pub const WAITING: Text = ["Waiting for input", "等待确认", "等待確認", "入力待ち", "입력 대기 중", "Wartet auf Eingabe", "Esperando respuesta", "En attente de saisie", "Ожидание ввода"];
-pub const PAUSED: Text = ["Paused", "已暂停", "已暫停", "一時停止中", "일시 정지됨", "Pausiert", "En pausa", "En pause", "Приостановлено"];
-pub const SCHEDULED: Text = ["Scheduled", "已安排", "已排程", "予定済み", "예약됨", "Geplant", "Programado", "Planifié", "Запланировано"];
-pub const TIMED_OUT: Text = ["Timed out", "已超时", "已逾時", "タイムアウト", "시간 초과", "Zeitüberschreitung", "Tiempo agotado", "Délai dépassé", "Время истекло"];
-pub const DRAFT: Text = ["Draft", "草稿", "草稿", "下書き", "초안", "Entwurf", "Borrador", "Brouillon", "Черновик"];
-pub const APPROVED: Text = ["Approved", "已批准", "已核准", "承認済み", "승인됨", "Genehmigt", "Aprobado", "Approuvé", "Одобрено"];
-pub const TRUNCATED: Text = ["Only part of the result is shown.", "内容较长，仅显示部分结果。", "內容較長，只顯示部分結果。", "結果の一部のみ表示しています。", "결과의 일부만 표시됩니다.", "Nur ein Teil des Ergebnisses wird angezeigt.", "Solo se muestra parte del resultado.", "Seule une partie du résultat est affichée.", "Показана только часть результата."];
+pub const ON: Text = ["On", "已开启", "已開啟", "オン", "켜짐", "Ein", "Activado", "Activé", "Включено", "Ativado", "تشغيل", "Attivato", "चालू", "Aktif"];
+pub const OFF: Text = ["Off", "已关闭", "已關閉", "オフ", "꺼짐", "Aus", "Desactivado", "Désactivé", "Отключено", "Desativado", "إيقاف", "Disattivato", "बंद", "Nonaktif"];
+pub const RUNNING: Text = ["Running", "运行中", "執行中", "実行中", "실행 중", "Läuft", "En curso", "En cours", "Выполняется", "Em execução", "قيد التشغيل", "In esecuzione", "चल रहा है", "Berjalan"];
+pub const COMPLETED: Text = ["Completed", "已完成", "已完成", "完了", "완료", "Fertig", "Completado", "Terminé", "Завершено", "Concluído", "مكتمل", "Completato", "पूर्ण हुआ", "Selesai"];
+pub const FAILED: Text = ["Failed", "失败", "失敗", "失敗", "실패", "Fehlgeschlagen", "Fallido", "Échec", "Ошибка", "Falhou", "فشل", "Non riuscito", "विफल", "Gagal"];
+pub const STOPPED: Text = ["Stopped", "已停止", "已停止", "停止済み", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено", "Parado", "متوقف", "Interrotto", "रुका हुआ", "Dihentikan"];
+pub const INTERRUPTED: Text = ["Interrupted", "已中断", "已中斷", "中断", "중단됨", "Unterbrochen", "Interrumpido", "Interrompu", "Прервано", "Interrompido", "تمت المقاطعة", "Interrotto", "रोका गया", "Diinterupsi"];
+pub const CANCELLING: Text = ["Stopping", "正在停止", "正在停止", "停止中", "중지 중", "Wird gestoppt", "Deteniendo", "Arrêt en cours", "Остановка", "Interrompendo", "جارٍ الإيقاف", "Arresto in corso", "रोका जा रहा है", "Menghentikan"];
+pub const PENDING: Text = ["Queued", "等待执行", "等待執行", "待機中", "대기 중", "In Warteschlange", "En cola", "En attente", "В очереди", "Na fila", "في قائمة الانتظار", "In coda", "कतार में", "Dalam antrean"];
+pub const WAITING: Text = ["Waiting for input", "等待确认", "等待確認", "入力待ち", "입력 대기 중", "Wartet auf Eingabe", "Esperando respuesta", "En attente de saisie", "Ожидание ввода", "Aguardando entrada", "في انتظار الإدخال", "In attesa di input", "इनपुट की प्रतीक्षा है", "Menunggu input"];
+pub const PAUSED: Text = ["Paused", "已暂停", "已暫停", "一時停止中", "일시 정지됨", "Pausiert", "En pausa", "En pause", "Приостановлено", "Pausado", "متوقف مؤقتًا", "In pausa", "रोका गया", "Dijeda"];
+pub const SCHEDULED: Text = ["Scheduled", "已安排", "已排程", "予定済み", "예약됨", "Geplant", "Programado", "Planifié", "Запланировано", "Agendado", "مجدول", "Pianificato", "शेड्यूल किया गया", "Terjadwal"];
+pub const TIMED_OUT: Text = ["Timed out", "已超时", "已逾時", "タイムアウト", "시간 초과", "Zeitüberschreitung", "Tiempo agotado", "Délai dépassé", "Время истекло", "Tempo esgotado", "انتهت المهلة", "Tempo scaduto", "समय समाप्त", "Waktu habis"];
+pub const DRAFT: Text = ["Draft", "草稿", "草稿", "下書き", "초안", "Entwurf", "Borrador", "Brouillon", "Черновик", "Rascunho", "مسودة", "Bozza", "ड्राफ़्ट", "Draf"];
+pub const APPROVED: Text = ["Approved", "已批准", "已核准", "承認済み", "승인됨", "Genehmigt", "Aprobado", "Approuvé", "Одобрено", "Aprovado", "تمت الموافقة", "Approvato", "अनुमोदित", "Disetujui"];
+pub const TRUNCATED: Text = ["Only part of the result is shown.", "内容较长，仅显示部分结果。", "內容較長，只顯示部分結果。", "結果の一部のみ表示しています。", "결과의 일부만 표시됩니다.", "Nur ein Teil des Ergebnisses wird angezeigt.", "Solo se muestra parte del resultado.", "Seule une partie du résultat est affichée.", "Показана только часть результата.", "Apenas parte do resultado é exibida.", "تم عرض جزء من النتيجة فقط.", "È mostrata solo una parte del risultato.", "परिणाम का केवल एक हिस्सा दिखाया गया है।", "Hanya sebagian hasil yang ditampilkan."];
 
-const PROPOSED: Text = ["Waiting for approval", "待批准", "待核准", "承認待ち", "승인 대기 중", "Wartet auf Freigabe", "Pendiente de aprobación", "En attente d'approbation", "Ожидает одобрения"];
-const REJECTED: Text = ["Rejected", "已拒绝", "已拒絕", "却下済み", "거절됨", "Abgelehnt", "Rechazado", "Refusé", "Отклонено"];
-const NO_TOOLS: Text = ["No matching tools.", "没有匹配的工具。", "沒有符合的工具。", "一致するツールはありません。", "일치하는 도구가 없습니다.", "Keine passenden Werkzeuge.", "No hay herramientas coincidentes.", "Aucun outil correspondant.", "Нет подходящих инструментов."];
-const NO_SKILLS: Text = ["No skills available.", "暂无可用技能。", "尚無可用技能。", "利用可能なスキルはありません。", "사용 가능한 스킬이 없습니다.", "Keine Fähigkeiten verfügbar.", "No hay habilidades disponibles.", "Aucune compétence disponible.", "Нет доступных навыков."];
-const NO_MEMORY: Text = ["No matching memory entries.", "没有匹配的长期记忆。", "沒有符合的長期記憶。", "一致する記憶はありません。", "일치하는 장기 기억이 없습니다.", "Keine passenden Erinnerungen.", "No hay recuerdos coincidentes.", "Aucun souvenir correspondant.", "Нет подходящих записей памяти."];
-const NO_MCP: Text = ["No MCP servers configured.", "暂无 MCP 服务。", "尚無 MCP 服務。", "MCP サーバーが設定されていません。", "설정된 MCP 서버가 없습니다.", "Keine MCP-Server eingerichtet.", "No hay servidores MCP configurados.", "Aucun serveur MCP configuré.", "Серверы MCP не настроены."];
-const NO_GOALS: Text = ["No autonomous goals yet.", "暂无自主目标。", "尚無自主目標。", "自律目標はありません。", "자율 목표가 없습니다.", "Keine autonomen Ziele.", "No hay objetivos autónomos.", "Aucun objectif autonome.", "Нет автономных целей."];
+const PROPOSED: Text = ["Waiting for approval", "待批准", "待核准", "承認待ち", "승인 대기 중", "Wartet auf Freigabe", "Pendiente de aprobación", "En attente d'approbation", "Ожидает одобрения", "Aguardando aprovação", "في انتظار الموافقة", "In attesa di approvazione", "अनुमोदन की प्रतीक्षा है", "Menunggu persetujuan"];
+const REJECTED: Text = ["Rejected", "已拒绝", "已拒絕", "却下済み", "거절됨", "Abgelehnt", "Rechazado", "Refusé", "Отклонено", "Rejeitado", "مرفوض", "Rifiutato", "अस्वीकृत", "Ditolak"];
+const NO_TOOLS: Text = ["No matching tools.", "没有匹配的工具。", "沒有符合的工具。", "一致するツールはありません。", "일치하는 도구가 없습니다.", "Keine passenden Werkzeuge.", "No hay herramientas coincidentes.", "Aucun outil correspondant.", "Нет подходящих инструментов.", "Nenhuma ferramenta correspondente.", "لا توجد أدوات مطابقة.", "Nessuno strumento corrispondente.", "कोई मेल खाने वाला टूल नहीं।", "Tidak ada alat yang cocok."];
+const NO_SKILLS: Text = ["No skills available.", "暂无可用技能。", "尚無可用技能。", "利用可能なスキルはありません。", "사용 가능한 스킬이 없습니다.", "Keine Fähigkeiten verfügbar.", "No hay habilidades disponibles.", "Aucune compétence disponible.", "Нет доступных навыков.", "Nenhuma habilidade disponível.", "لا توجد مهارات متاحة.", "Nessuna competenza disponibile.", "कोई कौशल उपलब्ध नहीं है।", "Tidak ada keahlian yang tersedia."];
+const NO_MEMORY: Text = ["No matching memory entries.", "没有匹配的长期记忆。", "沒有符合的長期記憶。", "一致する記憶はありません。", "일치하는 장기 기억이 없습니다.", "Keine passenden Erinnerungen.", "No hay recuerdos coincidentes.", "Aucun souvenir correspondant.", "Нет подходящих записей памяти.", "Nenhuma entrada de memória correspondente.", "لا توجد إدخالات ذاكرة مطابقة.", "Nessuna voce di memoria corrispondente.", "कोई मेल खाने वाली मेमोरी प्रविष्टि नहीं मिली।", "Tidak ada entri memori yang cocok."];
+const NO_MCP: Text = ["No MCP servers configured.", "暂无 MCP 服务。", "尚無 MCP 服務。", "MCP サーバーが設定されていません。", "설정된 MCP 서버가 없습니다.", "Keine MCP-Server eingerichtet.", "No hay servidores MCP configurados.", "Aucun serveur MCP configuré.", "Серверы MCP не настроены.", "Nenhum servidor MCP configurado.", "لا توجد خوادم MCP مُكوّنة.", "Nessun server MCP configurato.", "कोई MCP सर्वर कॉन्फ़िगर नहीं है।", "Tidak ada server MCP yang dikonfigurasi."];
+const NO_GOALS: Text = ["No autonomous goals yet.", "暂无自主目标。", "尚無自主目標。", "自律目標はありません。", "자율 목표가 없습니다.", "Keine autonomen Ziele.", "No hay objetivos autónomos.", "Aucun objectif autonome.", "Нет автономных целей.", "Nenhuma meta autônoma ainda.", "لا توجد أهداف ذاتية بعد.", "Nessun obiettivo autonomo ancora presente.", "अभी कोई स्वायत्त लक्ष्य नहीं हैं।", "Belum ada tujuan otonom."];
 
 /// How a list looks: the column of `Text` and how much fits.
 #[derive(Clone, Copy)]

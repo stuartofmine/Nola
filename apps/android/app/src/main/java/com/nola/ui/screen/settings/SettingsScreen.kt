@@ -474,7 +474,8 @@ private fun SettingsLanguageRow() {
     val systemLabel = stringResource(R.string.settings_language_system)
     val options = remember(systemLabel) {
         listOf("" to systemLabel, "zh-Hans" to "简体中文", "zh-Hant" to "繁體中文", "en" to "English",
-            "ja" to "日本語", "ko" to "한국어", "de" to "Deutsch", "es" to "Español", "fr" to "Français", "ru" to "Русский")
+            "ja" to "日本語", "ko" to "한국어", "de" to "Deutsch", "es" to "Español", "fr" to "Français", "ru" to "Русский",
+            "pt-BR" to "Português (Brasil)", "ar" to "العربية", "it" to "Italiano", "hi" to "हिन्दी", "id" to "Bahasa Indonesia")
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTag by remember { mutableStateOf(currentAppLanguageTag(context)) }

@@ -61,11 +61,11 @@ fn words(need: PersonNeeded, locale: TuiLocale) -> &'static str {
     locale.pick(match need {
         PersonNeeded::Approval => [
             "Waiting for your approval", "等待你的确认", "等待你的確認", "承認待ち", "승인 대기 중",
-            "Wartet auf deine Freigabe", "Esperando tu aprobación", "En attente de votre accord", "Ждёт вашего разрешения",
+            "Wartet auf deine Freigabe", "Esperando tu aprobación", "En attente de votre accord", "Ждёт вашего разрешения", "Aguardando sua aprovação", "في انتظار موافقتك", "In attesa della tua approvazione", "आपके अनुमोदन की प्रतीक्षा है", "Menunggu persetujuan Anda",
         ],
         PersonNeeded::Answer => [
             "Waiting for your answer", "等待你的回答", "等待你的回答", "回答待ち", "답변 대기 중",
-            "Wartet auf deine Antwort", "Esperando tu respuesta", "En attente de votre réponse", "Ждёт вашего ответа",
+            "Wartet auf deine Antwort", "Esperando tu respuesta", "En attente de votre réponse", "Ждёт вашего ответа", "Aguardando sua resposta", "في انتظار إجابتك", "In attesa della tua risposta", "आपके उत्तर की प्रतीक्षा है", "Menunggu jawaban Anda",
         ],
     })
 }

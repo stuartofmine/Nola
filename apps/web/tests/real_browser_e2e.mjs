@@ -40,7 +40,7 @@ const scripted = !useOpenAI && !useDeepSeek && !process.env.NOLA_E2E_LLAMA_PORT;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const CHROME_BIN = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const EXPECTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+const EXPECTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id'];
 const qId = (id) => `#${id}, [data-workspace-id="${id}"]`;
 
 function findNolaBin() {
@@ -4846,7 +4846,7 @@ test('Real Chrome E2E for localized composer commands, draft ownership and goal 
         const original = await control();
         const editor = '#chat-composer';
         const send = 'button[type="submit"].composer-send-btn';
-        const languages = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+        const languages = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id'];
         const guides = new Set();
         for (const lang of languages) {
             const {commands} = await (await fetch(baseUrl + api + '?locale=' + lang)).json();
@@ -5936,7 +5936,7 @@ test('Real Chrome E2E for connection directions and navigation in nine phone loc
         const { ready, click, viewport, appearance } = pageActions(cdp);
         await viewport(320, 740, true);
         await cdp.navigate(baseUrl + '/api/health');
-        for (const language of ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru']) {
+        for (const language of ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru', 'pt-BR', 'ar', 'it', 'hi', 'id']) {
             await cdp.evalJson("localStorage.setItem('nola.web.locale'," + JSON.stringify(language) + ");true");
             await cdp.navigate(baseUrl + '/connections');
             try {

@@ -558,6 +558,11 @@
 				ru,
 				ko,
 				"zh-Hant",
+				"pt-BR",
+				ar,
+				it,
+				hi,
+				id,
 			);
 			mainGroup = 9A9F76832EBD3711004F68FB;
 			minimizedProjectReferenceProxies = 1;

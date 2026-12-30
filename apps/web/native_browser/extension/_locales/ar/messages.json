@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "اتصال متصفح Nola"
+  },
+  "extensionDescription": {
+    "message": "دع Nola على هذا الكمبيوتر يعمل مع علامات تبويب Chrome عبر جسر محلي."
+  },
+  "retry": {
+    "message": "إعادة الاتصال"
+  },
+  "connecting": {
+    "message": "جارٍ الاتصال"
+  },
+  "connectingHint": {
+    "message": "في انتظار استجابة الجسر المحلي."
+  },
+  "connected": {
+    "message": "الجسر المحلي متصل"
+  },
+  "connectedHint": {
+    "message": "لاستخدام موقع سجّلت الدخول إليه، اطلب من Nola فتحه في متصفح Chrome الحالي لديك."
+  },
+  "disconnected": {
+    "message": "غير متصل"
+  },
+  "disconnectedHint": {
+    "message": "افتح Nola على هذا الكمبيوتر وتحقق من تثبيت جسر المتصفح. سيعيد الملحق المحاولة تلقائيًا."
+  },
+  "unavailable": {
+    "message": "الاتصال المحلي غير متاح"
+  },
+  "unavailableHint": {
+    "message": "تأكد من أن Chrome يسمح لملحق Nola بالتواصل مع التطبيقات على هذا الكمبيوتر."
+  }
+}

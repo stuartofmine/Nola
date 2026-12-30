@@ -32,8 +32,9 @@ const FOCUS_TTL_MS: i64 = 90_000;
 const MAX_INBOX_ITEMS: usize = 200;
 
 /// Supported 9 Nola locales in canonical order.
-pub const SUPPORTED_LOCALES: [&str; 9] = [
+pub const SUPPORTED_LOCALES: [&str; 14] = [
     "zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru",
+    "pt-BR", "ar", "it", "hi", "id",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +377,21 @@ pub fn normalize_locale(raw: Option<&str>) -> &'static str {
     if primary.starts_with("ru") {
         return "ru";
     }
+    if primary.starts_with("pt") {
+        return "pt-BR";
+    }
+    if primary.starts_with("ar") {
+        return "ar";
+    }
+    if primary.starts_with("it") {
+        return "it";
+    }
+    if primary.starts_with("hi") {
+        return "hi";
+    }
+    if primary.starts_with("id") || primary.starts_with("in") {
+        return "id";
+    }
     "en"
 }
 
@@ -390,11 +406,16 @@ fn locale_index(locale: &str) -> usize {
         "es" => 6,
         "fr" => 7,
         "ru" => 8,
+        "pt-BR" => 9,
+        "ar" => 10,
+        "it" => 11,
+        "hi" => 12,
+        "id" => 13,
         _ => 2,
     }
 }
 
-pub(crate) fn pick9(arr: [&str; 9], locale: &str) -> String {
+pub(crate) fn pick9(arr: [&str; 14], locale: &str) -> String {
     arr[locale_index(locale)].to_string()
 }
 
@@ -436,7 +457,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Berechtigung erforderlich",
                 "Se requiere confirmación de permiso",
                 "Confirmation d’autorisation requise",
-                "Требуется подтверждение разрешения",
+                "Требуется подтверждение разрешения", "Confirmação de permissão necessária", "تأكيد الإذن مطلوب", "Conferma autorizzazione necessaria", "अनुमति की पुष्टि आवश्यक है", "Konfirmasi izin diperlukan",
             ],
             [
                 "「{title}」正在等待你的审批：{detail}",
@@ -447,7 +468,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ wartet auf deine Freigabe: {detail}",
                 "«{title}» espera tu aprobación: {detail}",
                 "« {title} » attend votre approbation : {detail}",
-                "«{title}» ожидает вашего одобрения: {detail}",
+                "«{title}» ожидает вашего одобрения: {detail}", "\"{title}\" está aguardando sua aprovação: {detail}", "\"{title}\" بانتظار موافقتك: {detail}", "\"{title}\" è in attesa della tua approvazione: {detail}", "\"{title}\" आपकी स्वीकृति की प्रतीक्षा कर रहा है: {detail}", "\"{title}\" sedang menunggu persetujuan Anda: {detail}",
             ],
         ),
         (NotificationKind::ApprovalRequired, true) => (
@@ -460,7 +481,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Berechtigungsanfragen offen",
                 "{count} solicitudes de permiso pendientes",
                 "{count} demandes d’autorisation en attente",
-                "Ожидают подтверждения: {count}",
+                "Ожидают подтверждения: {count}", "{count} solicitações de permissão pendentes", "{count} طلبات أذونات معلّقة", "{count} richieste di autorizzazione in sospeso", "{count} अनुमति अनुरोध लंबित हैं", "{count} permintaan izin tertunda",
             ],
             [
                 "「{title}」有 {count} 项操作等待你的确认。",
@@ -471,7 +492,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ hat {count} offene Freigaben.",
                 "«{title}» tiene {count} acciones esperando confirmación.",
                 "« {title} » comporte {count} actions en attente.",
-                "В «{title}» ожидают подтверждения {count} действия.",
+                "В «{title}» ожидают подтверждения {count} действия.", "\"{title}\" tem {count} ações aguardando sua confirmação.", "لدى \"{title}\" عدد {count} من الإجراءات بانتظار تأكيدك.", "\"{title}\" ha {count} azioni in attesa della tua conferma.", "\"{title}\" में {count} कार्रवाइयाँ आपकी पुष्टि की प्रतीक्षा कर रही हैं।", "\"{title}\" memiliki {count} tindakan yang menunggu konfirmasi Anda.",
             ],
         ),
         (NotificationKind::QuestionPending, false) => (
@@ -484,7 +505,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Nola wartet auf deine Antwort",
                 "Nola espera tu respuesta",
                 "Nola attend votre réponse",
-                "Nola ждёт вашего ответа",
+                "Nola ждёт вашего ответа", "O Nola tem uma pergunta para você", "لدى Nola سؤال لك", "Nola ha una domanda per te", "Nola का आपसे एक प्रश्न है", "Nola punya pertanyaan untuk Anda",
             ],
             [
                 "「{title}」需要你补充信息：{detail}",
@@ -495,7 +516,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ benötigt deine Eingabe: {detail}",
                 "«{title}» necesita tu respuesta: {detail}",
                 "« {title} » nécessite votre réponse : {detail}",
-                "«{title}» требует вашего ответа: {detail}",
+                "«{title}» требует вашего ответа: {detail}", "\"{title}\" precisa da sua entrada: {detail}", "يحتاج \"{title}\" إلى إدخالك: {detail}", "\"{title}\" richiede il tuo intervento: {detail}", "\"{title}\" को आपके इनपुट की आवश्यकता है: {detail}", "\"{title}\" memerlukan masukan Anda: {detail}",
             ],
         ),
         (NotificationKind::QuestionPending, true) => (
@@ -508,7 +529,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Fragen warten auf Antwort",
                 "{count} preguntas esperan tu respuesta",
                 "{count} questions attendent votre réponse",
-                "Ожидают ответа: {count}",
+                "Ожидают ответа: {count}", "{count} perguntas aguardando sua resposta", "{count} أسئلة بانتظار إجابتك", "{count} domande in attesa della tua risposta", "{count} प्रश्न आपके उत्तर की प्रतीक्षा में हैं", "{count} pertanyaan menunggu jawaban Anda",
             ],
             [
                 "「{title}」有 {count} 项待回答内容。",
@@ -519,7 +540,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ hat {count} offene Fragen.",
                 "«{title}» tiene {count} preguntas pendientes.",
                 "« {title} » comporte {count} questions en attente.",
-                "В «{title}» есть {count} вопросов без ответа.",
+                "В «{title}» есть {count} вопросов без ответа.", "\"{title}\" tem {count} perguntas pendentes.", "لدى \"{title}\" عدد {count} من الأسئلة المعلّقة.", "\"{title}\" ha {count} domande in sospeso.", "\"{title}\" में {count} लंबित प्रश्न हैं।", "\"{title}\" memiliki {count} pertanyaan tertunda.",
             ],
         ),
         (NotificationKind::RunBlocked, _) => (
@@ -532,7 +553,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Aufgabe blockiert – Eingriff erforderlich",
                 "Tarea bloqueada: requiere atención",
                 "Tâche bloquée : action requise",
-                "Задача заблокирована и требует внимания",
+                "Задача заблокирована и требует внимания", "A tarefa está bloqueada e precisa de atenção", "المهمة محظورة وتحتاج إلى اهتمام", "L'attività è bloccata e richiede attenzione", "कार्य रुका हुआ है और ध्यान देने की आवश्यकता है", "Tugas terblokir dan memerlukan perhatian",
             ],
             [
                 "「{title}」暂时无法继续：{detail}",
@@ -543,7 +564,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ kann nicht fortfahren: {detail}",
                 "«{title}» no puede continuar: {detail}",
                 "« {title} » ne peut pas continuer : {detail}",
-                "«{title}» не может продолжиться: {detail}",
+                "«{title}» не может продолжиться: {detail}", "\"{title}\" ainda não pode prosseguir: {detail}", "تعذّر متابعة \"{title}\" بعد: {detail}", "\"{title}\" non può ancora procedere: {detail}", "\"{title}\" अभी आगे नहीं बढ़ सकता: {detail}", "\"{title}\" belum dapat dilanjutkan: {detail}",
             ],
         ),
         (NotificationKind::OrchestrationReadyToMerge, false) => (
@@ -556,7 +577,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Delegierte Aufgabe bereit zum Zusammenführen",
                 "Trabajo delegado listo para fusionar",
                 "Travail délégué prêt à fusionner",
-                "Порученная задача готова к слиянию",
+                "Порученная задача готова к слиянию", "O trabalho delegado está pronto para mesclar", "العمل المفوّض جاهز للدمج", "Il lavoro delegato è pronto per il merge", "सौंपा गया कार्य मर्ज के लिए तैयार है", "Pekerjaan yang didelegasikan siap digabungkan",
             ],
             [
                 "「{title}」：{detail}",
@@ -568,6 +589,11 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "«{title}»: {detail}",
                 "« {title} » : {detail}",
                 "«{title}»: {detail}",
+                "“{title}”: {detail}",
+                "«{title}»: {detail}",
+                "«{title}»: {detail}",
+                "“{title}”: {detail}",
+                "“{title}”: {detail}",
             ],
         ),
         (NotificationKind::OrchestrationReadyToMerge, true) => (
@@ -580,7 +606,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} delegierte Aufgaben bereit zum Zusammenführen",
                 "{count} trabajos delegados listos para fusionar",
                 "{count} travaux délégués prêts à fusionner",
-                "Порученные задачи готовы к слиянию: {count}",
+                "Порученные задачи готовы к слиянию: {count}", "{count} resultados delegados estão prontos para mesclar", "{count} نتائج مفوّضة جاهزة للدمج", "{count} risultati delegati sono pronti per il merge", "{count} सौंपे गए परिणाम मर्ज करने के लिए तैयार हैं", "{count} hasil yang didelegasikan siap digabungkan",
             ],
             [
                 "请查看「{title}」的改动，再决定是否合并。",
@@ -591,7 +617,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Prüfe die Änderungen von „{title}“, bevor du sie zusammenführst.",
                 "Revisa los cambios de «{title}» antes de fusionarlos.",
                 "Examinez les modifications de « {title} » avant de les fusionner.",
-                "Перед слиянием проверьте изменения в «{title}».",
+                "Перед слиянием проверьте изменения в «{title}».", "Revise as alterações de “{title}” antes de mesclá-las.", "راجع تغييرات «{title}» قبل دمجها.", "Esamina le modifiche di “{title}” prima di unirle.", "मर्ज करने से पहले “{title}” के परिवर्तनों की समीक्षा करें।", "Tinjau perubahan “{title}” sebelum menggabungkannya.",
             ],
         ),
         (NotificationKind::RunFailed, false) => (
@@ -604,7 +630,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Hintergrundaufgabe fehlgeschlagen",
                 "Error en tarea en segundo plano",
                 "Échec d’une tâche en arrière-plan",
-                "Ошибка фоновой задачи",
+                "Ошибка фоновой задачи", "Falha na tarefa em segundo plano", "فشلت المهمة في الخلفية", "Attività in background non riuscita", "बैकग्राउंड कार्य विफल रहा", "Tugas latar belakang gagal",
             ],
             [
                 "「{title}」执行出错：{detail}",
@@ -615,7 +641,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Fehler bei „{title}“: {detail}",
                 "Error en «{title}»: {detail}",
                 "Erreur dans « {title} » : {detail}",
-                "Ошибка при выполнении «{title}»: {detail}",
+                "Ошибка при выполнении «{title}»: {detail}", "\"{title}\" encontrou um erro: {detail}", "واجه \"{title}\" خطأً: {detail}", "\"{title}\" ha riscontrato un errore: {detail}", "\"{title}\" में एक त्रुटि हुई: {detail}", "\"{title}\" mengalami kesalahan: {detail}",
             ],
         ),
         (NotificationKind::RunFailed, true) => (
@@ -628,7 +654,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Hintergrundaufgaben fehlgeschlagen",
                 "{count} tareas en segundo plano fallaron",
                 "{count} tâches en arrière-plan ont échoué",
-                "Завершились с ошибкой фоновые задачи: {count}",
+                "Завершились с ошибкой фоновые задачи: {count}", "{count} tarefas em segundo plano falharam", "فشلت {count} مهام في الخلفية", "{count} attività in background non riuscite", "{count} बैकग्राउंड कार्य विफल रहे", "{count} tugas latar belakang gagal",
             ],
             [
                 "「{title}」等 {count} 项任务遇到错误，请查看详情。",
@@ -639,7 +665,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Aufgaben inkl. „{title}“ sind fehlgeschlagen.",
                 "{count} tareas, incluida «{title}», fallaron.",
                 "{count} tâches dont « {title} » ont échoué.",
-                "Не удалось выполнить {count} задач, включая «{title}».",
+                "Не удалось выполнить {count} задач, включая «{title}».", "{count} tarefas, incluindo \"{title}\", falharam. Revise os detalhes na conversa.", "فشلت {count} مهام، بما في ذلك \"{title}\". راجع التفاصيل في المحادثة.", "{count} attività, inclusa \"{title}\", non riuscite. Controlla i dettagli nella conversazione.", "\"{title}\" सहित {count} कार्य विफल रहे। बातचीत में विवरण देखें।", "{count} tugas termasuk \"{title}\" gagal. Tinjau detailnya di percakapan.",
             ],
         ),
         (NotificationKind::OrchestrationFailed, _) => (
@@ -652,7 +678,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Delegierte Aufgabe fehlgeschlagen",
                 "Falló un trabajo delegado",
                 "Échec d’un travail délégué",
-                "Порученная задача не выполнена",
+                "Порученная задача не выполнена", "O trabalho delegado falhou", "فشل العمل المفوّض", "Lavoro delegato non riuscito", "सौंपा गया कार्य विफल रहा", "Pekerjaan yang didelegasikan gagal",
             ],
             [
                 "「{title}」：{detail}",
@@ -664,6 +690,11 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "«{title}»: {detail}",
                 "« {title} » : {detail}",
                 "«{title}»: {detail}",
+                "“{title}”: {detail}",
+                "«{title}»: {detail}",
+                "«{title}»: {detail}",
+                "“{title}”: {detail}",
+                "“{title}”: {detail}",
             ],
         ),
         (NotificationKind::AutomationFailed, _) => (
@@ -676,7 +707,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Automatisierung fehlgeschlagen",
                 "Error en la automatización",
                 "Échec de l’automatisation",
-                "Ошибка автоматизации",
+                "Ошибка автоматизации", "Falha na automação", "فشلت الأتمتة", "Automazione non riuscita", "ऑटोमेशन विफल", "Otomasi gagal",
             ],
             [
                 "自动化「{title}」运行失败：{detail}",
@@ -687,7 +718,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Automatisierung „{title}“ fehlgeschlagen: {detail}",
                 "La automatización «{title}» falló: {detail}",
                 "L’automatisation « {title} » a échoué : {detail}",
-                "Автоматизация «{title}» завершилась с ошибкой: {detail}",
+                "Автоматизация «{title}» завершилась с ошибкой: {detail}", "Automação \"{title}\" falhou: {detail}", "فشلت الأتمتة \"{title}\": {detail}", "Automazione \"{title}\" non riuscita: {detail}", "ऑटोमेशन \"{title}\" विफल रहा: {detail}", "Otomasi \"{title}\" gagal: {detail}",
             ],
         ),
         (NotificationKind::LongTurnCompleted, false) => (
@@ -700,7 +731,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Hintergrundaufgabe abgeschlossen",
                 "Tarea en segundo plano completada",
                 "Tâche en arrière-plan terminée",
-                "Фоновая задача завершена",
+                "Фоновая задача завершена", "Tarefa em segundo plano concluída", "اكتملت المهمة في الخلفية", "Attività in background completata", "बैकग्राउंड कार्य पूर्ण हुआ", "Tugas latar belakang selesai",
             ],
             [
                 "「{title}」已完成处理。",
@@ -711,7 +742,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "„{title}“ wurde abgeschlossen.",
                 "«{title}» ha finalizado.",
                 "« {title} » est terminée.",
-                "«{title}» завершена.",
+                "«{title}» завершена.", "\"{title}\" foi concluído.", "اكتمل \"{title}\".", "\"{title}\" è terminato.", "\"{title}\" पूरा हो गया है।", "\"{title}\" telah selesai.",
             ],
         ),
         (NotificationKind::LongTurnCompleted, true) => (
@@ -724,7 +755,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Hintergrundaufgaben abgeschlossen",
                 "{count} tareas en segundo plano completadas",
                 "{count} tâches en arrière-plan terminées",
-                "Завершены фоновые задачи: {count}",
+                "Завершены фоновые задачи: {count}", "{count} tarefas em segundo plano concluídas", "اكتملت {count} مهام في الخلفية", "{count} attività in background completate", "{count} बैकग्राउंड कार्य पूरे हुए", "{count} tugas latar belakang selesai",
             ],
             [
                 "「{title}」等 {count} 项任务已完成。",
@@ -735,7 +766,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Aufgaben inkl. „{title}“ wurden abgeschlossen.",
                 "{count} tareas, incluida «{title}», han finalizado.",
                 "{count} tâches dont « {title} » sont terminées.",
-                "Завершено {count} задач, включая «{title}».",
+                "Завершено {count} задач, включая «{title}».", "{count} tarefas, incluindo \"{title}\", foram concluídas.", "انتهت {count} مهام، بما في ذلك \"{title}\".", "{count} attività, inclusa \"{title}\", sono terminate.", "\"{title}\" सहित {count} कार्य पूरे हो गए हैं।", "{count} tugas termasuk \"{title}\" telah selesai.",
             ],
         ),
         (NotificationKind::OrchestrationCompleted, _) => (
@@ -748,7 +779,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Delegierte Aufgaben abgeschlossen",
                 "Trabajo delegado terminado",
                 "Travail délégué terminé",
-                "Порученные задачи выполнены",
+                "Порученные задачи выполнены", "O trabalho delegado foi concluído", "اكتمل العمل المفوّض", "Il lavoro delegato è terminato", "सौंपा गया कार्य पूरा हो गया है", "Pekerjaan yang didelegasikan selesai",
             ],
             [
                 "「{title}」的任务已全部完成。",
@@ -759,7 +790,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Alle Aufgaben in „{title}“ sind erledigt.",
                 "Todas las tareas de «{title}» han terminado.",
                 "Toutes les tâches de « {title} » sont terminées.",
-                "Все задачи в «{title}» выполнены.",
+                "Все задачи в «{title}» выполнены.", "Tudo em “{title}” foi concluído.", "اكتمل كل شيء في «{title}».", "Tutto in “{title}” è completato.", "“{title}” में सब कुछ पूरा हो गया है।", "Semua di “{title}” sudah selesai.",
             ],
         ),
         (NotificationKind::AutomationCompleted, false) => (
@@ -772,7 +803,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Automatisierung abgeschlossen",
                 "Automatización completada",
                 "Automatisation terminée",
-                "Автоматизация завершена",
+                "Автоматизация завершена", "Automação concluída", "اكتملت الأتمتة", "Automazione completata", "ऑटोमेशन पूरा हुआ", "Otomasi selesai",
             ],
             [
                 "自动化「{title}」已执行完成。",
@@ -783,7 +814,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Automatisierung „{title}“ abgeschlossen.",
                 "La automatización «{title}» se completó.",
                 "L’automatisation « {title} » est terminée.",
-                "Автоматизация «{title}» выполнена.",
+                "Автоматизация «{title}» выполнена.", "Automação \"{title}\" concluída.", "اكتملت الأتمتة \"{title}\".", "Automazione \"{title}\" completata.", "ऑटोमेशन \"{title}\" पूरा हो गया।", "Otomasi \"{title}\" selesai.",
             ],
         ),
         (NotificationKind::AutomationCompleted, true) => (
@@ -796,7 +827,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Automatisierungen abgeschlossen",
                 "{count} automatizaciones completadas",
                 "{count} automatisations terminées",
-                "Выполнены автоматизации: {count}",
+                "Выполнены автоматизации: {count}", "{count} automações concluídas", "اكتملت {count} أتمتة", "{count} automazioni completate", "{count} ऑटोमेशन पूरे हुए", "{count} otomatisasi selesai",
             ],
             [
                 "「{title}」等 {count} 项自动化已执行完成。",
@@ -807,7 +838,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "{count} Automatisierungen inkl. „{title}“ abgeschlossen.",
                 "{count} automatizaciones, incluida «{title}», completadas.",
                 "{count} automatisations dont « {title} » terminées.",
-                "Выполнено {count} автоматизаций, включая «{title}».",
+                "Выполнено {count} автоматизаций, включая «{title}».", "{count} automações, incluindo \"{title}\", concluídas.", "اكتملت {count} أتمتة، بما في ذلك \"{title}\".", "{count} automazioni, inclusa \"{title}\", completate.", "\"{title}\" सहित {count} ऑटोमेशन पूरे हुए।", "{count} otomatisasi termasuk \"{title}\" selesai.",
             ],
         ),
     };

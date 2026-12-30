@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Conexão do navegador Nola"
+  },
+  "extensionDescription": {
+    "message": "Permita que o Nola neste computador trabalhe com suas abas do Chrome por meio de uma ponte local."
+  },
+  "retry": {
+    "message": "Reconectar"
+  },
+  "connecting": {
+    "message": "Conectando"
+  },
+  "connectingHint": {
+    "message": "Aguardando resposta da ponte local."
+  },
+  "connected": {
+    "message": "Ponte local conectada"
+  },
+  "connectedHint": {
+    "message": "Para usar um site no qual você já está conectado, peça ao Nola para abri-lo no seu navegador Chrome atual."
+  },
+  "disconnected": {
+    "message": "Não conectado"
+  },
+  "disconnectedHint": {
+    "message": "Abra o Nola neste computador e verifique se a ponte do navegador está instalada. A extensão tentará novamente automaticamente."
+  },
+  "unavailable": {
+    "message": "Conexão local indisponível"
+  },
+  "unavailableHint": {
+    "message": "Verifique se o Chrome permite que a extensão da Nola se comunique com os apps neste computador."
+  }
+}

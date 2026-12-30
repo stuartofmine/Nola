@@ -1,0 +1,25 @@
+/* id Localizations for Nola */
+"editor.edit" = "Edit sumber data";
+"editor.add" = "Tambah sumber data";
+"editor.validate" = "Validasi sumber";
+"editor.reopen_required" = "Buka kembali sumber ini sebelum menyimpan agar versi terbarunya dapat diperiksa.";
+"editor.kind.rss" = "Feed RSS / Atom";
+"editor.kind.sqlite" = "Database SQLite lokal";
+"editor.kind.git" = "Repositori Git lokal";
+"editor.hint.rss" = "Mengambil item XML RSS/Atom dengan pengindeksan RAG teks lengkap.";
+"editor.hint.sqlite" = "Membuka file .db/.sqlite lokal dalam mode baca-saja untuk mengindeks skema tabel dan baris sampel.";
+"editor.hint.git" = "Mengindeks dokumen repositori dan riwayat komit Git terbaru untuk RAG.";
+"editor.placeholder.rss" = "https://example.com/feed.xml";
+"editor.placeholder.sqlite" = "~/Documents/app.db";
+"editor.placeholder.git" = "~/Projects/my-repo";
+"editor.kind.imap" = "Email (Gmail / IMAP)";
+"editor.hint.imap" = "IMAP hanya baca (Kata Sandi Aplikasi Gmail, Outlook, iCloud, QQ, 163). Kata sandi tetap tersimpan di Vault lokal terenkripsi; kode OTP dan tautan pengaturan ulang kata sandi otomatis disensor sebelum mencapai AI.";
+"editor.placeholder.imap" = "imap.gmail.com:993";
+"editor.imap.presets" = "Preset cepat";
+"editor.imap.username" = "Alamat email";
+"editor.imap.username_placeholder" = "you@gmail.com";
+"editor.imap.mailbox" = "Kotak Surat / Label";
+"editor.imap.password" = "Kata sandi aplikasi (disimpan di Vault)";
+"editor.imap.password_saved" = "Tersimpan di Vault terenkripsi (biarkan kosong untuk mempertahankan)";
+"editor.imap.security_title" = "Hanya baca & dilindungi Vault";
+"editor.imap.security_body" = "Terhubung melalui IMAP baca-saja. Kata sandi aplikasi disimpan di Vault lokal terenkripsi, dan kode verifikasi OTP atau tautan pengaturan ulang kata sandi otomatis disensor sebelum mencapai AI.";

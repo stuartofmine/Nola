@@ -392,7 +392,7 @@ pub(crate) fn still_working(store: &Store, conversation: &str, locale: TuiLocale
         "Tasks that go on in the background: {}. See them with: nola orch", "{} 个任务在后台继续运行，用 nola orch 查看。", "{} 個任務在背景繼續執行，用 nola orch 檢視。",
         "{} 件のタスクがバックグラウンドで続いています。確認: nola orch", "작업 {}개가 백그라운드에서 계속됩니다. 확인: nola orch",
         "Aufgaben, die im Hintergrund weiterlaufen: {}. Anzeigen mit: nola orch", "Tareas que siguen en segundo plano: {}. Consúltalas con: nola orch",
-        "Tâches qui continuent en arrière-plan : {}. Pour les voir : nola orch", "Задач продолжает работу в фоне: {}. Посмотреть: nola orch",
+        "Tâches qui continuent en arrière-plan : {}. Pour les voir : nola orch", "Задач продолжает работу в фоне: {}. Посмотреть: nola orch", "Tarefas que continuam em segundo plano: {}. Veja com: nola orch", "المهام التي تستمر في الخلفية: {}. اعرضها عبر: nola orch", "Attività che proseguono in background: {}. Visualizzale con: nola orch", "बैकग्राउंड में चलने वाले कार्य: {}। इन्हें देखें: nola orch", "Tugas yang berjalan di latar belakang: {}. Lihat dengan: nola orch",
     ]).replace("{}", &open.to_string()))
 }
 

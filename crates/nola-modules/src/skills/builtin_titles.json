@@ -8,7 +8,12 @@
     "de": "Codeprüfung",
     "es": "Revisión de código",
     "fr": "Revue de code",
-    "ru": "Проверка кода"
+    "ru": "Проверка кода",
+    "pt-BR": "Revisão de código",
+    "ar": "مراجعة الكود",
+    "it": "Revisione del codice",
+    "hi": "कोड समीक्षा",
+    "id": "Tinjauan kode"
   },
   "debugging": {
     "en": "Debugging",
@@ -19,7 +24,12 @@
     "de": "Fehlersuche",
     "es": "Depuración",
     "fr": "Débogage",
-    "ru": "Отладка"
+    "ru": "Отладка",
+    "pt-BR": "Depuração",
+    "ar": "تصحيح الأخطاء",
+    "it": "Debugging",
+    "hi": "डीबगिंग",
+    "id": "Debugging"
   },
   "tdd": {
     "en": "Test-driven development",
@@ -30,7 +40,12 @@
     "de": "Testgetriebene Entwicklung",
     "es": "Desarrollo guiado por pruebas",
     "fr": "Développement piloté par les tests",
-    "ru": "Разработка через тестирование"
+    "ru": "Разработка через тестирование",
+    "pt-BR": "Desenvolvimento orientado a testes",
+    "ar": "التطوير الموجه بالاختبارات",
+    "it": "Sviluppo guidato dai test",
+    "hi": "टेस्ट-ड्रिवन डेवलपमेंट",
+    "id": "Pengembangan berbasis pengujian"
   },
   "deep-research": {
     "en": "Deep research",
@@ -41,7 +56,12 @@
     "de": "Vertiefte Recherche",
     "es": "Investigación en profundidad",
     "fr": "Recherche approfondie",
-    "ru": "Углублённое исследование"
+    "ru": "Углублённое исследование",
+    "pt-BR": "Pesquisa profunda",
+    "ar": "بحث معمّق",
+    "it": "Ricerca approfondita",
+    "hi": "डीप रिसर्च",
+    "id": "Riset mendalam"
   },
   "meeting-summary": {
     "en": "Meeting summary",
@@ -52,7 +72,12 @@
     "de": "Besprechungsprotokoll",
     "es": "Resumen de la reunión",
     "fr": "Compte rendu de réunion",
-    "ru": "Протокол встречи"
+    "ru": "Протокол встречи",
+    "pt-BR": "Resumo da reunião",
+    "ar": "ملخص الاجتماع",
+    "it": "Riepilogo riunione",
+    "hi": "मीटिंग सारांश",
+    "id": "Ringkasan rapat"
   },
   "writing-polish": {
     "en": "Writing refinement",
@@ -63,7 +88,12 @@
     "de": "Textüberarbeitung",
     "es": "Revisión de textos",
     "fr": "Révision de texte",
-    "ru": "Редактирование текста"
+    "ru": "Редактирование текста",
+    "pt-BR": "Refinamento de escrita",
+    "ar": "تحسين الكتابة",
+    "it": "Perfezionamento della scrittura",
+    "hi": "लेखन परिष्करण",
+    "id": "Penyempurnaan tulisan"
   },
   "nola-plugin-builder": {
     "en": "Nola plugin builder",
@@ -74,6 +104,27 @@
     "de": "Nola-Plug-in-Entwicklung",
     "es": "Creación de complementos de Nola",
     "fr": "Création de modules Nola",
-    "ru": "Разработка плагинов Nola"
+    "ru": "Разработка плагинов Nola",
+    "pt-BR": "Criador de plugins da Nola",
+    "ar": "منشئ إضافات Nola",
+    "it": "Generatore di plugin di Nola",
+    "hi": "Nola प्लगइन बिल्डर",
+    "id": "Pembuat plugin Nola"
+  },
+  "invariant-audit": {
+    "en": "Systemic invariant audit",
+    "zh-Hans": "系统不变量审计",
+    "zh-Hant": "系統不變量稽核",
+    "ja": "システム不変条件監査",
+    "ko": "시스템 불변성 감사",
+    "de": "Systematische Invariantenprüfung",
+    "es": "Auditoría sistémica de invariantes",
+    "fr": "Audit systémique des invariants",
+    "ru": "Системный аудит инвариантов",
+    "pt-BR": "Auditoria de invariantes sistêmicas",
+    "ar": "تدقيق الثوابت النظامية",
+    "it": "Audit sistemico degli invarianti",
+    "hi": "सिस्टमिक इनवेरिएंट ऑडिट",
+    "id": "Audit invarian sistemik"
   }
 }

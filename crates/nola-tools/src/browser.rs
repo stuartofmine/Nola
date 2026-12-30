@@ -220,7 +220,7 @@ fn attached_bridge_unavailable_error(detail: Option<&str>) -> String {
         .map(|d| format!("Attached Chrome browser bridge is not connected ({d}). "))
         .unwrap_or_else(|| "Attached Chrome browser bridge is not connected. ".to_string());
     format!(
-        "{prefix}STOP and guide the user in their own language (zh-Hans / zh-Hant / en / ja / ko / de / es / fr / ru) to complete setup: \
+        "{prefix}STOP and guide the user in their own language (zh-Hans / zh-Hant / en / ja / ko / de / es / fr / ru / pt-BR / ar / it / hi / id) to complete setup: \
         (1) if Google Chrome is not installed, provide the official Chrome download link (https://www.google.com/chrome/); \
         (2) if Chrome is installed, provide the Chrome Web Store link for 'Nola Native Browser Bridge' \
         (https://chromewebstore.google.com/detail/nola-native-browser-bridge/jehlokkgfkkahdepoanebeonapkdbbic) \
@@ -229,7 +229,12 @@ fn attached_bridge_unavailable_error(detail: Option<&str>) -> String {
         en: Install or enable Nola Native Browser Bridge in Chrome; ja: Chrome で Nola Native Browser Bridge 拡張機能をインストールまたは有効化してください；\
         ko: Chrome에서 Nola Native Browser Bridge 확장 프로그램을 설치하거나 활성화해 주세요；de: Bitte Nola Native Browser Bridge in Chrome installieren oder aktivieren；\
         es: Instala o activa Nola Native Browser Bridge en Chrome；fr: Installez ou activez Nola Native Browser Bridge dans Chrome；\
-        ru: Установите или включите расширение Nola Native Browser Bridge в Chrome. \
+        ru: Установите или включите расширение Nola Native Browser Bridge в Chrome；\
+        pt-BR: Instale ou ative a extensão Nola Native Browser Bridge no Chrome；\
+        ar: ثبّت أو فعّل إضافة Nola Native Browser Bridge في Chrome؛\
+        it: Installa o attiva l'estensione Nola Native Browser Bridge in Chrome；\
+        hi: Chrome में Nola Native Browser Bridge एक्सटेंशन इंस्टॉल या सक्षम करें；\
+        id: Pasang atau aktifkan ekstensi Nola Native Browser Bridge di Chrome. \
         Do NOT silently fall back to browser(target=\"managed\") (isolated unauthenticated Chromium) or the 'computer' tool \
         when target=\"attached\" was requested; only use target=\"managed\" if the user explicitly asks to browse without their Chrome login."
     )
