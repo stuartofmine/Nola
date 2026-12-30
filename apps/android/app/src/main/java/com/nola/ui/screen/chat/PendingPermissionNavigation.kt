@@ -16,13 +16,11 @@ internal class TranscriptLayout(state: ChatUiState, messages: Int, earlier: Bool
     val question = state.userQuestionQueue.firstOrNull()
     val host = state.hostPermissionQueue.firstOrNull()
     val local = state.agentPermissionRequest?.takeIf { state.agentPermissionAction == null }
-    val recovery = state.unknownEffectRecovery?.takeIf { it.conversationId == state.conversationId }
 
     val headerCount = empty.row + earlier.row + failure.row + (rejected != null).row +
         (state.compactionSourceStatus != CompactionSourceStatus.Idle).row
     private val permissionIndex = headerCount + messages + (summary != null).row + (question != null).row
-    val tailIndex = permissionIndex + (host != null).row + (local != null).row +
-        (recovery != null).row + (state.error != null).row
+    val tailIndex = permissionIndex + (host != null).row + (local != null).row + (state.error != null).row
     val endsWithQuestion = question != null && tailIndex == permissionIndex
     val permission = when {
         host != null -> PendingPermissionNavigationTarget(

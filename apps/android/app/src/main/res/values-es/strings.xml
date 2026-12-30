@@ -705,20 +705,6 @@
     <string name="compaction_source_unavailable">El contexto original ya no está disponible en esta conversación.</string>
     <string name="compaction_source_failed">No se pudo cargar el contexto original.</string>
     <string name="model_attempt_failed">Falló la solicitud al modelo</string>
-    <string name="chat_unknown_title">Se desconoce el resultado de algunas operaciones</string>
-    <string name="chat_unknown_detail">Estas operaciones pueden haberse aplicado ya. Consultar su estado no las ejecuta de nuevo.</string>
-    <string name="chat_unknown_pending">La decisión de recuperación no está confirmada. Recupere el comprobante original antes de decidir de nuevo.</string>
-    <string name="chat_unknown_receipt">Recuperar comprobante de decisión</string>
-    <string name="chat_unknown_reason">Motivo de esta decisión</string>
-    <string name="chat_unknown_review_retry">Revisar riesgo del reintento</string>
-    <string name="chat_unknown_block">Mantener desconocido y cerrar como bloqueada</string>
-    <string name="chat_unknown_independent">Hay otros trabajos pendientes. Esta tarea aún no puede cerrarse como bloqueada.</string>
-    <string name="chat_unknown_confirm_title">¿Reintentar una operación con resultado desconocido?</string>
-    <string name="chat_unknown_risk">El intento anterior puede haber cambiado archivos o sistemas externos. Reintentar puede repetir esos cambios y no puede deshacer el intento anterior.</string>
-    <string name="chat_unknown_authorize">Aceptar el riesgo y reintentar</string>
-    <string name="chat_unknown_check">Comprobar operaciones inciertas</string>
-    <string name="chat_unknown_check_failed">No se pudo verificar el estado de recuperación. No se reintentó ninguna operación.</string>
-    <string name="chat_unknown_changed">El estado de recuperación cambió. Consulte su estado actual antes de volver a decidir.</string>
     <string name="inspector_progress">Progreso</string>
     <string name="inspector_requirements">Requisitos del objetivo</string>
     <string name="inspector_plan">Plan</string>
@@ -851,10 +837,6 @@
     <string name="models_reasoning_simple">Sencillo</string>
     <string name="models_reasoning_medium">Medio</string>
     <string name="models_reasoning_complex">Complejo</string>
-    <string name="chat_unknown_blocked">La tarea se cerró como bloqueada. El resultado de la operación anterior sigue siendo desconocido.</string>
-    <string name="task_recovery_source_host">Esta tarea pertenece a un Host. Revisa la recuperación en el Host de origen; no se ejecutó ninguna operación local.</string>
-    <string name="chat_unknown_close_detail">Cerrar esta tarea como bloqueada sin reintentar. La ejecución externa puede continuar; esto no deshace ni confirma la operación.</string>
-    <string name="task_recovery_none">No hay ninguna decisión de recuperación pendiente para esta tarea.</string>
     <string name="chat_awaiting_recovery">Esperando recuperación</string>
 
     <string name="software_update_title">Actualización de software</string>
@@ -1319,6 +1301,7 @@
     <string name="chat_error_select_conversation_first">Selecciona primero una conversación</string>
     <string name="chat_error_select_model_first">Selecciona primero un modelo</string>
     <string name="chat_error_select_model_before_starting">Selecciona un modelo antes de empezar</string>
+    <string name="automation_error_no_default_model">Elige primero un modelo predeterminado para que las tareas puedan ejecutarse en segundo plano</string>
     <string name="chat_error_config_changed">La configuración de la conversación cambió. Recarga antes de enviar; tu borrador se conserva.</string>
     <string name="chat_error_waiting_execution_resource">Esperando el recurso de ejecución del dispositivo.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Esperando el recurso de ejecución del dispositivo. Tu borrador se conserva.</string>

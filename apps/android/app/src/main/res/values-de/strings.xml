@@ -705,20 +705,6 @@
     <string name="compaction_source_unavailable">Der Originalkontext ist in dieser Unterhaltung nicht mehr verfügbar.</string>
     <string name="compaction_source_failed">Der Originalkontext konnte nicht geladen werden.</string>
     <string name="model_attempt_failed">Modellanfrage fehlgeschlagen</string>
-    <string name="chat_unknown_title">Das Ergebnis einiger Vorgänge ist unbekannt</string>
-    <string name="chat_unknown_detail">Diese Vorgänge könnten bereits wirksam sein. Die Statusprüfung führt sie nicht erneut aus.</string>
-    <string name="chat_unknown_pending">Die Wiederherstellungsentscheidung ist unbestätigt. Rufen Sie vor einer neuen Entscheidung den Originalbeleg ab.</string>
-    <string name="chat_unknown_receipt">Entscheidungsbeleg abrufen</string>
-    <string name="chat_unknown_reason">Grund für diese Entscheidung</string>
-    <string name="chat_unknown_review_retry">Wiederholungsrisiko prüfen</string>
-    <string name="chat_unknown_block">Unbekannt lassen und als blockiert schließen</string>
-    <string name="chat_unknown_independent">Andere Arbeiten stehen aus. Diese Aufgabe kann noch nicht als blockiert geschlossen werden.</string>
-    <string name="chat_unknown_confirm_title">Vorgang mit unbekanntem Ergebnis wiederholen?</string>
-    <string name="chat_unknown_risk">Der frühere Versuch könnte Dateien oder externe Systeme bereits geändert haben. Ein erneuter Versuch kann diese Änderungen wiederholen und den früheren Versuch nicht rückgängig machen.</string>
-    <string name="chat_unknown_authorize">Risiko akzeptieren und wiederholen</string>
-    <string name="chat_unknown_check">Ungeklärte Vorgänge prüfen</string>
-    <string name="chat_unknown_check_failed">Der Wiederherstellungsstatus konnte nicht bestätigt werden. Es wurde kein Vorgang wiederholt.</string>
-    <string name="chat_unknown_changed">Der Wiederherstellungsstatus hat sich geändert. Prüfen Sie den aktuellen Status, bevor Sie erneut entscheiden.</string>
     <string name="inspector_progress">Fortschritt</string>
     <string name="inspector_requirements">Zielanforderungen</string>
     <string name="inspector_plan">Plan</string>
@@ -851,10 +837,6 @@
     <string name="models_reasoning_simple">Einfach</string>
     <string name="models_reasoning_medium">Mittel</string>
     <string name="models_reasoning_complex">Komplex</string>
-    <string name="chat_unknown_blocked">Die Aufgabe wurde als blockiert geschlossen. Das Ergebnis des vorherigen Vorgangs bleibt unbekannt.</string>
-    <string name="task_recovery_source_host">Diese Aufgabe gehört zu einem Host. Prüfe die Wiederherstellung auf dem Quellhost; lokal wurde nichts ausgeführt.</string>
-    <string name="chat_unknown_close_detail">Diese Aufgabe ohne Wiederholung als blockiert schließen. Die externe Ausführung kann weiterlaufen; der Vorgang wird weder rückgängig gemacht noch bestätigt.</string>
-    <string name="task_recovery_none">Für diese Aufgabe steht keine Wiederherstellungsentscheidung aus.</string>
     <string name="chat_awaiting_recovery">Wiederherstellung ausstehend</string>
 
     <string name="software_update_title">Softwareupdate</string>
@@ -1319,6 +1301,7 @@
     <string name="chat_error_select_conversation_first">Wähle zuerst eine Unterhaltung aus</string>
     <string name="chat_error_select_model_first">Wähle zuerst ein Modell aus</string>
     <string name="chat_error_select_model_before_starting">Wähle vor dem Start ein Modell aus</string>
+    <string name="automation_error_no_default_model">Wähle zuerst ein Standardmodell, damit Aufgaben im Hintergrund laufen können</string>
     <string name="chat_error_config_changed">Die Unterhaltungskonfiguration wurde geändert. Bitte vor dem Senden neu laden; dein Entwurf bleibt erhalten.</string>
     <string name="chat_error_waiting_execution_resource">Warte auf die Ausführungsressource des Geräts.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Warte auf die Ausführungsressource des Geräts. Dein Entwurf bleibt erhalten.</string>

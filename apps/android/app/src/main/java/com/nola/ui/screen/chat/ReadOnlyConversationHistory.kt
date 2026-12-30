@@ -17,18 +17,22 @@ import com.nola.data.repository.ExpertHistorySender
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.CanonicalConversationProjector
+import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.ConversationProjectionWindowV1
 import com.nola.ui.components.NolaTopAppBar
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val FOLLOW_MS = 300L
 
 internal data class ReadOnlyHistoryWindow(
     val window: ConversationProjectionWindowV1,
     val senders: Map<String, ExpertHistorySender> = emptyMap(),
 )
 
-/** Read an existing Core journal without selecting a chat or creating a composer. */
+/** Read an existing Core journal without selecting a chat or creating a composer. A turn that still runs is followed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReadOnlyConversationHistory(
@@ -42,6 +46,7 @@ internal fun ReadOnlyConversationHistory(
     onClose: () -> Unit,
     assistantName: String? = null,
     onContinue: (suspend () -> Unit)? = null,
+    onStop: (suspend (ConversationProjectionV1.ActiveRun) -> Unit)? = null,
 ) {
     var messages by remember(owner) { mutableStateOf(emptyList<ConversationMessage>()) }
     var window by remember(owner) { mutableStateOf<ConversationProjectionWindowV1?>(null) }
@@ -49,6 +54,8 @@ internal fun ReadOnlyConversationHistory(
     var loading by remember(owner) { mutableStateOf(false) }
     var error by remember(owner) { mutableStateOf<String?>(null) }
     var continuing by remember(owner) { mutableStateOf(false) }
+    var stopping by remember(owner) { mutableStateOf<String?>(null) }
+    val stopFailed = stringResource(R.string.chat_stop_unconfirmed)
     val scope = rememberCoroutineScope()
     suspend fun read(reset: Boolean = false) {
         if (loading) return
@@ -82,7 +89,27 @@ internal fun ReadOnlyConversationHistory(
         }
     }
 
+    /** The reply grew or ended. The pages read before stay. */
+    suspend fun follow() {
+        if (loading) return
+        val incoming = load(null)
+        val shown = window ?: return
+        val latest = CanonicalConversationProjector.project(incoming.window.projection)
+        val ids = latest.mapTo(mutableSetOf()) { it.id }
+        messages = messages.filterNot { it.id in ids } + latest
+        senders = senders + incoming.senders
+        window = incoming.window.copy(beforeOrdinal = shown.beforeOrdinal, hasMore = shown.hasMore)
+    }
+
     LaunchedEffect(owner) { read() }
+    val running = window?.projection?.activeRun
+    LaunchedEffect(owner, running?.runId) {
+        while (running != null) {
+            delay(FOLLOW_MS)
+            // The next read tries again. What is on the page stays.
+            try { follow() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        }
+    }
     Dialog(onDismissRequest = { if (!continuing) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Scaffold(
@@ -96,7 +123,17 @@ internal fun ReadOnlyConversationHistory(
                             subtitle = subtitle,
                             onBack = { if (!continuing) onClose() },
                         ) {
-                            IconButton(enabled = !continuing && !loading, onClick = { scope.launch { read(reset = true) } }) {
+                            if (running != null && onStop != null) IconButton(
+                                enabled = stopping != running.runId, modifier = Modifier.testTag("history.stop"),
+                                onClick = {
+                                    stopping = running.runId
+                                    scope.launch {
+                                        try { onStop(running) } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { stopping = null; error = stopFailed }
+                                    }
+                                },
+                            ) { Icon(NolaIcons.Stop, contentDescription = stringResource(R.string.chat_stop)) }
+                            else IconButton(enabled = !continuing && !loading, onClick = { scope.launch { read(reset = true) } }) {
                                 Icon(NolaIcons.Refresh, contentDescription = stringResource(R.string.common_refresh))
                             }
                         }

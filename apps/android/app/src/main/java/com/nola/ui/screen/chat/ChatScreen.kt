@@ -558,15 +558,10 @@ internal fun ChatScreen(
         (state.processingState == ProcessingState.Idle || state.processingState == ProcessingState.BuildingContext ||
             state.processingState == ProcessingState.Error))
     val presentationReady = !awaitingHandoffHistory && (state.conversationId == null || state.configurationRevision > 0)
-    val stopRecoveredRun: (() -> Unit)? = when {
-        state.processingState != ProcessingState.AwaitingRecovery -> null
-        state.currentModel?.source == ModelInfo.ModelSource.WebHost -> state.activeResponseId?.let { responseId ->
-            { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), responseId) }
-        }
-        state.unknownEffectRecovery == null && state.pendingCommandId == null && state.executionHostBinding == null ->
-            state.conversationId?.let { owner -> state.activeTurnId?.let { run -> { viewModel.stopRecoveredDeviceRun(owner, run) } } }
-        else -> null
-    }
+    // It is not known whether this reply still runs on the computer. Stop asks the computer all the same.
+    val stopHostRun = state.activeResponseId?.takeIf {
+        state.processingState == ProcessingState.AwaitingRecovery && state.currentModel?.source == ModelInfo.ModelSource.WebHost
+    }?.let { response -> { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), response) } }
     val draftWritable = presentationReady && !composerDraft.loading.value && !composerDrafts.initializing.value &&
         composerDraft.persistenceError.value == null && state.pendingExpertHostAdmission == null && state.expertHostConfirmationStatus == null
     fun hasCurrentDraftScope(): Boolean {
@@ -1241,6 +1236,11 @@ internal fun ChatScreen(
     OnCoreChange("models", "agents") { viewModel.onModelsOrBotsChanged() }
     // Another client can change the model, the thinking level or the permission of the open chat.
     OnCoreChange("conversation_state") { viewModel.followOpenConversation() }
+    // A turn that something else started in this chat.
+    val coreLive by com.nola.data.local.coreChanges().live.collectAsStateWithLifecycle()
+    LaunchedEffect(state.conversationId, state.conversationId in coreLive) {
+        if (state.conversationId in coreLive) viewModel.followOpenConversation()
+    }
     // Rows also show the name and avatar of their Bot and the model in use.
     OnCoreChange("conversations", "agents", "models") { viewModel.loadConversations() }
     OnCoreChange("data_sources", "capabilities") { viewModel.refreshDataSourceCatalog() }
@@ -2206,14 +2206,11 @@ internal fun ChatScreen(
                 state.processingState == ProcessingState.AwaitingRecovery) state.conversationId?.let { id ->
                 { viewModel.recheckHostTurn(id) }
             } else null,
-            onStopHost = stopRecoveredRun,
-            onInspectUnknownEffects = viewModel::inspectUnknownEffects,
-            onUnknownEffectDecision = viewModel::resolveUnknownEffects,
+            onStopHost = stopHostRun,
             onCompactionSourceRequested = viewModel::locateCompactionSource,
             onCompactionSourceConsumed = viewModel::consumeCompactionSourceTarget,
             onCancelTask = { taskId -> viewModel.cancelAgentTask(viewModel.composerDrafts.ownerKey(state.conversationId), taskId) },
             loadTaskDetail = viewModel::loadTaskChildDetail,
-            taskRecovery = if (state.executionHostBinding == null) viewModel::taskRecovery else null,
             onSendTaskGuidance = { taskId, message -> viewModel.sendAgentTaskGuidance(viewModel.composerDrafts.ownerKey(state.conversationId), taskId, message).await() },
             scrollToMessageId = pendingScrollToMessageId,
             onScrollToMessageConsumed = { pendingScrollToMessageId = null },
@@ -2614,7 +2611,7 @@ internal fun ChatScreen(
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionBlocksSubmission && !composerDrafts.initializing.value,
                 awaitingAnswer = state.userQuestionQueue.isNotEmpty(),
-                isGenerating = stopRecoveredRun != null || (presentationReady && state.hasReplyToStop),
+                isGenerating = stopHostRun != null || (presentationReady && state.hasReplyToStop),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
@@ -2660,8 +2657,8 @@ internal fun ChatScreen(
                 },
                 onRemoveAttachment = { id -> if (canMutateDraft()) attachments = attachments.filterNot { it.id == id } },
                 onSendOrStop = sendOrStop@ {
-                    if (stopRecoveredRun != null) {
-                        stopRecoveredRun()
+                    if (stopHostRun != null) {
+                        stopHostRun()
                         return@sendOrStop
                     }
                     val canStopGeneration = presentationReady && state.hasReplyToStop
@@ -2823,14 +2820,11 @@ internal fun ChatTranscript(
     onDismissError: () -> Unit = {},
     onRefreshHost: (() -> Unit)? = null,
     onStopHost: (() -> Unit)? = null,
-    onInspectUnknownEffects: () -> Unit = {},
-    onUnknownEffectDecision: (UnknownEffectRecoveryPresentation, com.nola.data.local.UnknownEffectRecoveryDecision?) -> Unit = { _, _ -> },
     onEarlierHistory: (suspend () -> Unit)? = null,
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onCompactionSourceConsumed: (Long) -> Unit = {},
     onCancelTask: (String) -> Unit = {},
     loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)? = null,
     onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onResendEditedMessage: ((ConversationMessage) -> Unit)? = null,
     onRegenerateAssistantMessage: ((ConversationMessage) -> Unit)? = null,
@@ -3319,7 +3313,6 @@ internal fun ChatTranscript(
                         botAvatarImage = activeBot?.botAvatarImage,
                         onCancelTask = onCancelTask,
                         loadTaskDetail = loadTaskDetail,
-                        taskRecovery = taskRecovery,
                         onSendTaskGuidance = onSendTaskGuidance,
                         onCompactionSourceRequested = onCompactionSourceRequested,
                         onMessageActions = onMessageActions?.let { show -> { show(message) } },
@@ -3391,11 +3384,6 @@ internal fun ChatTranscript(
                 }
             }
 
-            rows.recovery?.let { snapshot ->
-                item(key = "unknown-effects-${snapshot.snapshotId}", contentType = "unknown_effects") {
-                    UnknownEffectRecoveryCard(snapshot, state.resolvingUnknownEffects, onUnknownEffectDecision)
-                }
-            }
             if (state.currentModel?.source != ModelInfo.ModelSource.WebHost || state.hostOnline != false) state.error?.let { error ->
                 item(key = "error", contentType = "error") {
                     ChatErrorInlineRow(
@@ -4489,7 +4477,6 @@ fun MessageBubble(
     conversationId: String? = null,
     onCancelTask: (String) -> Unit = {},
     loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)? = null,
     onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onMessageActions: (() -> Unit)? = null,
@@ -4700,7 +4687,6 @@ fun MessageBubble(
                 if (message.canonicalParts.isEmpty()) {
                     if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
                         loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
-                        recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.id, decision, submit) } },
                         guidance = taskGuidance, onCancel = onCancelTask, onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
                 }
                 // A plain Host delta and its canonical single-text equivalent share the
@@ -4748,7 +4734,6 @@ fun MessageBubble(
                                 is ConversationProjectionV1.Part.Task -> AgentCoreTaskList(
                                     tasks = taskHandles.filter { it.id == part.taskId },
                                     loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, before) } },
-                                    recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, decision, submit) } },
                                     controls = mapOf(part.taskId to part), guidance = taskGuidance, onCancel = onCancelTask,
                                     onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
                                 else -> Unit
@@ -4867,7 +4852,6 @@ private fun AgentCoreTaskList(
     tasks: List<AgentCoreTaskHandle>,
     controls: Map<String, com.nola.domain.projection.ConversationProjectionV1.Part.Task>,
     loadDetail: (suspend (AgentCoreTaskHandle, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    recovery: (suspend (AgentCoreTaskHandle, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)?,
     guidance: Map<String, AgentCoreTaskGuidanceQueue>,
     onCancel: (String) -> Unit,
     onSendGuidance: suspend (String, String) -> Boolean,
@@ -4880,7 +4864,6 @@ private fun AgentCoreTaskList(
                     task = task,
                     control = controls[task.id],
                     loadDetail = loadDetail?.let { loader -> { before -> loader(task, before) } },
-                    recovery = recovery?.let { action -> { decision, submit -> action(task, decision, submit) } },
                     guidance = guidance[task.id],
                     onCancel = { onCancel(task.id) },
                     onSendGuidance = { onSendGuidance(task.id, it) },
@@ -4905,14 +4888,13 @@ internal fun AgentCoreTaskCard(
     task: AgentCoreTaskHandle,
     control: ConversationProjectionV1.Part.Task?,
     loadDetail: (suspend (Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    recovery: TaskRecoveryCommand?,
     guidance: AgentCoreTaskGuidanceQueue?,
     onCancel: () -> Unit,
     onSendGuidance: suspend (String) -> Boolean,
 ) {
     var showDetail by remember(task.id) { mutableStateOf(false) }
     if (showDetail && loadDetail != null) key(task.ownerSessionId, task.ownerTurnId, task.id) {
-        TaskChildDetailSheet(loadDetail, recovery) { showDetail = false }
+        TaskChildDetailSheet(loadDetail) { showDetail = false }
     }
     var expanded by remember(task.id) { mutableStateOf(false) }
     var draft by rememberSaveable(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf("") }

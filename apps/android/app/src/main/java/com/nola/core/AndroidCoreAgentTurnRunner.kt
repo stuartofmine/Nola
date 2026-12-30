@@ -120,6 +120,8 @@ internal object AndroidCoreAgentTurnRunner {
             d.queuedMessageId?.let { put("queued_message_id", it) }
             request.goalInstruction?.let { put("goal_instruction", it) }
             d.userContentJson?.let { put("user_content_json", it) }
+            // Core ties the scheduled run to this turn and records its result.
+            d.automationLease?.let { put("automation_lease", it.toJson()) }
             if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
             if (mediaJson.isNotEmpty()) put("media", mediaJson)
             val docs = request.attachments.documentAttachments()
@@ -203,21 +205,12 @@ internal object AndroidCoreAgentTurnRunner {
                             check(session.respondUserQuestion(ev.requestId, answer, cancelled = answer == null) || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.TurnCompleted -> {
-                            val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery) ?: AndroidCanonicalRunTerminalSeal(
-                                d.conversationId, d.submissionId, d.assistantMessageId, d.conversationId,
-                                buildJsonObject {
-                                    putJsonObject("value") {
-                                        put("kind", when (ev.status) {
-                                            "cancelled" -> "cancelled"
-                                            "failed" -> "failed"
-                                            "completed", null -> "answered"
-                                            else -> "incomplete"
-                                        })
-                                        put("final_text", ev.finalText)
-                                    }
-                                },
-                                "", "",
-                            )
+                            val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery) ?: d.withoutSeal(when (ev.status) {
+                                "cancelled" -> "cancelled"
+                                "failed" -> "failed"
+                                "completed", null -> "answered"
+                                else -> "incomplete"
+                            }, ev.finalText)
                             terminalEmitted = true
                             emit(DeviceAgentCoordinatorEvent.Completed(seal, ev.status))
                         }

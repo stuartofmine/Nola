@@ -117,8 +117,6 @@ data class ChatUiState(
     val compactionSourceRequest: Long = 0,
     val compactionSourceStatus: CompactionSourceStatus = CompactionSourceStatus.Idle,
     val conversationId: String? = null,
-    val unknownEffectRecovery: UnknownEffectRecoveryPresentation? = null,
-    val resolvingUnknownEffects: Boolean = false,
     val processingState: ProcessingState = ProcessingState.Idle,
     val hostGoalInProgress: Boolean = false,
     val executionTeardownPending: Boolean = false,
@@ -333,8 +331,8 @@ internal fun ChatUiState.beginAssistantTurn(
     checkingExpertHostAdmission = false,
 )
 
-/** Goal rounds can be admitted by Core before the visible chat has an assistant placeholder. */
-internal fun ChatUiState.bindRecoveredAssistant(descriptor: com.nola.core.AndroidCanonicalTurnDescriptor): ChatUiState {
+/** The page may have no row yet for a reply that Core already writes. */
+internal fun ChatUiState.bindFollowedAssistant(descriptor: com.nola.core.AndroidCanonicalTurnDescriptor): ChatUiState {
     require(conversationId == descriptor.conversationId)
     val response = descriptor.assistantMessageId
     val restored = if (activeResponseId == response) this else {

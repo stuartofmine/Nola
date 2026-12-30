@@ -634,20 +634,7 @@ fn projection_response(
     // Embedded turns publish their first journal head before the final assistant
     // event. Resolve the active identity before loading messages so completion
     // cannot leave a gap between the live placeholder and the committed row.
-    let foreground = super::foreground_run(store, &sess.id).ok().flatten().or_else(|| {
-        let run_id = crate::shared_conversation_runtime().active_run_id(&sess.id)?;
-        let head = store.get_kv(&format!("journal_head:{}:{run_id}", sess.id)).ok()??;
-        let identity = &head["identity"];
-        if identity["conversation_id"] != sess.id || identity["run_id"] != run_id {
-            return None;
-        }
-        Some(json!({
-            "conversation_id": sess.id,
-            "run_id": run_id,
-            "assistant_message_id": identity["assistant_message_id"].as_str()?,
-            "status": "running"
-        }))
-    });
+    let foreground = super::foreground_run(store, &sess.id).ok().flatten();
     // A live placeholder needs a full identity check against committed rows.
     let page = if window_only && foreground.is_none() {
         before_ordinal.map(|before| crate::web_api::history_slice(store, &sess.id, |total| {
@@ -692,20 +679,7 @@ fn projection_response(
     let mut placeholder = None;
     let active_run_val = foreground
         .map(|mut ar| {
-            let rid = ar.str_or(&["run_id"], "");
-            let committed_run = if !rid.is_empty() {
-                store.get_kv(&format!("committed_run:{rid}")).ok().flatten()
-            } else {
-                None
-            };
-            let turn_st = committed_run.as_ref().and_then(|r| {
-                r.str_any(&["turn_status", "status"])
-                    .map(ToString::to_string)
-            });
-            let state = match turn_st
-                .as_deref()
-                .or_else(|| ar.str_any(&["status"]))
-            {
+            let state = match ar.str_any(&["status"]) {
                 Some("awaiting_permission" | "waiting_for_permission") => "waiting_for_permission",
                 Some("awaiting_input" | "waiting_for_input") => "waiting_for_input",
                 Some("pending") => "pending",
@@ -726,10 +700,7 @@ fn projection_response(
                 });
                 if !already_present {
                     let ord = raw_messages.len() + 1;
-                    let created = committed_run
-                        .as_ref()
-                        .and_then(|r| r.i64_any(&["created_at_ms"]))
-                        .unwrap_or(sess.updated_at_ms);
+                    let created = sess.updated_at_ms;
                     let mut ph = json!({
                         "id": amid,
                         "message_id": amid,

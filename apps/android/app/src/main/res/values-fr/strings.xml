@@ -705,20 +705,6 @@
     <string name="compaction_source_unavailable">Le contexte original n’est plus disponible dans cette conversation.</string>
     <string name="compaction_source_failed">Impossible de charger le contexte original.</string>
     <string name="model_attempt_failed">Échec de la requête au modèle</string>
-    <string name="chat_unknown_title">Le résultat de certaines opérations est inconnu</string>
-    <string name="chat_unknown_detail">Ces opérations ont peut-être déjà pris effet. Vérifier leur état ne les relance pas.</string>
-    <string name="chat_unknown_pending">La décision de reprise n’est pas confirmée. Récupérez son reçu original avant de prendre une autre décision.</string>
-    <string name="chat_unknown_receipt">Récupérer le reçu de décision</string>
-    <string name="chat_unknown_reason">Motif de cette décision</string>
-    <string name="chat_unknown_review_retry">Évaluer le risque de relance</string>
-    <string name="chat_unknown_block">Laisser inconnu et clôturer comme bloqué</string>
-    <string name="chat_unknown_independent">D’autres travaux sont en attente. Cette tâche ne peut pas encore être clôturée comme bloquée.</string>
-    <string name="chat_unknown_confirm_title">Relancer une opération au résultat inconnu ?</string>
-    <string name="chat_unknown_risk">La tentative précédente a peut-être modifié des fichiers ou des systèmes externes. Réessayer peut répéter ces changements et ne peut pas annuler la tentative précédente.</string>
-    <string name="chat_unknown_authorize">Accepter le risque et réessayer</string>
-    <string name="chat_unknown_check">Vérifier les opérations incertaines</string>
-    <string name="chat_unknown_check_failed">L’état de reprise n’a pas pu être vérifié. Aucune opération n’a été relancée.</string>
-    <string name="chat_unknown_changed">L’état de reprise a changé. Vérifiez son état actuel avant de décider à nouveau.</string>
     <string name="inspector_progress">Progression</string>
     <string name="inspector_requirements">Exigences de l’objectif</string>
     <string name="inspector_plan">Plan</string>
@@ -851,10 +837,6 @@
     <string name="models_reasoning_simple">Simple</string>
     <string name="models_reasoning_medium">Moyen</string>
     <string name="models_reasoning_complex">Complexe</string>
-    <string name="chat_unknown_blocked">La tâche est clôturée comme bloquée. Le résultat de l’opération précédente reste inconnu.</string>
-    <string name="task_recovery_source_host">Cette tâche appartient à un Host. Vérifiez la reprise sur le Host source ; aucune opération locale n’a été effectuée.</string>
-    <string name="chat_unknown_close_detail">Clôturer cette tâche comme bloquée sans réessayer. L’exécution externe peut continuer ; cela n’annule ni ne confirme l’opération.</string>
-    <string name="task_recovery_none">Aucune décision de reprise n’est en attente pour cette tâche.</string>
     <string name="chat_awaiting_recovery">En attente de reprise</string>
 
     <string name="software_update_title">Mise à jour du logiciel</string>
@@ -1319,6 +1301,7 @@
     <string name="chat_error_select_conversation_first">Sélectionnez d\'abord une conversation</string>
     <string name="chat_error_select_model_first">Sélectionnez d\'abord un modèle</string>
     <string name="chat_error_select_model_before_starting">Sélectionnez un modèle avant de commencer</string>
+    <string name="automation_error_no_default_model">Choisissez d’abord un modèle par défaut pour que les tâches puissent s’exécuter en arrière-plan</string>
     <string name="chat_error_config_changed">La configuration de la conversation a changé. Rechargez avant d\'envoyer ; votre brouillon est conservé.</string>
     <string name="chat_error_waiting_execution_resource">En attente de la ressource d\'exécution de l\'appareil.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">En attente de la ressource d\'exécution de l\'appareil. Votre brouillon est conservé.</string>

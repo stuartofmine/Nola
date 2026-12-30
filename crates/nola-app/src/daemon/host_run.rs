@@ -100,6 +100,9 @@ pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::St
                 continue;
             }
         };
+        if owner["automation_occurrence_id"].is_string() {
+            super::automation_run::close_unfinished(store, &owner);
+        }
         store.with_write_tx(|tx| {
             if tx.get_kv(&key)?.as_ref() != Some(&owner) {
                 return Ok(());
@@ -253,6 +256,8 @@ pub(super) fn request_cancellation(
             finish_dead_host_worker(store, &owner).map_err(|e| ("storage_error", e.to_string()))?;
         }
     }
+    // A turn inside this process hears it at once. A worker process reads the request from the Store.
+    let heard = crate::shared_conversation_runtime().request_cancel_run(conv, run);
     let outcome = store
         .with_write_tx(|tx| {
             if let Some(terminal) = tx.get_kv(&format!("run_terminal:{run}"))? {
@@ -269,7 +274,7 @@ pub(super) fn request_cancellation(
                 || owner["assistant_message_id"] != assistant
                 || owner["source_host_id"].is_string()
             {
-                return Ok(None);
+                return Ok(heard.then_some(("cancellation_committed", Value::Null)));
             }
             let key = format!("cancel_requested_run:{conv}:{run}");
             let disposition = if tx

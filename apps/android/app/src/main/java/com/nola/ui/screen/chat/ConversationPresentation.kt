@@ -22,8 +22,6 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     compactionSourceTargetId = null,
     compactionSourceRequest = compactionSourceRequest + 1,
     compactionSourceStatus = CompactionSourceStatus.Idle,
-    unknownEffectRecovery = null,
-    resolvingUnknownEffects = false,
     processingState = ProcessingState.Idle,
     pendingExpertHostAdmission = null,
     expertHostConfirmationStatus = null,

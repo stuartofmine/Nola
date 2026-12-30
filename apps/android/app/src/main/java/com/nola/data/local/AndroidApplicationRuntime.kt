@@ -538,7 +538,6 @@ class AndroidApplicationRuntime(
             val wire = request.getValue("command").jsonObject
             val command = JsonObject(wire.getValue("arguments").jsonObject + ("type" to wire.getValue("type")))
             if (ApplicationCommandEffect.isObservation(command)) { submissionJournal.retireObservation(request); return@forEach }
-            if (unknownEffectIntent(request) != null) return@forEach
             try { recoveredReceipts += acceptSubmission(request, recoverEnvelope(request)) } catch (_: PendingMutation) {}
         }
         recoveredReceipts.toList().also { recoveredReceipts.clear() }
@@ -570,12 +569,7 @@ class AndroidApplicationRuntime(
     }
 
     private fun acceptSubmission(request: JsonObject, receipt: JsonObject): JsonObject = try {
-        submissionJournal.acceptReceipt(request, receipt) { validated ->
-            val intent = unknownEffectIntent(request)
-            if (intent != null && validated.str("status") == "committed") {
-                NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryReply>(validated.getValue("result")).validate(intent.decision)
-            }
-        }
+        submissionJournal.acceptReceipt(request, receipt)
     } catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
 
     private fun recoverEnvelope(request: JsonObject): JsonObject {
@@ -587,15 +581,6 @@ class AndroidApplicationRuntime(
         return ApplicationReceiptValidation.recovered(request, result as? JsonObject ?: throw PendingMutation(request.reqStr("request_id")))
     }
 
-    private fun unknownEffectIntent(request: JsonObject): PendingUnknownEffectRecovery? {
-        requireCurrentEnvelope(request)
-        val command = request.getValue("command").jsonObject
-        if (command.str("type") !in setOf("resolve_unknown_effect_recovery", "resolve_owned_task_recovery")) return null
-        val decision = NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryDecision>(command.getValue("arguments").jsonObject.getValue("input"))
-        decision.validate()
-        return PendingUnknownEffectRecovery(request.reqStr("request_id"), decision)
-    }
-
     private fun requireCurrentEnvelope(request: JsonObject) {
         require(request["protocol_version"] == JsonPrimitive(AgentCoreNative.nativeApplicationProtocolVersion())) {
             "Pending Application command uses an incompatible protocol; the original intent was preserved"
@@ -603,42 +588,11 @@ class AndroidApplicationRuntime(
         require(request["client_id"] == JsonPrimitive(submissionJournal.clientId)) { "Pending Application command belongs to another client" }
     }
 
-    fun inspectUnknownEffectRecovery(conversationId: String, runId: String, assistantMessageId: String): UnknownEffectRecoveryInspection? =
-        query("inspect_unknown_effect_recovery") {
-            put("conversation_id", conversationId); put("expected_run_id", runId); put("assistant_message_id", assistantMessageId)
-        }.takeUnless { it == JsonNull }?.let { NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryInspection>(it).also { i -> i.validate(conversationId, runId, assistantMessageId) } }
-
-    fun submitUnknownEffectDecision(decision: UnknownEffectRecoveryDecision, requestId: String): UnknownEffectRecoveryReply {
-        decision.validate()
-        return executeMutationDecoded<UnknownEffectRecoveryReply>("resolve_unknown_effect_recovery", requestId) {
-            put("input", Json.encodeToJsonElement(decision))
-        }.also { it.validate(decision) }
-    }
-
     fun pendingConversationCommand(conversationId: String): String? = durableTransaction {
         submissionJournal.pending().firstOrNull {
             val scope = ApplicationCommandScope.envelope(it)
             scope == ApplicationCommandScope.Global || scope == ApplicationCommandScope.Conversation(conversationId)
         }?.reqStr("request_id")
-    }
-
-    fun pendingOwnedTaskDecision(owner: JsonObject): PendingUnknownEffectRecovery? = durableTransaction {
-        submissionJournal.pending().singleOrNull {
-            val command = it.getValue("command").jsonObject
-            command["type"] == JsonPrimitive("resolve_owned_task_recovery") && command.getValue("arguments").jsonObject["owner"] == owner
-        }?.let(::unknownEffectIntent)
-    }
-
-    fun pendingUnknownEffectDecision(conversationId: String): PendingUnknownEffectRecovery? = durableTransaction {
-        submissionJournal.pending().mapNotNull(::unknownEffectIntent).singleOrNull { it.decision.conversationId == conversationId }
-    }
-
-    fun recoverPendingUnknownEffectDecision(expected: PendingUnknownEffectRecovery): UnknownEffectRecoveryReply = durableTransaction {
-        val request = submissionJournal.pending().singleOrNull { it["request_id"] == JsonPrimitive(expected.requestId) }
-            ?: throw PendingMutation(expected.requestId)
-        require(unknownEffectIntent(request) == expected) { "Recovery intent owner changed" }
-        NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryReply>(terminalResult(acceptSubmission(request, recoverEnvelope(request))))
-            .also { it.validate(expected.decision) }
     }
 
     private fun terminalResult(receipt: JsonObject): JsonElement = when (receipt.reqStr("status")) {
@@ -1047,9 +1001,12 @@ class AndroidApplicationRuntime(
     fun reconcileAutomationExecution(occurrenceId: String): JsonObject? = exec("reconcile_automation_execution") {
         put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis())
     }.takeUnless { it == JsonNull }?.jsonObject
-    fun observeAutomationWorker(lease: AndroidAutomationLease, detail: String) {
-        exec("observe_automation_worker") {
-            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "disconnected"); put("detail", detail) })
+    /** This worker could not start the turn. The run waits for the next try, or ends here. */
+    fun releaseAutomationRun(lease: AndroidAutomationLease, detail: String, retry: Boolean) {
+        if (retry) execAutomationRun("retry") {
+            put("id", lease.occurrenceId); put("lease_token", lease.leaseToken); put("updated_at_ms", System.currentTimeMillis())
+        } else exec("observe_automation_worker") {
+            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "launch_failed"); put("detail", detail) })
             put("observed_at_ms", System.currentTimeMillis())
         }
     }
@@ -1313,4 +1270,13 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
             )
         },
     )
+}
+
+/** Stops one running turn, whoever started it. Core ignores it when that turn is over. */
+internal fun stopRunCommand(conversationId: String, runId: String, assistantMessageId: String): JsonObject = buildJsonObject {
+    put("type", "request_run_cancellation")
+    put("input", buildJsonObject {
+        put("conversation_id", conversationId); put("expected_run_id", runId); put("assistant_message_id", assistantMessageId)
+        put("cancellation_id", UUID.randomUUID().toString())
+    })
 }

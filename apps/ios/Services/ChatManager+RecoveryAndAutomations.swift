@@ -299,13 +299,6 @@ extension ChatManager {
         return worker
     }
 
-    /// Legacy step-by-step scheduled action recovery is retired under unified Core turns.
-    func resumeScheduledAction(execution: IOSAutomationExecutionIdentity,
-                               binding: IOSAutomationExecutionBinding) async throws -> String {
-        _ = (execution, binding)
-        throw IOSApplicationRuntimeError.rejected("Legacy step-by-step scheduled action recovery is retired")
-    }
-
     func processScheduledAction(
         _ prompt: String,
         execution: IOSAutomationExecutionIdentity,

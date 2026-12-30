@@ -23,9 +23,6 @@ interface ExecutionResultDao {
     @Query("SELECT * FROM execution_results WHERE actionId = :actionId ORDER BY createdAt DESC")
     suspend fun getByActionId(actionId: String): List<ExecutionResultEntity>
 
-    @Query("SELECT * FROM execution_results WHERE failureReason = 'permission_required' AND status = 'needs_attention'")
-    suspend fun getPermissionWaits(): List<ExecutionResultEntity>
-
     @Query("SELECT * FROM execution_results WHERE id = :id")
     suspend fun getById(id: String): ExecutionResultEntity?
 

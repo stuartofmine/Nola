@@ -710,20 +710,6 @@
     <string name="chat_use_model_default">使用模型默认值</string>
     <string name="chat_conversation_limits_title">本次会话的生成限额</string>
     <string name="chat_conversation_limits_hint">留空则继承模型默认值。更改仅影响本次会话。</string>
-    <string name="chat_unknown_title">部分操作的结果尚不确定</string>
-    <string name="chat_unknown_detail">这些操作可能已经生效。检查状态不会重新执行它们。</string>
-    <string name="chat_unknown_pending">恢复决定尚未确认。请先核对原回执，再作出其他决定。</string>
-    <string name="chat_unknown_receipt">核对恢复决定</string>
-    <string name="chat_unknown_reason">请说明此决定的原因</string>
-    <string name="chat_unknown_review_retry">查看重试风险</string>
-    <string name="chat_unknown_block">保留未知结果并封存为受阻</string>
-    <string name="chat_unknown_independent">还有其他工作待处理，目前不能将此任务封存为受阻。</string>
-    <string name="chat_unknown_confirm_title">重试结果未知的操作？</string>
-    <string name="chat_unknown_risk">先前的尝试可能已更改文件或外部系统。重试可能重复这些更改，且不能撤销先前的操作。</string>
-    <string name="chat_unknown_authorize">接受风险并重试</string>
-    <string name="chat_unknown_check">检查结果不确定的操作</string>
-    <string name="chat_unknown_check_failed">无法核实恢复状态，未重试任何操作。</string>
-    <string name="chat_unknown_changed">恢复状态已变化。请查看当前状态后重新决定。</string>
     <string name="canonical_reader_open">在阅读器中打开</string>
     <string name="canonical_reader_snapshot">显示打开时的文本快照；重新打开可查看更新。</string>
     <string name="compaction_source_action">显示原始上下文（%1$d 项）</string>
@@ -851,10 +837,6 @@
     <string name="models_reasoning_simple">简单</string>
     <string name="models_reasoning_medium">中等</string>
     <string name="models_reasoning_complex">复杂</string>
-    <string name="chat_unknown_blocked">任务已按受阻状态关闭，上次操作的结果仍未确认。</string>
-    <string name="task_recovery_source_host">此任务属于宿主机。请在来源宿主机检查恢复状态；未执行本机操作。</string>
-    <string name="chat_unknown_close_detail">不重试，将任务按受阻状态关闭。外部执行可能仍在继续；这不会撤销或确认该操作。</string>
-    <string name="task_recovery_none">此任务当前没有待处理的恢复决定。</string>
     <string name="chat_awaiting_recovery">等待恢复</string>
 
     <string name="software_update_title">软件更新</string>
@@ -1319,6 +1301,7 @@
     <string name="chat_error_select_conversation_first">请先选择一个对话</string>
     <string name="chat_error_select_model_first">请先选择一个模型</string>
     <string name="chat_error_select_model_before_starting">开始前请先选择一个模型</string>
+    <string name="automation_error_no_default_model">请先选择默认模型，任务才能在后台运行</string>
     <string name="chat_error_config_changed">对话配置已变更，请重新加载后再发送；草稿已保留。</string>
     <string name="chat_error_waiting_execution_resource">正在等待设备执行资源。</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">正在等待设备执行资源，草稿已保留。</string>

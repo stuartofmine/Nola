@@ -705,20 +705,6 @@
     <string name="compaction_source_unavailable">Исходный контекст больше недоступен в этом разговоре.</string>
     <string name="compaction_source_failed">Не удалось загрузить исходный контекст.</string>
     <string name="model_attempt_failed">Запрос к модели завершился ошибкой</string>
-    <string name="chat_unknown_title">Результат некоторых операций неизвестен</string>
-    <string name="chat_unknown_detail">Эти операции уже могли вступить в силу. Проверка состояния не запускает их повторно.</string>
-    <string name="chat_unknown_pending">Решение о восстановлении не подтверждено. Получите исходную квитанцию перед новым решением.</string>
-    <string name="chat_unknown_receipt">Получить квитанцию решения</string>
-    <string name="chat_unknown_reason">Причина этого решения</string>
-    <string name="chat_unknown_review_retry">Проверить риск повтора</string>
-    <string name="chat_unknown_block">Оставить неизвестным и закрыть как заблокированную</string>
-    <string name="chat_unknown_independent">Есть другая незавершённая работа. Задачу пока нельзя закрыть как заблокированную.</string>
-    <string name="chat_unknown_confirm_title">Повторить операцию с неизвестным результатом?</string>
-    <string name="chat_unknown_risk">Предыдущая попытка уже могла изменить файлы или внешние системы. Повтор может продублировать изменения и не отменит предыдущую попытку.</string>
-    <string name="chat_unknown_authorize">Принять риск и повторить</string>
-    <string name="chat_unknown_check">Проверить операции с неизвестным результатом</string>
-    <string name="chat_unknown_check_failed">Не удалось проверить состояние восстановления. Ни одна операция не повторялась.</string>
-    <string name="chat_unknown_changed">Состояние восстановления изменилось. Проверьте его перед новым решением.</string>
     <string name="chat_ui_action_not_executed">Это действие формы не выполнено. Удалите его из очереди перед отправкой нового действия.</string>
     <string name="chat_ui_action_remove">Удалить невыполненное действие</string>
     <string name="conversations_no_results">Подходящие беседы не найдены</string>
@@ -851,10 +837,6 @@
     <string name="models_reasoning_simple">Простой</string>
     <string name="models_reasoning_medium">Средний</string>
     <string name="models_reasoning_complex">Сложный</string>
-    <string name="chat_unknown_blocked">Задача закрыта как заблокированная. Результат предыдущей операции остаётся неизвестным.</string>
-    <string name="task_recovery_source_host">Эта задача принадлежит хосту. Проверьте восстановление на исходном хосте; локальные операции не выполнялись.</string>
-    <string name="chat_unknown_close_detail">Закрыть задачу как заблокированную без повтора. Внешнее выполнение может продолжаться; это не отменяет и не подтверждает операцию.</string>
-    <string name="task_recovery_none">Для этой задачи нет ожидающего решения о восстановлении.</string>
     <string name="chat_awaiting_recovery">Ожидание восстановления</string>
 
     <string name="software_update_title">Обновление приложения</string>
@@ -1319,6 +1301,7 @@
     <string name="chat_error_select_conversation_first">Сначала выберите диалог</string>
     <string name="chat_error_select_model_first">Сначала выберите модель</string>
     <string name="chat_error_select_model_before_starting">Выберите модель перед началом</string>
+    <string name="automation_error_no_default_model">Сначала выберите модель по умолчанию, чтобы задачи могли выполняться в фоне</string>
     <string name="chat_error_config_changed">Настройки диалога изменились. Обновите страницу перед отправкой; черновик сохранён.</string>
     <string name="chat_error_waiting_execution_resource">Ожидание ресурса выполнения на устройстве.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Ожидание ресурса выполнения на устройстве. Черновик сохранён.</string>

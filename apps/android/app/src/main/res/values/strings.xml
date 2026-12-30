@@ -725,20 +725,6 @@
     <string name="chat_model_defaults_entry">Model defaults</string>
     <string name="chat_model_defaults_scope">Changes here apply to every conversation using this model.</string>
     <string name="chat_use_model_default">Use model default</string>
-    <string name="chat_unknown_title">Some operations have an unknown result</string>
-    <string name="chat_unknown_detail">These operations may already have taken effect. Checking status does not run them again.</string>
-    <string name="chat_unknown_pending">The recovery decision is not confirmed. Recover its original receipt before making another decision.</string>
-    <string name="chat_unknown_receipt">Recover decision receipt</string>
-    <string name="chat_unknown_reason">Reason for this decision</string>
-    <string name="chat_unknown_review_retry">Review retry risk</string>
-    <string name="chat_unknown_block">Keep unknown and close as blocked</string>
-    <string name="chat_unknown_independent">Other work is pending. This task cannot be closed as blocked yet.</string>
-    <string name="chat_unknown_confirm_title">Retry an operation with an unknown result?</string>
-    <string name="chat_unknown_risk">The earlier attempt may already have changed files or external systems. Retrying can repeat those changes and cannot undo the earlier attempt.</string>
-    <string name="chat_unknown_authorize">Accept risk and retry</string>
-    <string name="chat_unknown_check">Check uncertain operations</string>
-    <string name="chat_unknown_check_failed">Recovery status could not be verified. No operation was retried.</string>
-    <string name="chat_unknown_changed">Recovery state changed. Check its current status before deciding again.</string>
     <string name="canonical_reader_open">Open in reader</string>
     <string name="canonical_reader_snapshot">Text snapshot from when opened. Reopen to see updates.</string>
     <string name="room_latest">Latest messages</string>
@@ -862,10 +848,6 @@
     <string name="models_reasoning_simple">Simple</string>
     <string name="models_reasoning_medium">Medium</string>
     <string name="models_reasoning_complex">Complex</string>
-    <string name="chat_unknown_blocked">The task is closed as blocked. The previous operation’s outcome remains unknown.</string>
-    <string name="task_recovery_source_host">This task belongs to a Host. Review recovery on its source Host; no local operation was performed.</string>
-    <string name="chat_unknown_close_detail">Close this task as blocked without retrying. External execution may still be running; this does not undo or confirm the operation.</string>
-    <string name="task_recovery_none">No recovery decision is pending for this task.</string>
     <string name="chat_awaiting_recovery">Awaiting recovery</string>
 
     <string name="software_update_title">Software update</string>
@@ -1330,6 +1312,7 @@
     <string name="chat_error_select_conversation_first">Select a conversation first</string>
     <string name="chat_error_select_model_first">Select a model first</string>
     <string name="chat_error_select_model_before_starting">Select a model before starting</string>
+    <string name="automation_error_no_default_model">Choose a default model first, so that tasks can run in the background</string>
     <string name="chat_error_config_changed">Conversation configuration changed. Reload before submitting; your draft is retained.</string>
     <string name="chat_error_waiting_execution_resource">Waiting for the device execution resource.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Waiting for the device execution resource. Your draft is retained.</string>

@@ -705,20 +705,6 @@
     <string name="compaction_source_unavailable">この会話では元のコンテキストを利用できなくなりました。</string>
     <string name="compaction_source_failed">元のコンテキストを読み込めませんでした。</string>
     <string name="model_attempt_failed">モデルへのリクエストに失敗しました</string>
-    <string name="chat_unknown_title">一部の操作の結果が不明です</string>
-    <string name="chat_unknown_detail">これらの操作はすでに反映されている可能性があります。状態確認では再実行されません。</string>
-    <string name="chat_unknown_pending">復旧判断は未確認です。新たに判断する前に元の受領記録を取得してください。</string>
-    <string name="chat_unknown_receipt">判断の受領記録を取得</string>
-    <string name="chat_unknown_reason">この判断の理由</string>
-    <string name="chat_unknown_review_retry">再試行のリスクを確認</string>
-    <string name="chat_unknown_block">不明のままブロック状態で終了</string>
-    <string name="chat_unknown_independent">他の作業が保留中です。このタスクはまだブロック状態で終了できません。</string>
-    <string name="chat_unknown_confirm_title">結果が不明な操作を再試行しますか？</string>
-    <string name="chat_unknown_risk">前の試行ですでにファイルや外部システムが変更されている可能性があります。再試行すると変更が重複することがあり、前の試行は取り消せません。</string>
-    <string name="chat_unknown_authorize">リスクを承認して再試行</string>
-    <string name="chat_unknown_check">不確定な操作を確認</string>
-    <string name="chat_unknown_check_failed">復旧状態を確認できませんでした。操作は再試行されていません。</string>
-    <string name="chat_unknown_changed">復旧状態が変更されました。再度判断する前に現在の状態を確認してください。</string>
 
     <!-- Japanese translations for conversation, model connection, and room UI. -->
     <string name="chat_ui_action_not_executed">このフォーム操作は実行されませんでした。新しい操作を送信する前に、キューから削除してください。</string>
@@ -853,10 +839,6 @@
     <string name="models_reasoning_simple">簡単</string>
     <string name="models_reasoning_medium">標準</string>
     <string name="models_reasoning_complex">複雑</string>
-    <string name="chat_unknown_blocked">タスクはブロック状態で終了しました。前の操作の結果は不明のままです。</string>
-    <string name="task_recovery_source_host">このタスクはホストに属します。元のホストで復旧状態を確認してください。本機では何も実行していません。</string>
-    <string name="chat_unknown_close_detail">再試行せず、タスクをブロック状態で終了します。外部での実行は継続している可能性があり、操作の取り消しや結果の確認を意味しません。</string>
-    <string name="task_recovery_none">このタスクに未処理の復旧判断はありません。</string>
     <string name="chat_awaiting_recovery">復旧待ち</string>
 
     <string name="software_update_title">ソフトウェア更新</string>
@@ -1321,6 +1303,7 @@
     <string name="chat_error_select_conversation_first">先に会話を選択してください</string>
     <string name="chat_error_select_model_first">先にモデルを選択してください</string>
     <string name="chat_error_select_model_before_starting">開始前にモデルを選択してください</string>
+    <string name="automation_error_no_default_model">バックグラウンドでタスクを実行するには、先にデフォルトのモデルを選択してください</string>
     <string name="chat_error_config_changed">会話設定が変更されました。再読み込みしてから送信してください（下書きは保持されます）。</string>
     <string name="chat_error_waiting_execution_resource">デバイスの実行リソースを待機しています。</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">デバイスの実行リソースを待機しています。下書きは保持されます。</string>

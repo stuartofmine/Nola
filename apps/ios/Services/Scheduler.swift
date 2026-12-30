@@ -712,10 +712,10 @@ public final class Scheduler {
         }
     }
 
-    /// Recovery enumerates durable occurrences, not today's due source list.
-    /// Unbound work is not re-submitted here; exact Run work remains owned by Application.
+    /// Records the result of every scheduled run whose turn has ended. A turn that still runs is left alone,
+    /// and Core has already closed the ones that ended with the app.
     func recoverBoundAutomationExecutions() async {
-        guard let store = IOSApplicationRuntime.shared, let chat = container.chatManager else { return }
+        guard let store = IOSApplicationRuntime.shared else { return }
         var after: String?
         do {
             while true {
@@ -723,14 +723,6 @@ public final class Scheduler {
                 guard !page.isEmpty else { break }
                 for occurrenceID in page {
                     do {
-                        let observed = try store.observeAutomationExecution(occurrenceID: occurrenceID)
-                        guard let binding = observed.binding else { continue }
-                        if observed.terminal == nil {
-                            // Open user decisions are durable waits, not executable work.
-                            // A later answer can make the same exact Run schedulable.
-                            if observed.runStatus == "waiting_input" || observed.runStatus == "waiting_permission" { continue }
-                            _ = try await chat.resumeScheduledAction(execution: observed.identity, binding: binding)
-                        }
                         _ = try store.reconcileAutomationExecution(occurrenceID: occurrenceID,
                             reconciledAtMs: epochMilliseconds(Date()))
                     } catch {
@@ -823,11 +815,7 @@ public final class Scheduler {
                 ))
                 let observed = try automationStore.observeAutomationExecution(occurrenceID: enqueuedRun.id)
                 executionIdentity = observed.identity
-                if let binding = observed.binding {
-                    if observed.terminal == nil {
-                        guard let chatManager = container.chatManager else { throw AgentCoreRuntimeError.core("ChatManager is unavailable") }
-                        _ = try await chatManager.resumeScheduledAction(execution: observed.identity, binding: binding)
-                    }
+                if observed.binding != nil {
                     _ = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(Date()))
                     continue
                 }

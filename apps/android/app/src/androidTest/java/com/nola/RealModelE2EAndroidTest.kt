@@ -389,11 +389,6 @@ class RealModelE2EAndroidTest {
         awaitRealReply(expectedMarker)
         assertChatMessageAndComposerGeometry()
         assertTrue(
-            "Unexpected error recovery banner after real-model reply",
-            composeRule.onAllNodesWithText(context.getString(R.string.chat_unknown_check), useUnmergedTree = true)
-                .fetchSemanticsNodes().isEmpty(),
-        )
-        assertTrue(
             "Permission state must not stay stuck checking after real-model reply",
             composeRule.onAllNodesWithText(context.getString(R.string.chat_permission_state_checking), useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty(),

@@ -774,7 +774,8 @@ extension ChatManager {
         turnIdentity: IOSCanonicalAgentTurnIdentity?, userContentJSON: String?,
         attachments: [ModelInput.Attachment], contextComponents: [AgentCoreContextComponent],
         promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64,
-        goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil
+        goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
+        automationLease: IOSAutomationExecutionLease? = nil
     ) async throws -> (text: String, completed: Bool) {
         let applicationStore = container.applicationRuntime
         let canonicalIdentity = turnIdentity ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
@@ -939,7 +940,7 @@ extension ChatManager {
                 runtime: applicationStore, conversationID: canonicalConversationID, runID: canonicalIdentity.submissionID,
                 userMessageID: canonicalIdentity.userMessageID, assistantMessageID: canonicalIdentity.assistantMessageID,
                 prompt: input, userContentJSON: userContentJSON, goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
-                systemPrompt: systemPrompt, media: mediaPayloads,
+                automationLease: automationLease, systemPrompt: systemPrompt, media: mediaPayloads,
                 documents: attachments.filter { $0.text != nil }.map(\.corePayload), systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
                 dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName),
@@ -1002,7 +1003,7 @@ extension ChatManager {
             permissionProfileOverride: permissionProfileOverride,
             turnIdentity: turnIdentity, userContentJSON: userContentJSON, attachments: attachments,
             contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
-            goalInstruction: goalInstruction, queuedMessageID: queuedMessageID
+            goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, automationLease: automationLease
         )
         let applicationStore = container.applicationRuntime
         let canonicalConversationID = conversationId?.uuidString ?? sessionId ?? ""

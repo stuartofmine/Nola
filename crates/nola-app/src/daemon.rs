@@ -52,6 +52,7 @@ mod compaction_aux;
 mod command_contract;
 use command_contract::is_mutating_command;
 mod activity;
+pub(crate) mod automation_run;
 pub(crate) mod context;
 pub(crate) mod conversation_access;
 pub(crate) mod live_journal;
@@ -412,29 +413,35 @@ fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
     None
 }
 
-/// The foreground owner is persisted separately from independently running child tasks.
+/// The turn that runs in this conversation now. A worker process keeps its claim in the Store. A turn inside
+/// this process is known to the runtime, and its checkpoint or first journal record says which reply it writes.
+/// Independently running child tasks are kept apart.
 pub(crate) fn foreground_run(store: &Store, conversation: &str) -> Result<Option<Value>, (&'static str, String)> {
+    let inside = crate::shared_conversation_runtime().active_run_id(conversation);
     store.with_kv_snapshot(|read| {
-            let Some(mut owner) = read(&format!("current_run:{conversation}"))?.filter(|v| !v.is_null())
-            else { return Ok(None); };
-            let id = owner["run_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
-                    nola_store::StoreError::Other("Missing foreground run identity".into())
-                })?;
-            let closed = |status: &Value| {
-                matches!(status.as_str(), Some("completed" | "finished" | "sealed" | "failed" | "cancelled" | "interrupted" | "incomplete"))
-            };
-            if closed(&owner["status"]) { return Ok(None); }
-            if let Some(run) = read(&format!("committed_run:{id}"))? {
-                if run["conversation_id"] == conversation && closed(&run["status"]) { return Ok(None); }
-            }
-            if let Some(seal) = read(&format!("run_terminal_seal:{conversation}:{id}"))? {
-                if seal["identity"]["conversation_id"] == conversation && seal["identity"]["run_id"] == id
-                { return Ok(None); }
-            }
-            // The execution location used to be exposed as the kind of foreground work.
-            if owner["kind"] == "local" { owner["kind"] = json!("conversation"); }
-            Ok(Some(owner))
-        }).storage_err()
+        let Some(mut owner) = read(&format!("current_run:{conversation}"))?.filter(|v| !v.is_null()) else {
+            let Some(run) = inside.as_deref() else { return Ok(None); };
+            let head = read(&format!("journal_head:{conversation}:{run}"))?.map(|head| head["identity"].clone());
+            return Ok(read(&format!("embedded_turn:{conversation}"))?.into_iter().chain(head)
+                .find(|turn| turn["conversation_id"] == conversation && turn["run_id"] == run && turn["assistant_message_id"].is_string())
+                .map(|turn| json!({
+                    "conversation_id": conversation, "run_id": run, "assistant_message_id": turn["assistant_message_id"],
+                    "kind": "conversation", "status": "running"
+                })));
+        };
+        let id = owner["run_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+            nola_store::StoreError::Other("Missing foreground run identity".into())
+        })?;
+        if matches!(owner["status"].as_str(), Some("completed" | "finished" | "sealed" | "failed" | "cancelled" | "interrupted" | "incomplete")) {
+            return Ok(None);
+        }
+        if read(&format!("run_terminal_seal:{conversation}:{id}"))?.is_some_and(|seal| {
+            seal["identity"]["conversation_id"] == conversation && seal["identity"]["run_id"] == id
+        }) { return Ok(None); }
+        // The execution location used to be exposed as the kind of foreground work.
+        if owner["kind"] == "local" { owner["kind"] = json!("conversation"); }
+        Ok(Some(owner))
+    }).storage_err()
 }
 
 fn load_durable_permission_grants(store: &Store, conv_id: Option<&str>) -> Vec<Value> {
@@ -3165,145 +3172,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(json!({"deleted": id, "ok": true}))
         },
         "automation" | "model" | "skill" | "memory" | "mcp" | "data_source" => dispatch_domain_command(store, suite, cmd_type, args),
-        "observe_automation_execution" => {
-            let occ_id = args.req_str(&["occurrence_id", "run_id", "execution_id", "id"], "invalid_argument", "missing 'occurrence_id'")?;
-            let run_rec = suite.get_record::<Value>("automation_run", occ_id).storage_err()?;
-            let obs_state = store.kv_opt(&format!("automation_exec_state:{occ_id}")).unwrap_or_else(|| json!({}));
-            let latest_worker = obs_state.get("latest_worker_observation").cloned().filter(|v| !v.is_null());
-            let binding = obs_state.get("binding").cloned().filter(|v| !v.is_null());
-            let receipt = obs_state.get("receipt").cloned().filter(|v| !v.is_null());
-            let terminal = obs_state.get("terminal").cloned().filter(|v| !v.is_null());
-            let run_status = run_rec.as_ref().and_then(|r| r.str_any(&["status"])).map(ToString::to_string);
-            let worker_kind = latest_worker.as_ref().and_then(|w| w.str_any(&["kind"]));
-            let phase = if terminal.is_some() || matches!(run_status.as_deref(), Some("completed" | "succeeded" | "failed" | "cancelled")) {
-                "terminal"
-            } else if run_status.as_deref() == Some("launch_failed") || worker_kind == Some("launch_failed") {
-                "launch_failed"
-            } else if binding.is_some() {
-                "admitted"
-            } else if let Some(kind) = worker_kind {
-                match kind {
-                    "preparing" => "preparing",
-                    "admission_requested" | "exited" | "disconnected" => "admission_pending",
-                    "launch_failed" => "launch_failed",
-                    _ => "claimed",
-                }
-            } else if run_status.as_deref() == Some("running") { "claimed" } else { "queued" };
-            let identity = obs_state.get("identity").cloned().filter(Value::is_object).unwrap_or_else(|| json!({
-                "conversation_id": format!("automation:{occ_id}:conversation"),
-                "submission_id": format!("automation:{occ_id}:submission"),
-                "user_message_id": format!("automation:{occ_id}:user"),
-                "assistant_message_id": format!("automation:{occ_id}:assistant"),
-            }));
-            Ok(json!({
-                "phase": phase, "latest_worker_observation": latest_worker, "identity": identity,
-                "binding": binding, "run_status": run_status, "terminal": terminal, "receipt": receipt,
-                "notification_delivered": obs_state.bool_any(&["notification_delivered"]).unwrap_or(false),
-            }))
-        },
+        "observe_automation_execution" => automation_run::observe(store, suite, args),
         "list_pending_automation_executions" => {
             let ids = store.pending_automation_ids(args.str_any(&["after_occurrence_id"]), args.u64_any(&["limit"]).unwrap_or(200)).storage_err()?;
             Ok(json!({"executions": ids, "occurrences": ids, "items": ids}))
         },
-        "reconcile_automation_execution" => {
-            let input = args.get("input").unwrap_or(args);
-            let occ_id = pick_str(&[input, args], &["occurrence_id", "run_id", "execution_id", "id"])
-                .ok_or(("invalid_argument", "missing 'occurrence_id'".into()))?;
-            let reconciled_at = pick_i64(&[input, args], &["reconciled_at_ms"]).unwrap_or_else(now_ms);
-            let key = format!("automation_exec_state:{occ_id}");
-            store.with_write_tx(|tx| {
-                let Some(mut state) = tx.get_kv(&key)? else { return Ok(Value::Null) };
-                if !state["receipt"].is_null() { return Ok(state["receipt"].take()); }
-                if !state["binding"].is_object() || !state["terminal"].is_object() { return Ok(Value::Null); }
-                let Some(mut run) = tx.get_module_record::<Value>("automation_run", occ_id)? else { return Ok(Value::Null); };
-                let terminal = &state["terminal"];
-                let result = &terminal["result"];
-                if state["binding"]["occurrence_id"] != occ_id || state["binding"]["run_id"] != result["run_id"]
-                    || state["binding"]["conversation_id"] != result["conversation_id"]
-                { return Ok(Value::Null); }
-                run["status"] = json!(match result["value"]["kind"].as_str() {
-                    Some("cancelled") => "cancelled",
-                    Some("failed" | "blocked" | "incomplete") => "failed",
-                    Some("answered" | "delegation_accepted" | "action_completed") => "completed",
-                    _ => return Ok(Value::Null),
-                });
-                run["finished_at_ms"] = terminal["completed_at_ms"].clone();
-                run["updated_at_ms"] = json!(reconciled_at);
-                run["lease_token"] = Value::Null;
-                run["lease_until_ms"] = Value::Null;
-                tx.put_module_record("automation_run", occ_id, &run)?;
-                let receipt = json!({
-                    "binding": state["binding"], "terminal": state["terminal"], "reconciled_at_ms": reconciled_at,
-                    "notification_id": format!("notif:{occ_id}")
-                });
-                state["receipt"] = receipt.clone();
-                tx.set_kv(&key, &state)?;
-                Ok(receipt)
-            }).storage_err()
-        },
-        "observe_automation_worker" => {
-            let input = args.get("input").unwrap_or(args);
-            let Some(lease) = input.get("lease").or_else(|| args.get("lease")) else {
-                let runs: Vec<Value> = suite.list_records("automation_run").unwrap_or_default();
-                let pending_count = runs.iter().filter(|r| {
-                        matches!(r.str_any(&["status"]), Some("queued" | "pending"))
-                    }).count();
-                let running_count = runs.iter().filter(|r| r.str_any(&["status"]) == Some("running")).count();
-                return Ok(json!({
-                    "status": if running_count > 0 { "active" } else { "idle" }, "pending_count": pending_count,
-                    "running_count": running_count, "observed_at_ms": now_ms()
-                }));
-            };
-            let occ_id = lease.req_str(&["occurrence_id"], "invalid_argument", "missing 'lease.occurrence_id'")?;
-            let worker_id = lease.str_any(&["worker_id"]);
-            let lease_token = lease.str_any(&["lease_token"]);
-            let observation = input.get("observation").or_else(|| args.get("observation")).cloned()
-                .ok_or(("invalid_argument", "missing 'observation'".into()))?;
-            let observed_at_ms = pick_i64(&[input, args], &["observed_at_ms"]).unwrap_or_else(now_ms);
-            store.with_write_tx(|tx| {
-                let Some(mut run) = tx.get_module_record::<Value>("automation_run", occ_id)? else { return Ok(json!(false)); };
-                if worker_id.is_none() || lease_token.is_none() || run.str_any(&["worker_id"]) != worker_id
-                    || run.str_any(&["lease_token"]) != lease_token { return Ok(json!(false)); }
-                let key = format!("automation_exec_state:{occ_id}");
-                let mut state = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
-                let kind = observation.str_or(&["kind"], "");
-                state["latest_worker_observation"] = observation.clone();
-                state["observed_at_ms"] = json!(observed_at_ms);
-                if matches!(kind, "exited" | "disconnected" | "admission_requested" | "launch_failed") { state["uncertain"] = json!(true); }
-                if kind == "launch_failed" {
-                    if !state["binding"].is_null() { return Ok(json!(false)); }
-                    run["status"] = json!("launch_failed");
-                    run["error_json"] = json!(observation.to_string());
-                    run["finished_at_ms"] = json!(observed_at_ms);
-                    run["lease_token"] = Value::Null;
-                    run["lease_until_ms"] = Value::Null;
-                }
-                run["updated_at_ms"] = json!(observed_at_ms);
-                tx.set_kv(&key, &state)?;
-                tx.put_module_record("automation_run", occ_id, &run)?;
-                Ok(json!(true))
-            }).storage_err()
-        },
-        "ack_automation_notification" => {
-            let input = args.get("input").unwrap_or(args);
-            let occ_id = pick_str(&[input, args], &["occurrence_id"]);
-            let id = pick_str(&[input, args], &["notification_id", "id"]).unwrap_or("default");
-            let ts = pick_i64(&[input, args], &["delivered_at_ms"]).unwrap_or_else(now_ms);
-            if let Some(oid) = occ_id {
-                let key = format!("automation_exec_state:{oid}");
-                return store.with_write_tx(|tx| {
-                    let Some(mut state) = tx.get_kv(&key)? else { return Ok(json!(false)) };
-                    if state["receipt"]["notification_id"].as_str() != Some(id) { return Ok(json!(false)); }
-                    state["notification_delivered"] = json!(true);
-                    state["notification_id"] = json!(id);
-                    state["notification_delivered_at_ms"] = json!(ts);
-                    tx.set_kv(&key, &state)?;
-                    Ok(json!(true))
-                }).storage_err();
-            }
-            store.set_kv(&format!("automation_notif_ack:{id}"), &json!({"id": id, "acknowledged_at_ms": ts})).storage_err()?;
-            Ok(json!({"ok": true, "acknowledged": true, "id": id, "acknowledged_at_ms": ts}))
-        },
+        "reconcile_automation_execution" => automation_run::reconcile(store, args),
+        "observe_automation_worker" => automation_run::observe_worker(store, suite, args),
+        "ack_automation_notification" => automation_run::acknowledge_notice(store, args),
         "query_automation_occurrences" => {
             let input = args.get("input").unwrap_or(args);
             let def_id = pick_str(&[input, args], &["automation_id", "definition_id"]);

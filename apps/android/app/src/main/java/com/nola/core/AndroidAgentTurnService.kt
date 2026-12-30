@@ -15,39 +15,42 @@ import com.nola.work.MemoryWorkerScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
 data class AndroidAgentTurnRequest(
-    val model: AndroidTurnModelSnapshot?, val sessionId: String, val input: String,
+    val model: AndroidTurnModelSnapshot, val sessionId: String, val input: String,
     val history: List<AgentCoreMessage> = emptyList(), val tools: List<JsonElement>, val toolPlan: AgentCoreAndroidToolPlan,
     val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
     val preparedReferences: List<AgentCoreMessage> = emptyList(),
     val responseStyle: String? = null, val customSystemPrompt: String? = null, val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,
-    val recoverExistingRun: Boolean = false, val resultEgressAuthorized: Boolean = false,
+    val resultEgressAuthorized: Boolean = false,
     val delegationEnabled: Boolean = false, val planMode: Boolean? = null,
     val goalInstruction: JsonObject? = null,
 )
 
 class AndroidAgentTurnHandle internal constructor(
     internal val coreSessionId: String, val events: Flow<DeviceAgentCoordinatorEvent>,
-    private val coreSessionRef: AtomicReference<CoreAgentTurnSession?>,
-    private val coreCancelledFlag: AtomicBoolean, private val interactionBridge: CoreTurnInteractionBridge,
+    private val coreCancelledFlag: AtomicBoolean, private val interactionBridge: CoreTurnInteractionBridge = CoreTurnInteractionBridge(),
+    private val cancelCore: () -> Unit = {},
 ) {
     suspend fun resolvePermission(decision: AndroidAgentPermissionDecision) = interactionBridge.resolve(decision)
     fun requestCancellation(reason: String = "user_requested"): Boolean {
         if (!coreCancelledFlag.compareAndSet(false, true)) return true
         // Signal the native owner first. Waking an approval waiter before that could
         // otherwise submit a denial and persist "failed" for a cancelled call.
-        try { coreSessionRef.get()?.cancel() } finally { interactionBridge.cancelAll() }
+        try { cancelCore() } finally { interactionBridge.cancelAll() }
         return true
     }
 }
+
+private const val FOLLOW_INTERVAL_MS = 120L
 
 @Singleton
 class AndroidAgentTurnService @Inject constructor(
@@ -85,11 +88,11 @@ class AndroidAgentTurnService @Inject constructor(
 
     suspend fun start(request: AndroidAgentTurnRequest): AndroidAgentTurnHandle {
         check(CoreAgentTurnClient.isAvailable) { "Rust Core agent turn runtime is unavailable" }
-        val model = request.model ?: captureActiveModel()
+        val model = request.model
         val params = model.parameters
         val prompt = CoreAgentPromptComposer.compose(AndroidSystemPrompt.agentFragments(applicationContext, request.responseStyle ?: params.responseStyle, ""))
         val isEditedResend = request.canonicalTurn.editedResendOperationId != null
-        require(!isEditedResend || (!request.recoverExistingRun && request.history.isEmpty() && request.attachments.isEmpty() &&
+        require(!isEditedResend || (request.history.isEmpty() && request.attachments.isEmpty() &&
             request.preparedReferences.isEmpty() && model.editedResendModel != null)) {
             "Edited resend requires a fresh isolated input"
         }
@@ -102,7 +105,7 @@ class AndroidAgentTurnService @Inject constructor(
             "Expert instructions must enter once through the authorized source manifest"
         }
         val mainSel = request.canonicalTurn.mainExpertSelection?.let {
-            require(localMainContext(request.canonicalTurn.conversationId) && !request.recoverExistingRun && !isEditedResend)
+            require(localMainContext(request.canonicalTurn.conversationId) && !isEditedResend)
             AgentCoreContextComponent("main_expert_selection", "nola.main-expert-selection", it)
         }
         // Reference data is already bounded by Core in preparedReferences. Only append
@@ -129,64 +132,42 @@ class AndroidAgentTurnService @Inject constructor(
                     DiagnosticLog.w("ScheduledActions", "Automations could not be followed after a turn", error)
                 }
             },
-            started.sessionRef, started.cancelledFlag, started.interactionBridge,
-        )
+            started.cancelledFlag, started.interactionBridge,
+        ) { started.sessionRef.get()?.cancel() }
     }
 
-    fun recoveryDescriptor(conversationId: String, conversationTitle: String, runId: String): AndroidCanonicalTurnDescriptor =
-        loadAndroidRecoveryDescriptor(conversationId, conversationTitle, runId, applicationRuntime::executeQuery)
-
-    fun hasDetachedModelDelivery(runId: String): Boolean {
-        val result = applicationRuntime.executeQuery(buildJsonObject { put("type", "load_committed_host_requests"); put("run_id", runId) }).jsonObject
-        require(result["run_id"] == JsonPrimitive(runId))
-        return result.getValue("requests").jsonArray.any { e ->
-            val r = e.jsonObject
-            r.obj("payload")?.get("type") == JsonPrimitive("model_stream") && (r["delivery"] is JsonObject || r["attempt_started"] == JsonPrimitive(true))
-        }
-    }
-
-    fun stopRecoveredRun(conversationId: String, runId: String) {
-        fun foreground() = applicationRuntime.executeQuery(buildJsonObject { put("type", "active_run"); put("conversation_id", conversationId) }) as? JsonObject
-        val owner = foreground() ?: return
-        require(owner["run_id"] == JsonPrimitive(runId) && owner["kind"] == JsonPrimitive("conversation"))
-        val assistant = owner.getValue("assistant_message_id").jsonPrimitive.content
-        check(applicationRuntime.pendingConversationCommand(conversationId) == null &&
-            applicationRuntime.pendingUnknownEffectDecision(conversationId) == null &&
-            applicationRuntime.inspectUnknownEffectRecovery(conversationId, runId, assistant)?.targets.isNullOrEmpty())
-        applicationRuntime.execute(buildJsonObject {
-            put("type", "reduce_and_commit_active_submission")
-            putJsonObject("input") {
-                put("conversation_id", conversationId); put("expected_current_run_id", runId); put("run_id", runId)
-                put("transition_id", UUID.randomUUID().toString()); put("invocation_config_digest", owner.getValue("invocation_config_digest"))
-                put("committed_at_ms", System.currentTimeMillis())
-                putJsonObject("submission") { put("type", "interrupt"); put("cancellation_id", UUID.randomUUID().toString()); put("reason", "user_requested") }
-            }
+    /**
+     * A turn that this screen did not start, for example a scheduled task. Core runs it. Its reply is shown
+     * as it grows, and Stop reaches it, both by its identity only.
+     */
+    fun follow(turn: AndroidCanonicalTurnDescriptor): AndroidAgentTurnHandle {
+        val stopped = AtomicBoolean(false)
+        fun ask(type: String, fields: JsonObjectBuilder.() -> Unit = {}) = applicationRuntime.executeQuery(buildJsonObject {
+            put("type", type); put("conversation_id", turn.conversationId); put("run_id", turn.submissionId); fields()
         })
-        check(foreground()?.get("run_id") != JsonPrimitive(runId))
-    }
-
-    fun inspectUnknownRecovery(descriptor: AndroidCanonicalTurnDescriptor): UnknownEffectRecoveryInspection? {
-        val observed = applicationRuntime.executeQuery(buildJsonObject {
-            put("type", "inspect_run_recovery"); put("conversation_id", descriptor.conversationId)
-            put("expected_run_id", descriptor.submissionId); put("assistant_message_id", descriptor.assistantMessageId)
-        }).jsonObject
-        require(observed.str("conversation_id") == descriptor.conversationId && observed.str("run_id") == descriptor.submissionId && observed.str("assistant_message_id") == descriptor.assistantMessageId)
-        val facts = observed.getValue("observation").jsonObject
-        require(facts.str("state") == "active" && facts["source_host_id"] == JsonNull) { "Recovery decisions belong to the execution Host" }
-        return applicationRuntime.inspectUnknownEffectRecovery(descriptor.conversationId, descriptor.submissionId, descriptor.assistantMessageId)
-    }
-
-    fun pendingUnknownRecovery(conversationId: String) = applicationRuntime.pendingUnknownEffectDecision(conversationId)
-    fun submitUnknownRecovery(decision: UnknownEffectRecoveryDecision, requestId: String) = applicationRuntime.submitUnknownEffectDecision(decision, requestId)
-    fun recoverUnknownRecovery(expected: PendingUnknownEffectRecovery) = applicationRuntime.recoverPendingUnknownEffectDecision(expected)
-
-    fun unknownRecoveryTerminal(conversationId: String, runId: String, expectedAssistant: String?): AndroidCanonicalRunTerminalSeal? {
-        val raw = applicationRuntime.executeQuery(buildJsonObject { put("type", "local_assistant_run_terminal_seal"); put("conversation_id", conversationId); put("run_id", runId) })
-        if (raw == JsonNull) return null
-        val seal = raw.jsonObject
-        val assistant = seal.getValue("identity").jsonObject.getValue("assistant_message_id").jsonPrimitive.content
-        require(expectedAssistant == null || expectedAssistant == assistant)
-        return loadAndroidCanonicalTerminalSeal(AndroidCanonicalTurnDescriptor(conversationId, "", runId, "", "", null, assistant), seal.getValue("core_session_id").jsonPrimitive.content) { raw }
+        val events = flow {
+            var shown: JsonElement? = null
+            var asked = false
+            while (true) {
+                if (stopped.get() && !asked) {
+                    asked = true
+                    applicationRuntime.execute(stopRunCommand(turn.conversationId, turn.submissionId, turn.assistantMessageId))
+                }
+                // Read before its last text, so that nothing is missed at the end.
+                val running = (ask("active_run") as? JsonObject)?.str("run_id") == turn.submissionId
+                val heads = ask("local_run_assistant_journal_heads").jsonArray
+                if (heads.isNotEmpty() && heads != shown) {
+                    shown = heads
+                    emit(DeviceAgentCoordinatorEvent.JournalPublications(heads.map { it.jsonObject }))
+                }
+                if (!running) break
+                delay(FOLLOW_INTERVAL_MS)
+            }
+            emit(DeviceAgentCoordinatorEvent.Completed(
+                loadAndroidCanonicalTerminalSeal(turn, turn.conversationId, applicationRuntime::executeQuery) ?: turn.withoutSeal("incomplete"),
+            ))
+        }.flowOn(Dispatchers.IO)
+        return AndroidAgentTurnHandle(turn.conversationId, events, stopped)
     }
 
     suspend fun captureModel(model: ModelInfo, parameters: ModelParameters): AndroidTurnModelSnapshot = when (model.source) {
@@ -294,12 +275,12 @@ class AndroidAgentTurnService @Inject constructor(
     suspend fun captureActiveModel(): AndroidTurnModelSnapshot {
         if (modelService.isPlaceholder) {
             val model = defaultModel.current(modelRepository.listConfiguredModels())
-                ?: error("No API model has been explicitly selected for background execution")
+                ?: error(applicationContext.getString(com.nola.R.string.automation_error_no_default_model))
             return captureModel(model, modelParametersStore.loadParameters(checkNotNull(model.profileId)))
         }
         val source = when (modelService.currentModelSource) {
             "local" -> ModelInfo.ModelSource.Local; "cloud" -> ModelInfo.ModelSource.Cloud
-            else -> error("No device/API model is activated for background work")
+            else -> error(applicationContext.getString(com.nola.R.string.automation_error_no_default_model))
         }
         val id = modelService.currentModelId; val pid = modelService.currentProfileId
         return captureModel(ModelInfo(id, id, source, profileId = pid), modelParametersStore.loadParameters(pid ?: id))

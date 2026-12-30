@@ -934,34 +934,11 @@ fn run_canonical_mac_host_turn(
             if command != &run_id { return Err(nola_store::StoreError::Other("queued action identity mismatch".into())); }
             nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
         }
-        if let (Some(occ_id), Some(lease)) = (automation_occ_id.as_deref(), ov.automation_execution_lease.as_ref()) {
-            let run = tx.get_module_record::<Value>("automation_run", occ_id)?.unwrap_or_default();
-            if run["status"] != "running"
-                || run["definition_revision"] != lease["definition_revision"]
-                || run["worker_id"] != lease["worker_id"]
-                || run["lease_token"] != lease["lease_token"]
-                || lease.str_non_empty(&["lease_token"]).is_none()
-                || run["lease_until_ms"].as_i64().unwrap_or_default() <= now_ms()
-            {
-                return Err(nola_store::StoreError::Other("Automation lease is no longer valid".into()));
-            }
-            let akey = format!("automation_exec_state:{occ_id}");
-            let mut state = tx.get_kv(&akey)?.unwrap_or_else(|| json!({}));
-            if !state["binding"].is_null() {
-                return Err(nola_store::StoreError::Other("Automation occurrence already bound".into()));
-            }
-            let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
-            state["identity"] = json!({
-                "conversation_id": conv_id, "submission_id": run_id,
-                "user_message_id": user_msg_id, "assistant_message_id": assistant_msg_id
-            });
-            state["binding"] = json!({
-                "occurrence_id": occ_id, "definition_revision": run["definition_revision"],
-                "conversation_id": conv_id, "submission_id": run_id, "run_id": run_id,
-                "assistant_message_id": assistant_msg_id, "invocation_config_digest": inv_digest,
-                "bound_at_ms": now_ms()
-            });
-            tx.set_kv(&akey, &state)?;
+        if let Some(lease) = ov.automation_execution_lease.as_ref().filter(|_| automation_occ_id.is_some()) {
+            let user = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
+            crate::daemon::automation_run::bind(tx, lease, &crate::daemon::automation_run::ScheduledTurn {
+                conversation: conv_id, run: &run_id, user_message: &user, assistant_message: &assistant_msg_id, config_digest: &inv_digest,
+            })?;
         }
         tx.set_kv(&owner_key, &json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,

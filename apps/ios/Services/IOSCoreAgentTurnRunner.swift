@@ -179,7 +179,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
         userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
-        queuedMessageID: String? = nil, systemPrompt: String,
+        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil, systemPrompt: String,
         media: [[String: Any]] = [], documents: [[String: String]] = [], systemBlocks: [[String: Any]] = [],
         route: [String: Any], deviceTools: [[String: Any]],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
@@ -204,6 +204,10 @@ nonisolated enum IOSCoreAgentTurnRunner {
         if let userContentJSON { req["user_content_json"] = userContentJSON }
         if let goalInstruction { req["goal_instruction"] = try goalInstruction.foundationValue() }
         if let queuedMessageID { req["queued_message_id"] = queuedMessageID }
+        // Core ties the scheduled run to this turn and records its result.
+        if let automationLease {
+            req["automation_lease"] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(automationLease))
+        }
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
         if !documents.isEmpty { req["attachments"] = documents }
         if !media.isEmpty { req["media"] = media }

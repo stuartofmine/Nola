@@ -338,6 +338,7 @@ private fun NolaNavigationHost(
                 transcriptTag = "activity.run.transcript",
                 load = { before -> ReadOnlyHistoryWindow(activityViewModel.readConversationWindow(id, before)) },
                 onClose = { automationHistoryId = null },
+                onStop = { run -> activityViewModel.stopRun(id, run) },
             )
         }
     }

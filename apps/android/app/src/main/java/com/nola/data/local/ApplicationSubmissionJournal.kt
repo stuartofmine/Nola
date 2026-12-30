@@ -110,14 +110,13 @@ internal class ApplicationSubmissionJournal(
         return acceptReceipt(request, receipt)
     }
 
-    fun acceptReceipt(request: JsonObject, receipt: JsonObject, validateResult: (JsonObject) -> Unit = {}): JsonObject = transaction {
+    fun acceptReceipt(request: JsonObject, receipt: JsonObject): JsonObject = transaction {
         val id = request.getValue("request_id").jsonPrimitive.content
         require(pending().singleOrNull { it["request_id"] == request["request_id"] } == request) { "Receipt has no exact pending command" }
         ApplicationReceiptValidation.validate(request, receipt)
         if (receipt.getValue("status").jsonPrimitive.content == "accepted") {
             throw PendingSubmission(id, "Command has no terminal receipt")
         }
-        validateResult(receipt)
         remove(id)
         receipt
     }

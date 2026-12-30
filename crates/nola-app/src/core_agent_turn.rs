@@ -2,7 +2,7 @@
 //! Unified Core-owned `AgentEngine` multi-step turn pump for FFI (Apple) and JNI (Android).
 
 use crate::core_llm_bridge::parse_tool_schema;
-use crate::daemon::live_journal::LiveJournalPublisher;
+use crate::daemon::{automation_run, live_journal::LiveJournalPublisher};
 use crate::json_args::JsonValueExt;
 use crate::turn_attachments::{parse_media_array, TurnAttachments};
 
@@ -389,6 +389,8 @@ struct ParsedTurnRequest {
     conversation_id: String,
     locale: crate::tui::i18n::TuiLocale,
     goal_instruction: Option<Value>,
+    /// The scheduled run this turn carries out. Nobody is there to answer a question.
+    automation_lease: Option<Value>,
     run_id: String,
     user_message_id: String,
     assistant_message_id: String,
@@ -516,13 +518,14 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         store, &cfg, &conversation_id, obj.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]),
         None, crate::runtime_state::request_permission_profile(req)?,
     ).map_err(|error| error.to_string())?;
-    let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
+    let automation_lease = obj.get("automation_lease").filter(|v| v.is_object()).cloned();
+    let publish_live_journal = automation_lease.is_some() || obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
     Ok(ParsedTurnRequest {
         locale: crate::continuity::locale(obj.str_non_empty(&["locale"])),
         goal_instruction: obj.get("goal_instruction").filter(|v| !v.is_null()).cloned(),
         conversation_id, run_id, user_message_id, assistant_message_id,
-        persist_user_message: obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
+        persist_user_message: automation_lease.is_some() || obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
         queued_message_id: obj.get("queued_message_id").filter(|v| !v.is_null())
             .map(|id| id.as_str().unwrap_or_default().to_owned()),
         attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
@@ -543,8 +546,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         timeout_secs: obj.u64_any(&["timeout_secs"]).unwrap_or(180).clamp(10, 900),
         publish_live_journal,
         supports_a2ui: obj.bool_any(&["supports_a2ui", "supportsA2ui"]).unwrap_or(true),
-        enable_approval_callback: obj.bool_any(&["enable_approval_callback"]).unwrap_or(true),
-        enable_user_input_callback: obj.bool_any(&["enable_user_input_callback"]).unwrap_or(true),
+        enable_approval_callback: automation_lease.is_none() && obj.bool_any(&["enable_approval_callback"]).unwrap_or(true),
+        enable_user_input_callback: automation_lease.is_none() && obj.bool_any(&["enable_user_input_callback"]).unwrap_or(true),
+        automation_lease,
         json_schema: obj.get("json_schema").cloned().filter(|v| !v.is_null()),
         execution_backend: obj.str_non_empty(&["execution_backend", "executionBackend"]).map(ToString::to_string),
         expert_id: obj.str_non_empty(&["expert_id", "expertId"]).map(ToString::to_string),
@@ -806,9 +810,16 @@ fn run_agent_turn_worker(
         checkpoint_key: Option<String>,
         run_id: String,
         assistant_message_id: String,
+        automation: Option<String>,
     }
     impl Drop for EmbeddedTurnSlotGuard {
         fn drop(&mut self) {
+            if self.automation.is_some() {
+                automation_run::close_unfinished(&self.store, &json!({
+                    "conversation_id": self.conversation_id, "run_id": self.run_id,
+                    "assistant_message_id": self.assistant_message_id, "automation_occurrence_id": self.automation,
+                }));
+            }
             if let Some(ref key) = self.checkpoint_key {
                 let _ = self.store.with_write_tx(|tx| {
                     if let Some(owner) = tx.get_kv(key)? {
@@ -826,7 +837,7 @@ fn run_agent_turn_worker(
     let mut turn_guard = EmbeddedTurnSlotGuard {
         permit: None, runtime: Arc::clone(&runtime), store: store.clone(), conversation_id: req.conversation_id.clone(),
         cancel_flag: Arc::clone(&cancel), checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
-        run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(),
+        run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(), automation: None,
     };
     let admission = crate::runtime_state::conversation_commit_guard();
 
@@ -878,6 +889,7 @@ fn run_agent_turn_worker(
     } else { None };
     let mut control_state = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     control_state.plan_mode = effective_plan_mode;
+    let automation_occurrence = req.automation_lease.as_ref().and_then(|lease| lease["occurrence_id"].as_str()).map(str::to_owned);
     if req.persist_user_message {
         let created_at_ms = now_ms();
         let mut event = json!({
@@ -921,6 +933,13 @@ fn run_agent_turn_worker(
                 }
             }
             let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
+            if let Some(lease) = &req.automation_lease {
+                let config = nola_types::sha256_hex(format!("{}:{}:{}", req.conversation_id, req.run_id, req.assistant_message_id).as_bytes());
+                automation_run::bind(tx, lease, &automation_run::ScheduledTurn {
+                    conversation: &req.conversation_id, run: &req.run_id, user_message: &req.user_message_id,
+                    assistant_message: &req.assistant_message_id, config_digest: &config,
+                })?;
+            }
             if let Some(ref reservation) = queued_reservation {
                 reservation.commit_in_tx(tx)?;
             }
@@ -934,7 +953,7 @@ fn run_agent_turn_worker(
                     "user_message_id": req.user_message_id, "user_seq": user.seq,
                     "host_worker_pid": std::process::id(),
                     "host_worker_birth": crate::daemon::host_worker_birth(std::process::id()),
-                    "started_at_ms": created_at_ms,
+                    "started_at_ms": created_at_ms, "automation_occurrence_id": automation_occurrence,
                 }))?;
             }
             Ok(())
@@ -942,6 +961,7 @@ fn run_agent_turn_worker(
             emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
+        turn_guard.automation.clone_from(&automation_occurrence);
         if let Some(reservation) = queued_reservation {
             reservation.finish_tx_commit();
         }
@@ -970,6 +990,7 @@ fn run_agent_turn_worker(
             "conversation_id": req.conversation_id, "run_id": req.run_id,
             "assistant_message_id": req.assistant_message_id,
             "status": "running", "journal_seq": 0, "started_at_ms": now_ms(),
+            "automation_occurrence_id": automation_occurrence,
         }),
         "core_embedded".into(), 1, Some(effective_workspace_root.clone()),
     ));

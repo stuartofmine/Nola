@@ -1403,48 +1403,6 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    internal suspend fun taskRecovery(task: com.nola.core.AgentCoreTaskHandle, messageId: String,
-        decision: com.nola.data.local.UnknownEffectRecoveryDecision?, submit: Boolean): Pair<UnknownEffectRecoveryPresentation?, Boolean> = withContext(Dispatchers.IO) {
-        val parent = checkNotNull(_uiState.value.conversationId)
-        require(conversationRepo.getConversation(parent)?.executionHostBinding == null) {
-            context.getString(com.nola.R.string.task_recovery_source_host)
-        }
-        val owner = buildJsonObject {
-            put("parent_conversation_id", parent); put("parent_run_id", taskParentRun(task, messageId)); put("task_id", task.id)
-        }
-        val child = checkNotNull(task.lineage.childSessionId)
-        val raw = applicationRuntime.executeQuery(buildJsonObject { put("type", "inspect_owned_task_recovery"); put("owner", owner) })
-        val inspection = raw.takeUnless { it is JsonNull }?.let {
-            NolaJson.Default.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryInspection>(it).also { value ->
-                require(value.conversationId == child)
-                value.validate(child, value.runId, value.assistantMessageId)
-            }
-        }
-        val pending = applicationRuntime.pendingOwnedTaskDecision(owner)
-        if (submit) {
-            val reply = if (pending != null) {
-                require(decision == null) { "Recover the original decision first" }
-                applicationRuntime.recoverPendingUnknownEffectDecision(pending)
-            } else {
-                requireNotNull(decision); requireNotNull(inspection)
-                require(decision.choice.kind == com.nola.data.local.UnknownEffectRecoveryChoice.Kind.KeepUnknownBlocked &&
-                    decision.conversationId == child && decision.runId == inspection.runId &&
-                    decision.invocationConfigDigest == inspection.invocationConfigDigest && decision.targets == inspection.targets)
-                decision.validate()
-                val result = applicationRuntime.submitMutation(buildJsonObject {
-                    put("type", "resolve_owned_task_recovery"); put("owner", owner); put("input", Json.encodeToJsonElement(com.nola.data.local.UnknownEffectRecoveryDecision.serializer(), decision))
-                }, decision.resolutionId)
-                NolaJson.Default.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryReply>(result).also { it.validate(decision) }
-            }
-            require(reply.outcome == com.nola.data.local.UnknownEffectRecoveryReply.Outcome.UnknownPreservedBlocked)
-            null to true
-        } else {
-            if (inspection == null && pending == null) null to false else
-                UnknownEffectRecoveryPresentation(child, inspection?.runId ?: checkNotNull(pending).decision.runId,
-                    0, null, inspection, pending) to false
-        }
-    }
-
     private val remoteGoalMutex = kotlinx.coroutines.sync.Mutex()
     internal suspend fun pendingGoalControl(owner: String): Boolean = withContext(Dispatchers.IO) {
         val host = resolveConversationProgressHost(owner) ?: return@withContext false
@@ -1582,24 +1540,6 @@ class ChatViewModel @Inject constructor(
                     )
                     return@launch
                 }
-                if (instruction["type"] !in listOf(JsonPrimitive("execute_run"),JsonPrimitive("needs_user"))) return@launch
-                val run = instruction["run_id"]?.takeUnless {it is JsonNull}?.jsonPrimitive?.content ?: return@launch
-                if (!remoteUiForeground) return@launch
-                val conversation = withContext(Dispatchers.IO) { conversationRepo.getConversation(owner) } ?: return@launch
-                // Existing registry/recovery owns the physical model, tools,
-                // permission wait, journal projection and terminal seal.
-                val targetSession = runRegistry.find(composerDrafts.ownerKey(owner)) ?: runRegistry.session(
-                    composerDrafts.ownerKey(owner),
-                    ChatUiState(
-                        conversationId = conversation.id,
-                        configurationRevision = conversation.configurationRevision,
-                        currentModel = conversation.selectedModelInfo,
-                        executionHostBinding = conversation.executionHostBinding,
-                        permissionMode = conversationPermissionMode(conversation.permissionMode, defaultPermissionMode),
-                        responseStyleOverride = conversation.promptResponseStyle ?: _uiState.value.responseStyleOverride,
-                    ),
-                )
-                runRegistry.enter(targetSession) { resumeExistingDeviceRun(conversation, run) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 runRegistry.find(composerDrafts.ownerKey(owner))?.state?.update { it.copy(error = failure.message) }
@@ -2718,7 +2658,7 @@ class ChatViewModel @Inject constructor(
             if (!background) {
                 session.v2DeltaCoalescer.flush(session.state)
                 val restored = session.state.value
-                session.state.value = restored.copy(unknownEffectRecovery = restored.unknownEffectRecovery?.copy(loadGeneration = loadGeneration))
+                session.state.value = restored
                 displayedState.value = session.state.value
                 syncDisplayedStreamingState(session.state.value)
             }
@@ -2784,7 +2724,7 @@ class ChatViewModel @Inject constructor(
                 markOpening("Ready to publish")
                 _uiState.update {
                     val liveProcessingState = when {
-                        !remoteBacked && window.projection.activeRun != null -> ProcessingState.AwaitingRecovery
+                        !remoteBacked && window.projection.activeRun != null -> ProcessingState.Streaming
                         restoredLiveMessage == null -> ProcessingState.Idle
                         restoredLiveMessage.text.isNotEmpty() -> ProcessingState.Streaming
                         restoredThinking.isNotEmpty() -> ProcessingState.ParsingThinking
@@ -2798,7 +2738,7 @@ class ChatViewModel @Inject constructor(
                     base.copy(
                         conversationId = convId, coreTaskProjection = localTasks ?: AgentCoreTaskProjection(), taskChildOwner = childOwner,
                         expertContextOwner = conv.agentRoomOwner, expertContextParentId = prepared.expertParent,
-                        agentPermissionRequest = null, agentPermissionAction = null, unknownEffectRecovery = null, resolvingUnknownEffects = false,
+                        agentPermissionRequest = null, agentPermissionAction = null,
                         messages = if (keepsShown) base.messages else messages,
                         historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore,
                         compactionSourceTargetId = null, compactionSourceStatus = CompactionSourceStatus.Idle,
@@ -2843,16 +2783,8 @@ class ChatViewModel @Inject constructor(
                 if (runRegistry.current == null) permissionOwnerSession.state.value = displayedState.value
                 permissionOwnerSession.permissionSourceUnconfirmed = remoteBacked
                 if (!permissionOwnerSession.permissionSourceUnconfirmed) runCatching { refreshPermissionOwnerProjection(permissionOwnerSession) }
-                val recoveryInspected = if (pendingRun != null && !remoteBacked) refreshUnknownEffectRecovery(conv, pendingRun.runId, loadGeneration) else false
                 if (!isExecutionCurrent(loadGeneration) || _uiState.value.conversationId != convId) return@launch
-                if (!remoteBacked && shouldResumeLoadedDeviceRun(pendingRun?.state, recoveryInspected, pendingCommand != null, _uiState.value.unknownEffectRecovery != null)) {
-                    val runId = checkNotNull(pendingRun).runId
-                    val detached = withContext(Dispatchers.IO) { agentTurnService.hasDetachedModelDelivery(runId) }
-                    if (!isExecutionCurrent(loadGeneration) || _uiState.value.conversationId != convId) return@launch
-                    if (!detached) resumeExistingDeviceRun(conversation = conv, runId = runId)
-                } else if (!remoteBacked && pendingRun != null) {
-                    _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery) }
-                }
+                if (pendingRun?.assistantMessageId != null && !remoteBacked && pendingCommand == null) followDeviceRun(conv, pendingRun.runId, pendingRun.assistantMessageId)
                 if (pendingRun == null && !remoteBacked) {
                     val lastAssistant = window.projection.messages.lastOrNull { it.role == com.nola.domain.projection.ConversationProjectionV1.Role.Assistant }
                     val identity = window.assistantJournalHeads.mapNotNull { it["identity"] as? JsonObject }.singleOrNull {
@@ -3511,137 +3443,23 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private suspend fun refreshUnknownEffectRecovery(conversation: Conversation, runId: String?, generation: Long): Boolean {
-        fun current() = isExecutionCurrent(generation) && _uiState.value.conversationId == conversation.id
-        try {
-            val snapshot = withContext(Dispatchers.IO) {
-                val pending = agentTurnService.pendingUnknownRecovery(conversation.id)
-                if (pending != null) {
-                    UnknownEffectRecoveryPresentation(conversation.id, pending.decision.runId, generation,
-                        descriptor = null, inspection = null, pending = pending)
-                } else if (runId != null) {
-                    val descriptor = agentTurnService.recoveryDescriptor(conversation.id, conversation.title.orEmpty(), runId)
-                    agentTurnService.inspectUnknownRecovery(descriptor)?.takeIf { it.targets.isNotEmpty() }?.let {
-                        UnknownEffectRecoveryPresentation(conversation.id, runId, generation, descriptor, it, null)
-                    }
-                } else null
-            }
-            if (current()) updateChat { it.copy(unknownEffectRecovery = snapshot,
-                processingState = if (snapshot != null) ProcessingState.AwaitingRecovery else it.processingState) }
-            return current()
-        } catch (failure: Exception) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
-            if (current()) updateChat { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
-            return false
-        }
-    }
-
-    fun inspectUnknownEffects() {
-        val state = _uiState.value
-        val conversationId = state.conversationId ?: return
-        if (state.currentModel?.source == ModelInfo.ModelSource.WebHost || turnRuntime.hasActiveGeneration()) return
-        val generation = conversationLoads.currentGeneration()
-        launchCancellable(onError = {
-            if (_uiState.value.conversationId == conversationId && conversationLoads.currentGeneration() == generation) {
-                updateChat { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
-            }
-        }) {
-            val conversation = conversationRepo.getConversation(conversationId) ?: return@launchCancellable
-            val projection = withContext(Dispatchers.IO) { conversationRepo.getProjectionWindow(conversationId, null).projection }
-            refreshUnknownEffectRecovery(conversation, projection.activeRun?.runId, generation)
-        }
-    }
-
-    fun resolveUnknownEffects(snapshot: UnknownEffectRecoveryPresentation,
-                              decision: com.nola.data.local.UnknownEffectRecoveryDecision?) {
-        fun current() = snapshot.owns(_uiState.value.conversationId, conversationLoads.currentGeneration()) &&
-            _uiState.value.unknownEffectRecovery == snapshot
-        if (!current() || _uiState.value.resolvingUnknownEffects || turnRuntime.hasActiveGeneration()) return
-        if (snapshot.pending == null) {
-            val inspection = snapshot.inspection ?: return
-            if (decision == null || decision.conversationId != snapshot.conversationId || decision.runId != snapshot.runId ||
-                decision.invocationConfigDigest != inspection.invocationConfigDigest) return
-            when (decision.choice.kind) {
-                com.nola.data.local.UnknownEffectRecoveryChoice.Kind.AuthorizeRiskRetry ->
-                    if (!inspection.retryAllowed || decision.targets.size != 1 || !inspection.targets.contains(decision.targets.single())) return
-                com.nola.data.local.UnknownEffectRecoveryChoice.Kind.KeepUnknownBlocked ->
-                    if (inspection.independentPendingEffects != 0L || decision.targets != inspection.targets) return
-            }
-        } else if (decision != null) return
-        // Once generated, the request identity and time are never replaced on a transport retry.
-        val requestId = UUID.randomUUID().toString()
-        _uiState.update { it.copy(resolvingUnknownEffects = true) }
-        viewModelScope.launch {
-            try {
-                val reply = withContext(Dispatchers.IO) {
-                    snapshot.pending?.let(agentTurnService::recoverUnknownRecovery)
-                        ?: agentTurnService.submitUnknownRecovery(checkNotNull(decision), requestId)
-                }
-                if (!current()) return@launch
-                when (reply.outcome) {
-                    com.nola.data.local.UnknownEffectRecoveryReply.Outcome.RetryAuthorized -> {
-                        val conversation = conversationRepo.getConversation(snapshot.conversationId) ?: return@launch
-                        refreshUnknownEffectRecovery(conversation, snapshot.runId, snapshot.loadGeneration)
-                        if (snapshot.owns(_uiState.value.conversationId, conversationLoads.currentGeneration()) &&
-                            _uiState.value.unknownEffectRecovery == null) {
-                            resumeExistingDeviceRun(conversation, snapshot.runId)
-                        }
-                    }
-                    com.nola.data.local.UnknownEffectRecoveryReply.Outcome.UnknownPreservedBlocked -> {
-                        val seal = withContext(Dispatchers.IO) {
-                            agentTurnService.unknownRecoveryTerminal(snapshot.conversationId, snapshot.runId,
-                                snapshot.descriptor?.assistantMessageId)
-                        }
-                        check(seal?.result?.get("value")?.jsonObject?.get("kind")?.jsonPrimitive?.content == "blocked")
-                        if (current()) {
-                            _uiState.update { it.copy(processingState = ProcessingState.Idle, unknownEffectRecovery = null) }
-                            loadConversation(snapshot.conversationId)
-                        }
-                    }
-                    else -> {
-                        if (current()) _uiState.update { it.copy(unknownEffectRecovery = null,
-                            error = context.getString(R.string.chat_unknown_changed)) }
-                    }
-                }
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                if (current()) {
-                    val conversation = conversationRepo.getConversation(snapshot.conversationId)
-                    if (conversation != null) refreshUnknownEffectRecovery(conversation, snapshot.runId, snapshot.loadGeneration)
-                    if (snapshot.owns(_uiState.value.conversationId, conversationLoads.currentGeneration()))
-                        _uiState.update { it.copy(error = context.getString(R.string.chat_unknown_pending)) }
-                }
-            } finally {
-                if (snapshot.owns(_uiState.value.conversationId, conversationLoads.currentGeneration()))
-                    _uiState.update { it.copy(resolvingUnknownEffects = false) }
-            }
-        }
-    }
-
-    private fun resumeExistingDeviceRun(conversation: Conversation, runId: String) {
+    /** Shows a turn that Core runs without this page having started it, until it ends. */
+    private fun followDeviceRun(conversation: Conversation, runId: String, assistantMessageId: String) {
         val key = composerDrafts.ownerKey(conversation.id)
-        if (runRegistry.find(key)?.runtime?.hasOutstandingGeneration() == true || runId.isBlank()) return
-        if (conversation.selectedModelInfo?.source == ModelInfo.ModelSource.Local && !runRegistry.localAvailable(key)) {
-            _uiState.update { it.copy(error = context.getString(R.string.chat_error_waiting_execution_resource)) }; return
-        }
+        if (runRegistry.find(key)?.runtime?.hasOutstandingGeneration() == true) return
         val session = runRegistry.beginExecution(key, _uiState.value)
-        try {
-            if (conversation.selectedModelInfo?.source == ModelInfo.ModelSource.Local) check(runRegistry.acquireLocal(session))
-            session.runtime.bindOwner(conversation.id)
-            runRegistry.start(session) {
-                try {
-                    val state = _uiState.value
-                    val toolPlan = localToolPlan(conversation.id, state)
-                    val descriptor = withContext(Dispatchers.IO) { agentTurnService.recoveryDescriptor(conversation.id, conversation.title.orEmpty(), runId) }
-                    _uiState.update { it.bindRecoveredAssistant(descriptor) }
-                    runDeviceAgentResponse("", conversation.id, null, state, toolPlan, emptyList(), descriptor, recoverExistingRun = true)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.e("ChatViewModel", "Existing Run recovery failed", e)
-                    _uiState.update { it.copy(processingState = ProcessingState.AwaitingRecovery, error = e.message ?: context.getString(R.string.common_unknown_error)) }
-                } finally { clearGenerationJobIfCurrent(coroutineContext[Job]) }
-            }
-        } catch (error: Throwable) { runRegistry.releaseLocal(session); runRegistry.remove(key); throw error }
+        session.runtime.bindOwner(conversation.id)
+        runRegistry.start(session) {
+            try {
+                val turn = AndroidCanonicalTurnDescriptor(conversation.id, conversation.title.orEmpty(), runId, "", "", null, assistantMessageId)
+                _uiState.update { it.bindFollowedAssistant(turn) }
+                showDeviceTurn(agentTurnService.follow(turn), conversation.id, turn)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.e("ChatViewModel", "Running turn could not be followed", e)
+                _uiState.update { it.copy(processingState = ProcessingState.Error, error = e.message ?: context.getString(R.string.common_unknown_error)) }
+            } finally { clearGenerationJobIfCurrent(coroutineContext[Job]) }
+        }
     }
 
     fun locateCompactionSource(request: CompactionSourceNavigator.Request) {
@@ -5005,35 +4823,17 @@ class ChatViewModel @Inject constructor(
         if (state.conversationId != conversationId ||
             state.currentModel?.source == ModelInfo.ModelSource.WebHost ||
             state.processingState.blocksInput || state.permissionBlocksSubmission ||
-            state.unknownEffectRecovery != null || owner?.successorCancellationRequested == true ||
+            owner?.successorCancellationRequested == true ||
             owner?.runtime?.hasOutstandingGeneration() == true) return
-        val next = withContext(Dispatchers.IO) {
+        val head = withContext(Dispatchers.IO) {
             if (applicationRuntime.execute(buildJsonObject {
                 put("type", "active_run"); put("conversation_id", conversationId)
             }) != JsonNull) return@withContext null
-            val promoted = applicationRuntime.execute(buildJsonObject {
-                put("type", "promote_queued_assistant_turn")
-                put("input", buildJsonObject {
-                    put("conversation_id", conversationId); put("created_at_ms", System.currentTimeMillis())
-                })
-            })
-            if (promoted != JsonNull) return@withContext promoted.jsonObject.getValue("begin").jsonObject to true
-            val head = applicationRuntime.execute(buildJsonObject {
+            applicationRuntime.execute(buildJsonObject {
                 put("type", "peek_agent_command"); put("session_id", conversationId)
-            }) as? JsonObject ?: return@withContext null
-            head to false
+            }) as? JsonObject
         } ?: return
         if (_uiState.value.conversationId != conversationId) return
-        if (next.second) {
-            require(next.first.getValue("conversation_id").jsonPrimitive.content == conversationId)
-            val runId = next.first.getValue("run_id").jsonPrimitive.content
-            val conversation = conversationRepo.getConversation(conversationId) ?: return
-            if (_uiState.value.conversationId == conversationId) {
-                resumeExistingDeviceRun(conversation, runId)
-            }
-            return
-        }
-        val head = next.first
         val commandId = head["command_id"]?.jsonPrimitive?.content ?: return
         if (head["kind"]?.jsonPrimitive?.content != "user_input" ||
             head["user_message_id"]?.jsonPrimitive?.content != "ui:$commandId:user") return
@@ -5672,58 +5472,13 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun runDeviceAgentResponse(
-        input: String,
-        convId: String,
-        prepared: AndroidPreparedContext?,
-        state: ChatUiState,
-        toolPlan: AgentCoreAndroidToolPlan,
-        attachments: List<com.nola.domain.model.ModelAttachment>,
-        canonicalTurn: AndroidCanonicalTurnDescriptor,
-        recoverExistingRun: Boolean = false,
-        modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null,
-        goalInstruction: JsonObject? = null,
-    ) {
-        var mayContinue = runSingleDeviceAgentResponse(input, convId, prepared, state, toolPlan,
-            attachments, canonicalTurn, recoverExistingRun, modelSnapshot, goalInstruction)
-        while (mayContinue && !executionSession.retired && !executionSession.successorCancellationRequested) {
-            kotlinx.coroutines.currentCoroutineContext().let { context ->
-                if (context[Job]?.isActive == false) throw kotlinx.coroutines.CancellationException()
-            }
-            val accepted = withContext(Dispatchers.IO) {
-                applicationRuntime.execute(buildJsonObject {
-                    put("type", "promote_queued_assistant_turn")
-                    put("input", buildJsonObject {
-                        put("conversation_id", convId); put("created_at_ms", System.currentTimeMillis())
-                    })
-                })
-            }
-            if (accepted == JsonNull) return
-            val begin = accepted.jsonObject.getValue("begin").jsonObject
-            require(begin.getValue("conversation_id").jsonPrimitive.content == convId)
-            val runId = begin.getValue("run_id").jsonPrimitive.content
-            val next = withContext(Dispatchers.IO) {
-                agentTurnService.recoveryDescriptor(convId, canonicalTurn.conversationTitle, runId)
-            }
-            // Exact recovery deliberately has no new user-message input.
-            require(next.assistantMessageId == begin.getValue("assistant_message_id").jsonPrimitive.content)
-            // Cancellation after admission preserves the independent Run for
-            // exact recovery; never dispatch it with the predecessor's stop.
-            if (executionSession.successorCancellationRequested || executionSession.retired) return
-            _uiState.update { it.bindRecoveredAssistant(next).copy(agentPermissionRequest = null, agentPermissionAction = null) }
-            mayContinue = runSingleDeviceAgentResponse("", convId, null, _uiState.value,
-                localToolPlan(convId, _uiState.value), emptyList(), next, true, null)
-        }
-    }
-
-    private suspend fun runSingleDeviceAgentResponse(
         input: String, convId: String, prepared: AndroidPreparedContext?, state: ChatUiState, toolPlan: AgentCoreAndroidToolPlan,
         attachments: List<com.nola.domain.model.ModelAttachment>, canonicalTurn: AndroidCanonicalTurnDescriptor,
-        recoverExistingRun: Boolean = false, modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null,
-        goalInstruction: JsonObject? = null,
-    ): Boolean {
+        modelSnapshot: com.nola.core.AndroidTurnModelSnapshot? = null, goalInstruction: JsonObject? = null,
+    ) {
         executionSession.hasCommittedTerminalSeal = false
-        val turn = agentTurnService.start(AndroidAgentTurnRequest(
-            model = if (recoverExistingRun) null else modelSnapshot ?: agentTurnService.captureModel(
+        showDeviceTurn(agentTurnService.start(AndroidAgentTurnRequest(
+            model = modelSnapshot ?: agentTurnService.captureModel(
                 checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_before_starting) }, state.effectiveGenerationParameters),
             sessionId = convId, input = input,
             history = prepared?.modelInput?.canonicalMessages?.dropLastUserMessage()?.mapNotNull(::agentCoreMessage).orEmpty(),
@@ -5732,13 +5487,17 @@ class ChatViewModel @Inject constructor(
             preparedReferences = prepared?.modelReferences().orEmpty().filterNot { it.contextKind == "attachment" },
             responseStyle = state.responseStyle, customSystemPrompt = state.currentParameters.customSystemPrompt,
             enableThinking = state.currentParameters.enableThinking, attachments = attachments,
-            canonicalTurn = canonicalTurn, recoverExistingRun = recoverExistingRun, goalInstruction = goalInstruction,
+            canonicalTurn = canonicalTurn, goalInstruction = goalInstruction,
             resultEgressAuthorized = state.agentMode, delegationEnabled = state.agentMode, planMode = state.planMode,
-        ))
+        )), convId, canonicalTurn)
+    }
+
+    /** Shows one turn of Core until it ends, whoever started it. */
+    private suspend fun showDeviceTurn(turn: com.nola.core.AndroidAgentTurnHandle, convId: String, canonicalTurn: AndroidCanonicalTurnDescriptor) {
         turnRuntime.bindAgentTurnHandle(turn)
         var localJournalProjection: ConversationProjectionV1? = null
         var localJournalAdmissions: List<ConversationMessage> = emptyList()
-        var responseFinalized = false; var mayContinue = false
+        var responseFinalized = false
         try {
             executionSession.dispatchStarted = true
             turn.events.collect { event ->
@@ -5782,12 +5541,11 @@ class ChatViewModel @Inject constructor(
                         val terminalKind = (event.seal.result["value"] as? JsonObject)?.get("kind")?.jsonPrimitive?.contentOrNull ?: event.seal.result["kind"]?.jsonPrimitive?.contentOrNull
                         // The display fallback from turn_completed has no committed seal.
                         // Only a successful Core receipt can authorize sending the next item.
-                        mayContinue = canonicalTurn.automationLease == null && canonicalTurn.automationSpec == null &&
+                        executionSession.completedForQueue = canonicalTurn.automationLease == null && canonicalTurn.automationSpec == null &&
                             (event.status == null || event.status == "completed") &&
                             event.seal.sealDigest.isNotBlank() && terminalKind in setOf("answered", "action_completed")
                         require(event.seal.conversationId == convId && event.seal.runId == canonicalTurn.submissionId &&
                             event.seal.assistantMessageId == canonicalTurn.assistantMessageId && event.seal.coreSessionId == turn.coreSessionId) { "Local completion seal belongs to another execution owner" }
-                        executionSession.completedForQueue = mayContinue
                         executionSession.markTerminalCommitted(); refreshPermissionOwnerProjection(executionSession)
                         _uiState.update { it.copy(agentPermissionRequest = null, agentPermissionAction = null) }
                         if (!responseFinalized) {
@@ -5799,7 +5557,6 @@ class ChatViewModel @Inject constructor(
             }
             if (!responseFinalized && _uiState.value.conversationId == convId && turnRuntime.agentTurnHandle() === turn) error("Local Agent stream ended without an exact committed terminal seal")
         } finally { turnRuntime.clearAgentTurnHandle(turn) }
-        return mayContinue && responseFinalized
     }
 
     private suspend fun streamAgentResponse(
@@ -6601,27 +6358,6 @@ class ChatViewModel @Inject constructor(
         // needs this idempotent removal. Either response returns the current queue.
         if (removeQueuedMessage(id, queuedId) == null) refreshQueue(session, id)
         if (session.state.value.queuedMessages.none { it.id == queuedId }) session.queuedMessageId = null
-    }
-
-    fun stopRecoveredDeviceRun(conversationId: String, runId: String) {
-        fun ownsRecovery() = displayedState.value.let { state ->
-            state.conversationId == conversationId && state.activeTurnId == runId &&
-                state.processingState == ProcessingState.AwaitingRecovery && state.executionHostBinding == null &&
-                state.currentModel?.source != ModelInfo.ModelSource.WebHost &&
-                state.unknownEffectRecovery == null && state.pendingCommandId == null
-        }
-        if (!ownsRecovery()) return
-        val session = runRegistry.find(composerDrafts.ownerKey(conversationId))
-        if (session?.runtime?.agentTurnHandle() != null) {
-            cancelGeneration(session.ownerKey, session.state.value.activeResponseId)
-            return
-        }
-        launchCancellable(onError = { failure ->
-            if (ownsRecovery()) displayedState.update { it.copy(error = failure.userMessage(R.string.chat_unknown_check_failed)) }
-        }) {
-            withContext(Dispatchers.IO) { agentTurnService.stopRecoveredRun(conversationId, runId) }
-            if (ownsRecovery()) loadConversation(conversationId, background = false, reconcileNativeIntent = true)
-        }
     }
 
     fun cancelGeneration(ownerKey: String, responseId: String?) {

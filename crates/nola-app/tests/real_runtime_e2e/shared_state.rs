@@ -1252,3 +1252,120 @@ fn real_request_that_lost_the_id_makes_no_conversation() {
     let nameless = nola_types::Session { id: " ".into(), title: String::new(), workspace_root: String::new(), model_connection: None, model_id: None, created_at_ms: 0, updated_at_ms: 0 };
     assert!(app.store.upsert_session(&nameless).is_err());
 }
+
+/// A phone runs a scheduled task as a turn of its own. Core ties the two together, so the run has a result,
+/// can be stopped from any screen, asks nobody a question, and never stays "running" after the app was closed.
+#[test]
+fn real_phone_scheduled_task_has_a_result_e2e() {
+    let app = App::new();
+    let turn = |fields: Value| {
+        let mut request = json!({"route": {"mode": "local_host", "model": "device"}, "prompt": "Sum up the week", "mobile_safe_builtins": true});
+        request.as_object_mut().unwrap().extend(fields.as_object().cloned().unwrap());
+        nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &request).unwrap()
+    };
+    let next = |pump: &nola_app::core_agent_turn::CoreAgentTurnPump, kinds: &[&str]| loop {
+        let event = pump.poll(5_000);
+        assert!(event["kind"].is_string() && event["kind"] != "idle", "{event}");
+        if kinds.contains(&event["kind"].as_str().unwrap()) { return event; }
+    };
+    let run = |command: Value| app.native("automation", json!({"command": {"type": "run", "command": command}}));
+    let row = |id: &str| run(json!({"type": "load", "run_id": id}));
+    let observed = |id: &str| app.native("observe_automation_execution", json!({"occurrence_id": id}));
+    let result = |id: &str| app.native("reconcile_automation_execution", json!({"occurrence_id": id}));
+    app.native("automation", json!({"command": {"type": "definition", "command": {"type": "create", "input": {
+        "id": "weekly", "name": "Weekly", "schedule": "30 1 * * 1", "prompt": "Sum up the week", "workspace_root": "/", "enabled": true,
+        "approvedCapabilities": ["files"], "authorizationApproved": true,
+    }}}}));
+    // What the phone's scheduler does before a turn: queue this occurrence, claim it, and ask for its identity.
+    let claim = |id: &str| {
+        let queued = run(json!({"type": "enqueue", "input": {"id": id, "automation_id": "weekly", "occurrence_key": id, "trigger": "schedule"}}));
+        assert_eq!(run(json!({"type": "claim", "input": {"run_id": id, "worker_id": "phone", "lease_token": "secret"}})), true);
+        let identity = observed(id)["identity"].clone();
+        json!({
+            "conversation_id": identity["conversation_id"], "run_id": identity["submission_id"],
+            "user_message_id": identity["user_message_id"], "assistant_message_id": identity["assistant_message_id"],
+            "automation_lease": {"occurrence_id": id, "definition_revision": queued["definition_revision"], "worker_id": "phone", "lease_token": "secret"},
+        })
+    };
+
+    let first = claim("monday");
+    let chat = first["conversation_id"].as_str().unwrap().to_owned();
+    let pump = turn(first.clone());
+    let asked = next(&pump, &["local_model_request"]);
+    assert_eq!(observed("monday")["phase"], "admitted");
+    let active = app.native("active_run", json!({"conversation_id": chat}));
+    assert_eq!((&active["run_id"], &active["assistant_message_id"]), (&first["run_id"], &first["assistant_message_id"]));
+    let window = app.native("load_conversation_projection_window_v1", json!({"conversation_id": chat, "limit": 8, "content_byte_limit": 4096}));
+    assert_eq!(window["projection"]["active_run"]["run_id"], first["run_id"], "{window}");
+    // Nobody is there to answer, so a step that needs a yes is refused at once.
+    pump.respond(&json!({"request_id": asked["request_id"], "kind": "completed", "tool_calls": [
+        {"id": "ask", "name": "request_user_input", "arguments": {"question": "Which week?"}},
+    ]}));
+    let again = next(&pump, &["local_model_request", "approval_request", "user_question"]);
+    assert_eq!(again["kind"], "local_model_request", "{again}");
+    pump.respond(&json!({"request_id": again["request_id"], "kind": "completed", "content": "Three changes were merged."}));
+    assert_eq!(next(&pump, &["turn_completed", "turn_failed"])["status"], "completed");
+    assert_eq!(app.native("active_run", json!({"conversation_id": chat})), Value::Null);
+    let receipt = result("monday");
+    assert_eq!(receipt["terminal"]["result"]["value"]["kind"], "answered", "{receipt}");
+    assert_eq!((&row("monday")["status"], &row("monday")["lease_token"]), (&json!("completed"), &Value::Null));
+    // The same claim cannot start a second turn.
+    let repeat = turn(json!({"conversation_id": "elsewhere", "automation_lease": first["automation_lease"]}));
+    assert_eq!(next(&repeat, &["turn_completed", "turn_failed"])["kind"], "turn_failed");
+
+    // Another screen of the app stops it, with only what Core told about the running turn.
+    let second = claim("tuesday");
+    let chat = second["conversation_id"].as_str().unwrap().to_owned();
+    let pump = turn(second.clone());
+    next(&pump, &["local_model_request"]);
+    let active = app.native("active_run", json!({"conversation_id": chat}));
+    let stop = json!({"input": {
+        "conversation_id": chat, "expected_run_id": active["run_id"], "assistant_message_id": active["assistant_message_id"], "cancellation_id": "stop",
+    }});
+    assert_eq!(app.native("request_run_cancellation", stop.clone())["disposition"], "cancellation_committed");
+    assert_eq!(next(&pump, &["turn_completed", "turn_failed"])["cancelled"], true);
+    assert_eq!(result("tuesday")["terminal"]["result"]["value"]["kind"], "cancelled");
+    assert_eq!(row("tuesday")["status"], "cancelled");
+    assert_eq!(app.native("request_run_cancellation", stop)["disposition"], "already_terminal");
+
+    // The app was closed after the claim and before the turn. The late worker gets nothing, and the run is claimed again.
+    let late = claim("thursday");
+    let claimed = |token: &str| run(json!({"type": "claim", "input": {"run_id": "thursday", "worker_id": "phone", "lease_token": token}}));
+    assert_eq!(claimed("other"), false);
+    let mut record = row("thursday");
+    record["lease_until_ms"] = json!(nola_types::now_ms() - 1);
+    app.store.put_module_record("automation_run", "thursday", &record).unwrap();
+    let pump = turn(late.clone());
+    assert_eq!(next(&pump, &["turn_completed", "turn_failed", "local_model_request"])["kind"], "turn_failed");
+    assert_eq!(claimed("other"), true);
+
+    // The system closed the app in the middle of the run. The next start closes the run.
+    let third = claim("wednesday");
+    let chat = third["conversation_id"].as_str().unwrap().to_owned();
+    let pump = turn(third.clone());
+    next(&pump, &["local_model_request"]);
+    let checkpoint = format!("embedded_turn:{chat}");
+    let mut left = app.store.get_kv(&checkpoint).unwrap().unwrap();
+    app.native("request_run_cancellation", json!({"input": {
+        "conversation_id": chat, "expected_run_id": third["run_id"], "assistant_message_id": third["assistant_message_id"], "cancellation_id": "end",
+    }}));
+    next(&pump, &["turn_completed", "turn_failed"]);
+    drop(pump);
+    // Put the Store back to how a killed process leaves it.
+    for key in [format!("run_terminal_seal:{chat}:{}", third["run_id"].as_str().unwrap()), format!("run_terminal:{}", third["run_id"].as_str().unwrap())] {
+        app.store.delete_kv(&key).unwrap();
+    }
+    let mut state = app.store.get_kv("automation_exec_state:wednesday").unwrap().unwrap();
+    state["terminal"] = Value::Null;
+    app.store.set_kv("automation_exec_state:wednesday", &state).unwrap();
+    left["host_worker_pid"] = json!(i32::MAX - 1);
+    app.store.set_kv(&checkpoint, &left).unwrap();
+    assert_eq!(result("wednesday"), Value::Null);
+    let path = app.suite.user_home.as_ref().unwrap().join("chat.db");
+    let path = path.to_str().unwrap();
+    let opened = unsafe { nola_app::ffi::nola_core_application_open(path.as_ptr(), path.len()) };
+    assert!(!opened.is_null());
+    unsafe { nola_app::ffi::nola_core_application_free(opened) };
+    assert_eq!(result("wednesday")["terminal"]["result"]["value"]["kind"], "incomplete");
+    assert_eq!(row("wednesday")["status"], "failed");
+}

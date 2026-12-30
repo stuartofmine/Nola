@@ -791,7 +791,11 @@ fn dispatch_automation_run(suite: &ModulesSuite, op: &str, payload: &Value, args
             if lease_until <= now || lease_token.is_empty() { return Ok(json!(false)); }
             let target_id = pick_str(&[input, payload], &["run_id", "id"]);
             suite.store.with_write_tx(|tx| {
-                let Some(mut rec) = tx.next_queued_automation(target_id, now)? else { return Ok(json!(false)) };
+                let next = match tx.next_queued_automation(target_id, now)? {
+                    Some(next) => Some(next),
+                    None => target_id.map(|id| super::automation_run::left_behind(tx, id, now)).transpose()?.flatten(),
+                };
+                let Some(mut rec) = next else { return Ok(json!(false)) };
                 let rid = rec.str_or(&["id"], "").to_string();
                 let attempt = rec["attempt"].as_i64().unwrap_or(0).saturating_add(1);
                 if let Some(obj) = rec.as_object_mut() {
