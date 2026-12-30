@@ -386,6 +386,29 @@ fn real_dispatch_notifications_follow_the_work() {
     act("c", "merge", json!({}));
     assert!(unread().is_empty(), "{:?}", unread());
 
+    // The chat that gave out the work says how it stands until nothing is left to decide.
+    let chat: Value = host.http.post(format!("{}/api/chat/conversations", host.base)).header("Origin", &host.base)
+        .json(&json!({"title": "E2E", "workspace_root": host.repo})).send().unwrap().json().unwrap();
+    let chat = text(chat.get("id").unwrap_or(&chat["conversation"]["id"])).to_owned();
+    let says = |answer: Value| -> String {
+        let run = &answer["background_tasks"][0]["view"]["run"];
+        format!("{} {}", text(&run["tone"]), run["count"].as_str().unwrap_or(text(&run["status"])))
+    };
+    let state = |locale: &str| says(get(&format!("chat/conversations/{chat}/runtime-snapshot?locale={locale}")));
+    let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": host.repo, "conversation_id": chat, "merge_policy": "cautious",
+        "items": [{"id": "d", "title": "d", "backend": "claude_code", "prompt": "$ sleep 1; echo d > d.txt"}]}));
+    assert_eq!(status, 200, "{made}");
+    assert_eq!(state("en"), "active Running");
+    let done = host.finished(text(&made["run"]["id"]));
+    assert_eq!((state("zh-Hans").as_str(), state("en").as_str()), ("attention 待合并", "attention Ready to merge"));
+    // A change of a setting answers with the same words.
+    let changed = host.http.patch(format!("{}/api/chat/conversations/{chat}/runtime-state?locale=zh-Hans", host.base)).header("Origin", &host.base)
+        .json(&json!({"permission_profile": "cautious"})).send().unwrap().json().unwrap();
+    assert_eq!(says(changed), "attention 待合并");
+    let (status, answer) = host.post(&format!("work/{}/merge", id(&done, "d")), json!({}));
+    assert_eq!(status, 200, "{answer}");
+    assert!(state("en").starts_with("success "), "{}", state("en"));
+
     // Work that leaves nothing to decide reports its end, when it took a while.
     assert!(host.http.patch(format!("{}/api/notifications/preferences", host.base)).header("Origin", &host.base)
         .json(&json!({"long_task_threshold_secs": 5})).send().unwrap().status().is_success());

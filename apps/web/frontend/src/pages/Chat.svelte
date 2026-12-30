@@ -369,8 +369,10 @@
     });
 
     const activeBackgroundTaskCount = $derived(
-        runtimeSnapshot?.background_tasks.filter(isActiveBackgroundTask).length ?? 0,
+        runtimeSnapshot?.background_tasks.filter(task => !task.run && isActiveBackgroundTask(task)).length ?? 0,
     );
+    /** Work handed to other agents that still runs or waits for the reader. */
+    const openDispatch = $derived(runtimeSnapshot?.background_tasks.find(task => task.run?.open)?.run);
 
     function refreshActiveRuntimeSnapshot() {
         const convId = active?.conversationId;
@@ -384,6 +386,8 @@
             })
             .catch(() => {});
     }
+    // Core writes what the snapshot says about dispatched work.
+    $effect(() => { void $locale; untrack(refreshActiveRuntimeSnapshot); });
 
     function syncRecoveredDraft(owner: string) {
         if (shielded || interruptedDrafts.has(owner) || active?.conversationId !== owner || !permissionProfile || !dirtyDrafts.has(owner)) return;
@@ -4516,6 +4520,17 @@
     </button>
 {/snippet}
 
+{#snippet dispatchPill()}
+    {#if active && openDispatch}
+        <button type="button" class="composer-context-pill dispatch-pill" data-tone={openDispatch.tone} data-testid="composer-dispatch"
+            onclick={() => { inspectorTab = 'tasks'; inspectorOpen = true; }}>
+            <span class="dispatch-dot" aria-hidden="true"></span>
+            {t($locale, 'chatInspector.orchestrationTitle')}
+            <span class="dispatch-state">{openDispatch.count ?? openDispatch.status}</span>
+        </button>
+    {/if}
+{/snippet}
+
 {#snippet composerContext()}
     <div class="composer-context-bar">
         {#if !$hostDisconnected}
@@ -4616,6 +4631,7 @@
             <span class="context-at" aria-hidden="true">@</span>
             <span class="expert-label">{t($locale, 'rooms.experts')}</span>
         </button>
+        {#if viewportWidth > 760}{@render dispatchPill()}{/if}
     </div>
 {/snippet}
 
@@ -5145,7 +5161,7 @@
                                 />
                             {/if}
 
-                            {#if viewportWidth > 760}{@render composerContext()}{/if}
+                            {#if viewportWidth > 760}{@render composerContext()}{:else}{@render dispatchPill()}{/if}
                             <form class="composer-box" class:drag-over={isDragOver} ondragover={handleComposerDragOver} ondragleave={handleComposerDragLeave} ondrop={event => void handleComposerDrop(event)} onsubmit={event => { event.preventDefault(); void send(); }}>
                                 {#if attachments.length || selectedExperts.length || importingFiles}
                                     <div class="attachment-chips composer-staged-chips">
@@ -5397,6 +5413,11 @@
     .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: var(--text-detail); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .composer-context-pill svg { flex: none; }
     .context-at { font-size: 1rem; line-height: 1; }
+    .dispatch-pill { --tone: var(--info); }
+    .dispatch-pill:is([data-tone='waiting'], [data-tone='attention']) { --tone: var(--warning); }
+    .dispatch-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
+    .dispatch-state { font-variant-numeric: tabular-nums; }
+    .composer-anchor > .dispatch-pill { min-height: 44px; margin: 0 0 2px 4px; }
     .composer-context-pill:not(.workspace-pill-btn) { flex: none; }
     .composer-context-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .permission-control:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: var(--border); }

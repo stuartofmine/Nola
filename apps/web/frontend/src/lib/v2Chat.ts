@@ -3,6 +3,7 @@ import { isRelayTransportActive } from './relayTransport';
 import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
 import { get } from 'svelte/store';
 import { t, locale } from './i18n';
+import { dispatchSummary, type DispatchSummary } from './dispatch';
 import { parseInitializationSession } from './chatInitialization';
 import { parseWorkspaceReview, type WorkspaceReview } from './workspaceReview';
 import type { ConfirmationHandle } from './confirmation';
@@ -351,6 +352,8 @@ export interface V2SubagentTask {
     kind?: string; agent?: string; detail?: string; progress?: number; updatedAt?: string; childSessionId?: string;
     worktreePath?: string; branch?: string; activeTool?: string; steps?: number; updatedAtMs?: number;
     executionBackend?: string; resolvedModel?: string; reasoningEffort?: string;
+    /** The run of dispatched work that this task belongs to, in the words of Core. */
+    run?: DispatchSummary;
 }
 
 export function formatTaskExecutionTarget(
@@ -1495,6 +1498,7 @@ function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
         branch: pickNonBlank(o, 'branch'), activeTool: pickNonBlank(o, 'active_tool', 'activeTool'), steps: pickNum(o, 'steps'),
         updatedAtMs, executionBackend: pickTrim(o, 'execution_backend', 'executionBackend'),
         resolvedModel: pickTrim(o, 'resolved_model', 'resolvedModel', 'model'), reasoningEffort: pickTrim(o, 'reasoning_effort', 'reasoningEffort'),
+        run: dispatchSummary(o.view),
     };
 }
 
@@ -1774,7 +1778,7 @@ export async function getV2ExecutionBackendsUsage(refresh = false, signal?: Abor
 }
 
 export const getV2ConversationRuntimeSnapshot = async (conversationId: string, signal?: AbortSignal) =>
-    parseRuntimeSnapshot(conversationId, await api<Obj>(`${conversationUrl(conversationId)}/runtime-snapshot`, { signal }));
+    parseRuntimeSnapshot(conversationId, await api<Obj>(`${conversationUrl(conversationId)}/runtime-snapshot?locale=${get(locale)}`, { signal }));
 
 /** Old hosts may ignore Prefer and return the full snapshot. Both acknowledge the same write. */
 export async function saveV2ConversationDraft(
@@ -1793,7 +1797,7 @@ export async function saveV2ConversationDraft(
 
 export async function patchV2ConversationRuntimeState(conversationId: string, patch: V2ConversationControlPatch, signal?: AbortSignal, keepalive = false) {
     const body = JSON.stringify(patch);
-    return parseRuntimeSnapshot(conversationId, await api<Obj>(`${conversationUrl(conversationId)}/runtime-state`, {
+    return parseRuntimeSnapshot(conversationId, await api<Obj>(`${conversationUrl(conversationId)}/runtime-state?locale=${get(locale)}`, {
         method: 'PATCH', body, keepalive: keepalive && new Blob([body]).size <= 64 * 1024, signal,
     }));
 }

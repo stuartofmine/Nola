@@ -23,6 +23,15 @@ export interface DispatchRun {
     items: DispatchItem[];
     view: { status: string; tone: DispatchTone; count?: string | null; actions: DispatchAction[] };
 }
+/** One line about a run, for a place that does not list its items. */
+export interface DispatchSummary { status: string; tone: DispatchTone; count?: string | null; open: boolean }
+
+/** Reads the run from the view of one of its items. Open work still runs or waits for the reader. */
+export function dispatchSummary(view: unknown): DispatchSummary | undefined {
+    const { run, tone } = (view ?? {}) as { run?: Omit<DispatchSummary, 'open'>; tone?: DispatchTone };
+    return run?.status ? { status: run.status, tone: run.tone, count: run.count, open: isOpenDispatch(tone) } : undefined;
+}
+export const isOpenDispatch = (tone?: DispatchTone) => tone === 'active' || tone === 'waiting' || tone === 'attention';
 export interface DispatchDiff { patch: string; status: string; checks: string }
 
 type RunEntry = { run: Omit<DispatchRun, 'items'>; work_items: DispatchItem[] };

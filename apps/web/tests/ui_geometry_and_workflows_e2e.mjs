@@ -1786,21 +1786,22 @@ async function run() {
         const delivered = new Promise(resolve => { finishSnapshot = resolve; });
         const held = new Promise(resolve => { releaseSnapshot = resolve; });
         const snapshotUrl = otherApi + '/runtime-snapshot';
-        await page.route(snapshotUrl, async route => {
+        const isSnapshot = url => String(url).split('?')[0] === snapshotUrl;
+        await page.route(isSnapshot, async route => {
             const response = await route.fetch();
             await held;
             try { await route.fulfill({ response }); } finally { finishSnapshot(); }
         });
         try {
             await Promise.all([
-                page.waitForRequest(req => req.url() === snapshotUrl),
+                page.waitForRequest(req => isSnapshot(req.url())),
                 otherRow.locator('button.conversation').click(),
             ]);
             await page.locator(`.conversation-row[data-conversation-id="${conversationId}"] button.conversation`).click();
         } finally {
             releaseSnapshot();
             await delivered;
-            await page.unroute(snapshotUrl);
+            await page.unroute(isSnapshot);
         }
         injectedConfigurationUrl = baseUrl + '/api/chat/conversations/' + otherId + '/configuration?header_only=true';
         await page.route(injectedConfigurationUrl, route => route.fulfill({ status: 503, body: 'Temporarily unavailable' }));

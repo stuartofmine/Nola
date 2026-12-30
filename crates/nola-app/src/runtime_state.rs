@@ -671,22 +671,24 @@ pub(crate) fn conversation_task_list(
 /// Produce a full `ConversationSnapshot` combining live in-memory execution state
 /// (`live_turn`, `pending_interactions`, `phase`, `revision`), durable `ConversationControlState`,
 /// and durable background subagent tasks (`background_tasks`).
-pub fn hydrated_conversation_snapshot(
+pub(crate) fn hydrated_conversation_snapshot(
     store: &Store,
     runtime: &ConversationRuntime,
     conversation_id: &str,
+    locale: Option<TuiLocale>,
 ) -> ConversationSnapshot {
     // Durable receipts retain their acknowledgement even if the database is
     // temporarily unreadable. Report the failed refresh in the projection.
-    try_hydrated_conversation_snapshot(store, runtime, conversation_id).unwrap_or_else(|_| {
+    try_hydrated_conversation_snapshot(store, runtime, conversation_id, locale).unwrap_or_else(|_| {
         let mut snapshot = runtime.snapshot(conversation_id);
         snapshot.last_error = Some("storage_error".into());
         snapshot
     })
 }
 
+/// With a locale, work handed to other agents carries the texts that Core writes for it.
 pub(crate) fn try_hydrated_conversation_snapshot(
-    store: &Store, runtime: &ConversationRuntime, conversation_id: &str,
+    store: &Store, runtime: &ConversationRuntime, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<ConversationSnapshot, nola_store::StoreError> {
     // Resolve casing, the draft, queue, phone lease and background tasks on
     // one WAL snapshot. A handoff between reads must not mix two owners.
@@ -696,7 +698,7 @@ pub(crate) fn try_hydrated_conversation_snapshot(
         let control = read_control(view, id)?;
         let queued = queue::in_snapshot(view, id)?;
         let handoff = crate::continuity::status_in_snapshot(view, id)?;
-        let tasks = if session.is_some() { background_tasks_in_snapshot(view, id, None)? } else { Vec::new() };
+        let tasks = if session.is_some() { background_tasks_in_snapshot(view, id, locale)? } else { Vec::new() };
         Ok((id.to_owned(), control, queued, handoff, tasks))
     })?;
     let mut snapshot = runtime.snapshot_with_control(&owner, control);
@@ -728,7 +730,7 @@ pub(crate) fn patch_control_with_commit(
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
     let owner = commit_control(store, runtime, conversation_id, patch, RevisionOwner::Control, commit, str::to_owned)?;
-    Ok(hydrated_conversation_snapshot(store, runtime, &owner))
+    Ok(hydrated_conversation_snapshot(store, runtime, &owner, None))
 }
 
 /// Acknowledgement-only callers must not hydrate the live transcript or task history.

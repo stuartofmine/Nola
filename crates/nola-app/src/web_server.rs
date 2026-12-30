@@ -2125,7 +2125,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
             let conv_id = conv_path_id(p, "/runtime-snapshot");
             let follow = follow_live(&conv_id);
-            let (status, mut snapshot) = dispatch_daemon_http(&store, &suite, "conversation_runtime_snapshot", &json!({"conversation_id": conv_id}));
+            let (status, mut snapshot) = dispatch_daemon_http(&store, &suite, "conversation_runtime_snapshot",
+                &json!({"conversation_id": conv_id, "locale": parse_query_str(query, "locale")}));
             if status == 200 { snapshot["follow"] = json!(follow); }
             reply(req, status, &snapshot);
         }
@@ -2267,7 +2268,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
                 }
             } else {
-                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body}));
+                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body, "locale": parse_query_str(query, "locale")}));
             }
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue") => {

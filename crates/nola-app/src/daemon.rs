@@ -715,7 +715,7 @@ fn materialize_receipt(store: &Store, record: &Value) -> Value {
     let mut receipt = record.get("receipt").unwrap_or(record).clone();
     if let Some(id) = record.get("control_conversation_id").and_then(Value::as_str) {
         let runtime = crate::shared_conversation_runtime();
-        receipt["result"] = json!(crate::runtime_state::hydrated_conversation_snapshot(store, &runtime, id));
+        receipt["result"] = json!(crate::runtime_state::hydrated_conversation_snapshot(store, &runtime, id, None));
     }
     if let Some(id) = record.get("relay_client_tunnel").and_then(Value::as_str) {
         if let Some(info) = crate::relay::client_tunnel_info(store, id) {
@@ -1171,7 +1171,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "conversation_runtime_snapshot" => {
             let rt = crate::shared_conversation_runtime();
-            let snapshot = crate::runtime_state::try_hydrated_conversation_snapshot(store, &rt, req_conv_param(args)?)
+            let locale = args.str_non_empty(&["locale"]).map(|name| crate::continuity::locale(Some(name)));
+            let snapshot = crate::runtime_state::try_hydrated_conversation_snapshot(store, &rt, req_conv_param(args)?, locale)
                 .storage_err()?;
             to_json_val(&snapshot)
         },
@@ -1661,7 +1662,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "conversation_control_patch" => {
             let rt = crate::shared_conversation_runtime();
             let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
-            to_json_val(&crate::runtime_state::patch_conversation_control_state(store, &rt, &conv_id, args.get("patch").unwrap_or(args))?)
+            crate::runtime_state::patch_control_ack(store, &rt, &conv_id, args.get("patch").unwrap_or(args))?;
+            let locale = args.str_non_empty(&["locale"]).map(|name| crate::continuity::locale(Some(name)));
+            to_json_val(&crate::runtime_state::hydrated_conversation_snapshot(store, &rt, &conv_id, locale))
         },
         "conversation_queue_admission" => {
             let rt = crate::shared_conversation_runtime();

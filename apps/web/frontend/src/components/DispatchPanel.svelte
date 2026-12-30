@@ -7,7 +7,7 @@
     import { parseUnifiedDiffByFile } from '../lib/diffParser';
     import { locale, t } from '../lib/i18n';
     import {
-        controlDispatch, fetchDispatchDiff, fetchDispatchRuns,
+        controlDispatch, fetchDispatchDiff, fetchDispatchRuns, isOpenDispatch,
         type DispatchAction, type DispatchActionId, type DispatchDiff, type DispatchItem, type DispatchRun,
     } from '../lib/dispatch';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -64,7 +64,7 @@
             if (signal.aborted) return;
             runs = next;
             count = next.length;
-            pending = next.some(run => run.items.some(item => item.view.tone === 'active' || item.view.tone === 'waiting' || item.view.tone === 'attention'));
+            pending = next.some(run => run.items.some(item => isOpenDispatch(item.view.tone)));
             failed = false;
             const shown = new Map(next.flatMap(run => run.items.map(item => [item.id, item])));
             for (const work of Object.keys(diffs)) if (!offers(shown.get(work), 'diff')) closeDiff(work);
