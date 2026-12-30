@@ -14,13 +14,13 @@
   直接运行 Cargo 不经过辅助脚本，需要按机器设置 `-j` 或本地配置。
 - `dev` 只给 `nola-app` 启用增量编译。每个 SDK 和架构首次构建会生成自己的缓存。
   磁盘紧张时可以用 `CARGO_INCREMENTAL=0` 关闭。Release 的优化级别和产物类型保持原配置。
-- Xcode 的 Debug 和 Test 使用 Cargo `dev`。iOS 只生成客户端链接所需的静态库。
-  macOS 的静态库和内嵌命令行程序复用同一套 Cargo 库产物。
+- Xcode 的 Debug 和 Test 使用 Cargo `dev`。iOS 在 `dev` 与 `release` 下均只生成客户端链接所需的静态库（`--crate-type=staticlib`），不链接未使用的 `cdylib`。
+  macOS 的静态库、内嵌命令行程序和独立 CLI 默认统一使用宿主机 `*-apple-darwin` target triple、`MACOSX_DEPLOYMENT_TARGET=15.0`（Release 下固定 `CARGO_INCREMENTAL=0`）与共享 `nola_cargo` 包装器；`NolaCore.xcodeproj` 中 `NolaRuntime` 显式依赖 `NolaCore` 避免双 Cargo 进程并发争抢 `.cargo-lock`，发布预构建单通 `--bin nola --lib` 后 `xcodebuild archive` 直接 `Fresh` 零重编复用。
   Xcode 读取 Cargo 生成的依赖文件，跟踪实际编入的源码、脚本、JSON 和其他资源。
   构建脚本、工具链、锁文件和各包的清单也会触发重新检查。
 - Android Studio 调试时按设备 ABI 构建 `dev` 静态库，输出在 `app/build/rust/debug/<abi>`。
   命令行可用 `./gradlew :app:assembleDebug -Pandroid.injected.build.abi=arm64-v8a` 只构建 arm64。
-  不指定 ABI 时仍覆盖配置的全部架构。Release 和单独运行 `build_android_core.sh` 默认用 `release`。
+  不指定 ABI 时仍覆盖配置的全部架构。Release 和单独运行 `build_android_core.sh` 默认用 `release`，全配置统一通过 `cargo rustc --lib --crate-type=staticlib` 仅生成 JNI 静态归档，跳过未使用的 `libnola_app.so` Thin-LTO 链接。
   Gradle 每次都让 Cargo 检查输入。调试静态库在同一文件系统上使用硬链接，避免重复读取整份归档。
 - 调试移动端的发布性能时，可以给 Xcode 传入 `NOLA_CARGO_PROFILE=release`，
   或给 Gradle 设置环境变量 `NOLA_ANDROID_CARGO_PROFILE=release`。日常开发无需手动清理缓存。

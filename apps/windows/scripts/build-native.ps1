@@ -36,7 +36,7 @@ function Invoke-Checked {
 Write-Host "Building Nola Rust runtime for $RustTarget..."
 Invoke-Checked -Command rustup -Arguments @("target", "add", $RustTarget)
 Invoke-Checked -Command cargo -Arguments @(
-    "build", "--manifest-path", (Join-Path $RepoRoot "Cargo.toml"),
+    "build", "--locked", "--manifest-path", (Join-Path $RepoRoot "Cargo.toml"),
     "-p", "nola-app", "--bin", "nola", "--release", "--target", $RustTarget
 )
 $CargoMetadata = (& cargo metadata --manifest-path (Join-Path $RepoRoot "Cargo.toml") --no-deps --format-version 1 | ConvertFrom-Json)

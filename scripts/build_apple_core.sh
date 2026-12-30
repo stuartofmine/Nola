@@ -36,7 +36,7 @@ OUTPUT_PROFILE="$PROFILE"
 
 resolve_target_triple() {
   local sdk="${PLATFORM_NAME:-macosx}"
-  local arch="${1:-$(uname -m)}"
+  local arch="${1:-$(uname -m 2>/dev/null || /usr/bin/uname -m)}"
   case "$sdk:$arch" in
     iphoneos:arm64) echo "aarch64-apple-ios" ;;
     iphonesimulator:arm64) echo "aarch64-apple-ios-sim" ;;
@@ -51,20 +51,20 @@ OUT_DIR="${DERIVED_FILE_DIR:-$CARGO_TARGET_DIR/apple}/nola_core"
 mkdir -p "$OUT_DIR"
 OUT_LIB="$OUT_DIR/libnola_core.a"
 
-ARCH_LIST="${ARCHS:-$(uname -m)}"
+ARCH_LIST="${ARCHS:-$(uname -m 2>/dev/null || /usr/bin/uname -m)}"
 BUILT_LIBS=()
 DEP_INFO=()
 # macOS also builds the nola executable. Keep its library invocation identical
 # to Cargo's --bin path so both targets can share a single nola-app build.
+# iOS never builds the nola executable or links cdylib; build staticlib only
+# across both dev and release to skip an unused Thin-LTO dylib link.
 CARGO_ARGS=(build --lib)
-if [[ "$PROFILE" == dev && "${PLATFORM_NAME:-macosx}" == iphone* ]]; then
+if [[ "${PLATFORM_NAME:-macosx}" == iphone* ]]; then
   CARGO_ARGS=(rustc --lib --crate-type=staticlib)
 fi
 for arch in $ARCH_LIST; do
   TRIPLE="$(resolve_target_triple "$arch")"
-  if [[ "$PROFILE" == "release" ]]; then
-    export CARGO_INCREMENTAL=0
-  fi
+  nola_apple_darwin_env_init "$TRIPLE" "$PROFILE"
   nola_cargo "${CARGO_ARGS[@]}" \
     --locked \
     --manifest-path "$ROOT/Cargo.toml" \

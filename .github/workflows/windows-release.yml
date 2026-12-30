@@ -57,6 +57,12 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/windows/src-tauri -> apps/windows/src-tauri/target
+          cache-directories: |
+            apps/windows/.cache/srt-win
 
       - name: Install Windows desktop dependencies
         shell: pwsh

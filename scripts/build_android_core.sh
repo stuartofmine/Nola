@@ -15,11 +15,15 @@ OUTPUT_PROFILE="$PROFILE"
 export PATH="${HOME}/.cargo/bin:${PATH}"
 . "$ROOT/scripts/lib/rust_build_cache.sh"
 nola_rust_build_cache_init "${CARGO:-cargo}" "$PROFILE"
-CARGO_ARGS=(build --lib)
+# Android JNI links only libnola_core.a (staticlib). Skip emitting unused rlib
+# and cdylib (libnola_app.so) across both dev and release to avoid an extra
+# LLVM Thin-LTO + NDK shared-library link pass.
+CARGO_ARGS=(rustc --lib --crate-type=staticlib)
 INSTALL_MODE=copy
 if [[ "$PROFILE" == dev ]]; then
-  CARGO_ARGS=(rustc --lib --crate-type=staticlib)
   INSTALL_MODE=link
+elif [[ "$PROFILE" == release ]]; then
+  export CARGO_INCREMENTAL=0
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
