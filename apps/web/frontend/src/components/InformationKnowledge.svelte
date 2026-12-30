@@ -38,12 +38,14 @@
 </script>
 
 <section class="knowledge-overview card" aria-busy={loading}>
-    <div class="knowledge-controls">
-        {#if entries.length}
-            <SearchField bind:value={query} maxlength={256} label={t($locale, 'shell.informationKnowledgeSearch')} />
-        {/if}
-        <RefreshButton {loading} {refresh} />
-    </div>
+    {#if entries.length || !loaded}
+        <div class="knowledge-controls">
+            {#if entries.length}
+                <SearchField bind:value={query} maxlength={256} label={t($locale, 'shell.informationKnowledgeSearch')} />
+            {/if}
+            <RefreshButton {loading} {refresh} />
+        </div>
+    {/if}
     {#if failed}
         <div class="error" role="alert">{t($locale, 'shell.pageLoadFailed')}
             <button type="button" onclick={refresh}>{t($locale, 'shell.retry')}</button>
@@ -51,7 +53,7 @@
     {:else if !loaded}
         <p role="status">{t($locale, 'chatKnowledge.loading')}</p>
     {:else if !entries.length}
-        <InformationEmpty icon={conceptIcons.knowledge} title={t($locale, 'shell.informationKnowledgeEmpty')} detail={t($locale, 'shell.informationKnowledgeGuide')} />
+        <InformationEmpty page icon={conceptIcons.knowledge} title={t($locale, 'shell.informationKnowledgeEmpty')} detail={t($locale, 'shell.informationKnowledgeGuide')} />
     {:else if !visible.length}
         <InformationEmpty icon="search" title={t($locale, 'shell.informationKnowledgeNoMatches')} />
         <button type="button" class="reset" onclick={() => { query = ''; }}>{t($locale, 'data_sources.hub.clear_search')}</button>

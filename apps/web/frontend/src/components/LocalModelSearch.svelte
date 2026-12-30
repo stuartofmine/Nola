@@ -461,7 +461,7 @@
     .inline-retry { min-height: 28px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; margin-inline-start: 6px; }
     .source-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .engine-select { display: inline-flex; margin: 0; }
-    .engine-select select { min-height: 34px; padding: 4px 28px 4px 10px; font-size: .8125rem; width: auto; }
+    .engine-select select { min-height: 34px; padding: 4px 30px 4px 14px; border-radius: 999px; font-size: .8125rem; width: auto; }
     .candidate-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
     .candidate-card {
         display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;

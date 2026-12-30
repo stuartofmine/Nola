@@ -1090,7 +1090,7 @@ test('Real Chrome E2E for data source validation, correction and saved draft own
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light');true");
         await cdp.navigate(baseUrl + '/data-sources?tab=sources');
-        await click('.page-actions button.primary');
+        await click('.page-action.primary');
         await ready(query(location) + '?.placeholder === "notes.json"');
         assert.equal(await cdp.evalJson(query(form + 'select') + '.selectedOptions[0].text'), '本地文件');
         await fill(form + 'fieldset > label:first-child input', '项目笔记');

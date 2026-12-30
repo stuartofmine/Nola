@@ -116,6 +116,9 @@
     const invalidFreshness = $derived(formError instanceof DataSourceError && formError.key === 'data_sources.error.invalid_freshness');
     const localPath = $derived(['localFile', 'localFolder', 'directory', 'sqlite', 'git'].includes(draft.kind));
     let disposed = false, editorVersion = 0, sourcesVersion = 0, usageVersion = 0, editorOpener: HTMLElement | undefined;
+    let addSourceButton = $state<HTMLElement>();
+    const noSources = $derived(sourcesLoaded && !sources.length && !sourcesError);
+    const noUsage = $derived(usageLoaded && !usage.length && !usageError);
     const sourceRead = latestRequest<DataSource[]>(), usageRead = latestRequest<SourceUsage[]>();
     const memoryRead = latestRequest<{ records: MemoryRecord[]; profile?: CoreProfileItem[] }>(), conversationRead = latestRequest<ConversationKnowledge[]>();
     const busy = $derived(!!operation || confirming);
@@ -309,7 +312,7 @@
         dialog.close(); editorId = ''; existing = undefined; formError = undefined; ++editorVersion;
         draft = sourceDraft(); baseline = '';
         const opener = editorOpener; editorOpener = undefined;
-        void tick().then(() => { if (!disposed && pageLocation.active() && opener?.isConnected) opener.focus(); });
+        void tick().then(() => { if (!disposed && pageLocation.active()) (opener?.isConnected ? opener : addSourceButton)?.focus(); });
     }
     async function close(event?: Event) {
         event?.preventDefault(); if (busy) return;
@@ -385,13 +388,13 @@
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, viewportWidth <= 760 && tab === 'overview' ? 'shell.mobileInformation' : 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if addingMemory}<MemoryEditor onclose={() => { addingMemory = false; }} onrefresh={loadMemories} />{/if}
-{#snippet addSource()}<PageAction primary label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} onclick={() => edit()} />{/snippet}
+{#snippet addSource()}<PageAction primary labelled={noSources} label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} bind:element={addSourceButton} onclick={() => edit()} />{/snippet}
 {#snippet usageItems(records: SourceUsage[])}
     {#each records as record, index (`${record.id}:${index}`)}
         <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
     {:else}
         {#if !usageError}
-        <InformationEmpty icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
+        <InformationEmpty page icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
     {/each}
 {/snippet}
 {#if viewportWidth <= 760 && tab !== 'overview'}<div class="mobile-back information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
@@ -402,7 +405,7 @@
         {#if tab !== 'knowledge' && !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
     </div>
     <div class="page-actions">
-        {#if tab === 'sources'}{@render addSource()}
+        {#if tab === 'sources'}{#if !noSources}{@render addSource()}{/if}
         {:else if tab === 'memory'}{@render memoryActions?.()}
         {:else if viewportWidth <= 760 && tab === 'overview'}
             <ActionMenu icon="plus" raised label={t($locale, 'data_sources.hub.quick_add')}>
@@ -562,7 +565,7 @@
         <div class="tabs data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
             {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={e => tabKey(e, index)}>{t($locale, tabLabel(item))}</button>{/each}
         </div>
-        {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{@render addSource()}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
+        {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{#if !noSources}{@render addSource()}{/if}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
     </div>
     {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth > 760 ? 'data-tab-knowledge' : undefined} hidden={tab !== 'knowledge'}>
@@ -575,7 +578,7 @@
     </div>
     <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
-        <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
+        {#if !noSources}<div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>{/if}
         {#if sources.length}<p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>{/if}
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if sourcesLoading && !sourcesLoaded}<p class="initial-load-status" role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
@@ -606,7 +609,7 @@
                     </div>
                 </article>
             {:else}
-                {#if !sourcesError}<InformationEmpty icon={conceptIcons.sources} title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
+                {#if !sourcesError}<InformationEmpty page icon={conceptIcons.sources} title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')}>{@render addSource()}</InformationEmpty>{/if}
             {/each}
         {/if}
     </div>
@@ -616,9 +619,11 @@
                 readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = memories.filter(m => m.id !== id); }} />
         {/if}
     </div>
-    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth <= 760 ? 'data-usage-heading' : 'data-tab-usage'} hidden={tab !== 'usage'} aria-busy={usageLoading}>
-        <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
-        {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
+    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-usage" hidden={tab !== 'usage'} aria-busy={usageLoading}>
+        {#if !noUsage}
+            <div class="row between"><h2>{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
+            {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
+        {/if}
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if usageLoading && !usageLoaded}<p class="initial-load-status" role="status">{t($locale, 'activity.refreshing')}</p>{/if}
         {#if usageLoaded}{@render usageItems(usage)}{/if}
@@ -676,7 +681,6 @@
        controls on either side of it are interactive. */
     .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
-    .data-panel.card { border-radius: var(--panel-radius); border: 0; background: var(--group-bg); box-shadow: none; }
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .source:first-of-type { border-top: 0; padding-top: 6px; }
     .source .muted { font-variant-numeric: tabular-nums; }

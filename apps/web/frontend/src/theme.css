@@ -273,6 +273,8 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
     background: var(--surface); border: 1px solid var(--hairline);
     border-radius: var(--panel-radius); box-shadow: var(--surface-shadow);
 }
+/* An empty list stands on the page itself, like on the Mac. */
+.card:has(> .information-empty.page) { padding: 0; border-color: transparent; background: transparent; box-shadow: none; }
 /* A closed card has one row. The gap belongs between the title and open content. */
 details.card:not([open]) { row-gap: 0; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .between { justify-content: space-between; }
