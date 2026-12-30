@@ -147,6 +147,8 @@ pub(super) fn pending_prompts(items: &[PendingInteractionView]) -> (bool, Value,
                 target_preview,
                 suggested_prefix,
                 allow_session_grant,
+                title,
+                explanation,
                 arguments,
                 ..
             } => Some(json!({
@@ -158,7 +160,7 @@ pub(super) fn pending_prompts(items: &[PendingInteractionView]) -> (bool, Value,
                 "supports_intervention": false,
                 "safe_review_text": nola_engine::approval_review_text(&tool_name, &arguments),
                 "tool": tool_name,
-                "reason": reason,
+                "reason": reason, "title": title, "explanation": explanation,
                 "arguments": arguments
             })),
             _ => None,

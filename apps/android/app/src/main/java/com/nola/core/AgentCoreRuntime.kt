@@ -116,6 +116,7 @@ internal object AgentCoreNative {
     external fun nativeRemoteHostStreamFree(handle: Long)
     external fun nativeLanDiscover(input: ByteArray): ByteArray?
     external fun nativeAutomationPlan(input: ByteArray): ByteArray?
+    external fun nativeApprovalWords(input: ByteArray): ByteArray?
 }
 
 /** Pure evaluation only: no execution handle or mutable reducer authority. */

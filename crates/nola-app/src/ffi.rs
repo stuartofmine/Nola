@@ -2169,6 +2169,7 @@ pub unsafe extern "C" fn nola_core_remote_host_stream_start(
 ffi_stream_handle!(NolaCoreRemoteHostStream, inner, nola_core_remote_host_stream_poll, nola_core_remote_host_stream_cancel, nola_core_remote_host_stream_free);
 
 ffi_json_fn!(nola_core_lan_discover_json, |req| crate::remote_host_client::lan_discover_json(&req.unwrap_or_else(|| json!({}))));
+ffi_json_fn!(nola_core_approval_words_json, |req| crate::approval_words::words_json(&req.unwrap_or_else(|| json!({}))));
 ffi_json_fn!(nola_core_automation_plan_json, |req| crate::automation_schedule::automation_plan_json(&req.unwrap_or_else(|| json!({}))));
 
 #[no_mangle]

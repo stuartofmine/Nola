@@ -136,10 +136,26 @@ internal val RECURRING_AUTOMATION_FREQUENCIES = setOf(
     "custom_cron",
 )
 
-private fun coreNextRun(request: JsonObject): Long? {
+private fun corePlan(request: JsonObject): JsonObject? {
     if (!AgentCoreNative.isLoaded) return null
     val bytes = AgentCoreNative.nativeAutomationPlan(request.toString().encodeToByteArray()) ?: return null
-    return Json.parseToJsonElement(bytes.decodeToString()).jsonObject["next_run_ms"]?.jsonPrimitive?.longOrNull
+    return Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+}
+
+private fun coreNextRun(request: JsonObject): Long? = corePlan(request)?.get("next_run_ms")?.jsonPrimitive?.longOrNull
+
+/** When it runs, in the words of Core. Every client shows the same line. */
+internal fun scheduleText(action: ScheduledActionEntity, language: String): String? = corePlan(buildJsonObject {
+    putSchedule(action)
+    if (action.timezone.isNotBlank() && action.timezone != ZoneId.systemDefault().id) put("timezone", action.timezone)
+    put("locale", language)
+})?.get("schedule_text")?.jsonPrimitive?.contentOrNull
+
+private fun JsonObjectBuilder.putSchedule(action: ScheduledActionEntity) {
+    put("frequency", action.scheduleFrequency)
+    parseScheduleClock(action.scheduledTimeIso)?.let { put("time", it.toString()) }
+    action.scheduledWeekday?.takeIf { it in 1..7 }?.let { put("weekday", it % 7 + 1) }
+    if (action.scheduleFrequency == "custom_cron") put("cron", action.cron.orEmpty().trim())
 }
 
 internal fun isValidCronExpression(expression: String): Boolean =
@@ -159,12 +175,9 @@ internal fun nextScheduledOccurrence(action: ScheduledActionEntity, now: Instant
     val isoDay = action.scheduledWeekday?.takeIf { it in 1..7 }
     if (frequency == "weekly" && isoDay == null) return null
     val next = coreNextRun(buildJsonObject {
-        put("frequency", frequency)
+        putSchedule(action)
         put("timezone", zone.id)
         put("now_ms", now.toEpochMilli())
-        if (time != null) put("time", time.toString())
-        if (isoDay != null) put("weekday", isoDay % 7 + 1)
-        if (frequency == "custom_cron") put("cron", action.cron.orEmpty().trim())
     }) ?: return null
     return Instant.ofEpochMilli(next).atZone(zone)
 }

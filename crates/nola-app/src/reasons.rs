@@ -318,7 +318,7 @@ pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
 }
 
 /// What stands in the places of `{}` when `text` was written with this pattern.
-fn values_in<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
+pub(crate) fn values_in<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
     let mut words = pattern.split("{}");
     let mut rest = text.strip_prefix(words.next()?)?;
     let mut words = words.peekable();

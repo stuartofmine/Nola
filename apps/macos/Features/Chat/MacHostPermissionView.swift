@@ -31,9 +31,13 @@ struct MacHostPermissionCard: View {
     }
 
 
-    private var isHighRisk: Bool {
-        ApplePermissionRisk.isHighRisk(toolName: request.toolName, reason: request.reason)
+    private var words: AppleApprovalWords {
+        AppleApprovalWords(tool: request.toolName, label: MacToolPresentationPolicy.displayTitle(for: request.toolName,
+            arguments: request.arguments, mcpDescriptorData: request.mcpDescriptorData),
+            reason: request.reason, arguments: request.arguments)
     }
+
+    private var isHighRisk: Bool { words.isHighRisk }
 
     private var primaryTargetPreview: (prefix: String, value: String)? {
         guard let data = request.arguments.data(using: .utf8),
@@ -89,17 +93,7 @@ struct MacHostPermissionCard: View {
                 )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(
-            String(
-                format: String(localized: "Permission required for %@"),
-                displayName
-            )
-        )
-    }
-
-    private var displayName: String {
-        MacToolPresentationPolicy.displayTitle(for: request.toolName, arguments: request.arguments,
-            mcpDescriptorData: request.mcpDescriptorData)
+        .accessibilityLabel(words.title)
     }
 
     private var attributionLabel: String? {
@@ -112,14 +106,10 @@ struct MacHostPermissionCard: View {
         return nil
     }
 
-    private var reasonLabel: some View {
-        Text(verbatim: MacPermissionReasonLocalizer.localized(request.reason, fallbackTool: displayName))
-            .font(.body).foregroundStyle(.primary).textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     private var requestContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let words = self.words
+        let isHighRisk = words.isHighRisk
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -131,7 +121,7 @@ struct MacHostPermissionCard: View {
                     )
                     .accessibilityHidden(true)
                 HStack(spacing: 8) {
-                    Text(displayName)
+                    Text(verbatim: words.title)
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(2)
 
@@ -176,8 +166,6 @@ struct MacHostPermissionCard: View {
             }
 
             let command = AppleToolDisplayName.reviewedCommand(request.safeReviewText ?? request.arguments, tool: request.toolName)
-            let repeatsTitle = command != nil && !isHighRisk &&
-                MacPermissionReasonLocalizer.repeatsToolTitle(request.reason, toolName: request.toolName)
             let hasArguments = (request.safeReviewText == nil || request.summary != nil) && !request.arguments.isEmpty
             if let command {
                 ApplePermissionCommandReview(command: command, isHighRisk: isHighRisk, copied: $copiedTarget)
@@ -204,8 +192,10 @@ struct MacHostPermissionCard: View {
                     copied: $copiedTarget
                 )
             }
-            if !request.reason.isEmpty && !repeatsTitle {
-                reasonLabel
+            if let explanation = words.explanation {
+                Text(verbatim: explanation)
+                    .font(.body).foregroundStyle(.primary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !request.permissionInstructions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -216,24 +206,21 @@ struct MacHostPermissionCard: View {
                     }
                 }
             }
-            if repeatsTitle || hasArguments {
+            if hasArguments {
                 DisclosureGroup(isExpanded: $showsDetails) {
-                    if repeatsTitle { reasonLabel }
-                    if hasArguments {
-                        Text(MacPermissionArgumentPresentation.readable(request.arguments))
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(10)
-                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
-                            }
-                            .macDisclosureTransition()
-                    }
+                    Text(MacPermissionArgumentPresentation.readable(request.arguments))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                        }
+                        .macDisclosureTransition()
                 } label: {
                     Text(String(localized: "Details")).font(.body).foregroundStyle(.primary)
                 }

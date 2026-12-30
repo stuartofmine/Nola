@@ -686,7 +686,7 @@ pub(crate) fn hydrated_conversation_snapshot(
     })
 }
 
-/// With a locale, work handed to other agents carries the texts that Core writes for it.
+/// With a locale, work handed to other agents and requests to the person carry the texts that Core writes for them.
 pub(crate) fn try_hydrated_conversation_snapshot(
     store: &Store, runtime: &ConversationRuntime, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<ConversationSnapshot, nola_store::StoreError> {
@@ -705,6 +705,7 @@ pub(crate) fn try_hydrated_conversation_snapshot(
     snapshot.queued_messages = queued;
     snapshot.handoff = Some(handoff);
     snapshot.background_tasks = tasks;
+    if let Some(locale) = locale { crate::approval_words::describe_waiting(&mut snapshot.pending_interactions, locale); }
     Ok(snapshot)
 }
 

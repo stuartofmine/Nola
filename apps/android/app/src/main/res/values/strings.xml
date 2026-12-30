@@ -373,7 +373,6 @@
     <string name="scheduled_time">Time (HH:MM)</string>
     <string name="scheduled_timezone">Timezone</string>
 
-    <string name="permission_required_title">Permission Required: %1$s</string>
     <string name="permission_detail_location">Runs on</string>
     <string name="permission_detail_data">Data boundary</string>
     <string name="permission_detail_validity">Valid for</string>
@@ -1216,16 +1215,6 @@
     <string name="settings_log_share">Share log preview</string>
     <string name="settings_log_reload">Refresh</string>
     <string name="permission_high_risk_badge">High Risk</string>
-    <string name="policy_reason_computer_control">Controlling the desktop requires your approval.</string>
-    <string name="policy_reason_delete_file">Deleting files requires your approval.</string>
-    <string name="policy_reason_cautious_overwrite">Overwriting an existing file via %1$s requires your approval in Cautious mode.</string>
-    <string name="policy_reason_cautious_tool">Confirm whether to allow “%1$s”.</string>
-    <string name="policy_reason_outside_workspace">Running %1$s outside the workspace requires your approval.</string>
-    <string name="policy_reason_mutating_mcp">Running mutating MCP tool %1$s requires your approval.</string>
-    <string name="policy_reason_network_tool">Running network tool %1$s requires your approval.</string>
-    <string name="policy_reason_destructive_git">Destructive Git action (%1$s) requires your approval.</string>
-    <string name="policy_reason_dangerous_shell">Dangerous shell command (%1$s) requires your approval.</string>
-    <string name="policy_reason_protected_metadata">Modifying protected workspace metadata (%1$s) requires your approval.</string>
     <string name="settings_permissions_and_data">Permissions &amp; Data</string>
     <string name="permissions_offline_fallback">Showing local defaults while Rust Core policy service is unavailable.</string>
     <string name="permissions_tab_data_boundary">Data Boundary</string>
@@ -1295,11 +1284,6 @@
     <string name="chat_cache_hit_ratio_format">Hit %1$s / Input %2$s</string>
     <string name="chat_cache_no_data">No cache data yet</string>
     <string name="execution_stage_command_header">Command</string>
-    <string name="policy_reason_sandbox_escalation">Command failed inside workspace sandbox (%1$s). Run outside sandbox?</string>
-    <string name="policy_reason_require_escalated">This command requested execution outside the workspace sandbox.</string>
-    <string name="policy_reason_sensitive_file">Accessing sensitive file or secret (%1$s) requires your confirmation.</string>
-    <string name="policy_reason_outbound_send">Sending data externally via %1$s requires your confirmation.</string>
-    <string name="policy_reason_switch_workspace">Switch active workspace to %1$s (grants read/write access inside this directory).</string>
     <string name="data_sources_editor_kind">Source type</string>
     <string name="data_sources_kind_rss">RSS / Atom feed</string>
     <string name="data_sources_kind_sqlite">Local SQLite database</string>

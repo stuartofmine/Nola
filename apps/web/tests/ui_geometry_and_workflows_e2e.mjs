@@ -1517,13 +1517,8 @@ async function run() {
         await sendChatMessage(page, `[GEO_PERMISSION_WRITE] TARGET_PATH=${allowedPath} MODE=ALLOW`);
         const permCard = page.locator('.permission-card');
         await permCard.waitFor({ state: 'visible', timeout: 10_000 });
-        assert.equal(await permCard.locator('.permission-tool-badge').getAttribute('title'), 'write_file');
-        assert.equal(await permCard.locator('.permission-tool-badge').innerText(), '写入文件');
-        const permReasonText = await permCard.locator('.permission-reason').innerText();
-        assert.ok(
-            !/cautious profile requires approval/i.test(permReasonText),
-            `Expected localized permission reason in zh-Hans, got raw English: ${permReasonText}`,
-        );
+        assert.equal(await permCard.locator('.interaction-title').innerText(), '允许「写入文件」吗？');
+        assert.equal(await permCard.locator('.permission-reason').innerText(), '这会覆盖已有的文件。');
 
         const permRect = await permCard.evaluate(el => ({
             rect: el.getBoundingClientRect().toJSON(),

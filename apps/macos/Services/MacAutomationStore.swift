@@ -286,39 +286,18 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     }
 
     var scheduleDescription: String {
-        if oneShot == true {
-            let label = Self.localizedOneTimeLabel
-            if let runAtMs {
-                let date = Date(timeIntervalSince1970: Double(runAtMs) / 1_000)
-                return "\(label) · \(date.formatted(date: .abbreviated, time: .shortened))"
-            }
-            return label
-        }
-        let time = String(format: "%02d:%02d", hour, minute)
-        switch frequency {
-        case .hourly: return String(format: String(localized: "Hourly at minute %d"), minute)
-        case .daily: return String(format: String(localized: "Daily at %@"), time)
-        case .weekdays: return String(format: String(localized: "Weekdays at %@", table: "AutomationCenter"), time)
-        case .weekly: return String(format: String(localized: "%1$@ at %2$@"), Self.weekdayNames[max(0, min(6, weekday))], time)
-        case .monthly: return String(format: String(localized: "Monthly (1st) at %@", table: "AutomationCenter"), time)
-        case .every30m, .every15m, .every5m, .manual: return frequency.title
-        case .customCron:
-            let trimmed = cron?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? frequency.title : "Cron · \(trimmed)"
-        }
+        guard oneShot == true else { return schedule.text }
+        let once = AppleAutomationSchedule(frequency: "once").text
+        guard let runAtMs else { return once }
+        return "\(once) · \(Date(timeIntervalSince1970: Double(runAtMs) / 1_000).formatted(date: .abbreviated, time: .shortened))"
     }
 
-    static var localizedOneTimeLabel: String {
-        let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
-        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") { return "一次性" }
-        if lang.hasPrefix("zh") { return "一次性" }
-        if lang.hasPrefix("ja") { return "1回のみ" }
-        if lang.hasPrefix("ko") { return "일회성" }
-        if lang.hasPrefix("de") { return "Einmalig" }
-        if lang.hasPrefix("es") { return "Una vez" }
-        if lang.hasPrefix("fr") { return "Unique" }
-        if lang.hasPrefix("ru") { return "Однократно" }
-        return "One-time"
+    private var schedule: AppleAutomationSchedule {
+        AppleAutomationSchedule(
+            frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
+            weekday: weekday + 1, cron: cron,
+            timezone: timezone ?? (effectiveIsCoreBridged ? "UTC" : TimeZone.current.identifier)
+        )
     }
 
     var nextRun: Date? {
@@ -327,11 +306,7 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
             return runAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
                 .flatMap { $0 > .now ? $0 : nil }
         }
-        return AppleAutomationSchedule(
-            frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
-            weekday: weekday + 1, cron: cron,
-            timezone: timezone ?? (effectiveIsCoreBridged ? "UTC" : TimeZone.current.identifier)
-        ).next(after: .now)
+        return schedule.next(after: .now)
     }
 
     static var weekdayNames: [String] {

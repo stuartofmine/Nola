@@ -878,7 +878,6 @@
 "chat.host_tool.permission.hint" = "Dies führt ein echtes Tool auf dem Web-Host aus. Für sensible Aktionen mit Anmeldung, Autorisierung, Zugangsdaten oder Löschung ist nur eine einmalige Bestätigung erlaubt.";
 "chat.host_tool.permission.match_prefix" = "Trefferbereich:";
 "chat.host_tool.permission.reject" = "Ablehnen";
-"chat.host_tool.permission.title" = "Agent fordert eine Host-Operation an";
 "chat.host_tool.result" = "Ergebnis";
 "chat.host_tool.sensitive_result_hidden" = "Das Ergebnis kann Konto-, OAuth-, Token- oder Secret-Daten enthalten. Sensible Inhalte und Screenshots wurden auf iOS verborgen.";
 "chat.host_tool.status.failed_no_reason" = "Fehlgeschlagen: kein Grund zurückgegeben";
@@ -2685,16 +2684,6 @@
 "chat.permission.copied" = "Kopiert";
 "chat.permission.copy" = "Kopieren";
 "chat.permission.high_risk" = "Hohes Risiko";
-"policy.reason.cautious_overwrite" = "Im vorsichtigen Modus ist deine Zustimmung erforderlich, um eine vorhandene Datei über %@ zu überschreiben.";
-"policy.reason.cautious_tool" = "„%@“ erlauben?";
-"policy.reason.computer_control" = "Die Desktop-Steuerung erfordert deine ausdrückliche Zustimmung.";
-"policy.reason.dangerous_shell" = "Ein potenziell gefährlicher Shell-Befehl (%@) erfordert deine Zustimmung.";
-"policy.reason.delete_file" = "Das Löschen von Dateien erfordert deine ausdrückliche Zustimmung.";
-"policy.reason.destructive_git" = "Die destruktive Git-Aktion (%@) erfordert deine Zustimmung.";
-"policy.reason.mutating_mcp" = "Das Ausführen des ändernden MCP-Tools %@ erfordert deine Zustimmung.";
-"policy.reason.network_tool" = "Der Netzwerkzugriff über %@ erfordert deine Zustimmung.";
-"policy.reason.outside_workspace" = "Das Ausführen von %@ außerhalb des aktuellen Arbeitsbereichs erfordert deine Zustimmung.";
-"policy.reason.protected_metadata" = "Das Ändern geschützter Arbeitsbereichs-Metadaten (%@) erfordert deine Zustimmung.";
 "settings.navigation.permissionsAndData" = "Berechtigungen & Daten";
 "settings.permissions.add" = "Hinzufügen";
 "settings.permissions.bash_prefixes.empty" = "Keine benutzerdefinierten Befehlspräfixe konfiguriert.";
@@ -2799,11 +2788,6 @@
 "chat.execution.stage.compacting.group" = "Kontext komprimiert";
 "chat.execution.stage.compacting.completed_count" = "%d komprimiert";
 "chat.execution.stage.drafting.active" = "Antwort wird verfasst…";
-"policy.reason.sandbox_escalation" = "Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%@). Außerhalb der Sandbox ausführen?";
-"policy.reason.require_escalated" = "Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.";
-"policy.reason.sensitive_file" = "Der Zugriff auf sensible Dateien oder Zugangsdaten (%@) erfordert deine Bestätigung.";
-"policy.reason.outbound_send" = "Das externe Senden über %@ erfordert deine Bestätigung.";
-"policy.reason.switch_workspace" = "Aktiven Arbeitsbereich auf %@ umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).";
 "settings.permissions.fallback_notice" = "Lokale Standardwerte werden angezeigt. Lade die Berechtigungen vor dem Bearbeiten erneut.";
 "settings.permissions.trust_tiers.detail" = "Lege fest, welchen lokalen Kontext jede Modellverbindung oder jeder externe Agent erhalten darf.";
 "settings.permissions.data_sources.empty" = "Noch keine Datenquellen konfiguriert. Neue Datenquellen sind standardmäßig nur lokal verfügbar.";

@@ -296,7 +296,6 @@
     <string name="scheduled_schedule">Zeitplan</string>
     <string name="scheduled_time">Zeit (HH:MM)</string>
     <string name="scheduled_timezone">Zeitzone</string>
-    <string name="permission_required_title">Berechtigung erforderlich: %1$s</string>
     <string name="thinking_process">Denkprozess</string>
     <string name="context">Kontext</string>
     <string name="data_workout_running">Laufen</string>
@@ -1205,16 +1204,6 @@
     <string name="settings_log_share">Protokollvorschau teilen</string>
     <string name="settings_log_reload">Aktualisieren</string>
     <string name="permission_high_risk_badge">Hohes Risiko</string>
-    <string name="policy_reason_computer_control">Die Desktop-Steuerung erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_delete_file">Das Löschen von Dateien erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_cautious_overwrite">Das Überschreiben einer vorhandenen Datei über %1$s erfordert im Vorsichtig-Modus Ihre Genehmigung.</string>
-    <string name="policy_reason_cautious_tool">Möchtest du „%1$s“ zulassen?</string>
-    <string name="policy_reason_outside_workspace">Das Ausführen von %1$s außerhalb des Arbeitsbereichs erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_mutating_mcp">Das Ausführen des ändernden MCP-Tools %1$s erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_network_tool">Das Ausführen des Netzwerk-Tools %1$s erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_destructive_git">Die destruktive Git-Aktion (%1$s) erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_dangerous_shell">Der gefährliche Shell-Befehl (%1$s) erfordert Ihre Genehmigung.</string>
-    <string name="policy_reason_protected_metadata">Das Ändern geschützter Arbeitsbereichs-Metadaten (%1$s) erfordert Ihre Genehmigung.</string>
     <string name="settings_permissions_and_data">Berechtigungen &amp; Daten</string>
     <string name="permissions_offline_fallback">Lokale Standardwerte werden angezeigt, da der Rust-Core-Richtliniendienst nicht verfügbar ist.</string>
     <string name="permissions_tab_data_boundary">Datengrenze</string>
@@ -1284,11 +1273,6 @@
     <string name="chat_cache_hit_ratio_format">Treffer %1$s / Eingabe %2$s</string>
     <string name="chat_cache_no_data">Noch keine Cache-Daten</string>
     <string name="execution_stage_command_header">Befehl</string>
-    <string name="policy_reason_sandbox_escalation">Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%1$s). Außerhalb der Sandbox ausführen?</string>
-    <string name="policy_reason_require_escalated">Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.</string>
-    <string name="policy_reason_sensitive_file">Der Zugriff auf sensible Dateien oder Zugangsdaten (%1$s) erfordert deine Bestätigung.</string>
-    <string name="policy_reason_outbound_send">Das externe Senden über %1$s erfordert deine Bestätigung.</string>
-    <string name="policy_reason_switch_workspace">Aktiven Arbeitsbereich auf %1$s umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).</string>
     <string name="data_sources_editor_kind">Quellentyp</string>
     <string name="data_sources_kind_rss">RSS- / Atom-Feed</string>
     <string name="data_sources_kind_sqlite">Lokale SQLite-Datenbank</string>

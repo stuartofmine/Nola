@@ -79,6 +79,11 @@ pub enum PendingInteractionView {
         target_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggested_prefix: Option<String>,
+        /// The question a person answers and what the reason adds to it, in their language.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explanation: Option<String>,
         created_at_ms: i64,
         expires_at_ms: i64,
     },
@@ -354,6 +359,7 @@ impl InteractionHub {
                 allow_session_grant: meta.allow_session_grant,
                 target_preview: meta.target_preview,
                 suggested_prefix: meta.suggested_prefix,
+                title: None, explanation: None,
                 created_at_ms: now, expires_at_ms,
             };
             (view, InteractionResponder::Approval { tool_name, target_key, tx: delivery(tx) })

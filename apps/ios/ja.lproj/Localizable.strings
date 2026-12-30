@@ -878,7 +878,6 @@
 "chat.host_tool.permission.hint" = "これは Web ホスト上で実際のツールを実行します。ログイン、認可、認証情報、削除に関わる操作では、1 回限りの確認だけが許可されます。";
 "chat.host_tool.permission.match_prefix" = "一致範囲:";
 "chat.host_tool.permission.reject" = "拒否";
-"chat.host_tool.permission.title" = "エージェントがホスト操作を要求しています";
 "chat.host_tool.result" = "結果";
 "chat.host_tool.sensitive_result_hidden" = "結果にはアカウント、OAuth、トークン、シークレット情報が含まれる可能性があります。iOS では機密内容とスクリーンショットを非表示にしました。";
 "chat.host_tool.status.failed_no_reason" = "失敗: 理由が返されませんでした";
@@ -2672,16 +2671,6 @@
 "chat.permission.copied" = "コピー済み";
 "chat.permission.copy" = "コピー";
 "chat.permission.high_risk" = "高リスク";
-"policy.reason.cautious_overwrite" = "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。";
-"policy.reason.cautious_tool" = "「%@」を許可しますか？";
-"policy.reason.computer_control" = "デスクトップ操作には明示的な承認が必要です。";
-"policy.reason.dangerous_shell" = "危険な可能性のあるシェルコマンド（%@）には承認が必要です。";
-"policy.reason.delete_file" = "ファイルの削除には明示的な承認が必要です。";
-"policy.reason.destructive_git" = "破壊的な Git 操作（%@）には承認が必要です。";
-"policy.reason.mutating_mcp" = "変更を伴う MCP ツール「%@」の実行には承認が必要です。";
-"policy.reason.network_tool" = "「%@」によるネットワークアクセスには承認が必要です。";
-"policy.reason.outside_workspace" = "現在のワークスペース外で「%@」を実行するには承認が必要です。";
-"policy.reason.protected_metadata" = "保護されたワークスペースメタデータ（%@）の変更には承認が必要です。";
 "settings.navigation.permissionsAndData" = "権限とデータ";
 "settings.permissions.add" = "追加";
 "settings.permissions.bash_prefixes.empty" = "カスタムコマンドプレフィックスは未設定です。";
@@ -2786,11 +2775,6 @@
 "chat.execution.stage.compacting.group" = "コンテキスト圧縮";
 "chat.execution.stage.compacting.completed_count" = "%d 回圧縮";
 "chat.execution.stage.drafting.active" = "返信を作成中…";
-"policy.reason.sandbox_escalation" = "ワークスペースのサンドボックス内でコマンドが失敗しました（%@）。サンドボックス外で実行しますか？";
-"policy.reason.require_escalated" = "このコマンドはワークスペースのサンドボックス外での実行を要求しています。";
-"policy.reason.sensitive_file" = "機密ファイルまたは認証情報（%@）へのアクセスには確認が必要です。";
-"policy.reason.outbound_send" = "%@ を使った外部への送信には確認が必要です。";
-"policy.reason.switch_workspace" = "アクティブなワークスペースを %@ に切り替えます（このディレクトリ内の読み書き権限を付与します）。";
 "settings.permissions.fallback_notice" = "ローカルの初期設定を表示しています。編集する前に権限を再読み込みしてください。";
 "settings.permissions.trust_tiers.detail" = "各モデル接続または外部エージェントが受け取れるローカルコンテキストの範囲を制御します。";
 "settings.permissions.data_sources.empty" = "データソースはまだ設定されていません。新しいデータソースは既定でローカルのみに制限されます。";

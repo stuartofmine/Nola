@@ -1,23 +1,16 @@
 <script lang="ts">
-    import { locale, localizedToolName, t } from '../../lib/i18n';
-    import { formatPermissionReason, repeatsPermissionTitle } from '../../lib/chatHelpers';
+    import { locale, t } from '../../lib/i18n';
     import { classifyToolStage, commandNote, commandPayload } from '../../lib/executionStages';
     import ToolPayloadCopy from './ToolPayloadCopy.svelte';
-    import type {
-        formatPermissionSummary,
-        V2PermissionPrompt,
-        V2PermissionResolution,
-    } from '../../lib/v2Chat';
+    import { permissionTarget, type V2PermissionPrompt, type V2PermissionResolution } from '../../lib/v2Chat';
 
     let {
         prompt,
-        summary,
         queueCount,
         submitting,
         ondecision,
     }: {
         prompt: V2PermissionPrompt;
-        summary: ReturnType<typeof formatPermissionSummary>;
         queueCount: number;
         submitting: boolean;
         ondecision: (decision: V2PermissionResolution) => void;
@@ -40,16 +33,17 @@
             key !== 'command' && key !== 'cmd' && !(key === 'description' && note));
         return { command: payload.command, note, options: options.length ? JSON.stringify(Object.fromEntries(options), null, 2) : '' };
     });
-    const reason = $derived(formatPermissionReason(prompt, $locale));
-    const repeatsTitle = $derived(!!review?.command && !isHighRiskPermission && repeatsPermissionTitle(prompt));
-    const effectiveTarget = $derived(review?.command || prompt.targetPreview || summary.target);
+    const target = $derived(review?.command || prompt.targetPreview || permissionTarget(prompt));
+    // Core writes some targets for people, such as the tasks for other agents. The rest is a command,
+    // a path or the tool and its arguments.
+    const prose = $derived(!review && !!target?.includes('\n') && !target.startsWith(`${prompt.tool} `));
 </script>
 
 <div
     class="interactive-card permission-card"
     class:is-danger={isHighRiskPermission}
     role="region"
-    aria-label={t($locale, 'chatPermission.title')}
+    aria-label={prompt.title}
 >
     <header class="interactive-head">
         <div class="permission-title-row">
@@ -69,27 +63,24 @@
                     {/if}
                 </svg>
             </span>
-            <strong class="interaction-title">
-                {summary.headline && summary.headline !== prompt.tool && summary.headline !== effectiveTarget
-                    ? summary.headline
-                    : t($locale, 'chatPermission.title')}
-            </strong>
+            <strong class="interaction-title">{prompt.title}</strong>
             {#if isHighRiskPermission}
                 <span class="permission-risk-badge">{t($locale, 'chatPermission.highRisk')}</span>
             {/if}
-            <span class="permission-tool-badge" title={prompt.tool}>{localizedToolName($locale, prompt.tool)}</span>
             {#if queueCount > 1}
                 <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
                     1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
                 </span>
             {/if}
         </div>
-        {#if effectiveTarget}
+        {#if target && prose}
+            <p class="permission-prose">{target}</p>
+        {:else if target}
             <div class="permission-target">
                 <span class="permission-target-prefix" aria-hidden="true">
                     {review ? '$' : isHighRiskPermission ? '!' : '→'}
                 </span>
-                <code>{effectiveTarget}</code>
+                <code>{target}</code>
                 {#if review}
                     <ToolPayloadCopy text={review.command} />
                 {/if}
@@ -101,16 +92,15 @@
         {#if review?.note}
             <p class="permission-note">{review.note}</p>
         {/if}
-        {#if !repeatsTitle}<p class="permission-reason">{reason}</p>{/if}
+        {#if prompt.explanation}<p class="permission-reason">{prompt.explanation}</p>{/if}
     </header>
     <details class="permission-raw-details">
         <summary>
-            <span class="disclosure-label">{t($locale, 'chatPage.toolTechnicalDetails')}</span>
+            <span>{t($locale, 'chatPage.toolTechnicalDetails')}</span>
             <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M4 6l4 4 4-4" />
             </svg>
         </summary>
-        {#if repeatsTitle}<p class="permission-reason">{reason}</p>{/if}
         <pre class="interactive-args">{JSON.stringify(prompt.arguments, null, 2)}</pre>
     </details>
     {#if submitting}
@@ -219,14 +209,6 @@
         color: var(--danger);
         white-space: nowrap;
     }
-    .permission-tool-badge {
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: var(--panel);
-        border: 1px solid var(--border);
-        font-size: var(--text-micro);
-        color: var(--muted);
-    }
     .queue-count-badge {
         margin-inline-start: auto;
         padding: 2px 7px;
@@ -272,6 +254,7 @@
         flex: none;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
+    .permission-prose { margin: 0; max-block-size: var(--reply-detail-limit); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.6; color: var(--content); }
     .permission-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
     .permission-reason { margin: 0; color: var(--content); font-size: var(--text-panel); line-height: 1.55; overflow-wrap: anywhere; }
     .permission-note,
@@ -282,33 +265,22 @@
     }
     .permission-status.late { max-height: 0; overflow: clip; margin-block-start: calc(-1 * var(--card-gap)); opacity: 0; animation: status-late var(--motion-base) 600ms ease-out forwards; }
     @keyframes status-late { to { max-height: 1.1875rem; margin-block-start: 0; opacity: 1; } }
-    .permission-raw-details {
-        border: 1px solid var(--hairline);
-        border-radius: 13px;
-        padding: 6px 12px;
-        background: var(--surface-subtle);
-        font-size: var(--text-detail);
-    }
+    .permission-raw-details { font-size: var(--text-detail); }
     .permission-raw-details summary {
-        width: 100%;
+        width: fit-content;
         list-style: none;
         cursor: pointer;
-        color: var(--content);
+        color: var(--muted);
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         min-height: 28px;
-        padding-block: 2px;
         font-size: var(--text-detail);
     }
     .permission-raw-details summary::-webkit-details-marker {
         display: none;
     }
-    .disclosure-label {
-        flex: 1;
-        min-width: 0;
-        font-weight: 500;
-    }
+    .permission-raw-details summary:hover { color: var(--content); }
     .disclosure-chevron {
         width: 14px;
         height: 14px;

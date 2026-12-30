@@ -27,6 +27,7 @@ pub mod model_catalog;
 pub mod model_control;
 pub(crate) mod model_import;
 pub mod orchestrator;
+mod approval_words;
 mod automation_definition;
 mod automation_schedule;
 pub mod relay;

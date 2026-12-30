@@ -251,6 +251,7 @@ REQUEST(WebToolExecute, nola_core_web_tool_execute_json)
 REQUEST(RemoteHostRequest, nola_core_remote_host_request_json)
 REQUEST(LanDiscover, nola_core_lan_discover_json)
 REQUEST(AutomationPlan, nola_core_automation_plan_json)
+REQUEST(ApprovalWords, nola_core_approval_words_json)
 
 POLL(ChildPumpPoll, NolaCoreChildPump, nola_core_child_pump_poll)
 POLL(LlmStreamPoll, NolaCoreLlmStream, nola_core_llm_stream_poll)

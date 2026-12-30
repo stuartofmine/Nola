@@ -841,7 +841,6 @@
 "chat.host_tool.permission.hint" = "這會在 Web 宿主機上執行真實工具；涉及登錄、授權、憑據或刪除等敏感動作時，只允許本次確認。";
 "chat.host_tool.permission.match_prefix" = "匹配範圍：";
 "chat.host_tool.permission.reject" = "拒絕";
-"chat.host_tool.permission.title" = "Agent 請求操作宿主機";
 "chat.host_tool.result" = "結果";
 "chat.host_tool.sensitive_result_hidden" = "結果可能包含賬號、OAuth、Token 或 Secret，敏感內容和截圖已在 iOS 端隱藏。";
 "chat.host_tool.status.failed_no_reason" = "失敗：未返回原因";
@@ -2458,16 +2457,6 @@
 "chat.permission.copied" = "已複製";
 "chat.permission.copy" = "複製";
 "chat.permission.high_risk" = "高風險";
-"policy.reason.cautious_overwrite" = "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。";
-"policy.reason.cautious_tool" = "允許「%@」嗎？";
-"policy.reason.computer_control" = "桌面控制操作需要你的明確確認。";
-"policy.reason.dangerous_shell" = "潛在高風險終端指令（%@）需要你的確認。";
-"policy.reason.delete_file" = "刪除檔案需要你的明確確認。";
-"policy.reason.destructive_git" = "破壞性 Git 操作（%@）需要你的確認。";
-"policy.reason.mutating_mcp" = "執行具有修改能力的 MCP 工具「%@」需要你的確認。";
-"policy.reason.network_tool" = "透過「%@」存取網路需要你的確認。";
-"policy.reason.outside_workspace" = "在目前工作區之外執行「%@」需要你的確認。";
-"policy.reason.protected_metadata" = "修改受保護的工作區中繼資料（%@）需要你的確認。";
 "settings.navigation.permissionsAndData" = "權限與資料";
 "settings.permissions.add" = "新增";
 "settings.permissions.bash_prefixes.empty" = "尚未設定自訂命令前綴。";
@@ -2572,11 +2561,6 @@
 "chat.execution.stage.compacting.group" = "上下文壓縮";
 "chat.execution.stage.compacting.completed_count" = "壓縮 %d 次";
 "chat.execution.stage.drafting.active" = "正在撰寫回覆…";
-"policy.reason.sandbox_escalation" = "命令在工作區沙箱內執行失敗（%@）。是否允許在沙箱外執行？";
-"policy.reason.require_escalated" = "此命令請求在工作區沙箱外執行，需要你的確認。";
-"policy.reason.sensitive_file" = "存取敏感檔案或憑證（%@）需要你的確認。";
-"policy.reason.outbound_send" = "透過 %@ 向外部傳送內容需要你的確認。";
-"policy.reason.switch_workspace" = "切換目前工作區至 %@（將授予此目錄的讀寫權限）。";
 "settings.permissions.fallback_notice" = "目前顯示本機預設值，請重新載入權限後再編輯。";
 "settings.permissions.trust_tiers.detail" = "控制每個模型連線或外部代理允許接收的本機上下文範圍。";
 "settings.permissions.data_sources.empty" = "尚未設定資料來源。新資料來源預設僅限本機使用。";

@@ -878,7 +878,6 @@
 "chat.host_tool.permission.hint" = "Esto ejecutará una herramienta real en el host web. Para acciones sensibles con inicio de sesión, autorización, credenciales o eliminación, solo se permite una confirmación única.";
 "chat.host_tool.permission.match_prefix" = "Ámbito de coincidencia:";
 "chat.host_tool.permission.reject" = "Rechazar";
-"chat.host_tool.permission.title" = "El agente solicita operar en el host";
 "chat.host_tool.result" = "Resultado";
 "chat.host_tool.sensitive_result_hidden" = "El resultado puede contener datos de cuenta, OAuth, tokens o secretos. El contenido sensible y las capturas se ocultaron en iOS.";
 "chat.host_tool.status.failed_no_reason" = "Error: no se devolvió ningún motivo";
@@ -2684,16 +2683,6 @@
 "chat.permission.copied" = "Copiado";
 "chat.permission.copy" = "Copiar";
 "chat.permission.high_risk" = "Alto riesgo";
-"policy.reason.cautious_overwrite" = "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@.";
-"policy.reason.cautious_tool" = "¿Permitir «%@»?";
-"policy.reason.computer_control" = "El control del escritorio requiere tu aprobación explícita.";
-"policy.reason.dangerous_shell" = "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación.";
-"policy.reason.delete_file" = "Eliminar archivos requiere tu aprobación explícita.";
-"policy.reason.destructive_git" = "La acción destructiva de Git (%@) requiere tu aprobación.";
-"policy.reason.mutating_mcp" = "Ejecutar la herramienta MCP %@ requiere tu aprobación.";
-"policy.reason.network_tool" = "El acceso a la red mediante %@ requiere tu aprobación.";
-"policy.reason.outside_workspace" = "Ejecutar %@ fuera del espacio de trabajo actual requiere tu aprobación.";
-"policy.reason.protected_metadata" = "Modificar metadatos protegidos del espacio de trabajo (%@) requiere tu aprobación.";
 "settings.navigation.permissionsAndData" = "Permisos y datos";
 "settings.permissions.add" = "Añadir";
 "settings.permissions.bash_prefixes.empty" = "No hay prefijos de comandos configurados.";
@@ -2798,11 +2787,6 @@
 "chat.execution.stage.compacting.group" = "Contexto compactado";
 "chat.execution.stage.compacting.completed_count" = "%d compactados";
 "chat.execution.stage.drafting.active" = "Redactando respuesta…";
-"policy.reason.sandbox_escalation" = "El comando falló dentro del entorno aislado del espacio de trabajo (%@). ¿Ejecutar fuera del entorno aislado?";
-"policy.reason.require_escalated" = "Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo.";
-"policy.reason.sensitive_file" = "El acceso a un archivo sensible o credencial (%@) requiere tu confirmación.";
-"policy.reason.outbound_send" = "El envío externo mediante %@ requiere tu confirmación.";
-"policy.reason.switch_workspace" = "Cambiar el espacio de trabajo activo a %@ (otorga acceso de lectura/escritura en este directorio).";
 "settings.permissions.fallback_notice" = "Se muestran los valores locales predeterminados. Vuelve a cargar los permisos antes de editar.";
 "settings.permissions.trust_tiers.detail" = "Controla qué contexto local puede recibir cada conexión de modelo o agente externo.";
 "settings.permissions.data_sources.empty" = "Aún no hay fuentes de datos configuradas. Las nuevas fuentes son solo locales por defecto.";

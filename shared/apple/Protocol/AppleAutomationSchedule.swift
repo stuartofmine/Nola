@@ -13,21 +13,32 @@ nonisolated struct AppleAutomationSchedule {
         Self(frequency: "custom_cron", cron: expression).next(after: .now) != nil
     }
 
+    /// When it runs, in the words of Core. Every client shows the same line.
+    var text: String {
+        var request = plan
+        if let shown = timezone, shown == TimeZone.current.identifier { request["timezone"] = nil } else { request["timezone"] = timezone }
+        request["locale"] = ComposerCommand.locale
+        return appleCorePlanAutomation(request)?["schedule_text"] as? String ?? frequency
+    }
+
     func next(after: Date) -> Date? {
         runs(after: after, count: 1).first
     }
 
-    private func runs(after: Date, count: Int) -> [Date] {
-        var request: [String: Any] = [
-            "frequency": frequency, "now_ms": Int64((after.timeIntervalSince1970 * 1000).rounded(.down)),
-            "timezone": timezone ?? TimeZone.current.identifier, "count": count
-        ]
+    private var plan: [String: Any] {
+        var request: [String: Any] = ["frequency": frequency]
         if let time { request["time"] = time }
         if let weekday { request["weekday"] = weekday }
-        if frequency == "custom_cron" {
-            guard let cron, !cron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-            request["cron"] = cron
-        }
+        if frequency == "custom_cron", let cron, !cron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { request["cron"] = cron }
+        return request
+    }
+
+    private func runs(after: Date, count: Int) -> [Date] {
+        var request = plan
+        if frequency == "custom_cron", request["cron"] == nil { return [] }
+        request["now_ms"] = Int64((after.timeIntervalSince1970 * 1000).rounded(.down))
+        request["timezone"] = timezone ?? TimeZone.current.identifier
+        request["count"] = count
         let values = appleCorePlanAutomation(request)?["upcoming_runs_ms"] as? [NSNumber] ?? []
         return values.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
     }

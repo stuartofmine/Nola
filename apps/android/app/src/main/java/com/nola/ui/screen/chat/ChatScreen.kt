@@ -4183,6 +4183,8 @@ private fun HostPermissionCard(
     PermissionDialog(toolName = request.toolName,
         message = request.message,
         reason = request.message.takeIf { it.isNotBlank() },
+        // The preview of a command can end in the middle, so the whole command is shown.
+        targetPreview = request.targetPreview.takeUnless { AndroidExecutionStage.isCommand(request.toolName) },
         commandPreview = request.safeReviewText,
         executionLocation = if (request.deviceBridge) stringResource(R.string.permission_location_device)
             else if (!hostDisplayName.isNullOrBlank()) stringResource(R.string.permission_location_host, hostDisplayName)

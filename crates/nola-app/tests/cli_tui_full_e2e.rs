@@ -2233,15 +2233,15 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "expected readable tool card with command preview:\n{s1}"
     );
     assert!(
-        !s1.contains("权限审批"),
+        !s1.contains("允许「"),
         "read-only `pwd` must NOT pop up approval modal:\n{s1}"
     );
 
     // --- Turn 2 ---
     let _ = pty.send_command("测试失败命令和前缀授权");
-    pty.wait_screen_contains("权限审批", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
         .unwrap();
     pty.vt.assert_boxes_from_row(modal_top);
     assert!(
@@ -2277,9 +2277,9 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     let _ = pty.send_command("/allow cautious");
     pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("执行待拦截命令");
-    pty.wait_screen_contains("权限审批", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
         .unwrap();
     pty.vt.assert_boxes_from_row(modal_top);
     let _ = pty.send_raw(b"3");
@@ -2792,7 +2792,7 @@ fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
 
     steps(&mock);
     let mut pty = PtySession::spawn_command(&env, &env.workspace, "zh-Hans", 90, 40, &["run", "检查"]);
-    pty.wait_screen_contains("权限审批 · 运行命令", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let asked = pty.vt.screen_text();
     assert!(asked.contains("✓ 读取文件  notes.txt"), "finished step is missing:\n{asked}");
     assert!(asked.contains("sleep 1; mkdir -p build; rm -rf ./build") && asked.contains("1 允许一次"), "{asked}");

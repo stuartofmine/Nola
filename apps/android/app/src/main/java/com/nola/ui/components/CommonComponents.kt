@@ -40,6 +40,7 @@ import com.nola.data.local.CorePresentationPolicy
 import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
+import com.nola.core.approvalWords
 import com.nola.ui.screen.chat.MessageCopyAction
 import com.nola.ui.screen.chat.reviewedCommand
 import com.nola.ui.theme.NolaIcons
@@ -564,16 +565,12 @@ fun PermissionDialog(
     val context = LocalContext.current
     val displayName = hostToolDisplayName(toolName)
     val rawReasonText = reason?.trim().orEmpty()
-    val reasonInput = rawReasonText.ifEmpty { message }
-    val policyReason = remember(reasonInput, displayName) {
-        AndroidPermissionReasonLocalizer.match(reasonInput, fallbackTool = displayName)
+    val language = LocalConfiguration.current.locales[0].toLanguageTag()
+    val words = remember(toolName, displayName, rawReasonText, message, commandPreview, language) {
+        approvalWords(toolName, displayName, rawReasonText.ifEmpty { message }, commandPreview.orEmpty(), language)
     }
-    val localizedReason = policyReason?.let { AndroidPermissionReasonLocalizer.localize(it, reasonInput) }
-        ?: rawReasonText
-    val repeatsTitle = policyReason?.key == "policy_reason_cautious_tool" &&
-        (policyReason.arg == toolName || policyReason.arg == displayName)
     val review = targetPreview?.takeIf { it.isNotBlank() } ?: commandPreview?.trim()?.takeIf { it.isNotEmpty() }
-        ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != localizedReason }
+        ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != words.explanation }
     val command = remember(toolName, review) { reviewedCommand(toolName, review) }
     val previewText = command?.command ?: review
     // Core writes some reviews for people, such as the tasks for other agents. The rest is a command,
@@ -582,13 +579,13 @@ fun PermissionDialog(
     val guidance = if (permissionInstructions.isEmpty()) null else stringResource(R.string.permission_guidance_recorded) +
         "\n" + permissionInstructions.joinToString("\n") { it.instruction }
     val detailsBody = listOfNotNull(
-        localizedReason.takeIf { it.isNotBlank() }, review, commandPreview?.trim()?.takeIf { it.isNotEmpty() },
-        message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != review && it != localizedReason }, guidance,
+        words.explanation, review, commandPreview?.trim()?.takeIf { it.isNotEmpty() },
+        message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != review && it != words.explanation }, guidance,
     ).distinct().joinToString("\n\n")
     if (showingDetails) {
         NolaAlertDialog(
             onDismissRequest = { showingDetails = false },
-            title = { Text(stringResource(R.string.permission_required_title, displayName)) },
+            title = { Text(words.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     SelectionContainer { Text(detailsBody.ifBlank { message }) }
@@ -605,7 +602,7 @@ fun PermissionDialog(
     val isHighRisk = when (riskLevel?.trim()?.lowercase()) {
         "high" -> true
         "normal" -> false
-        else -> AndroidPermissionReasonLocalizer.isHighRisk(toolName, "$detailsBody\n$message", rawReasonText)
+        else -> words.highRisk
     }
     val accentColor = if (isHighRisk) MaterialTheme.colorScheme.error else NolaColors.warning
     Card(
@@ -619,7 +616,7 @@ fun PermissionDialog(
                 Surface(shape = RoundedCornerShape(NolaRadius.sm), color = accentColor.copy(alpha = 0.12f), modifier = Modifier.size(28.dp)) {
                     Box(contentAlignment = Alignment.Center) { Icon(NolaIcons.Warning, null, Modifier.size(16.dp), tint = accentColor) }
                 }
-                Text(stringResource(R.string.permission_required_title, displayName), style = MaterialTheme.typography.titleSmall,
+                Text(words.title, style = MaterialTheme.typography.titleSmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (isHighRisk) {
                     Surface(shape = RoundedCornerShape(NolaRadius.pill), color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
@@ -639,12 +636,6 @@ fun PermissionDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(stringResource(R.string.permission_from_subagent, taskAttribution), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            // The heading already states that this tool needs permission.
-            // Always show specific risk reasons and retain the full text in Details.
-            if (localizedReason.isNotBlank() && !repeatsTitle) {
-                Spacer(Modifier.height(8.dp))
-                Text(localizedReason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             if (!previewText.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -674,6 +665,9 @@ fun PermissionDialog(
             command?.description?.let { note ->
                 Text(note, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            words.explanation?.let { text ->
+                Text(text, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             if (guidance != null) Text(guidance, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -296,7 +296,6 @@
     <string name="scheduled_schedule">Planification</string>
     <string name="scheduled_time">Heure (HH:MM)</string>
     <string name="scheduled_timezone">Fuseau horaire</string>
-    <string name="permission_required_title">Autorisation requise : %1$s</string>
     <string name="thinking_process">Processus de réflexion</string>
     <string name="context">Contexte</string>
     <string name="data_workout_running">Course</string>
@@ -1205,16 +1204,6 @@
     <string name="settings_log_share">Partager l’aperçu du journal</string>
     <string name="settings_log_reload">Actualiser</string>
     <string name="permission_high_risk_badge">Risque élevé</string>
-    <string name="policy_reason_computer_control">Le contrôle du bureau nécessite votre approbation.</string>
-    <string name="policy_reason_delete_file">La suppression de fichiers nécessite votre approbation.</string>
-    <string name="policy_reason_cautious_overwrite">L\'écrasement d\'un fichier existant via %1$s nécessite votre approbation en mode Prudent.</string>
-    <string name="policy_reason_cautious_tool">Voulez-vous autoriser « %1$s » ?</string>
-    <string name="policy_reason_outside_workspace">L\'exécution de %1$s en dehors de l\'espace de travail nécessite votre approbation.</string>
-    <string name="policy_reason_mutating_mcp">L\'exécution de l\'outil MCP modificateur %1$s nécessite votre approbation.</string>
-    <string name="policy_reason_network_tool">L\'exécution de l\'outil réseau %1$s nécessite votre approbation.</string>
-    <string name="policy_reason_destructive_git">L\'action Git destructive (%1$s) nécessite votre approbation.</string>
-    <string name="policy_reason_dangerous_shell">La commande shell dangereuse (%1$s) nécessite votre approbation.</string>
-    <string name="policy_reason_protected_metadata">La modification des métadonnées protégées de l\'espace de travail (%1$s) nécessite votre approbation.</string>
     <string name="settings_permissions_and_data">Autorisations et données</string>
     <string name="permissions_offline_fallback">Affichage des valeurs locales par défaut en l\'absence du service Rust Core.</string>
     <string name="permissions_tab_data_boundary">Données</string>
@@ -1284,11 +1273,6 @@
     <string name="chat_cache_hit_ratio_format">Succès %1$s / Entrée %2$s</string>
     <string name="chat_cache_no_data">Aucune donnée de cache pour le moment</string>
     <string name="execution_stage_command_header">Commande</string>
-    <string name="policy_reason_sandbox_escalation">La commande a échoué dans le bac à sable de l’espace de travail (%1$s). Exécuter hors du bac à sable ?</string>
-    <string name="policy_reason_require_escalated">Cette commande a demandé une exécution hors du bac à sable de l’espace de travail.</string>
-    <string name="policy_reason_sensitive_file">L’accès à un fichier sensible ou à un identifiant (%1$s) nécessite votre confirmation.</string>
-    <string name="policy_reason_outbound_send">L’envoi externe via %1$s nécessite votre confirmation.</string>
-    <string name="policy_reason_switch_workspace">Basculer l’espace de travail actif vers %1$s (accorde l’accès en lecture/écriture à ce répertoire).</string>
     <string name="data_sources_editor_kind">Type de source</string>
     <string name="data_sources_kind_rss">Flux RSS / Atom</string>
     <string name="data_sources_kind_sqlite">Base SQLite locale</string>

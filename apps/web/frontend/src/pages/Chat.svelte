@@ -69,7 +69,7 @@
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, compactV2Conversation, createV2Conversation, emptyV2TokenUsage,
-        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
@@ -1270,11 +1270,10 @@
 
     const pendingPermission = $derived(prompts[0]?.permission ?? null);
     const pendingQuestion = $derived(prompts[0]?.question ?? null);
-    const permissionSummary = $derived(pendingPermission ? formatPermissionSummary(pendingPermission) : null);
     let interactionCard = $state<HTMLDivElement>();
     let interactionVisible = $state(false);
     const interactionLabel = $derived(pendingQuestion ? t($locale, 'chatPage.stateWaitingInput')
-        : pendingPermission ? t($locale, 'chatPermission.title') : '');
+        : pendingPermission ? t($locale, 'chatPermission.waiting') : '');
     const jumpLabel = $derived(!interactionVisible && interactionLabel ? interactionLabel : t($locale, 'chatPage.latest'));
     const showJump = $derived(!isPinnedToBottom && transcriptHasMoreBelow && messages.length > 0 && transcriptRevealed && !interactionVisible);
     let composerGapWidth = $state(0);
@@ -5022,8 +5021,8 @@
                                     {#key prompts[0].requestId}
                                         {@const requestId = prompts[0].requestId}
                                         <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel} in:fly|global={{ y: 8, duration: 180 }}>
-                                            {#if pendingPermission && permissionSummary}
-                                                <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
+                                            {#if pendingPermission}
+                                                <ChatPermissionCard prompt={pendingPermission} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
                                             {:else if pendingQuestion}
                                                 <ChatQuestionCard question={pendingQuestion} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(requestId, answer)} onskip={() => void handleQuestionAnswer(requestId, null)} />
                                             {/if}

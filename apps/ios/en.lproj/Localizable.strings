@@ -980,7 +980,6 @@
 "chat.host_tool.permission.hint" = "This will run a real tool on the Web host. For sensitive actions involving login, authorization, credentials, or deletion, only one-time confirmation is allowed.";
 "chat.host_tool.permission.match_prefix" = "Match scope:";
 "chat.host_tool.permission.reject" = "Reject";
-"chat.host_tool.permission.title" = "Agent requests host operation";
 "chat.host_tool.result" = "Result";
 "chat.host_tool.sensitive_result_hidden" = "The result may contain account, OAuth, token, or secret data. Sensitive content and screenshots have been hidden on iOS.";
 "chat.host_tool.status.failed_no_reason" = "Failed: no reason returned";
@@ -2820,16 +2819,6 @@
 "chat.permission.copied" = "Copied";
 "chat.permission.copy" = "Copy";
 "chat.permission.high_risk" = "High Risk";
-"policy.reason.cautious_overwrite" = "Cautious mode requires your approval to overwrite an existing file via %@.";
-"policy.reason.cautious_tool" = "Allow “%@”?";
-"policy.reason.computer_control" = "Desktop control requires your explicit approval.";
-"policy.reason.dangerous_shell" = "Potentially dangerous shell command (%@) requires your approval.";
-"policy.reason.delete_file" = "Deleting files requires your explicit approval.";
-"policy.reason.destructive_git" = "Destructive Git action (%@) requires your approval.";
-"policy.reason.mutating_mcp" = "Running the external MCP tool %@ requires your approval.";
-"policy.reason.network_tool" = "Network access via %@ requires your approval.";
-"policy.reason.outside_workspace" = "Running %@ outside the current workspace requires your approval.";
-"policy.reason.protected_metadata" = "Modifying protected workspace metadata (%@) requires your approval.";
 "settings.navigation.permissionsAndData" = "Permissions & Data";
 "settings.permissions.add" = "Add";
 "settings.permissions.bash_prefixes.empty" = "No custom command prefixes configured.";
@@ -2934,11 +2923,6 @@
 "chat.execution.stage.compacting.group" = "Compacted context";
 "chat.execution.stage.compacting.completed_count" = "Compacted %d";
 "chat.execution.stage.drafting.active" = "Drafting reply…";
-"policy.reason.sandbox_escalation" = "Command failed inside workspace sandbox (%@). Run outside sandbox?";
-"policy.reason.require_escalated" = "This command requested execution outside the workspace sandbox.";
-"policy.reason.sensitive_file" = "Accessing sensitive file or secret (%@) requires your confirmation.";
-"policy.reason.outbound_send" = "Sending data externally via %@ requires your confirmation.";
-"policy.reason.switch_workspace" = "Switch active workspace to %@ (grants read/write access inside this directory).";
 "settings.permissions.fallback_notice" = "Showing local defaults. Reload permissions before editing.";
 "settings.permissions.trust_tiers.detail" = "Control what local context each model connection or external agent is allowed to receive.";
 "settings.permissions.data_sources.empty" = "No data sources configured yet. New data sources default to local-only.";

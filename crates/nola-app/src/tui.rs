@@ -5221,17 +5221,16 @@ impl TuiApp {
         let (box_w, inner_w) = (modal_box_width(cols), modal_box_width(cols).saturating_sub(4));
         let raw_box = match modal {
             ActiveModal::Approval { tool_name, target_key, summary, reason, selected, scroll, reply } => {
-                let base_title = self.locale.t("Permission Approval", "权限审批");
-                let title = if self.pending_modals.is_empty() { base_title.to_string() } else { format!("{base_title} (1/{})", self.pending_modals.len() + 1) };
+                let title = crate::approval_words::heading(self.locale.tool_label(tool_name), self.locale);
+                let title = if self.pending_modals.is_empty() { title } else { format!("{title} (1/{})", self.pending_modals.len() + 1) };
                 let prompt = self.locale.t("↑↓ Select · Enter Confirm · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 选择 · Enter 确认 · 快捷键 1/y 2/a 3/r/Esc 4/n 5/s");
                 let prompt = if reply.can_grant { prompt.to_owned() } else { prompt.replace(" 2/a", "") };
-                let localized_tool = localized_tool_title(self.locale, tool_name);
-                let localized_reason = self.locale.localize_approval_reason(reason);
-                let mut body = wrap_modal_labeled_field(self.locale.t("Tool", "工具"), &localized_tool, inner_w, 1, true);
+                let mut body = Vec::new();
                 if !matches!(tool_name.as_str(), "bash" | "pty_exec") && target_key != tool_name {
                     body.extend(wrap_modal_labeled_field(self.locale.t("Target", "目标"), target_key, inner_w, 3, false));
                 }
-                let reason_lines = wrap_modal_labeled_field(self.locale.t("Reason", "原因"), &localized_reason, inner_w, 3, false);
+                let reason_lines = crate::approval_words::explanation(reason, self.locale)
+                    .map(|text| wrap_modal_labeled_field(self.locale.t("Reason", "原因"), &text, inner_w, 3, false)).unwrap_or_default();
                 // Nothing that is being approved may be cut off without saying so.
                 let review: Vec<String> = summary.lines().flat_map(|line| {
                     let style = if line.starts_with("+ ") { "\x1b[38;5;114m" } else if line.starts_with("- ") { "\x1b[38;5;203m" } else { "\x1b[38;5;255m" };
@@ -5240,12 +5239,12 @@ impl TuiApp {
                 let room = max_rows.saturating_sub(body.len() + reason_lines.len() + 9).clamp(1, 14);
                 let start = (*scroll).min(review.len().saturating_sub(room));
                 let end = (start + room).min(review.len());
-                if !review.is_empty() { body.push(String::new()); }
+                if !review.is_empty() && !body.is_empty() { body.push(String::new()); }
                 body.extend(review[start..end].iter().map(|line| format!("  {line}")));
                 if review.len() > room {
                     body.push(format!("  \x1b[38;5;215m{}-{end} / {} · PgUp/PgDn\x1b[0m", start + 1, review.len()));
                 }
-                if !review.is_empty() { body.push(String::new()); }
+                if !review.is_empty() && !reason_lines.is_empty() { body.push(String::new()); }
                 body.extend(reason_lines);
                 body.push(String::new());
                 let options = [
@@ -5995,11 +5994,6 @@ fn chars_unit(locale: TuiLocale) -> &'static str {
 
 fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "spawn_agent" | "delegate_expert" | "task_control" | "list_experts")
-}
-
-fn localized_tool_title(locale: TuiLocale, tool_name: &str) -> String {
-    let lbl = locale.tool_label(tool_name);
-    if lbl == tool_name { tool_name.to_string() } else { format!("{lbl} ({tool_name})") }
 }
 
 /// The first line says what happened. ^T shows the arguments in full.
@@ -6814,11 +6808,13 @@ fn prompt_approval_line_mode(
         }));
         body.push(String::new());
     }
-    body.push(field(locale.t("Reason", "原因"), &locale.localize_approval_reason(reason)));
-    body.push(String::new());
+    if let Some(text) = crate::approval_words::explanation(reason, locale) {
+        body.push(field(locale.t("Reason", "原因"), &text));
+        body.push(String::new());
+    }
     body.push(labels.iter().filter(|(choice, ..)| can_grant || *choice != ApprovalChoice::AllowForTargetInSession)
         .map(|(_, key, label)| format!("\x1b[1;38;5;215m{key}\x1b[0m {label}")).collect::<Vec<_>>().join("   "));
-    print_line_mode_card("\x1b[38;5;215m", &format!("{} · {}", locale.t("Permission Approval", "权限审批"), localized_tool_title(locale, tool_name)), &body);
+    print_line_mode_card("\x1b[38;5;215m", &crate::approval_words::heading(locale.tool_label(tool_name), locale), &body);
     eprint!("  › ");
     let _ = io::stderr().flush();
 

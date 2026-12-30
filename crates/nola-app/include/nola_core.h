@@ -196,6 +196,7 @@ void nola_core_remote_host_stream_cancel(NolaCoreRemoteHostStream *stream);
 void nola_core_remote_host_stream_free(NolaCoreRemoteHostStream *stream);
 char *nola_core_lan_discover_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_automation_plan_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_approval_words_json(const uint8_t *json_ptr, size_t json_len);
 
 /* Token estimation */
 size_t nola_v2_estimate_tokens(const char *text);

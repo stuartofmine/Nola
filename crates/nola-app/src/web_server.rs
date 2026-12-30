@@ -234,6 +234,7 @@ use attachments::*;
 use auth::*;
 use chat_sse::*;
 pub(crate) use chat_sse::stage_binary_attachments_for_turn;
+
 use gateway::*;
 use helpers::*;
 use interactions::*;
@@ -242,6 +243,12 @@ use network_guard::*;
 use paired::*;
 use static_assets::*;
 use tailcat::*;
+
+/// The language of the person who asked.
+fn reader_locale(req: &Request) -> crate::tui::i18n::TuiLocale {
+    let wanted = req.headers().iter().find(|h| h.field.equiv("Accept-Language")).map(|h| nola_modules::normalize_locale(Some(h.value.as_str())));
+    crate::tui::i18n::TuiLocale::from_lang_str(wanted.unwrap_or_else(|| crate::tui::tool_locale(None)))
+}
 
 const MAX_CONCURRENT_SSE_REQUESTS: usize = 32;
 const MAX_CONCURRENT_API_REQUESTS: usize = 64;
@@ -2624,7 +2631,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 let todos = checklist.raw;
                 let event_count = store.count_events(&conv_id).unwrap_or(0);
-                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut snap = conversation_runtime.snapshot(&conv_id);
+                crate::approval_words::describe_waiting(&mut snap.pending_interactions, reader_locale(&req));
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id,
@@ -2673,7 +2681,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let events = match store.events_after(&conv_id, 0, 500) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new() };
                 let latest_seq = events.last().map(|e| e.seq).unwrap_or(0);
                 let recent: Vec<Value> = events.iter().rev().take(50).rev().filter_map(|e| serde_json::to_value(e).ok()).collect();
-                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut snap = conversation_runtime.snapshot(&conv_id);
+                crate::approval_words::describe_waiting(&mut snap.pending_interactions, reader_locale(&req));
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id, "source_store_epoch": ensure_source_store_epoch(&store),
@@ -3814,13 +3823,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let actions: Vec<Value> = suite.list_records::<Value>("automation").unwrap_or_default()
                 .iter().map(|raw| crate::automation_definition::response(&store, raw))
                 .filter(|rec| rec.str_any(&["id"]).is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))).collect();
-            reply(req, 200, &json!({
+            let mut answer = json!({
                 "actions": actions, "automations": actions,
                 "executionCapabilities": {"manualRun": true, "scheduledDispatch": true, "promptAutomations": true}
-            }));
+            });
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, 200, &answer);
         }
         (Method::Post, "/api/scheduled-actions" | "/api/automations") => {
-            reply_pair(req, crate::automation_definition::http(&store, None, "create", &body));
+            let (status, mut answer) = crate::automation_definition::http(&store, None, "create", &body);
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, status, &answer);
         }
         (Method::Patch | Method::Delete | Method::Post, p) if p.starts_with("/api/scheduled-actions/") && !p.ends_with("/run-now") => {
             let (key, suffix) = p.trim_start_matches("/api/scheduled-actions/").split_once('/').unwrap_or((p.trim_start_matches("/api/scheduled-actions/"), ""));
@@ -3830,7 +3843,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 (Method::Post, "authorize" | "approve-script") => suffix,
                 _ => return reply(req, 404, &json!({"error": "not_found"})),
             };
-            reply_pair(req, crate::automation_definition::http(&store, Some(&percent_decode_path(key)), operation, &body));
+            let (status, mut answer) = crate::automation_definition::http(&store, Some(&percent_decode_path(key)), operation, &body);
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, status, &answer);
         }
         (Method::Post, p) if (p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now"))
                 || (p.starts_with("/api/automations/") && p.ends_with("/trigger")) =>

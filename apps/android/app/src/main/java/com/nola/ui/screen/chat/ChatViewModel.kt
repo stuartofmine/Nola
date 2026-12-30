@@ -6034,6 +6034,7 @@ class ChatViewModel @Inject constructor(
             safeReviewText = safeReviewText ?: detail?.let { "$label: $it" } ?: label,
             supportsIntervention = supportsIntervention,
             riskLevel = riskLevel,
+            targetPreview = targetPreview?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -6272,7 +6273,7 @@ class ChatViewModel @Inject constructor(
             is SseEvent.V2PermissionRequested -> {
                 executionSession.v2DeltaCoalescer.flush(_uiState)
                 enqueueHostPermission(v2PermissionRequest(event.requestId.ifBlank { UUID.randomUUID().toString() }, _uiState.value.v2SessionId?.takeIf(String::isNotBlank) ?: convId,
-                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention, riskLevel = event.riskLevel))
+                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, event.targetPreview, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention, riskLevel = event.riskLevel))
             }
             is SseEvent.V2PermissionResolved -> {
                 val rid = event.requestId.trim()

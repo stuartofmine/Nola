@@ -3877,6 +3877,8 @@ pub fn classify_approval_metadata_for_profile(
         || cautious_blocks_escalation_grant
         || matches!(tool_lc.as_str(), "delete_file" | "messaging_manage")
         || reason_lc.contains("outbound external send")
+        || reason_lc.contains("destructive git action")
+        || reason_lc.contains("dangerous shell command")
         || (tool_lc == "computer"
             && matches!(
                 args.get("action").and_then(Value::as_str).unwrap_or(""),

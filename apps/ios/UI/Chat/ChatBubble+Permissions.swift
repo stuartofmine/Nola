@@ -65,10 +65,12 @@ struct HostPermissionDecisionCard: View {
     private func permissionDecisionCard(_ request: HostAgentPermissionRequest) -> some View {
         let isMcp = request.originKind == "mcp"
         let isHost = request.hostId?.isEmpty == false || request.nonce?.isEmpty == false
-        let isHighRisk = ApplePermissionRisk.isHighRisk(
-            toolName: request.toolName,
-            reason: request.message.isEmpty ? request.reason : request.message
+        let words = AppleApprovalWords(
+            tool: request.toolName, label: localizedHostToolDisplayName(request.toolName),
+            reason: HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message),
+            arguments: request.argsPreview
         )
+        let isHighRisk = words.isHighRisk
         let tint = isHighRisk ? DesignTokens.dangerColor : DesignTokens.warningColor
         let locationLabel: String = isMcp
             ? String(localized: "mcp.permission.http_server")
@@ -88,6 +90,10 @@ struct HostPermissionDecisionCard: View {
             return cleaned.isEmpty ? nil : cleaned
         }()
 
+        // A live request carries both a list written for people and the full review. The full text is in the details.
+        let written = ApplePermissionSummary.lines(HostAgentToolEvent.redactSensitiveContent(request.match), tool: request.toolName)
+        let summary = written ?? ApplePermissionSummary.lines(targetPreview, tool: request.toolName)
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
@@ -97,10 +103,10 @@ struct HostPermissionDecisionCard: View {
                     .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                     .accessibilityHidden(true)
 
-                Text(localizedHostToolDisplayName(request.toolName))
+                Text(verbatim: words.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.contentColor)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if isHighRisk {
                     Text(NSLocalizedString("chat.permission.high_risk", value: "High Risk", comment: "High risk permission badge"))
@@ -131,7 +137,7 @@ struct HostPermissionDecisionCard: View {
                     display: HostAgentToolEvent.redactSensitiveContent
                 )
                 .accessibilityIdentifier("chat.permission.review")
-            } else if let summary = ApplePermissionSummary.lines(targetPreview, tool: request.toolName) {
+            } else if let summary {
                 ScrollView {
                     Text(verbatim: summary).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -167,13 +173,9 @@ struct HostPermissionDecisionCard: View {
                 .accessibilityIdentifier("chat.permission.task_attribution")
             }
 
-            let rawReason = HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message)
-            let reason = IOSPermissionReasonLocalizer.localized(rawReason, fallbackTool: localizedHostToolDisplayName(request.toolName))
-            let repeatsTitle = command != nil && !isHighRisk &&
-                IOSPermissionReasonLocalizer.repeatsToolTitle(rawReason, toolName: request.toolName)
-            let summary = permissionMessage(for: request, reason: repeatsTitle ? nil : reason)
-            if !summary.isEmpty {
-                Text(verbatim: summary)
+            let notes = permissionMessage(for: request, reason: words.explanation)
+            if !notes.isEmpty {
+                Text(verbatim: notes)
                     .font(.subheadline)
                     .foregroundStyle(DesignTokens.contentColor)
                     .textSelection(.enabled)
@@ -227,9 +229,6 @@ struct HostPermissionDecisionCard: View {
 
             DisclosureGroup(isExpanded: $showDetails) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if repeatsTitle {
-                        Text(verbatim: reason).font(.subheadline).foregroundStyle(.primary).textSelection(.enabled)
-                    }
                     if let taskID = request.taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty {
                         permissionDetail(
                             icon: "person.crop.circle.badge.clock",
@@ -258,7 +257,7 @@ struct HostPermissionDecisionCard: View {
                             ? NSLocalizedString("chat.permission.once", value: "This action only", comment: "Allow once permission validity")
                             : NSLocalizedString("chat.permission.validity.choice", value: "Once or this conversation", comment: "Permission validity choice")
                     )
-                    if !request.match.isEmpty {
+                    if written == nil && !request.match.isEmpty {
                         Text(HostAgentToolEvent.redactSensitiveContent(request.match))
                             .font(.subheadline.monospaced())
                             .foregroundStyle(.primary)

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! What a person reads before they allow a tool. The heading asks, and one more line
+//! follows only when the reason says something the heading does not. Every client shows both as they are.
+
+use serde_json::{json, Value};
+
+use crate::json_args::JsonValueExt;
+use crate::reasons::values_in;
+use crate::tui::i18n::TuiLocale;
+
+/// Reasons that only say that this tool asks first, which the heading already does.
+const PLAIN: &[&str] = &[
+    "cautious profile requires approval for {}", "approval required for {}", "permission required for {}",
+    "workspace_auto profile requires approval for delete_file",
+];
+
+/// Reasons of the policy, in lower case, and what they tell the person. The first that fits counts.
+const FACTS: &[(&str, [&str; 9])] = &[
+    ("cautious profile requires approval to overwrite existing file via {}", ["This overwrites an existing file.", "这会覆盖已有的文件。", "這會覆寫已有的檔案。", "既存のファイルが上書きされます。",
+        "기존 파일을 덮어씁니다.", "Eine vorhandene Datei wird überschrieben.", "Se sobrescribirá un archivo existente.", "Un fichier existant sera écrasé.", "Существующий файл будет перезаписан."]),
+    ("workspace_auto profile requires approval for desktop control via {}", ["This controls the mouse and the keyboard.", "这会操作鼠标和键盘。", "這會操作滑鼠和鍵盤。", "マウスとキーボードを操作します。",
+        "마우스와 키보드를 조작합니다.", "Maus und Tastatur werden gesteuert.", "Se controlarán el ratón y el teclado.", "La souris et le clavier seront pilotés.", "Будут использоваться мышь и клавиатура."]),
+    ("workspace_auto profile requires approval for browser upload_file", ["This uploads a file in the browser.", "这会在浏览器中上传文件。", "這會在瀏覽器中上傳檔案。", "ブラウザでファイルをアップロードします。",
+        "브라우저에서 파일을 업로드합니다.", "Im Browser wird eine Datei hochgeladen.", "Se subirá un archivo en el navegador.", "Un fichier sera envoyé dans le navigateur.", "Файл будет загружен через браузер."]),
+    ("workspace_auto profile requires approval for destructive git action '{}'", ["The Git action “{}” is hard to undo.", "Git 操作「{}」难以撤销。", "Git 操作「{}」難以復原。", "Git の操作「{}」は簡単には元に戻せません。",
+        "Git 작업 ‘{}’은(는) 되돌리기 어렵습니다.", "Die Git-Aktion „{}“ lässt sich kaum rückgängig machen.", "La acción de Git «{}» es difícil de deshacer.", "L’action Git « {} » est difficile à annuler.", "Действие Git «{}» трудно отменить."]),
+    ("workspace_auto profile requires approval for mutating mcp tool {}", ["This tool of an MCP server can change things.", "这个 MCP 工具可以修改内容。", "這個 MCP 工具可以修改內容。", "この MCP ツールは内容を変更できます。",
+        "이 MCP 도구는 내용을 변경할 수 있습니다.", "Dieses MCP-Werkzeug kann etwas verändern.", "Esta herramienta MCP puede hacer cambios.", "Cet outil MCP peut effectuer des modifications.", "Этот инструмент MCP может вносить изменения."]),
+    ("workspace_auto profile requires approval for network tool {}", ["This uses the network.", "这会访问网络。", "這會存取網路。", "ネットワークにアクセスします。",
+        "네트워크에 접속합니다.", "Dafür wird das Netzwerk verwendet.", "Se accederá a la red.", "Le réseau sera utilisé.", "Потребуется доступ к сети."]),
+    ("workspace_auto profile requires approval for {} outside workspace", ["This reaches outside the current workspace.", "这超出了当前工作区的范围。", "這超出了目前工作區的範圍。", "現在のワークスペースの外に及びます。",
+        "현재 작업 공간 밖의 작업입니다.", "Dies reicht über den aktuellen Arbeitsbereich hinaus.", "Esto sale del espacio de trabajo actual.", "Cela sort de l’espace de travail actuel.", "Действие выходит за пределы текущей рабочей области."]),
+    ("reading another conversation requires confirmation", ["This reads another conversation.", "这会读取另一个会话。", "這會讀取另一個對話。", "別の会話を読み取ります。",
+        "다른 대화를 읽습니다.", "Eine andere Unterhaltung wird gelesen.", "Se leerá otra conversación.", "Une autre conversation sera lue.", "Будет прочитана другая беседа."]),
+    ("command requested execution outside workspace sandbox", ["The command asks to run outside the workspace sandbox.", "命令要求在工作区沙箱之外运行。", "命令要求在工作區沙箱之外執行。", "コマンドはワークスペースのサンドボックス外での実行を求めています。",
+        "명령이 작업 공간 샌드박스 밖에서 실행되기를 요청합니다.", "Der Befehl soll außerhalb der Sandbox des Arbeitsbereichs laufen.", "El comando pide ejecutarse fuera del entorno aislado.", "La commande demande à s’exécuter hors du bac à sable.", "Команда просит запуск вне песочницы рабочей области."]),
+    ("command failed inside workspace sandbox ({}). run outside sandbox?", ["The command failed in the workspace sandbox ({}). Now it would run outside it.", "命令在工作区沙箱内失败（{}），这次将在沙箱之外运行。", "命令在工作區沙箱內失敗（{}），這次將在沙箱之外執行。", "コマンドはサンドボックス内で失敗しました（{}）。今度はサンドボックス外で実行します。",
+        "샌드박스 안에서 명령이 실패했습니다({}). 이번에는 샌드박스 밖에서 실행합니다.", "Der Befehl ist in der Sandbox gescheitert ({}). Nun würde er außerhalb laufen.", "El comando falló en el entorno aislado ({}). Ahora se ejecutaría fuera de él.", "La commande a échoué dans le bac à sable ({}). Elle s’exécuterait maintenant en dehors.", "Команда не выполнилась в песочнице ({}). Теперь она запустится вне её."]),
+    ("sensitive file read requires confirmation: {}", SENSITIVE),
+    ("sensitive file access requires confirmation: {}", SENSITIVE),
+    ("outbound external send via '{}' requires confirmation", ["This sends something to the outside.", "这会把内容发送到外部。", "這會把內容傳送到外部。", "内容が外部に送信されます。",
+        "내용을 외부로 보냅니다.", "Es wird etwas nach außen gesendet.", "Se enviará algo al exterior.", "Du contenu sera envoyé à l’extérieur.", "Данные будут отправлены наружу."]),
+    ("dangerous shell command ({}) requires approval", ["This command can do damage ({}).", "这条命令可能造成破坏（{}）。", "這條命令可能造成破壞（{}）。", "このコマンドは損害を与えるおそれがあります（{}）。",
+        "이 명령은 피해를 줄 수 있습니다({}).", "Dieser Befehl kann Schaden anrichten ({}).", "Este comando puede causar daños ({}).", "Cette commande peut causer des dégâts ({}).", "Эта команда может причинить вред ({})."]),
+    ("modifying protected workspace metadata '{}' requires approval", ["This changes protected data of the workspace ({}).", "这会修改工作区受保护的数据（{}）。", "這會修改工作區受保護的資料（{}）。", "保護されたワークスペースのデータを変更します（{}）。",
+        "작업 공간의 보호된 데이터를 변경합니다({}).", "Geschützte Daten des Arbeitsbereichs werden geändert ({}).", "Se modificarán datos protegidos del espacio de trabajo ({}).", "Des données protégées de l’espace de travail seront modifiées ({}).", "Будут изменены защищённые данные рабочей области ({})."]),
+    ("domain policy requires approval for mutating call '{}'", ["The security policy asks before anything is changed.", "安全策略要求修改之前先确认。", "安全策略要求修改之前先確認。", "セキュリティポリシーにより、変更の前に確認します。",
+        "보안 정책에 따라 변경하기 전에 확인합니다.", "Die Sicherheitsrichtlinie fragt vor jeder Änderung nach.", "La política de seguridad pregunta antes de cualquier cambio.", "La politique de sécurité demande avant toute modification.", "Политика безопасности требует подтверждать изменения."]),
+    ("switch active workspace to '{}' (grants read/write access inside this directory)", ["The conversation moves to {} and may read and change files there.", "会话将切换到 {}，并可读写其中的文件。", "對話將切換到 {}，並可讀寫其中的檔案。", "会話は {} に移り、そのファイルを読み書きできます。",
+        "대화가 {}(으)로 이동하며 그곳의 파일을 읽고 쓸 수 있습니다.", "Die Unterhaltung wechselt zu {} und darf dort Dateien lesen und ändern.", "La conversación pasa a {} y podrá leer y modificar sus archivos.", "La conversation passe à {} et pourra y lire et modifier des fichiers.", "Беседа перейдёт в {} и сможет читать и изменять там файлы."]),
+    ("matched {} rule for '{}'", ["One of your permission rules asks first.", "你的一条权限规则要求先确认。", "你的一條權限規則要求先確認。", "権限ルールにより、先に確認します。",
+        "권한 규칙에 따라 먼저 확인합니다.", "Eine deiner Berechtigungsregeln fragt zuerst nach.", "Una de tus reglas de permisos pregunta antes.", "L’une de vos règles d’autorisation demande d’abord.", "Одно из ваших правил доступа требует подтверждения."]),
+];
+
+const SENSITIVE: [&str; 9] = ["This touches a sensitive file or credentials ({}).", "这涉及敏感文件或凭据（{}）。", "這涉及敏感檔案或憑證（{}）。", "機密ファイルまたは認証情報に関わります（{}）。",
+    "민감한 파일 또는 자격 증명과 관련됩니다({}).", "Dies betrifft eine sensible Datei oder Zugangsdaten ({}).", "Esto afecta a un archivo sensible o a credenciales ({}).", "Cela concerne un fichier sensible ou des identifiants ({}).", "Это касается конфиденциального файла или учётных данных ({})."];
+
+/// "Allow “Write file”?"
+pub(crate) fn heading(label: &str, locale: TuiLocale) -> String {
+    if label.trim().is_empty() {
+        return locale.pick(["Allow this action?", "允许这次操作吗？", "允許這次操作嗎？", "この操作を許可しますか？", "이 작업을 허용할까요?", "Diese Aktion erlauben?", "¿Permitir esta acción?", "Autoriser cette action ?", "Разрешить это действие?"]).into();
+    }
+    locale.fmt(["Allow “{0}”?", "允许「{0}」吗？", "允許「{0}」嗎？", "「{0}」を許可しますか？", "‘{0}’ 작업을 허용할까요?", "„{0}“ erlauben?", "¿Permitir «{0}»?", "Autoriser « {0} » ?", "Разрешить «{0}»?"], &[("{0}", label.trim())])
+}
+
+/// What the reason adds to the heading. A reason that is not known is shown as it was written.
+pub(crate) fn explanation(reason: &str, locale: TuiLocale) -> Option<String> {
+    let reason = reason.trim();
+    // Only the letters of the pattern are compared without case, so what they surround keeps its place.
+    let lower = reason.to_ascii_lowercase();
+    if reason.is_empty() || PLAIN.iter().any(|plain| values_in(plain, &lower).is_some()) { return None; }
+    for (pattern, rows) in FACTS {
+        let Some(values) = values_in(pattern, &lower) else { continue };
+        let at = |value: &&str| { let start = value.as_ptr() as usize - lower.as_ptr() as usize; &reason[start..start + value.len()] };
+        let mut values = values.iter().map(at);
+        return Some(locale.pick(*rows).split("{}").enumerate().map(|(index, words)| if index == 0 { words.to_owned() } else { values.next().unwrap_or_default().to_owned() + words }).collect());
+    }
+    if values_in("workspace_auto profile requires approval for {}", &lower).is_some() { return None; }
+    Some(reason.to_owned())
+}
+
+/// Adds the lines to a request that is on its way to a client.
+pub(crate) fn describe(request: &mut Value, tool: &str, reason: &str, locale: TuiLocale) {
+    request["title"] = json!(heading(locale.tool_label(tool), locale));
+    request["explanation"] = json!(explanation(reason, locale));
+}
+
+/// The same for what waits in a chat that is opened again.
+pub(crate) fn describe_waiting(items: &mut [nola_engine::PendingInteractionView], locale: TuiLocale) {
+    for item in items {
+        if let nola_engine::PendingInteractionView::Approval { tool_name, reason, title, explanation: more, .. } = item {
+            *title = Some(heading(locale.tool_label(tool_name), locale));
+            *more = explanation(reason, locale);
+        }
+    }
+}
+
+/// For apps that have Core in the process and show requests of any host. `label` is the name of the tool when the app knows a better one.
+pub(crate) fn words_json(req: &Value) -> Value {
+    let locale = TuiLocale::from_lang_str(req.str_or(&["locale"], "en"));
+    let (tool, reason) = (req.str_or(&["tool"], ""), req.str_or(&["reason"], ""));
+    let arguments = match req.get("arguments") {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(arguments) => arguments.clone(),
+        None => Value::Null,
+    };
+    json!({
+        "title": heading(req.str_non_empty(&["label"]).unwrap_or_else(|| locale.tool_label(tool)), locale),
+        "explanation": explanation(reason, locale),
+        "risk_level": nola_engine::classify_approval_metadata(tool, &arguments, reason).risk_level,
+    })
+}

@@ -296,7 +296,6 @@
     <string name="scheduled_schedule">スケジュール</string>
     <string name="scheduled_time">時刻（HH:MM）</string>
     <string name="scheduled_timezone">タイムゾーン</string>
-    <string name="permission_required_title">権限が必要：%1$s</string>
     <string name="thinking_process">思考プロセス</string>
     <string name="context">コンテキスト</string>
     <string name="data_workout_running">ランニング</string>
@@ -1207,16 +1206,6 @@
     <string name="settings_log_share">ログのプレビューを共有</string>
     <string name="settings_log_reload">更新</string>
     <string name="permission_high_risk_badge">高リスク</string>
-    <string name="policy_reason_computer_control">デスクトップ操作には承認が必要です。</string>
-    <string name="policy_reason_delete_file">ファイルの削除には承認が必要です。</string>
-    <string name="policy_reason_cautious_overwrite">慎重モードでは、%1$s による既存ファイルの上書きに承認が必要です。</string>
-    <string name="policy_reason_cautious_tool">「%1$s」を許可するか確認してください。</string>
-    <string name="policy_reason_outside_workspace">ワークスペース外での %1$s の実行には承認が必要です。</string>
-    <string name="policy_reason_mutating_mcp">変更を伴う MCP ツール %1$s の実行には承認が必要です。</string>
-    <string name="policy_reason_network_tool">ネットワークツール %1$s の実行には承認が必要です。</string>
-    <string name="policy_reason_destructive_git">破壊的な Git 操作（%1$s）には承認が必要です。</string>
-    <string name="policy_reason_dangerous_shell">危険なシェルコマンド（%1$s）には承認が必要です。</string>
-    <string name="policy_reason_protected_metadata">保護されたワークスペースメタデータ（%1$s）の変更には承認が必要です。</string>
     <string name="settings_permissions_and_data">権限とデータ</string>
     <string name="permissions_offline_fallback">Rust Core ポリシーサービスが利用できないため、ローカル既定値を表示しています。</string>
     <string name="permissions_tab_data_boundary">データ境界</string>
@@ -1286,11 +1275,6 @@
     <string name="chat_cache_hit_ratio_format">命中 %1$s / 入力 %2$s</string>
     <string name="chat_cache_no_data">キャッシュデータはまだありません</string>
     <string name="execution_stage_command_header">コマンド</string>
-    <string name="policy_reason_sandbox_escalation">ワークスペースのサンドボックス内でコマンドが失敗しました（%1$s）。サンドボックス外で実行しますか？</string>
-    <string name="policy_reason_require_escalated">このコマンドはワークスペースのサンドボックス外での実行を要求しています。</string>
-    <string name="policy_reason_sensitive_file">機密ファイルまたは認証情報（%1$s）へのアクセスには確認が必要です。</string>
-    <string name="policy_reason_outbound_send">%1$s を使った外部への送信には確認が必要です。</string>
-    <string name="policy_reason_switch_workspace">アクティブなワークスペースを %1$s に切り替えます（このディレクトリ内の読み書き権限を付与します）。</string>
     <string name="data_sources_editor_kind">ソースの種類</string>
     <string name="data_sources_kind_rss">RSS / Atom フィード</string>
     <string name="data_sources_kind_sqlite">ローカル SQLite DB</string>

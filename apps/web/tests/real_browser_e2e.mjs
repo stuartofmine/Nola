@@ -3621,7 +3621,7 @@ test('Real Chrome E2E for live command activity and retained history', { timeout
         const isSweeping = 'getComputedStyle(' + ink + ').animationIterationCount === "infinite"';
         const line = () => cdp.evalJson('[' + query(activity) + '.offsetHeight,' +
             query(activity + ' .process-title') + '.getBoundingClientRect().left]');
-        await ready(query(activity + '.waiting .process-title') + "?.textContent === '工具权限确认'");
+        await ready(query(activity + '.waiting .process-title') + "?.textContent === '等待你的确认'");
         const approvalLine = await line();
         assert.equal(await cdp.evalJson(isSweeping), false, 'Awaiting approval is not active execution');
         await screenshot(cdp, 'activity-approval-light');
@@ -3665,7 +3665,7 @@ test('Real Chrome E2E for live command activity and retained history', { timeout
         assert.equal(await cdp.evalJson('document.activeElement === ' + output + ' && ' + output + '.ariaPressed === "true"'), true);
         // Never approve a second command if the provider repeats the first tool call.
         if (await cdp.evalJson('!!' + query('.permission-card'))) {
-            await ready(query(activity + '.waiting .process-title') + "?.textContent === '工具权限确认'");
+            await ready(query(activity + '.waiting .process-title') + "?.textContent === '等待你的确认'");
             await click('.composer-stop-btn');
             await ready('!' + query('.composer-stop-btn'));
         }

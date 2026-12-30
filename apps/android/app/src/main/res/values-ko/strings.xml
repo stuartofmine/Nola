@@ -362,7 +362,6 @@
     <string name="scheduled_schedule">일정</string>
     <string name="scheduled_time">시간 (HH:MM)</string>
     <string name="scheduled_timezone">시간대</string>
-    <string name="permission_required_title">권한 필요: %1$s</string>
     <string name="permission_detail_location">실행 위치</string>
     <string name="permission_detail_data">데이터 범위</string>
     <string name="permission_detail_validity">유효 범위</string>
@@ -1196,16 +1195,6 @@
     <string name="settings_log_share">로그 미리보기 공유</string>
     <string name="settings_log_reload">새로고침</string>
     <string name="permission_high_risk_badge">고위험</string>
-    <string name="policy_reason_computer_control">데스크톱 제어에는 승인이 필요합니다.</string>
-    <string name="policy_reason_delete_file">파일 삭제에는 승인이 필요합니다.</string>
-    <string name="policy_reason_cautious_overwrite">신중 모드에서는 %1$s로 기존 파일을 덮어쓰려면 승인이 필요합니다.</string>
-    <string name="policy_reason_cautious_tool">‘%1$s’을(를) 허용할지 확인하세요.</string>
-    <string name="policy_reason_outside_workspace">작업 공간 외부에서 %1$s을(를) 실행하려면 승인이 필요합니다.</string>
-    <string name="policy_reason_mutating_mcp">변경을 수행하는 MCP 도구 %1$s 실행에는 승인이 필요합니다.</string>
-    <string name="policy_reason_network_tool">네트워크 도구 %1$s 실행에는 승인이 필요합니다.</string>
-    <string name="policy_reason_destructive_git">파괴적인 Git 작업(%1$s)에는 승인이 필요합니다.</string>
-    <string name="policy_reason_dangerous_shell">위험한 셸 명령(%1$s)에는 승인이 필요합니다.</string>
-    <string name="policy_reason_protected_metadata">보호된 작업 공간 메타데이터(%1$s) 수정에는 승인이 필요합니다.</string>
     <string name="settings_permissions_and_data">권한 및 데이터</string>
     <string name="permissions_offline_fallback">Rust Core 정책 서비스를 사용할 수 없어 로컬 기본값을 표시합니다.</string>
     <string name="permissions_tab_data_boundary">데이터 경계</string>
@@ -1275,11 +1264,6 @@
     <string name="chat_cache_hit_ratio_format">적중 %1$s / 입력 %2$s</string>
     <string name="chat_cache_no_data">캐시 데이터가 아직 없습니다</string>
     <string name="execution_stage_command_header">명령</string>
-    <string name="policy_reason_sandbox_escalation">작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%1$s). 샌드박스 밖에서 실행할까요?</string>
-    <string name="policy_reason_require_escalated">이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다.</string>
-    <string name="policy_reason_sensitive_file">민감한 파일 또는 자격 증명(%1$s)에 접근하려면 확인이 필요합니다.</string>
-    <string name="policy_reason_outbound_send">%1$s을(를) 통해 외부로 전송하려면 확인이 필요합니다.</string>
-    <string name="policy_reason_switch_workspace">활성 작업 공간을 %1$s(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여).</string>
     <string name="data_sources_editor_kind">소스 유형</string>
     <string name="data_sources_kind_rss">RSS / Atom 피드</string>
     <string name="data_sources_kind_sqlite">로컬 SQLite 데이터베이스</string>

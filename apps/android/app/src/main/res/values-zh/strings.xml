@@ -360,7 +360,6 @@
     <string name="scheduled_schedule">计划</string>
     <string name="scheduled_time">时间（HH:MM）</string>
     <string name="scheduled_timezone">时区</string>
-    <string name="permission_required_title">需要权限：%1$s</string>
     <string name="thinking_process">思考过程</string>
     <string name="context">上下文</string>
     <string name="permission_detail_location">执行位置</string>
@@ -1205,16 +1204,6 @@
     <string name="settings_log_share">分享日志预览</string>
     <string name="settings_log_reload">刷新</string>
     <string name="permission_high_risk_badge">高风险</string>
-    <string name="policy_reason_computer_control">控制桌面界面需要您的明确批准。</string>
-    <string name="policy_reason_delete_file">删除文件需要您的明确批准。</string>
-    <string name="policy_reason_cautious_overwrite">谨慎模式下，通过 %1$s 覆盖现有文件需要您的批准。</string>
-    <string name="policy_reason_cautious_tool">请确认是否允许“%1$s”。</string>
-    <string name="policy_reason_outside_workspace">在工作区之外运行 %1$s 需要您的批准。</string>
-    <string name="policy_reason_mutating_mcp">调用会产生变更的 MCP 工具 %1$s 需要您的批准。</string>
-    <string name="policy_reason_network_tool">调用联网工具 %1$s 需要您的批准。</string>
-    <string name="policy_reason_destructive_git">破坏性 Git 操作（%1$s）需要您的批准。</string>
-    <string name="policy_reason_dangerous_shell">高风险终端命令（%1$s）需要您的批准。</string>
-    <string name="policy_reason_protected_metadata">修改受保护的工作区元数据（%1$s）需要您的批准。</string>
     <string name="settings_permissions_and_data">权限与数据</string>
     <string name="permissions_offline_fallback">Rust Core 策略服务暂不可用，当前显示本地默认配置。</string>
     <string name="permissions_tab_data_boundary">数据边界</string>
@@ -1284,11 +1273,6 @@
     <string name="chat_cache_hit_ratio_format">命中 %1$s / 输入 %2$s</string>
     <string name="chat_cache_no_data">暂无缓存数据</string>
     <string name="execution_stage_command_header">执行命令</string>
-    <string name="policy_reason_sandbox_escalation">命令在工作区沙箱内执行失败（%1$s）。是否允许在沙箱外运行？</string>
-    <string name="policy_reason_require_escalated">此命令请求在工作区沙箱外执行，需要你的确认。</string>
-    <string name="policy_reason_sensitive_file">访问敏感文件或凭据（%1$s）需要你的确认。</string>
-    <string name="policy_reason_outbound_send">通过 %1$s 向外部发送内容需要你的确认。</string>
-    <string name="policy_reason_switch_workspace">切换当前工作区到 %1$s（将授予此目录的读写权限）。</string>
     <string name="data_sources_editor_kind">来源类型</string>
     <string name="data_sources_kind_rss">RSS / Atom 订阅</string>
     <string name="data_sources_kind_sqlite">本地 SQLite 数据库</string>
