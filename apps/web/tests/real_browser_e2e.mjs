@@ -473,9 +473,8 @@ test('Real Chrome E2E for directory preferences, archive changes and workspace o
             await appearance(theme);
             await screenshot(cdp, 'settings-directory-' + theme);
         }
-        const stored = await current();
-        assert.equal(stored.autoArchiveDays, 0);
-        assert.equal(stored.groupByWorkspace, true);
+        // The page shows a choice at once. The write of the second click waits for the answer to the first one.
+        const stored = await cdp.waitFor("fetch('/api/settings/conversations').then(r => r.json())", v => v.autoArchiveDays === 0 && v.groupByWorkspace, 5000);
         assert.deepEqual(stored.workspaceOrder, [paths[1], '', paths[0]]);
         const savedOrder = async expected => {
             const confirmed = await cdp.waitFor(
@@ -1636,7 +1635,7 @@ test('Real Chrome E2E for rejected privacy changes and recovery', async t => {
         await center(toggle);
         await tap(toggle);
         await ready(query(success));
-        await click('.security-header-row button');
+        await click('.security-tabs > button');
         await ready('!' + query(toggle) + '.disabled');
         assert.deepEqual(await saved(), [!initial[0], initial[1]]);
         const summary = '.tier-comparison summary';
@@ -1668,7 +1667,7 @@ test('Real Chrome E2E for independent permission drafts and keyboard tabs', asyn
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         const tabs = '.security-center .tabs';
         const workspace = '#sec-default-workspace-dir', prefix = '.policy-section textarea';
-        const restore = '.security-header-row button';
+        const restore = '.security-tabs > button';
         const mode = '.policy-section .mode-card:not(.danger-mode)[aria-checked=false]';
         const cancel = 'dialog[open] .confirmation .actions button:first-child';
         const selected = tab => query('#security-subtab-' + tab + '[aria-selected=true]');
@@ -3022,11 +3021,11 @@ test('Real Chrome E2E for parallel file activity and retained order', { timeout:
             const observer = new MutationObserver(() => {
                 const trigger = document.querySelector('.message.assistant .process-trigger:enabled');
                 if (!trigger) return;
-                if (trigger.ariaExpanded === 'false' && !trace.length) trigger.click();
+                // One click on a running row of the live preview opens this call in the full history.
+                document.querySelector('.live-tool-row[data-status=running]')?.click();
                 const rows = [...document.querySelectorAll('.tool-card')];
                 if (rows.length !== 2) return;
                 const states = rows.map(row => row.dataset.status).join(',');
-                if (states.startsWith('running,') && !rows[0].open) rows[0].querySelector('summary').click();
                 if (trace.at(-1)?.states === states) return;
                 trace.push({
                     states,
@@ -9619,7 +9618,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             `(() => {
                 const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
                 if (!panel || panel.hidden) return null;
-                const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+                const sw = panel.querySelector('.preferences-card > label > input[role="switch"]');
                 return sw ? { checked: sw.checked, disabled: sw.disabled } : null;
             })()`,
             (v) => v && !v.disabled,
@@ -9630,7 +9629,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
 
         await cdp.evalJson(`(() => {
             const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
-            const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+            const sw = panel.querySelector('.preferences-card > label > input[role="switch"]');
             sw.click();
             return true;
         })()`);
@@ -9656,7 +9655,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             `(() => {
                 const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
                 if (!panel || panel.hidden) return null;
-                const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+                const sw = panel.querySelector('.preferences-card > label > input[role="switch"]');
                 return sw ? { checked: sw.checked, disabled: sw.disabled } : null;
             })()`,
             (v) => v && !v.disabled && v.checked === expectedMcpBridge,

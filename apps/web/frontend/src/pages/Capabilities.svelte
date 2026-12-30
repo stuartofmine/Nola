@@ -95,13 +95,6 @@
 
     const isBuiltIn = (item: Capability) => builtin(item) || item.isBuiltIn === true || item.source === 'built-in';
     const displayName = (item: Capability) => item.localized?.display_name?.[$locale] || capabilityName(item, t($locale, 'capability.unnamed'));
-    function skillTone(item: Capability): 'code' | 'research' | 'writing' | 'other' {
-        const key = `${item.id || ''} ${item.name || ''} ${item.category_id || ''}`.toLowerCase();
-        if (/(code|debug|review|tdd|dev|test|git|refactor|workspace|engineer|programming)/.test(key)) return 'code';
-        if (/(research|data|analy|knowledge|search|sql|metric|chart|insight)/.test(key)) return 'research';
-        if (/(writ|summar|doc|meeting|polish|comm|design|present|note|mail|report)/.test(key)) return 'writing';
-        return 'other';
-    }
     function displayDescription(item: Capability): string {
         return String(item.localized?.summary?.[$locale] || item.description || item.summary || t($locale, 'capability.noDescription'));
     }
@@ -416,7 +409,7 @@
                         <div class="card capability"><div class="capability-row">
                             <button type="button" class="capability-open" data-index={index} onclick={() => edit(item, index)} disabled={busy}>
                                 <span class="capability-title-row">
-                                    <span class="capability-icon" class:connection={mode === 'mcp'} data-tone={mode === 'skills' ? skillTone(item) : undefined}><PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={17} /></span>
+                                    <span class="icon-tile"><PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={17} /></span>
                                     <strong>{displayName(item)}</strong>
                                 </span>
                                 <span class="summary muted">{displayDescription(item)}</span>
@@ -730,11 +723,6 @@
     .scope-disclosure { border: 0; border-radius: var(--field-radius); background: var(--group-bg); padding: 0 14px; font-size: var(--text-panel); }
     .scope-disclosure-summary { display: flex; align-items: center; width: 100%; color: var(--content); cursor: pointer; font-weight: 550; user-select: none; min-height: 44px; padding-block: 6px; }
     .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: var(--text-panel); line-height: 1.55; color: var(--content); }
-    .capability-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; color: var(--tone-other-fg); background: var(--tone-other-bg); border: 0; border-radius: 10px; }
-    .capability-icon[data-tone='code'] { color: var(--tone-code-fg); background: var(--tone-code-bg); }
-    .capability-icon[data-tone='research'] { color: var(--tone-research-fg); background: var(--tone-research-bg); }
-    .capability-icon[data-tone='writing'] { color: var(--tone-writing-fg); background: var(--tone-writing-bg); }
-    .capability-icon.connection { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline: 16px; padding-block: 4px 6px; border-top: 1px solid var(--row-divider); }
     .capability-footer .capability-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.4; }
     .capability-badge-icon { flex: none; opacity: 0.78; }
@@ -755,7 +743,7 @@
         .gallery .capability + .capability { border-top: 1px solid var(--row-divider); }
         .capability-row { grid-template: auto / minmax(0, 1fr) auto; }
         .capability-open { gap: 2px; border-radius: 0; padding: 12px 8px 12px 14px; }
-        .capability-open > :not(.capability-title-row) { padding-inline-start: 46px; }
+        .capability-open > :not(.capability-title-row) { padding-inline-start: 44px; }
         .capability-footer { align-self: center; margin-inline: 0 14px; padding: 0; border: 0; }
         .capability-footer .capability-badge { display: none; }
         .github-result-item { flex-wrap: wrap; }

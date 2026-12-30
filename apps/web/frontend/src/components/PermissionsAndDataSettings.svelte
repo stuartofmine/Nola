@@ -289,12 +289,9 @@
 <ConfirmationDialog bind:this={confirmation} />
 
 <section class="security-center" aria-busy={busy}>
-    <header class="security-header card">
-        <div class="security-header-row">
-            <p>{t($locale, 'securityPolicy.subtitle')}</p>
-            <RefreshButton disabled={busy} label={t($locale, 'securityPolicy.reload')} refresh={load} />
-        </div>
-
+    <header class="security-header">
+        <p class="muted">{t($locale, 'securityPolicy.subtitle')}</p>
+        <div class="security-tabs">
         <div class="tabs subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
             {#each (['data_boundary', 'tool_permissions', 'saved_rules'] as const) as tab}
                 <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab}
@@ -305,6 +302,8 @@
                 </button>
             {/each}
         </div>
+        <RefreshButton disabled={busy} label={t($locale, 'securityPolicy.reload')} refresh={load} />
+        </div>
         {#if loading && !policy}<p class="status-line" role="status">{t($locale, 'securityPolicy.loading')}</p>{/if}
         {#if saving}<span class="save-status" role="status">{t($locale, 'securityPolicy.saving')}</span>{/if}
         {#if errorText}<p class="notice-banner error" role="alert">{errorText}</p>{/if}
@@ -314,24 +313,19 @@
     {#if policy}
         <!-- SUB-TAB 1: Model Data Boundary -->
         {#if activeSubTab === 'data_boundary'}
-            <section class="card policy-section" aria-labelledby="sec-trust-tier-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-trust-tier-title">
                 <h3 id="sec-trust-tier-title">{t($locale, 'securityPolicy.trustTier.title')}</h3>
                 {#if policy.connections.length === 0}
                     <p>{t($locale, 'securityPolicy.trustTier.noConnections')}</p>
                     <a class="policy-next" href="/models?tab=api">{t($locale, 'securityPolicy.connectionsLink')}</a>
                 {:else}
                     <p>{t($locale, 'securityPolicy.trustTier.subtitle')}</p>
-                    <ul class="policy-list">
+                    <ul class="row-list">
                         {#each policy.connections as conn (conn.id)}
                             {@const badge = trustTierBadgeMeta(conn.trust_tier)}
-                            <li class="policy-list-row">
+                            <li>
                                 <div class="policy-row-info">
-                                    <div class="policy-row-title">
-                                        <strong>{conn.name}</strong>
-                                        <span class="trust-badge" data-tone={badge.tone}>
-                                            {t($locale, badge.labelKey)}
-                                        </span>
-                                    </div>
+                                    <strong>{conn.name}</strong>
                                     <span class="muted small">{t($locale, badge.descriptionKey)}</span>
                                 </div>
                                 <select aria-label={conn.name} value={conn.trust_tier} disabled={busy}
@@ -345,7 +339,7 @@
                     </ul>
                 {/if}
                 <details class="tier-comparison">
-                    <summary>{t($locale, 'securityPolicy.trustTier.compare')}</summary>
+                    <summary class="disclosure-toggle">{t($locale, 'securityPolicy.trustTier.compare')}</summary>
                     <div class="tier-legend-grid">
                         {#each DATA_TRUST_TIERS as tier}
                             {@const meta = trustTierBadgeMeta(tier)}
@@ -358,11 +352,11 @@
                 </details>
             </section>
 
-            <section class="card policy-section" aria-labelledby="sec-privacy-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-privacy-title">
                 <h3 id="sec-privacy-title">{t($locale, 'securityPolicy.privacy.title')}</h3>
 
                 <label class="pref-row">
-                    <span>{t($locale, 'securityPolicy.pii.label')}</span>
+                    {t($locale, 'securityPolicy.pii.label')}
                     <select value={policy.pii_redaction_mode} disabled={busy}
                         onchange={e => policy && changePolicyControl(e.currentTarget, policy.pii_redaction_mode, {
                             pii_redaction_mode: e.currentTarget.value as PiiRedactionMode,
@@ -370,7 +364,7 @@
                         {#each PII_REDACTION_MODES as mode}<option value={mode}>{t($locale, `securityPolicy.pii.${mode}`)}</option>{/each}
                     </select>
                 </label>
-                <p class="privacy-hint">{t($locale, 'securityPolicy.pii.hint')}</p>
+                <p>{t($locale, 'securityPolicy.pii.hint')}</p>
                 <label class="toggle-row">
                     <input type="checkbox" role="switch" checked={policy.auto_recall_memory}
                         disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)}
@@ -379,7 +373,7 @@
                         })} />
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
-                {#if !policy.memory_host_allowed}<p class="muted small" role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
+                {#if !policy.memory_host_allowed}<p role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
                 <label class="toggle-row">
                     <input type="checkbox" role="switch" checked={policy.retrieval_default} disabled={busy}
                         onchange={e => policy && changePolicyControl(e.currentTarget, policy.retrieval_default, {
@@ -389,16 +383,16 @@
                 </label>
             </section>
 
-            <section class="card policy-section" aria-labelledby="sec-ds-disclosure-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-ds-disclosure-title">
                 <h3 id="sec-ds-disclosure-title">{t($locale, 'securityPolicy.dataSources.title')}</h3>
                 {#if policy.data_sources.length === 0}
                     <p>{t($locale, 'securityPolicy.dataSources.empty')}</p>
                     <a class="policy-next" href="/data-sources?tab=sources">{t($locale, 'securityPolicy.sourcesLink')}</a>
                 {:else}
                     <p>{t($locale, 'securityPolicy.dataSources.subtitle')}</p>
-                    <ul class="policy-list">
+                    <ul class="row-list">
                         {#each policy.data_sources as ds (ds.id)}
-                            <li class="policy-list-row">
+                            <li>
                                 <div class="policy-row-info">
                                     <strong>{ds.name}</strong>
                                     {#if ds.kind}<span class="muted small">{sourceKindLabel(ds.kind, $locale)}</span>{/if}
@@ -420,7 +414,7 @@
 
         <!-- SUB-TAB 2: Tool Execution Permissions -->
         {#if activeSubTab === 'tool_permissions'}
-            <section class="card policy-section" aria-labelledby="sec-mode-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-mode-title">
                 <h3 id="sec-mode-title">{t($locale, 'securityPolicy.mode.title')}</h3>
                 <div class="mode-grid" role="radiogroup" aria-labelledby="sec-mode-title">
                     {#each PERMISSION_PROFILE_MODES as mode}
@@ -432,12 +426,12 @@
                 </div>
             </section>
 
-            <section class="card policy-section" aria-labelledby="sec-matrix-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-matrix-title">
                 <h3 id="sec-matrix-title">{t($locale, 'securityPolicy.matrix.title')}</h3>
                 <p class="muted">{t($locale, 'securityPolicy.matrix.subtitle')}</p>
-                <ul class="policy-list">
+                <ul class="row-list">
                     {#each TOOL_DOMAINS as domain}
-                        <li class="policy-list-row">
+                        <li>
                             <div class="policy-row-info">
                                 <strong>{t($locale, `securityPolicy.domain.${domain}`)}</strong>
                                 <span class="muted small">{t($locale, `securityPolicy.domainDesc.${domain}`)}</span>
@@ -454,7 +448,7 @@
                 </ul>
             </section>
 
-            <section class="card policy-section" aria-labelledby="sec-workspace-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-workspace-title">
                 <h3 id="sec-workspace-title">{t($locale, 'securityPolicy.workspace.title')}</h3>
                 <label class="toggle-row">
                     <input type="checkbox" role="switch" checked={policy.enable_local_dev_tools} disabled={busy}
@@ -463,7 +457,7 @@
                         })} />
                     <span>{t($locale, 'agentAccess.enableDevTools')}</span>
                 </label>
-                <p class="muted small">{t($locale, 'agentAccess.devHint')}</p>
+                <p>{t($locale, 'agentAccess.devHint')}</p>
                 <div class="field-group">
                     <div class="field-label-row">
                         <label for="sec-default-workspace-dir">{t($locale, 'agentAccess.defaultWorkspaceDir')}</label>
@@ -504,22 +498,20 @@
 
         <!-- SUB-TAB 3: Saved Rules & Grants -->
         {#if activeSubTab === 'saved_rules'}
-            <section class="card policy-section" aria-labelledby="sec-rules-title">
-                <div class="section-head-row">
-                    <div>
-                        <h3 id="sec-rules-title">{t($locale, 'securityPolicy.rules.title')}</h3>
-                        <p class="muted">{t($locale, 'securityPolicy.rules.subtitle')}</p>
-                    </div>
+            <section class="card preferences-card policy-section" aria-labelledby="sec-rules-title">
+                <div class="card-head">
+                    <h3 id="sec-rules-title">{t($locale, 'securityPolicy.rules.title')}</h3>
                     {#if policy.permission_rules.length > 0}
-                        <button type="button" class="danger" disabled={busy} onclick={() => void revokeRules()}>{t($locale, 'securityPolicy.rules.clearAll')}</button>
+                        <button type="button" class="danger-subtle" disabled={busy} onclick={() => void revokeRules()}>{t($locale, 'securityPolicy.rules.clearAll')}</button>
                     {/if}
                 </div>
+                <p class="muted">{t($locale, 'securityPolicy.rules.subtitle')}</p>
                 {#if policy.permission_rules.length === 0}
                     <p class="muted">{t($locale, 'securityPolicy.rules.empty')}</p>
                 {:else}
-                    <ul class="policy-list">
+                    <ul class="row-list">
                         {#each policy.permission_rules as rule (rule.id)}
-                            <li class="policy-list-row">
+                            <li>
                                 <div class="policy-row-info">
                                     <div class="policy-row-title">
                                         <code class="rule-tool">{rule.tool_pattern}</code>
@@ -534,7 +526,7 @@
                 {/if}
             </section>
 
-            <section class="card policy-section" aria-labelledby="sec-prefixes-title">
+            <section class="card preferences-card policy-section" aria-labelledby="sec-prefixes-title">
                 <h3 id="sec-prefixes-title">{t($locale, 'securityPolicy.prefixes.title')}</h3>
                 <p class="muted">{t($locale, 'agentAccess.prefixHint')}</p>
                 <textarea rows="4" spellcheck="false" bind:value={bashPrefixesDraft} disabled={busy} placeholder={t($locale, 'securityPolicy.prefixes.placeholder')}></textarea>
@@ -590,14 +582,10 @@
 </dialog>
 
 <style>
-    .security-center, .policy-content { display: grid; gap: 16px; min-width: 0; }
-    .security-header-row > p { flex: 1 1 12rem; margin: 0; line-height: 1.5; text-wrap: balance; }
-    .security-header,
-    .policy-section { display: grid; gap: 14px; min-width: 0; }
-    .security-header-row,
-    .section-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .policy-section h3,
-    .policy-section p,
+    .security-center, .policy-content { display: grid; gap: 18px; min-width: 0; }
+    .security-header { display: grid; gap: 12px; min-width: 0; padding-inline: 2px; }
+    .security-header > p { margin: 0; font-size: var(--text-panel); line-height: 1.5; text-wrap: pretty; }
+    .security-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
     .dir-picker-header h3 { margin: 0; }
     .small { font-size: var(--text-detail); line-height: 1.45; }
     .segmented {
@@ -616,24 +604,9 @@
     .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: var(--text-detail); }
     .save-status { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
     .notice-banner.error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
-    .tier-comparison { border-top: 1px solid var(--hairline); padding-top: 4px; }
-    .tier-comparison summary {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        width: 100%; min-height: 44px; cursor: pointer; font-size: var(--text-panel); font-weight: 550; list-style: none;
-    }
-    .tier-comparison summary::-webkit-details-marker { display: none; }
-    .tier-comparison summary::after {
-        content: ''; flex: 0 0 auto; inline-size: .45em; block-size: .45em; margin-inline: .35em;
-        border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
-        transform: rotate(45deg); transition: transform 160ms ease-out;
-    }
-    .tier-comparison[open] summary::after { transform: rotate(-135deg); }
-    .policy-section p, .policy-row-info, .policy-section h3 { overflow-wrap: anywhere; text-wrap: pretty; }
-    .policy-section p { line-height: 1.55; }
-    .policy-section select { max-inline-size: 100%; min-inline-size: 0; }
     .policy-next {
         display: inline-flex; align-items: center; justify-self: start; min-height: 44px;
-        margin-block: -8px; gap: .65em; color: var(--content); font-weight: 550; text-decoration: none;
+        margin-bottom: 4px; gap: .65em; color: var(--content); font-weight: 550; text-decoration: none;
     }
     .policy-next:hover { text-decoration: underline; text-underline-offset: .2em; }
     .policy-next::after {
@@ -643,6 +616,8 @@
     }
     .tier-legend-grid,
     .mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 10px; }
+    .tier-legend-grid, .mode-grid { margin-block: 4px 10px; }
+    .tier-legend-card p { margin: 0; font-size: var(--text-panel); line-height: 1.5; }
     .tier-legend-card,
     .mode-card {
         display: grid; gap: 6px; align-content: start;
@@ -653,35 +628,19 @@
     .mode-card.selected { border-color: var(--accent); background: var(--accent-subtle); }
     .mode-card.danger-mode.selected { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
     .trust-badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 600; }
-    .trust-badge[data-tone='trusted'] { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
-    .trust-badge[data-tone='controlled'] { background: color-mix(in srgb, var(--info) 14%, transparent); color: var(--info); }
-    .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='trusted'] { background: color-mix(in srgb, var(--success) 20%, transparent); }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='controlled'] { background: color-mix(in srgb, var(--info) 20%, transparent); }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) 20%, transparent); }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='trusted'] { background: color-mix(in srgb, var(--success) 20%, transparent); }
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='controlled'] { background: color-mix(in srgb, var(--info) 20%, transparent); }
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) 20%, transparent); }
-    }
-    .pref-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 44px; }
-    .pref-row select { width: min(260px, 100%); min-height: 40px; }
-    .privacy-hint { font-size: .94em; text-wrap: pretty; }
-    .pref-row + .privacy-hint { margin-top: -6px; }
-    .toggle-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding-inline: 0; cursor: pointer; }
-    .toggle-row input { width: auto; flex-shrink: 0; }
-    .policy-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-    .policy-list-row {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
-        padding: 10px 12px; border-radius: 10px; border: 1px solid var(--hairline); background: color-mix(in srgb, var(--content) 4%, transparent);
-    }
+    .trust-badge[data-tone='trusted'] { background: color-mix(in srgb, var(--success) var(--tint, 14%), transparent); color: var(--success); }
+    .trust-badge[data-tone='controlled'] { background: color-mix(in srgb, var(--info) var(--tint, 14%), transparent); color: var(--info); }
+    .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) var(--tint, 14%), transparent); color: var(--warning); }
+    :global(:root[data-appearance='dark']) .trust-badge { --tint: 20%; }
+    @media (prefers-color-scheme: dark) { :global(:root:not([data-appearance='light'])) .trust-badge { --tint: 20%; } }
     .policy-row-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
     .policy-row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .segmented button { padding: 5px 11px; border-radius: 999px; border: 0; background: transparent; box-shadow: none; font-size: var(--text-detail); color: var(--muted); min-height: 30px; }
     .segmented button.selected { background: var(--glass-pill-bg, var(--surface)); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow, 0 1px 2px rgba(0, 0, 0, 0.08)); }
     .segmented button.selected[data-decision='allow'] { color: var(--success); }
     .segmented button.selected[data-decision='deny'] { color: var(--danger); }
-    .field-group { display: grid; gap: 8px; }
+    .field-group { display: grid; gap: 8px; padding-block: 12px; border-top: 1px solid var(--row-divider); }
+    .field-group p { margin: 0; }
     .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .sandbox-badge { font-size: var(--text-caption); padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); font-weight: 500; }
     .dir-input-row,
@@ -701,7 +660,7 @@
     .danger-subtle { color: var(--danger-button-text, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; }
     .danger-subtle:hover:not(:disabled) { background: var(--danger-hover-bg); }
     textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .actions { display: flex; justify-content: flex-end; gap: 8px; padding-block: 6px 10px; }
     .dir-picker-dialog { max-width: min(560px, 92vw); width: 100%; border-radius: 14px; border: 1px solid var(--hairline); padding: 0; }
     .dir-picker-modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
     .dir-picker-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -712,11 +671,10 @@
     .dir-picker-row { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; text-align: start; padding: 6px 10px; border-radius: 10px; }
     .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @media (pointer: coarse), (max-width: 760px) {
-        .subtab-bar { width: 100%; }
+        .subtab-bar { flex: 1; min-width: 0; }
         .subtab-bar button { flex: 1 1 0; min-width: 0; padding-inline: 4px; overflow-wrap: anywhere; hyphens: auto; }
         .subtab-bar button,
         .segmented button,
-        .pref-row select,
         .dir-chip-remove { min-height: 44px; }
         .dir-chip-remove { min-width: 44px; padding: 0 8px; }
     }

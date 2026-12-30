@@ -601,7 +601,7 @@
             {#each sources as source (source.id)}
                 <article class="source">
                     <div class="source-heading">
-                        <span class="source-icon"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
+                        <span class="icon-tile"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
                         <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location">{source.location}</p></div>
                         <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
                     </div>
@@ -814,7 +814,6 @@
     }
     .source-heading { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: var(--text-section); margin: 0; } .source-copy .location { font-size: var(--text-caption); overflow-wrap: anywhere; }
-    .source-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--surface-subtle); display: grid; place-items: center; color: var(--muted); }
     .source-state { font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
     .sources-panel .source { padding-block: 14px 6px; gap: 4px; }
     .source-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-inline-start: 44px; }

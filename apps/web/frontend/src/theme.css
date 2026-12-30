@@ -39,7 +39,6 @@
     --md-link: #2F639D; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(0 0 0 / .035);
     --danger-button-text: var(--danger);
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2345454E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --tone-code-fg: #4F6BED; --tone-code-bg: rgba(79, 107, 237, 0.11); --tone-research-fg: #2A9D8F; --tone-research-bg: rgba(42, 157, 143, 0.11); --tone-writing-fg: #D98A2B; --tone-writing-bg: rgba(217, 138, 43, 0.11); --tone-other-fg: #8B6CE0; --tone-other-bg: rgba(139, 108, 224, 0.11);
     --tok-kw: #9B2393; --tok-str: #B02525; --tok-num: #1C00CF; --tok-cmt: #27703F; --tok-type: #3F6E74; --tok-attr: #643820; --tok-tag: #9B2393; --tok-meta: #643820; --tok-key: #514EC8; --tok-var: #326D74; --tok-add: var(--success); --tok-del: var(--danger); --tok-hunk: var(--info);
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel); --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
@@ -122,7 +121,6 @@
         --md-link: #8DBEFF; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(255 255 255 / .06);
         --danger-button-text: #FF9494;
         --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-        --tone-code-fg: #7C9BFF; --tone-code-bg: rgba(124, 155, 255, 0.14); --tone-research-fg: #5CCBB8; --tone-research-bg: rgba(92, 203, 184, 0.14); --tone-writing-fg: #EDB361; --tone-writing-bg: rgba(237, 179, 97, 0.14); --tone-other-fg: #B296FF; --tone-other-bg: rgba(178, 150, 255, 0.14);
         --tok-kw: #D28AF1; --tok-str: #FF8170; --tok-num: #409CFF; --tok-cmt: #78C58E; --tok-type: #5DD8FF; --tok-attr: #D0A8FF; --tok-tag: #D28AF1; --tok-meta: #FD8F3F; --tok-key: #9EF1DD; --tok-var: #67B7A4;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
         --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel); --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
@@ -151,7 +149,6 @@
     --md-link: #8DBEFF; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(255 255 255 / .06);
     --danger-button-text: #FF9494;
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --tone-code-fg: #7C9BFF; --tone-code-bg: rgba(124, 155, 255, 0.14); --tone-research-fg: #5CCBB8; --tone-research-bg: rgba(92, 203, 184, 0.14); --tone-writing-fg: #EDB361; --tone-writing-bg: rgba(237, 179, 97, 0.14); --tone-other-fg: #B296FF; --tone-other-bg: rgba(178, 150, 255, 0.14);
     --tok-kw: #D28AF1; --tok-str: #FF8170; --tok-num: #409CFF; --tok-cmt: #78C58E; --tok-type: #5DD8FF; --tok-attr: #D0A8FF; --tok-tag: #D28AF1; --tok-meta: #FD8F3F; --tok-key: #9EF1DD; --tok-var: #67B7A4;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel); --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
@@ -268,7 +265,7 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
     background: transparent; border-color: transparent; box-shadow: none;
 }
 .card {
-    display: grid; gap: 14px; min-width: 0; padding: 18px 20px;
+    display: grid; gap: 14px; min-width: 0; padding: 16px;
     background: var(--surface); border: 1px solid var(--hairline);
     border-radius: var(--panel-radius); box-shadow: var(--surface-shadow);
 }
@@ -412,8 +409,8 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     .sidebar nav { display: flex; overflow: auto; }
     .sidebar nav a { white-space: nowrap; }
     .fields { grid-template-columns: 1fr; } .content, .page-header { padding: 16px; }
-    button, .button, .tabs button { min-height: 44px; } input, select, textarea { font-size: max(16px, 1rem); } .card, dialog { padding: 16px; }
-    .management-content form.card { padding: 16px; } .management-content { padding-top: 4px; } .page-header { padding-top: 8px; padding-bottom: 20px; }
+    button, .button, .tabs button { min-height: 44px; } input, select, textarea { font-size: max(16px, 1rem); } dialog { padding: 16px; }
+    .management-content { padding-top: 4px; } .page-header { padding-top: 8px; padding-bottom: 20px; }
 }
 @media (max-width: 760px) {
     /* Every phone page starts on the same edge as the navigation titles. */
@@ -476,6 +473,36 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 
 /* Shared utility primitives */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* One tile for the icon that names a row. The glyph colors its own ground. */
+.icon-tile { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px; color: var(--muted); background: color-mix(in srgb, currentColor 11%, transparent); }
+/* Settings. A card holds rows: a name, then the value or the switch at the end of the line, and a hairline between two rows. */
+.preferences-card { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 16px; }
+.preferences-card:has(> :is(h2, h3, .card-head)) { padding-block: 16px 6px; }
+.preferences-card > :is(h2, h3) { margin: 0 0 4px; }
+.preferences-card > .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-bottom: 4px; }
+.preferences-card > .card-head > :is(h2, h3) { margin: 0; }
+.preferences-card > p { margin: 0 0 12px; line-height: 1.5; font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere; }
+.preferences-card > p:not(.error) { color: var(--muted); }
+.preferences-card > :is(label, .row-list) + p { margin-top: -2px; }
+.row-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
+.preferences-card > label, .row-list > li {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 4px 16px; min-width: 0; min-height: 44px; padding: 6px 0; border-radius: 0; font-size: var(--text-body);
+}
+.preferences-card > :is(label, p, .row-list) + :is(label, .row-list, details), .row-list > li + li { border-top: 1px solid var(--row-divider); }
+.preferences-card > label:has(> input[role='switch']) { flex-wrap: nowrap; }
+.preferences-card > label:has(> input[role='switch']:first-child) { flex-direction: row-reverse; }
+.preferences-card > label > span { flex: 1; min-width: 0; }
+.preferences-card > details > summary { min-height: 44px; font-size: var(--text-body); font-weight: 500; }
+/* The value opens its choices. The arrow ends where a switch ends. */
+.preferences-card > label select, .row-list > li > select {
+    field-sizing: content; width: auto; max-width: min(100%, 20rem); min-height: 32px; margin-inline: auto -10px; padding: 5px 28px 5px 9px;
+    background-color: transparent; background-position: right 8px center; border-color: transparent; border-radius: 8px; box-shadow: none;
+    text-align: end; text-align-last: end; text-overflow: ellipsis; color: var(--content); font-size: var(--text-panel);
+}
+:is(.preferences-card > label, .row-list > li) select:not(:disabled):hover { background-color: var(--row-hover); }
+:is(.preferences-card > label, .row-list > li) select:focus-visible { background-color: var(--input-bg); border-color: var(--input-focus-border); }
+@media (pointer: coarse), (max-width: 760px) { .preferences-card > label select, .row-list > li > select { min-height: 44px; } }
 .nola-empty-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); box-shadow: var(--dark-card-rim-lg); }
 /* Every control in a page's top bar. The same glass capsule as `macToolbarIcon` on the Mac. */
 .toolbar-control {

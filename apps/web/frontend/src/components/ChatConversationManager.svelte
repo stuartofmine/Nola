@@ -781,7 +781,8 @@
     .page-list .conversation-row .conversation:is(:hover, :active, [aria-current]) { background: transparent; }
     .page-list .conversation-heading > span { font-size: var(--text-section); line-height: 1.375rem; font-weight: 550; }
 
-    .sidebar-list .conversation { min-height: 44px; padding: 8px 12px; gap: 3px; border-radius: 10px; }
+    /* A row with one line is as tall as its line and its padding, so the title stays when a second line comes. */
+    .sidebar-list .conversation { min-height: 0; padding: 8px 12px; gap: 3px; border-radius: 10px; }
     .sidebar-list .conversation-heading > span { font-size: var(--text-panel); line-height: 1.1875rem; } .sidebar-list .conversation-heading small { font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
     .row-preview.live { display: flex; align-items: center; gap: 6px; }
     .row-preview.waiting { color: var(--warning); }

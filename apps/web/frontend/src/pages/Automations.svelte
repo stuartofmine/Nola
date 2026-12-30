@@ -509,7 +509,7 @@
         {@const latestSessionHref = latestConvId ? `/automation-session?${new URLSearchParams({ conversation: latestConvId, ...(latestRunId ? { run: latestRunId } : {}) })}` : ''}
         <article class="automation-row">
             <div class="heading">
-                <span class="task-icon"><PrototypeIcon name="automation" size={18} /></span>
+                <span class="icon-tile"><PrototypeIcon name="automation" size={18} /></span>
                 <div class="action-identity"><h2>{action.name}</h2><p class="muted">{@render schedule(action, scheduledDisplay)}</p></div>
                 <span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span>
                 <input type="checkbox" role="switch" aria-label={`${t($locale, 'automation.enabled')}: ${action.name}`} checked={statusKind === 'enabled'}
@@ -595,7 +595,6 @@
     a { color: var(--accent); } .source { overflow-wrap: anywhere; font-size: var(--text-detail); }
     .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: var(--text-detail); }
     .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
-    .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
@@ -605,5 +604,5 @@
         .mac-search { max-width: none; }
     }
     /* The status moves under the title, so the schedule keeps the full line. */
-    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex-basis: 100%; margin-inline-start: 44px; } }
+    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
 </style>

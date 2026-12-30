@@ -422,7 +422,7 @@
                 {t($locale, `settings.category.${selected}`)}
             </h2>
         {/if}
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
     <section class="card preferences-card">
     <LanguagePreference />
     <label>{t($locale, 'shell.appearance')}<select bind:value={$appearance}>
@@ -446,8 +446,8 @@
         <option value="enter">{t($locale, 'settings.key.enter')}</option>
         <option value="mod_enter">{t($locale, 'settings.key.modEnter')}</option>
     </select></label>
-    <p id="settings-send-hint" class="preference-hint">{t($locale, webPrefs.sendShortcut === 'enter' ? 'settings.sendShortcutEnter' : 'settings.sendShortcutModEnter')}</p>
-    <label class="preference-switch-row">
+    <p id="settings-send-hint">{t($locale, webPrefs.sendShortcut === 'enter' ? 'settings.sendShortcutEnter' : 'settings.sendShortcutModEnter')}</p>
+    <label>
         <span>{t($locale, 'settings.conversations.groupByWorkspace')}</span>
         <input type="checkbox" role="switch" data-testid="settings-group-workspace" checked={webPrefs.groupConversationsByWorkspace} onchange={e => updateWebPref('groupConversationsByWorkspace', e.currentTarget.checked)} />
     </label>
@@ -459,7 +459,7 @@
         {/each}
     </select></label>
     {#if webPrefs.conversationAutoArchiveDays > 0}
-        <p class="preference-hint" id="settings-archive-hint">{t($locale, 'settings.conversations.autoArchiveDays', { days: webPrefs.conversationAutoArchiveDays })}</p>
+        <p id="settings-archive-hint">{t($locale, 'settings.conversations.autoArchiveDays', { days: webPrefs.conversationAutoArchiveDays })}</p>
     {/if}
     {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
     <div id="settings-notifications" class="settings-notifications"><NotificationSettings /></div>
@@ -467,7 +467,7 @@
     <DesktopSettings active={selected === 'general' && !showMobileOverview && pageLocation.active()} />
 
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if visited.has('agent')}
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
@@ -477,7 +477,7 @@
                         {#each externalAgents as { id, name } (id)}<option value={id}>{name}</option>{/each}
                     </select>
                 </label>
-                <label class="preference-switch-row">
+                <label>
                     <span>{t($locale, 'settings.agentDefaults.externalMcpBridge')}</span>
                     <input type="checkbox" role="switch" checked={externalAgentMcpBridgeEnabled} disabled={externalAgentMcpBridgeBusy} onchange={e => void updateExternalMcpBridgeSetting(e.currentTarget.checked)} />
                 </label>
@@ -508,16 +508,16 @@
             </section>
         {/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
         {#if visited.has('hooks')}
             <section class="card preferences-card">
-                <label class="preference-switch-row">
+                <label>
                     <span>{t($locale, 'settings.hooks.enable')}</span>
                     <input type="checkbox" role="switch" checked={hooksEnabled} disabled={hooksBusy} onchange={e => void updateHookSetting({ hooks_enabled: e.currentTarget.checked })} />
                 </label>
                 <p class="muted">{t($locale, 'settings.hooks.enableDetail')}</p>
                 {#if hooksEnabled}
-                    <label class="preference-switch-row">
+                    <label>
                         <span>{t($locale, 'settings.hooks.pluginEnable')}</span>
                         <input type="checkbox" role="switch" checked={pluginHooksEnabled} disabled={hooksBusy} onchange={e => void updateHookSetting({ plugin_hooks_enabled: e.currentTarget.checked })} />
                     </label>
@@ -562,7 +562,7 @@
                     <label>{t($locale, 'settings.hooks.command')}
                         <input type="text" bind:value={newHookCommand} placeholder="echo ok" disabled={hooksBusy} />
                     </label>
-                    <label class="preference-switch-row">
+                    <label>
                         <span>{t($locale, 'settings.hooks.failClosed')}</span>
                         <input type="checkbox" role="switch" bind:checked={newHookFailClosed} disabled={hooksBusy} />
                     </label>
@@ -582,13 +582,13 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-messaging" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-messaging"} hidden={selected !== 'messaging'}>
         {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
         {#if selected === 'diagnostics' && !showMobileOverview && pageLocation.active()}<HostDiagnostics />{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
         <section class="card preferences-card about-card">
             <dl class="about-dl">
                 <dt>{t($locale, 'settings.about.github')}</dt>
@@ -629,42 +629,9 @@
     /* One text scale for every group: rows, then headings, then explanations. */
     .settings-panels :global(.card :is(h2, h3)) { font-size: var(--text-section); font-weight: 600; line-height: 1.4; }
     .settings-panels :global(.card p) { font-size: var(--text-panel); }
-    .settings-panels > .settings-grouped :global(.card) {
+    .settings-panels :global(.card) {
         background: var(--group-bg); border: 0; border-radius: var(--panel-radius);
         box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
-    }
-    .settings-panels .preferences-card {
-        display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 16px;
-    }
-    .settings-panels .preferences-card:has(> h2) { padding-block: 16px 6px; }
-    .settings-panels .preferences-card > h2 { margin: 0 0 4px; }
-    .preferences-card > :global(label) {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-        gap: 4px 16px; min-height: 44px; padding: 6px 0; border-radius: 0; font-size: var(--text-body);
-    }
-    .preferences-card > :global(label + label), .preferences-card > :global(p + label) {
-        border-top: 1px solid var(--row-divider);
-    }
-    .preferences-card > :global(label.preference-switch-row) { cursor: pointer; flex-wrap: nowrap; }
-    .preferences-card > :global(label.preference-switch-row > span) { flex: 1; min-width: 0; }
-    .preferences-card > :global(label + p.muted) {
-        margin: -2px 0 10px; font-size: var(--text-panel); line-height: 1.45;
-    }
-    .preference-hint {
-        color: var(--muted); margin: 0 0 12px; line-height: 1.5;
-        font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere;
-    }
-    .preferences-card > :global(label select) {
-        field-sizing: content;
-        width: auto; min-width: 0; max-width: min(100%, 20rem); margin-inline-start: auto;
-        min-height: 32px; padding: 5px 28px 5px 9px; text-overflow: ellipsis;
-        background-color: transparent; background-position: right 8px center;
-        border-color: transparent; border-radius: 8px; box-shadow: none;
-        text-align: end; text-align-last: end; color: var(--content); font-size: var(--text-panel);
-    }
-    .preferences-card > :global(label select:not(:disabled):hover) { background-color: var(--row-hover); }
-    .preferences-card > :global(label select:focus-visible) {
-        background-color: var(--input-bg); border-color: var(--input-focus-border);
     }
     @container settings (min-width: 721px) {
         .settings-layout .settings-sidebar {
@@ -672,7 +639,7 @@
             max-height: calc(100dvh - 100px); overflow-y: auto;
         }
     }
-    .settings-notifications :global(.card) { padding: 16px; gap: 10px; }
+    .settings-notifications :global(.card) { gap: 10px; }
     .settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding: 4px 0; border-radius: 0; border-top: 1px solid var(--row-divider); }
     .settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
     .settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
@@ -688,8 +655,8 @@
     .danger-link{border:0;border-radius:6px;background:transparent;color:var(--danger-button-text, var(--danger));font-size:var(--text-detail);padding:4px 8px;cursor:pointer;transition:background-color var(--motion-fast) ease}
     .danger-link:hover:not(:disabled){background:var(--danger-hover-bg, var(--danger-bg))}
     .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-block:12px;display:grid;gap:10px}
-    .hook-add-form label:not(.preference-switch-row){display:grid;gap:6px}
-    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
+    .hook-add-form label:not(:has(> [role=switch])){display:grid;gap:6px}
+    .hook-add-form label:has(> [role=switch]){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
     .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
     .about-card,.about-me-card{padding:16px 18px !important}
     .about-dl{margin:0;display:grid;grid-template-columns:minmax(min-content,auto) minmax(0,1fr);gap:12px 16px;align-items:center}
@@ -701,8 +668,7 @@
     .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:var(--text-detail);line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
     @media (pointer: coarse), (max-width: 760px) {
-        .preferences-card > :global(label select), .danger-link { min-height: 44px; }
-        .preferences-card > :global(label) { padding-block: 5px; }
+        .danger-link { min-height: 44px; }
     }
     .settings-layout.overview { display: block; }
     .settings-sidebar[hidden] { display: none; }

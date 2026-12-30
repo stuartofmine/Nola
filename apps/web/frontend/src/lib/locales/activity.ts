@@ -38,7 +38,6 @@ const entries: Record<string, Translations> = {
     "activity.briefings.tag.report": ["汇报", "Report", "Bericht", "Informe", "Rapport", "レポート", "Отчёт", "彙報", "보고"],
     "activity.briefings.tag.focus": ["关注", "Focus", "Fokus", "Destacado", "À suivre", "注目", "Важное", "關注", "주목"],
     "activity.count_items": ["{count} 项", "{count}", "{count}", "{count}", "{count}", "{count} 件", "{count}", "{count} 項", "{count}건"],
-    "activity.action.viewProgress": ["查看进度", "View Progress", "Fortschritt", "Ver progreso", "Progression", "進捗を見る", "Ход работы", "查看進度", "진행 상황"],
     "activity.action.open": ["打开", "Open", "Öffnen", "Abrir", "Ouvrir", "開く", "Открыть", "開啟", "열기"],
     "activity.agent": ["智能体", "Agent", "Agent", "Agente", "Agent", "エージェント", "Агент", "代理", "에이전트"],
     "activity.loadMore": ["加载更多", "Load more", "Mehr laden", "Cargar más", "Charger plus", "さらに読み込む", "Загрузить ещё", "載入更多", "더 보기"],

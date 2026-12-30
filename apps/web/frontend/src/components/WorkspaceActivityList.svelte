@@ -236,8 +236,8 @@
                                 <span class="act-card-meta">{#if target}<span title={target}>{target}</span>{' · '}{/if}<time>{relativeTime(entry.created_at_ms, $locale)}</time></span>
                                 {#if sec === 'running'}<span class="act-progress"><span class="act-progress-bar"></span></span>{/if}
                             </button>
-                            <button type="button" class="act-pill-btn" onclick={e => quickOpen(entry, e)}>
-                                {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
+                            <button type="button" class="act-pill-btn" title={entry.conversation_id ? t($locale, 'activity.openSource') : undefined} onclick={e => quickOpen(entry, e)}>
+                                {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : 'activity.action.open')}
                             </button>
                         </article>
                     {/each}

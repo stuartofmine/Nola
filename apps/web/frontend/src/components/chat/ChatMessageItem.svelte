@@ -222,6 +222,8 @@
     });
     const currentCall = $derived(isProcessLive && (interactionLabel || captionId === anchor?.callId) ? anchor : undefined);
     const singleCall = $derived(toolCalls.length === 1 ? toolCalls[0] : undefined);
+    // The row that the reader picked in the live preview. The full history opens it.
+    let revealedCall = $state<string>();
     const allCommands = $derived(completed.length > 0 && completed.every(tc => !!toolCommand(tc) || classifyToolCallStage(tc) === 'command'));
     const showResult = $derived(!isProcessLive);
     const preparing = $derived(!compacted && activity === 'waiting');
@@ -409,7 +411,7 @@
                                 {#if reasoningChoice}
                                     {#each steps as step (step.key)}
                                         {#if step.calls}
-                                            <ChatMessageToolCalls toolCalls={step.calls} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
+                                            <ChatMessageToolCalls toolCalls={step.calls} {singleCall} {revealedCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
                                         {:else if step.text}
                                             <div class="process-preface"><Markdown prose source={step.text} /></div>
                                         {:else if step.reasoning}
@@ -420,13 +422,16 @@
                                     {#if toolCalls.length > 0}
                                         <div class="live-tool-rows">
                                             {#each toolCalls.slice(-6) as tc (tc.callId)}
-                                                <div class="live-tool-row" data-status={tc.status}>
+                                                <button type="button" class="live-tool-row" data-status={tc.status} onclick={event => {
+                                                    revealedCall = tc.callId;
+                                                    ontoggleReasoning(msg.id, true, event.currentTarget.closest('.process-disclosure')!.querySelector<HTMLElement>('.process-trigger')!);
+                                                }}>
                                                     <span class="live-tool-status" aria-hidden="true"></span>
                                                     <span class="live-tool-name">{localizedToolName($locale, tc.name)}</span>
                                                     {#if formatToolInlinePreview(tc)}
                                                         <span class="live-tool-target">{formatToolInlinePreview(tc)}</span>
                                                     {/if}
-                                                </div>
+                                                </button>
                                             {/each}
                                         </div>
                                     {/if}
@@ -459,7 +464,7 @@
         </div>
     {/if}
     {#if messageSources.length > 0 && !isStreamingMessage}
-        <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')} in:slide={{ duration: 180, easing: cubicOut }}>
+        <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')} in:fade={{ duration: replyMotion.handoffMs }}>
             <p class="reply-references-heading">{t($locale, 'chatPage.sourcesTitle')} <span>{messageSources.length}</span></p>
             <ol>{#each visibleSources as src, idx (src.url)}<li><span>[{idx + 1}]</span><a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}{#if src.title !== src.host && !src.title.startsWith(src.host + ' · ')} · <bdi>{src.host}</bdi>{/if}</a></li>{/each}</ol>
             {#if messageSources.length > 3}<button type="button" class="reply-references-toggle" aria-expanded={sourcesExpanded} onclick={() => (sourcesExpanded = !sourcesExpanded)}>{sourcesExpanded ? t($locale, 'chatPage.fewerSources') : t($locale, 'chatPage.allSources')}</button>{/if}
@@ -515,7 +520,9 @@
     .assistant-header-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--info)); flex: none; animation: reply-pulse 1.56s ease-in-out infinite; }
     .assistant-header-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-caption); font-weight: 400; color: var(--muted); }
     .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 4px; padding-left: 10px; border-left: 2px solid var(--hairline); }
-    .live-tool-row { display: flex; align-items: center; gap: 6px; min-height: 20px; font-size: var(--text-caption); color: var(--muted); }
+    .live-tool-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; margin-inline: -6px; padding: 0 6px; border: 0; border-radius: 6px; background: none; box-shadow: none; font-size: var(--text-caption); font-weight: 400; text-align: start; color: var(--muted); }
+    @media (hover: hover) { .live-tool-row:hover { background: var(--row-hover); color: var(--content); } }
+    @media (pointer: coarse) { .live-tool-rows { gap: 0; } .live-tool-row { min-height: 32px; } }
     .live-tool-row[data-status='running'] { color: var(--content); font-weight: 500; }
     .live-tool-status { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--success, #22c55e); }
     .live-tool-row[data-status='running'] .live-tool-status { background: var(--accent, var(--info)); animation: reply-pulse 1.56s ease-in-out infinite; }
