@@ -20,6 +20,7 @@
     import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { locale, t } from '../lib/i18n';
     import { anchoredPopover } from '../lib/anchoredPopover';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
@@ -119,12 +120,15 @@
     const mcpPausedLabels: Record<string, string> = { 'zh-Hans': '待配置 · MCP 已暂停', 'zh-Hant': '待設定 · MCP 已暫停', en: 'Setup required · MCP paused', ja: '要設定・MCP 一時停止中', ko: '설정 필요 · MCP 일시 중지됨', de: 'Einrichtung nötig · MCP pausiert', es: 'Configuración pendiente · MCP en pausa', fr: 'Configuration requise · MCP en pause', ru: 'Требуется настройка · MCP на паузе' };
     const hooksActiveLabels: Record<string, string> = { 'zh-Hans': 'Hook 已激活', 'zh-Hant': 'Hook 已啟用', en: 'Hooks active', ja: 'Hook 有効', ko: 'Hook 활성', de: 'Hooks aktiv', es: 'Hooks activos', fr: 'Hooks actifs', ru: 'Hooks активны' };
     const hooksInactiveLabels: Record<string, string> = { 'zh-Hans': '请在「设置 → 生命周期 Hook」中启用插件 Hook 以生效', 'zh-Hant': '請在「設定 → 生命週期 Hook」中啟用外掛 Hook 以生效', en: 'Enable plugin hooks in Settings → Lifecycle Hooks to activate', ja: '設定 → ライフサイクル Hook でプラグイン Hook を有効化してください', ko: '설정 → 수명 주기 Hook에서 플러그인 Hook을 활성화하세요', de: 'Aktiviere Plugin-Hooks unter Einstellungen → Lifecycle-Hooks', es: 'Activa los hooks de plugins en Ajustes → Hooks de ciclo de vida', fr: 'Activez les hooks d’extension dans Paramètres → Hooks de cycle de vie', ru: 'Включите хуки плагинов в Настройки → Хуки жизненного цикла' };
+    const skillsWord: Record<string, string> = { 'zh-Hans': '技能', 'zh-Hant': '技能', en: 'Skills', ja: 'スキル', ko: '스킬', de: 'Skills', es: 'Habilidades', fr: 'Compétences', ru: 'Навыки' };
+    const hooksWord: Record<string, string> = { 'zh-Hans': 'Hook', 'zh-Hant': 'Hook', en: 'Hooks', ja: 'Hook', ko: 'Hook', de: 'Hooks', es: 'Hooks', fr: 'Hooks', ru: 'Хуки' };
+    const uiWord: Record<string, string> = { 'zh-Hans': '界面', 'zh-Hant': '介面', en: 'UI', ja: 'UI', ko: 'UI', de: 'UI', es: 'Interfaz', fr: 'UI', ru: 'UI' };
     function pluginCapabilitiesSummary(plugin: Plugin): string[] {
         const chips: string[] = [];
-        if ((plugin.skills_count ?? 0) > 0) chips.push(`${plugin.skills_count} Skills`);
+        if ((plugin.skills_count ?? 0) > 0) chips.push(`${plugin.skills_count} ${skillsWord[$locale] ?? 'Skills'}`);
         if ((plugin.mcp_count ?? 0) > 0) chips.push(`${plugin.mcp_count} MCP`);
-        if ((plugin.hooks_count ?? 0) > 0) chips.push(`${plugin.hooks_count} Hooks`);
-        if ((plugin.pages_count ?? plugin.pages.length) > 0) chips.push(`${plugin.pages_count ?? plugin.pages.length} UI`);
+        if ((plugin.hooks_count ?? 0) > 0) chips.push(`${plugin.hooks_count} ${hooksWord[$locale] ?? 'Hooks'}`);
+        if ((plugin.pages_count ?? plugin.pages.length) > 0) chips.push(`${plugin.pages_count ?? plugin.pages.length} ${uiWord[$locale] ?? 'UI'}`);
         return chips;
     }
     function label(profile: Profile) {
@@ -273,7 +277,7 @@
         if (!id) { requested = ''; return; }
         if (!pageLocation.active() || busy || refreshing || requested === id) return;
         const match = entries.find(row => row.plugin.id === id);
-        if (!match || match.plugin.enabled === false) return;
+        if (!match) return;
         requested = id;
         void configure(id);
     });
@@ -283,7 +287,7 @@
     {#if !adding && usable}<PageAction primary label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
 {/snippet}
 <section class="library" aria-label={t($locale,'plugin.title')}>
-    <dialog use:ownedDialog bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
+    <dialog use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
         {#if configuration}
             {@const hasEditable = configuration.settings.length > 0 || configuration.providers.length > 0 || configuration.data_sources.length > 0}
             <form onsubmit={e => {e.preventDefault(); if (hasEditable) void applyConfiguration(); else dialog.close();}}>
@@ -310,7 +314,7 @@
                     {#each configuration.data_sources as item}<strong>{item.name}</strong><small>{item.location}</small>{/each}
                     {#each configuration.mcp_servers ?? [] as item}<strong>MCP · {item.name}</strong><small>{item.target}</small>{/each}
                     {#if (configuration.hooks_count ?? 0) > 0}
-                        <strong>Hooks · {configuration.hooks_count}</strong>
+                        <strong>{hooksWord[$locale] ?? 'Hooks'} · {configuration.hooks_count}</strong>
                         <small>{configuration.hooks_active ? (hooksActiveLabels[$locale] ?? 'Hooks active') : (hooksInactiveLabels[$locale] ?? 'Enable plugin hooks in Settings → Lifecycle Hooks to activate')}</small>
                     {/if}
                     {#if configuration.requires.length}<small>{configuration.requires.join(' · ')}</small>{/if}
@@ -402,7 +406,7 @@
                             {#if plugin.pages.length && enabled}
                                 <a class="open-ui-link" href={desktopPluginPath(plugin.pages[0].id)} title={plugin.pages[0].title}>{openUiLabels[$locale] ?? 'Open UI'}</a>
                             {/if}
-                            <button class="configure" disabled={busy || (plugin.configurable && !enabled)} onclick={() => configure(pluginId(plugin))}>{plugin.configurable ? t($locale,'chatInspector.plugin_bundle_setup') : (detailsLabels[$locale] ?? 'Details')}</button>
+                            <button class="configure" disabled={busy} onclick={() => configure(pluginId(plugin))}>{plugin.configurable ? t($locale,'chatInspector.plugin_bundle_setup') : (detailsLabels[$locale] ?? 'Details')}</button>
                             <label class="plugin-toggle">
                                 <input type="checkbox" role="switch" aria-label={t($locale, 'plugin.toggle', { name: info.name })} checked={enabled} disabled={busy || !!readError || !profile.available || !!profile.error} onchange={event => {
                                     event.currentTarget.checked = enabled;

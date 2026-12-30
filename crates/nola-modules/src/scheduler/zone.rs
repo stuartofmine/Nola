@@ -32,21 +32,50 @@ impl ScheduleZone {
     }
 
     pub fn from_input(input: &Value) -> Self {
+        fn parse_utc_gmt_offset(raw: &str) -> Option<FixedOffset> {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("utc")
+                || trimmed.eq_ignore_ascii_case("gmt")
+                || trimmed == "Z"
+            {
+                return FixedOffset::east_opt(0);
+            }
+            let rest = if trimmed.len() >= 3
+                && (trimmed[..3].eq_ignore_ascii_case("utc") || trimmed[..3].eq_ignore_ascii_case("gmt"))
+            {
+                trimmed[3..].trim()
+            } else {
+                trimmed
+            };
+            if let Ok(parsed) = rest.parse::<FixedOffset>() {
+                return Some(parsed);
+            }
+            let (sign, digits) = match rest.as_bytes().first().copied()? {
+                b'+' => (1i32, &rest[1..]),
+                b'-' => (-1i32, &rest[1..]),
+                _ => return None,
+            };
+            let (hours, mins) = if let Some((h, m)) = digits.split_once(':') {
+                (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
+            } else if digits.len() == 4 {
+                (digits[..2].parse::<i32>().ok()?, digits[2..].parse::<i32>().ok()?)
+            } else {
+                (digits.parse::<i32>().ok()?, 0)
+            };
+            if !(0..=23).contains(&hours) || !(0..=59).contains(&mins) {
+                return None;
+            }
+            FixedOffset::east_opt(sign * (hours * 3600 + mins * 60))
+        }
+
         let name = input["timezone"].as_str().unwrap_or_default().trim();
         if let Ok(tz) = name.parse() {
             return Self::Named(tz);
         }
-        let offset = if name.eq_ignore_ascii_case("utc")
-            || name.eq_ignore_ascii_case("gmt")
-            || name == "Z"
-        {
-            FixedOffset::east_opt(0)
-        } else {
-            name.trim_start_matches("GMT").parse().ok().or_else(|| {
-                let secs = input["timezone_offset_secs"].as_i64()?;
-                FixedOffset::east_opt(secs.try_into().ok()?)
-            })
-        };
+        let offset = parse_utc_gmt_offset(name).or_else(|| {
+            let secs = input["timezone_offset_secs"].as_i64()?;
+            FixedOffset::east_opt(secs.try_into().ok()?)
+        });
         offset.map(Self::Fixed).unwrap_or(Self::System)
     }
 

@@ -64,6 +64,7 @@
     let editingTarget = $state<{ id: string; baseline: string; expectedRevision: number } | null>(null);
     const editing = $derived(editingTarget?.id ?? null);
     let renameInput = $state<HTMLInputElement>(), renameOpener: HTMLElement | undefined, renameCompositionEndMs = 0;
+    let navPointerActive = false;
 
     const WS_DRAG_PREFIX = 'nola.workspace:';
     function parseWorkspaceDragPayload(raw: string | undefined): string | null {
@@ -265,7 +266,9 @@
         if (next instanceof Node && renameInput?.closest('.rename-form')?.contains(next)) return;
         // A blur fires on pointer-down. Saving here disables the destination before
         // pointer-up can deliver its click. Let that action save and then navigate.
-        if (next instanceof Element && next.hasAttribute('data-conversation-nav')) return;
+        // On macOS Chromium/WebKit, <button> is not mouse-focusable so relatedTarget
+        // falls back to the workspace container; navPointerActive tracks pointer-down.
+        if (navPointerActive || (next instanceof Element && next.closest('[data-conversation-nav]'))) return;
         if (renameDirty && title.trim()) void mutate('rename', undefined, conversation);
         else void closeRename();
     }
@@ -334,6 +337,15 @@
                 workspaceOrder = [...order];
             }
         };
+        const onNavPointerDown = (event: MouseEvent | PointerEvent) => {
+            if (!editing) return;
+            const target = event.target instanceof Element ? event.target.closest('[data-conversation-nav]') : null;
+            if (target && !(target as HTMLButtonElement).disabled) {
+                navPointerActive = true;
+                setTimeout(() => { navPointerActive = false; }, 0);
+            }
+        };
+        document.addEventListener('mousedown', onNavPointerDown, true);
         window.addEventListener('nola:preferences-changed', onPrefsChanged);
         void refreshCorePreferences('conversations').catch(() => {
             if (!disposed && !error) error = 'settings.readFailed';
@@ -343,6 +355,7 @@
             disposed = true;
             exportController?.abort();
             loadController?.abort();
+            document.removeEventListener('mousedown', onNavPointerDown, true);
             window.removeEventListener('nola:preferences-changed', onPrefsChanged);
         };
     });

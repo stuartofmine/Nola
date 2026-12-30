@@ -565,26 +565,24 @@ pub fn audit_git_patch(
             return Err("submodule (mode 160000) change rejected by secondary audit".into());
         }
         if let Some(rest) = line.strip_prefix("diff --git ") {
-            let mut parts = rest.split_whitespace();
-            if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
-                for raw in [a.trim_matches('"'), b.trim_matches('"')] {
-                    let stripped = raw
-                        .strip_prefix("a/")
-                        .or_else(|| raw.strip_prefix("b/"))
-                        .unwrap_or(raw);
-                    touched.insert(validate_patch_path(stripped, &normalized_lease)?);
-                }
+            let (a_raw, b_raw) = parse_diff_git_header_pair(rest)?;
+            for raw in [a_raw, b_raw] {
+                let stripped = raw
+                    .strip_prefix("a/")
+                    .or_else(|| raw.strip_prefix("b/"))
+                    .unwrap_or(&raw);
+                touched.insert(validate_patch_path(stripped, &normalized_lease)?);
             }
         } else if let Some(raw) = line
             .strip_prefix("+++ ")
             .or_else(|| line.strip_prefix("--- "))
         {
-            let trimmed = raw.trim().trim_matches('"');
-            if trimmed != "/dev/null" {
-                let stripped = trimmed
+            let parsed = parse_single_patch_header_path(raw)?;
+            if parsed != "/dev/null" {
+                let stripped = parsed
                     .strip_prefix("a/")
-                    .or_else(|| trimmed.strip_prefix("b/"))
-                    .unwrap_or(trimmed);
+                    .or_else(|| parsed.strip_prefix("b/"))
+                    .unwrap_or(&parsed);
                 touched.insert(validate_patch_path(stripped, &normalized_lease)?);
             }
         } else if let Some(raw) = line
@@ -593,10 +591,8 @@ pub fn audit_git_patch(
             .or_else(|| line.strip_prefix("copy from "))
             .or_else(|| line.strip_prefix("copy to "))
         {
-            touched.insert(validate_patch_path(
-                raw.trim().trim_matches('"'),
-                &normalized_lease,
-            )?);
+            let parsed = parse_single_patch_header_path(raw)?;
+            touched.insert(validate_patch_path(&parsed, &normalized_lease)?);
         }
     }
 
@@ -604,6 +600,49 @@ pub fn audit_git_patch(
         return Err("patch contains no recognizable file headers".into());
     }
     Ok(touched.into_iter().collect())
+}
+
+fn unquote_patch_token(token: &str) -> Result<String, String> {
+    let trimmed = token.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        if inner.contains('\\') {
+            return Err("C-escaped backslash path in git patch header rejected by secondary audit".into());
+        }
+        Ok(inner.to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn parse_single_patch_header_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') {
+        let end = trimmed[1..].find('"').ok_or_else(|| "unterminated quoted path in git patch header".to_string())? + 1;
+        unquote_patch_token(&trimmed[..=end])
+    } else {
+        let without_ts = trimmed.split('\t').next().unwrap_or(trimmed).trim();
+        Ok(without_ts.to_string())
+    }
+}
+
+fn parse_diff_git_header_pair(rest: &str) -> Result<(String, String), String> {
+    let trimmed = rest.trim();
+    if trimmed.starts_with('"') {
+        let end_a = trimmed[1..].find('"').ok_or_else(|| "unterminated quoted a-path in diff --git header".to_string())? + 1;
+        let a = unquote_patch_token(&trimmed[..=end_a])?;
+        let rem = trimmed[end_a + 1..].trim_start();
+        let b = parse_single_patch_header_path(rem)?;
+        return Ok((a, b));
+    }
+    if let Some(split_idx) = trimmed.find(" b/").or_else(|| trimmed.find(" \"b/")) {
+        let a = unquote_patch_token(&trimmed[..split_idx])?;
+        let b = parse_single_patch_header_path(trimmed[split_idx + 1..].trim_start())?;
+        return Ok((a, b));
+    }
+    let mut parts = trimmed.split_whitespace();
+    let a = parts.next().ok_or_else(|| "malformed diff --git header".to_string())?;
+    let b = parts.next().ok_or_else(|| "malformed diff --git header".to_string())?;
+    Ok((unquote_patch_token(a)?, unquote_patch_token(b)?))
 }
 
 fn validate_patch_path(raw: &str, normalized_lease: &[String]) -> Result<String, String> {

@@ -597,12 +597,29 @@ where
     let mut unidentified_removed: Vec<Value> = Vec::new();
     let mut unidentified_retries: Vec<(Value, Value)> = Vec::new();
 
+    let now_ts = nola_types::now_ms();
     for job in queue {
         let job_id = job
             .get("id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        if job
+            .get("next_retry_at_ms")
+            .and_then(|v| v.as_i64())
+            .is_some_and(|ready_at| ready_at > now_ts)
+        {
+            match job_id {
+                Some(id) => {
+                    retry_by_id.insert(id, job);
+                }
+                None => {
+                    let preserved = job.clone();
+                    unidentified_retries.push((job, preserved));
+                }
+            }
+            continue;
+        }
         let ch_id = job
             .get("channel_id")
             .and_then(|v| v.as_str())
@@ -610,23 +627,35 @@ where
         let text = job.get("text").and_then(|v| v.as_str()).unwrap_or("");
         let chat_id = job.get("chat_id").and_then(|v| v.as_str());
         let mut retry_job_opt: Option<Value> = None;
-        if let Ok(Some(ch)) = store.get_module_record::<MessagingChannel>(KIND_MESSAGING, ch_id) {
-            let secret = resolve_channel_secret(store, vault, &ch.id);
-            match deliver(&ch, text, chat_id, secret.as_deref()) {
-                Ok(_) => {
-                    outbound_sent = outbound_sent.saturating_add(1);
-                }
-                Err(e) => {
-                    last_error = Some(e);
-                    let attempts = job.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
-                    if attempts < 3 {
-                        let mut retry_job = job.clone();
-                        if let Some(obj) = retry_job.as_object_mut() {
-                            obj.insert("attempts".into(), json!(attempts));
+        match store.get_module_record::<MessagingChannel>(KIND_MESSAGING, ch_id) {
+            Ok(Some(ch)) => {
+                let secret = resolve_channel_secret(store, vault, &ch.id);
+                match deliver(&ch, text, chat_id, secret.as_deref()) {
+                    Ok(_) => {
+                        outbound_sent = outbound_sent.saturating_add(1);
+                    }
+                    Err(e) => {
+                        last_error = Some(e);
+                        let attempts = job.get("attempts").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+                        if attempts < 3 {
+                            let backoff_ms = (1000i64).saturating_mul(1i64 << attempts.min(10));
+                            let mut retry_job = job.clone();
+                            if let Some(obj) = retry_job.as_object_mut() {
+                                obj.insert("attempts".into(), json!(attempts));
+                                obj.insert("next_retry_at_ms".into(), json!(now_ts.saturating_add(backoff_ms)));
+                            }
+                            retry_job_opt = Some(retry_job);
                         }
-                        retry_job_opt = Some(retry_job);
                     }
                 }
+            }
+            Ok(None) => {
+                // Channel was deleted — drop queued job.
+            }
+            Err(e) => {
+                // Transient SQLite read failure — keep queued job intact for next tick.
+                last_error = Some(e.to_string());
+                retry_job_opt = Some(job.clone());
             }
         }
         match (job_id, retry_job_opt) {

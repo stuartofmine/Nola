@@ -141,6 +141,9 @@ impl ToolHandler for ListDirTool {
                 Err(e) => return err_res("read_dir_error", format!("cannot list {}: {e}", dir.display())),
             };
             for item in rd.flatten() {
+                if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return cancelled_result("list_dir");
+                }
                 let name = item.file_name().to_string_lossy().into_owned();
                 let meta = item.metadata().ok();
                 entries.push((
@@ -148,6 +151,10 @@ impl ToolHandler for ListDirTool {
                     name,
                     meta.as_ref().map_or(0, fs::Metadata::len),
                 ));
+                if entries.len() >= max_entries * 4 {
+                    truncated = true;
+                    break;
+                }
             }
         } else {
             for dent in build_search_walker(&dir, Some(max_depth), false).flatten() {
@@ -308,7 +315,7 @@ impl ToolHandler for GrepTool {
             Err(e) => return e,
         };
         if pattern.len() > 512 {
-            return err_res("invalid_glob", "glob pattern exceeds 512 bytes");
+            return err_res("invalid_regex", "grep pattern exceeds 512 bytes");
         }
         let case_insensitive = args.get("case_insensitive").and_then(Value::as_bool).unwrap_or(false);
         let fixed_strings = args.get("fixed_strings").and_then(Value::as_bool).unwrap_or(false);
@@ -357,10 +364,7 @@ impl ToolHandler for GrepTool {
                     continue;
                 }
             }
-            if dent.metadata().map(|m| m.len() > 10 * 1024 * 1024).unwrap_or(true) {
-                continue;
-            }
-            let Ok(bytes) = fs::read(dent.path()) else {
+            let Ok((_, bytes)) = crate::file_pipeline::read_regular_file_bounded(dent.path(), 10 * 1024 * 1024) else {
                 continue;
             };
             if bytes.iter().take(4096).any(|&b| b == 0) {

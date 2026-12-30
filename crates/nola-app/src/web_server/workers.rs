@@ -400,6 +400,21 @@ pub(super) fn handle_verify_control_route(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_workspace.clone());
             let sandbox_path = body["sandbox_path"].as_str().map(PathBuf::from);
+            if nola_engine::policy::is_sensitive_path(&repo_root.to_string_lossy()).is_some()
+                || sandbox_path
+                    .as_ref()
+                    .is_some_and(|sp| nola_engine::policy::is_sensitive_path(&sp.to_string_lossy()).is_some())
+            {
+                respond_verify_result_api(
+                    req,
+                    Err((
+                        "sensitive_local_path_forbidden",
+                        "access to sensitive local path is forbidden".into(),
+                    )),
+                    crypto_tok,
+                );
+                return;
+            }
             let input = CreateVerifyRunInput {
                 conversation_id: body["conversation_id"]
                     .as_str()

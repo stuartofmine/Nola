@@ -828,6 +828,19 @@ impl ProviderWireAdapter for GeminiAdapter {
             };
             saw_any_chunk = true;
             if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
+                let code_num = err.get("code").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok());
+                let status_str = err.get("status").and_then(Value::as_str).unwrap_or("");
+                let mapped_status = code_num.filter(|s| matches!(*s, 408 | 429 | 500 | 502 | 503 | 504 | 529))
+                    .or_else(|| match status_str {
+                        "RESOURCE_EXHAUSTED" => Some(429),
+                        "INTERNAL" => Some(500),
+                        "UNAVAILABLE" => Some(503),
+                        "DEADLINE_EXCEEDED" => Some(504),
+                        _ => None,
+                    });
+                if let Some(status) = mapped_status {
+                    return Err(LlmError::Status { status, body: err.to_string() });
+                }
                 return Err(LlmError::Wire(format!("gemini SSE error: {err}")));
             }
             acc.set_id_if_none(str_field(&chunk, "responseId"));

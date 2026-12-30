@@ -2,6 +2,8 @@
     import { untrack } from 'svelte';
     import { SvelteMap } from 'svelte/reactivity';
     import { formatToolArguments, formatToolInlinePreview } from '../../lib/chatHelpers';
+    import ChatTextReaderDialog, { type TextReaderSnapshot } from '../ChatTextReaderDialog.svelte';
+    import PrototypeIcon from '../PrototypeIcon.svelte';
     import ToolPayloadCopy from './ToolPayloadCopy.svelte';
     import { classifyToolCallStage, commandNote, commandPayload, formatElapsedDuration, toolCommand } from '../../lib/executionStages';
     import { locale, localizedToolName, t } from '../../lib/i18n';
@@ -19,6 +21,7 @@
         cancelled: 'chatPage.toolCancelled', unknown: 'chatPage.toolUnreported',
     };
     type Pane = keyof typeof labels;
+    let readerSnapshot = $state<TextReaderSnapshot | null>(null);
     // Opening a single call is already an explicit disclosure. Keep its keyed DOM
     // and pane when more calls arrive. Never auto-open calls added to an open history.
     const selected = new SvelteMap<string, Pane | 'auto'>();
@@ -106,7 +109,23 @@
                                         <span class="tool-detail-label">{t($locale, labels[value])}</span>
                                     {/if}
                                 {/each}
-                                <ToolPayloadCopy {text} />
+                                <div class="tool-detail-actions">
+                                    {#if text.length > 480 || text.split('\n').length > 10}
+                                        <button type="button" class="tool-expand-btn"
+                                            title={t($locale, 'shell.markdown.expand')}
+                                            aria-label={t($locale, 'shell.markdown.expand')}
+                                            onclick={() => {
+                                                readerSnapshot = {
+                                                    title: localizedToolName($locale, tc.name),
+                                                    subtitle: t($locale, labels[active]),
+                                                    text,
+                                                };
+                                            }}>
+                                            <PrototypeIcon name="expand" size={14} />
+                                        </button>
+                                    {/if}
+                                    <ToolPayloadCopy {text} />
+                                </div>
                             </div>
                             <pre role="region" aria-label={t($locale, labels[active])} class:tool-summary={active === 'out'} class:interactive-args={active === 'in'} class:tool-command={active === 'command'}>{text}</pre>
                             {#if active === 'command' && note}<p class="command-note">{note}</p>{/if}
@@ -119,6 +138,10 @@
         {/if}
     {/each}
 </div>
+
+{#if readerSnapshot}
+    <ChatTextReaderDialog snapshot={readerSnapshot} onclose={() => { readerSnapshot = null; }} />
+{/if}
 
 <style>
     .tool-inline-preview.command { font-family: var(--font-code, monospace); }
@@ -139,6 +162,10 @@
     .tool-card summary::-webkit-details-marker { display: none; } .tool-card summary:hover { background: var(--surface-subtle); }
     .tool-detail-section { margin-block: 0 var(--tool-after); margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end); min-width: 0; background: var(--surface-subtle); border-radius: 10px; padding: 0 12px var(--tool-body-inset); }
     .tool-detail-head { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--hairline); }
+    .tool-detail-actions { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 8px; }
+    .tool-detail-actions :global(.tool-copy-btn) { margin-inline-start: 0; }
+    .tool-expand-btn { opacity: 0.78; transition: opacity 140ms ease; }
+    .tool-expand-btn:hover, .tool-expand-btn:focus-visible { opacity: 1; }
     .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-detail); }
     .tool-detail-head button { cursor: pointer; box-shadow: none; color: var(--content); } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
     .tool-switch[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 -2px currentColor; }

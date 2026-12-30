@@ -90,7 +90,24 @@ const RECONNECT_ALARM_NAME = "nola_native_reconnect";
 function ensureReconnectAlarm() {
   if (!chrome.alarms || typeof chrome.alarms.create !== "function") return;
   try {
-    chrome.alarms.create(RECONNECT_ALARM_NAME, { periodInMinutes: 0.5 });
+    if (typeof chrome.alarms.get === "function") {
+      chrome.alarms.get(RECONNECT_ALARM_NAME, (existing) => {
+        if (!existing) {
+          try {
+            chrome.alarms.create(RECONNECT_ALARM_NAME, { periodInMinutes: 0.5 });
+          } catch (_) {}
+        }
+      });
+    } else {
+      chrome.alarms.create(RECONNECT_ALARM_NAME, { periodInMinutes: 0.5 });
+    }
+  } catch (_) {}
+}
+
+function clearReconnectAlarm() {
+  if (!chrome.alarms || typeof chrome.alarms.clear !== "function") return;
+  try {
+    chrome.alarms.clear(RECONNECT_ALARM_NAME);
   } catch (_) {}
 }
 
@@ -183,6 +200,7 @@ function connectNativeHost() {
       nativeConnectedAt = Date.now();
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
+      clearReconnectAlarm();
       setNativeStatus("connected", `Connected to ${HOST_NAME}.`);
       return;
     }

@@ -14,7 +14,7 @@ pub(crate) use directory::handoff_directory;
 mod side;
 mod transcript;
 mod turn;
-pub(crate) use side::{promote_side_question, side_question};
+pub(crate) use side::{promote_side_question, side_question, side_question_with_cancel};
 pub(crate) use transcript::{export_text, register_history_tool};
 pub(crate) use turn::{finish_interrupted_turns, TurnPermit};
 

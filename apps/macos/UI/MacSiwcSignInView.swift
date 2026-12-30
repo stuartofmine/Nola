@@ -64,6 +64,19 @@ import AppKit
                         try Task.checkCancellation()
                         guard self.generation == generation else { return }
                         flow = value
+                        if value.phase == "committed" {
+                            NSApplication.shared.activate(ignoringOtherApps: true)
+                            if let account = value.account {
+                                discoveringModels = true
+                                let catalog = try makeBridge(application)
+                                defer { catalog.close() }
+                                if let discoveredID = try? await catalog.discoverModels(account: account),
+                                   !Task.isCancelled, self.generation == generation {
+                                    connectionID = discoveredID
+                                }
+                                discoveringModels = false
+                            }
+                        }
                     }
                     if value.phase == "failed" { error = MacSiwcBridgeFailure.sanitized(value.error).localizedDescription }
                     guard ["preparing", "awaiting_authorization"].contains(value.phase) else { break }

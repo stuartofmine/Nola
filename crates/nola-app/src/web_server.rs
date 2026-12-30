@@ -654,7 +654,23 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
 
     if json_mode {
         println!("{}", server_started_handshake_full(&host, bound_port, &host_id, &access_token, &token_path));
-    } else { println!("Nola v2 WebHost listening on http://{host}:{bound_port}"); }
+    } else {
+        println!("Nola v2 WebHost listening on http://{host}:{bound_port}");
+        if load_active_config(&store).llm.connections.is_empty() {
+            let tip = crate::tui::i18n::TuiLocale::detect().pick([
+                "Tip: No model is configured yet — open the URL above in your browser (or run `nola config`) to add your first model.",
+                "提示：当前尚未配置模型 — 请在浏览器打开上方地址（或运行 `nola config`）完成首个模型配置。",
+                "提示：目前尚未設定模型 — 請在瀏覽器開啟上方網址（或執行 `nola config`）完成首個模型設定。",
+                "ヒント：モデルが未設定です — 上記 URL をブラウザで開くか `nola config` を実行して最初のモデルを設定してください。",
+                "팁: 아직 설정된 모델이 없습니다 — 브라우저에서 위 주소를 열거나 `nola config`를 실행해 첫 모델을 설정하세요.",
+                "Tipp: Noch kein Modell konfiguriert — öffne die URL oben im Browser (oder führe `nola config` aus).",
+                "Consejo: Aún no hay modelos configurados — abre la URL anterior en tu navegador (o ejecuta `nola config`).",
+                "Astuce : Aucun modèle configuré — ouvrez l’URL ci-dessus dans votre navigateur (ou lancez `nola config`).",
+                "Совет: Модель ещё не настроена — откройте адрес выше в браузере (или запустите `nola config`).",
+            ]);
+            println!("{tip}");
+        }
+    }
     let _ = std::io::stdout().flush();
 
     if relay_enable_flag || relay_urls_override.is_some() || std::env::var("NOLA_RELAY_ENABLED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
@@ -1241,7 +1257,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(file) => {
                         let resp = Response::from_file(file).with_status_code(StatusCode(200))
                             .with_header(hdr(b"Content-Type", b"application/octet-stream"))
-                            .with_header(hdr(b"Content-Disposition", format!("attachment; filename=\"{disp_name}\"").as_bytes()));
+                            .with_header(disposition_header(&disp_name, false));
                         let _ = req.respond(resp);
                         let _ = fs::remove_dir_all(&stage_dir);
                     }
@@ -2441,7 +2457,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             let cfg = load_active_config(&store);
             let llm = LlmClient::new(120).ok();
-            let route = resolve_model_route(&cfg).ok();
+            let sess = crate::runtime_state::get_session_case_insensitive(&store, &conv_id).ok().flatten();
+            let route = crate::conversation_model::stored_route(&store, &cfg, sess.as_ref())
+                .or_else(|_| resolve_model_route(&cfg))
+                .ok()
+                .map(|mut r| {
+                    crate::config::ensure_fresh_route_credentials(&store, &mut r);
+                    r
+                });
             match compact_session_now(&store, llm.as_ref(), route.as_ref(), &conv_id) {
                 Ok(mut report) => {
                     let before = report["before_messages"].as_u64().unwrap_or_default();
@@ -2608,6 +2631,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         obj.insert("reasoning".into(), json!(lt.reasoning));
                         obj.insert("reply_progress".into(), json!(lt.reply_progress));
                         obj.insert("toolCalls".into(), json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()));
+                        obj.insert("stage".into(), json!(lt.stage));
+                        if let Some(backend) = lt.execution_backend { obj.insert("execution_backend".into(), json!(backend)); }
+                        if !lt.model.is_empty() { obj.insert("model".into(), json!(lt.model)); }
+                        if let Some(attr) = lt.reply_attribution.filter(|a| a.kind != nola_types::ReplyAttributionKind::Nola) {
+                            obj.insert("reply_attribution".into(), json!(attr));
+                        }
                     }
                 }
                 reply(req, 200, &payload);
@@ -2652,6 +2681,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         obj.insert("reasoning".into(), json!(lt.reasoning));
                         obj.insert("reply_progress".into(), json!(lt.reply_progress));
                         obj.insert("toolCalls".into(), json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()));
+                        obj.insert("stage".into(), json!(lt.stage));
+                        if let Some(backend) = lt.execution_backend { obj.insert("execution_backend".into(), json!(backend)); }
+                        if !lt.model.is_empty() { obj.insert("model".into(), json!(lt.model)); }
+                        if let Some(attr) = lt.reply_attribution.filter(|a| a.kind != nola_types::ReplyAttributionKind::Nola) {
+                            obj.insert("reply_attribution".into(), json!(attr));
+                        }
                     }
                 }
                 reply_ok(req, &payload, crypto_tok);
@@ -2990,12 +3025,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let has_standalone_slot_update = has_default_image_model || has_routing_update;
             let has_conn_update = endpoint.is_some() || protocol.is_some() || model.is_some() || api_key.is_some() || clear;
             let is_chatgpt_plan = conn_id.starts_with("chatgpt-plan:");
+            if is_chatgpt_plan && !plan_local_trust {
+                return reply_err(req, 403, "chatgpt_plan_local_only", crypto_tok);
+            }
             if !is_chatgpt_plan && (has_conn_update || !has_standalone_slot_update) {
                 if let Err(code) = cfg.edit_connection(&conn_id, endpoint, protocol, model.as_deref(), api_key, clear) {
                     return reply_err(req, 400, code, crypto_tok);
                 }
             }
-            if let Some(m) = model { cfg.llm.default_model = Some(DefaultModelSelection { connection: conn_id, model: m }); }
+            let updated_default_model = if let Some(m) = model {
+                let normalized_model = if is_chatgpt_plan {
+                    m.strip_prefix(&conn_id)
+                        .and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix(':')))
+                        .unwrap_or(&m)
+                        .trim()
+                        .to_string()
+                } else {
+                    m
+                };
+                cfg.llm.default_model = Some(DefaultModelSelection {
+                    connection: conn_id.clone(),
+                    model: normalized_model.clone(),
+                });
+                Some(normalized_model)
+            } else {
+                None
+            };
             if has_default_image_model { crate::config::apply_image_model_value(&body, &mut cfg.llm); }
             if let Some(obj) = body.as_object().filter(|_| has_routing_update) {
                 crate::config::apply_subagent_routing_object(obj, &mut cfg.llm);
@@ -3003,8 +3058,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Err((code, _)) = edit.commit(&store, changes_key, None) {
                 reply_err(req, code_http_status(code), code, crypto_tok);
             } else {
+                if let Some(ref chosen_model) = updated_default_model {
+                    // Keep `product_setting:chat.default_model` in lockstep when an explicit
+                    // profile override existed previously so native & Web never diverge.
+                    if let Ok(crate::product_settings::ChatDefaultModelSelection::Profile(_)) =
+                        crate::product_settings::chat_default_model(&store)
+                    {
+                        let pid = if is_chatgpt_plan {
+                            format!("{conn_id}/{chosen_model}")
+                        } else {
+                            format!("conn:{conn_id}:{chosen_model}")
+                        };
+                        let val = json!({"version": 1, "selection": {"kind": "profile", "profile_id": pid}});
+                        let _ = crate::product_settings::write(
+                            &store,
+                            "chat.default_model",
+                            Some((val.clone(), val.to_string())),
+                            None,
+                            false,
+                            now_ms(),
+                        );
+                    }
+                }
                 sync_web_model_profiles_cache(&store);
-                reply(req, 200, &build_model_profiles_response(&store));
+                let mut payload = build_model_profiles_response(&store);
+                if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+                reply(req, 200, &payload);
             }
         }
         (Method::Post, "/api/model-profiles/catalog/replace") => {
@@ -3829,14 +3908,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let _ = store.append_event(&conv_id, "chat_user", json!({"content": if format == "script" { &name } else { &prompt }, "attachments": []}), 50_000);
 
-            let exec_result: Result<(String, String, Vec<Value>, &'static str), String> = if format == "script" {
+            let exec_result: Result<(String, String, Vec<Value>, &'static str), (String, String, Vec<Value>)> = if format == "script" {
                 nola_modules::scheduler::execute_script(&action, &suite.workspace_root, &ws_root_path,
                     turn_policy.effective_permission_profile, network_allowed, Arc::new(AtomicBool::new(false)), 60)
                     .map(|out| (out, String::new(), Vec::new(), "action_completed"))
+                    .map_err(|e| (e, String::new(), Vec::new()))
             } else if format == "webhook" {
                 nola_modules::scheduler::deliver_webhook(action.str_or(&["url"], ""), network_allowed, json!({
                     "automationId": action_id, "name": name, "prompt": prompt, "payload": body.get("payload"), "triggeredAt": now_iso,
-                })).map(|out| (out, String::new(), Vec::new(), "action_completed"))
+                }))
+                .map(|out| (out, String::new(), Vec::new(), "action_completed"))
+                .map_err(|e| (e, String::new(), Vec::new()))
             } else {
                 let mut effective_prompt = prompt.clone();
                 if format == "data_source" {
@@ -3858,93 +3940,111 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                     }
                 }
-                resolve_model_route(&cfg).and_then(|mut route| {
-                    crate::config::ensure_fresh_route_credentials(&store, &mut route);
-                    let caller: Arc<dyn ModelCaller> = Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                    let mut policy = crate::turn_context::hydrate_effective_policy(
-                        &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
-                    );
-                    nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
-                    let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
-                    let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
-                    let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);
-                    let mut ctx = ToolContext::new(&ws_root_path);
-                    ctx.permission_profile = policy.profile;
-                    ctx.network_allowed = network_allowed;
-                    let run_cfg = AgentRunConfig {
-                        session_id: Some(conv_id.clone()), resume: false, route,
-                        frozen_system_blocks: build_frozen_system_blocks(&ws_root_path, &cfg),
-                        host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
-                        policy, hooks, approval: None, max_steps: 12, force_tool_set: ForceToolSet::Auto,
-                        stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),
-                        auto_recall_memory: turn_policy.auto_recall_memory, inbox: None,
-                    };
-                    let mut reasoning_buf = String::new();
-                    let mut tool_calls_buf: Vec<Value> = Vec::new();
-                    let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
-                    let run_res = engine.run(&ctx, &effective_prompt, run_cfg, |ev| match ev {
-                        nola_engine::AgentEvent::StreamReset => {
-                            reasoning_buf.clear();
-                        }
-                        nola_engine::AgentEvent::ReasoningDelta { delta } => {
-                            reasoning_buf.push_str(&delta);
-                        }
-                        nola_engine::AgentEvent::ToolStarted { call_id, name, arguments } => {
-                            let idx = tool_calls_buf.len();
-                            tool_index_by_id.insert(call_id.clone(), idx);
-                            tool_calls_buf.push(json!({
-                                "call_id": call_id,
-                                "name": name,
-                                "arguments": arguments,
-                                "status": "running",
-                                "ok": false,
-                                "summary": "",
-                            }));
-                        }
-                        nola_engine::AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
-                            let status = if cancelled {
-                                "cancelled"
-                            } else if is_error {
-                                "failed"
-                            } else {
-                                "completed"
-                            };
-                            let ok = !cancelled && !is_error;
-                            if let Some(&idx) = tool_index_by_id.get(&call_id) {
-                                if let Some(entry) = tool_calls_buf.get_mut(idx) {
-                                    entry["status"] = json!(status);
-                                    entry["ok"] = json!(ok);
-                                    entry["is_error"] = json!(is_error);
-                                    entry["summary"] = json!(summary);
+                match resolve_model_route(&cfg) {
+                    Err(e) => Err((e, String::new(), Vec::new())),
+                    Ok(mut route) => {
+                        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+                        match crate::config::http_model_caller(300) {
+                            Err(e) => Err((e.to_string(), String::new(), Vec::new())),
+                            Ok(http_caller) => {
+                                let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
+                                let mut policy = crate::turn_context::hydrate_effective_policy(
+                                    &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
+                                );
+                                nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
+                                let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
+                                let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
+                                let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);
+                                let mut ctx = ToolContext::new(&ws_root_path);
+                                ctx.permission_profile = policy.profile;
+                                ctx.network_allowed = network_allowed;
+                                let run_cfg = AgentRunConfig {
+                                    session_id: Some(conv_id.clone()), resume: false, route,
+                                    frozen_system_blocks: build_frozen_system_blocks(&ws_root_path, &cfg),
+                                    host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
+                                    policy, hooks, approval: None, max_steps: 12, force_tool_set: ForceToolSet::Auto,
+                                    stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),
+                                    auto_recall_memory: turn_policy.auto_recall_memory, inbox: None,
+                                };
+                                let mut reasoning_buf = String::new();
+                                let mut tool_calls_buf: Vec<Value> = Vec::new();
+                                let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
+                                let run_res = engine.run(&ctx, &effective_prompt, run_cfg, |ev| match ev {
+                                    nola_engine::AgentEvent::StreamReset => {
+                                        reasoning_buf.clear();
+                                    }
+                                    nola_engine::AgentEvent::ReasoningDelta { delta } => {
+                                        reasoning_buf.push_str(&delta);
+                                    }
+                                    nola_engine::AgentEvent::ToolStarted { call_id, name, arguments } => {
+                                        let idx = tool_calls_buf.len();
+                                        tool_index_by_id.insert(call_id.clone(), idx);
+                                        tool_calls_buf.push(json!({
+                                            "call_id": call_id,
+                                            "name": name,
+                                            "arguments": arguments,
+                                            "status": "running",
+                                            "ok": false,
+                                            "summary": "",
+                                        }));
+                                    }
+                                    nola_engine::AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
+                                        let status = if cancelled {
+                                            "cancelled"
+                                        } else if is_error {
+                                            "failed"
+                                        } else {
+                                            "completed"
+                                        };
+                                        let ok = !cancelled && !is_error;
+                                        if let Some(&idx) = tool_index_by_id.get(&call_id) {
+                                            if let Some(entry) = tool_calls_buf.get_mut(idx) {
+                                                entry["status"] = json!(status);
+                                                entry["ok"] = json!(ok);
+                                                entry["is_error"] = json!(is_error);
+                                                entry["summary"] = json!(summary);
+                                            }
+                                        } else {
+                                            tool_calls_buf.push(json!({
+                                                "call_id": call_id,
+                                                "name": name,
+                                                "status": status,
+                                                "ok": ok,
+                                                "is_error": is_error,
+                                                "summary": summary,
+                                            }));
+                                        }
+                                    }
+                                    _ => {}
+                                });
+                                for entry in &mut tool_calls_buf {
+                                    if entry["status"].as_str() == Some("running") {
+                                        entry["status"] = json!("failed");
+                                        entry["ok"] = json!(false);
+                                        entry["is_error"] = json!(true);
+                                    }
                                 }
-                            } else {
-                                tool_calls_buf.push(json!({
-                                    "call_id": call_id,
-                                    "name": name,
-                                    "status": status,
-                                    "ok": ok,
-                                    "is_error": is_error,
-                                    "summary": summary,
-                                }));
+                                match run_res {
+                                    Ok(res) if res.cancelled => Err((nola_engine::AgentError::Cancelled.to_string(), reasoning_buf, tool_calls_buf)),
+                                    Ok(res) => {
+                                        let kind = match res.stop_reason.as_deref() {
+                                            Some("approval_required") => "approval_required",
+                                            Some(_) => "incomplete",
+                                            None => "answered",
+                                        };
+                                        Ok((res.final_text, reasoning_buf, tool_calls_buf, kind))
+                                    }
+                                    Err(err) => Err((err.to_string(), reasoning_buf, tool_calls_buf)),
+                                }
                             }
                         }
-                        _ => {}
-                    });
-                    run_res.and_then(|res| {
-                        if res.cancelled {
-                            Err(nola_engine::AgentError::Cancelled)
-                        } else if let Some(reason) = res.stop_reason {
-                            Ok((res.final_text, reasoning_buf, tool_calls_buf, if reason == "approval_required" { "approval_required" } else { "incomplete" }))
-                        } else {
-                            Ok((res.final_text, reasoning_buf, tool_calls_buf, "answered"))
-                        }
-                    }).map_err(|e| e.to_string())
-                })
+                    }
+                }
             };
 
             let (summary, reasoning_text, tool_calls_val, terminal_kind, failure) = match exec_result {
                 Ok((text, reasoning, calls, kind)) => (text, reasoning, calls, kind, None),
-                Err(e) => (format!("Automation failed: {e}"), String::new(), Vec::new(), "failed", Some(e)),
+                Err((e, reasoning, calls)) => (format!("Automation failed: {e}"), reasoning, calls, "failed", Some(e)),
             };
             let _ = store.append_event(&conv_id, "chat_assistant",
                 json!({"content": &summary, "reasoning": &reasoning_text, "toolCalls": &tool_calls_val, "uiSurfaces": []}), 50_000);

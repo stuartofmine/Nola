@@ -182,7 +182,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         media: [[String: Any]] = [], documents: [[String: String]] = [], systemBlocks: [[String: Any]] = [],
         route: [String: Any], deviceTools: [[String: Any]],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
-        permissionProfile: String, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
+        permissionProfile: String? = nil, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
         onPumpCreated: @MainActor @Sendable (AppleCoreAgentTurnPump) -> Void,
         callbacks: IOSCoreAgentTurnCallbacks
     ) async throws -> IOSCoreAgentTurnResult {
@@ -197,9 +197,9 @@ nonisolated enum IOSCoreAgentTurnRunner {
             // iOS schedules data sources and tasks itself. Nothing here would ever run a Core automation.
             "disable_builtin_tools": ["automation_manage"],
         ]
-        // Do NOT stamp `"permission_profile"` onto normal interactive turns; Core resolves
-        // live conversation / Bot permission policy authoritatively (matching Android).
-        _ = permissionProfile
+        if let permissionProfile, !permissionProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req["permission_profile"] = permissionProfile
+        }
         if let userContentJSON { req["user_content_json"] = userContentJSON }
         if let goalInstruction { req["goal_instruction"] = try goalInstruction.foundationValue() }
         if let queuedMessageID { req["queued_message_id"] = queuedMessageID }

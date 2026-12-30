@@ -2,16 +2,21 @@
 // Serialized into Chrome's isolated world. Managed CDP uses the same reader
 // with limit=0 because it indexes its own element refs and shadow roots.
 function collectPageState(limit) {
+  const encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+  const utf8Len = (s) => (encoder ? encoder.encode(s).length : s.length * 3);
   function readViewport() {
     if (!document.body) return "";
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     const lines = [];
     let length = 0;
+    let bytes = 0;
     let lastY = -Infinity;
     // A clipped panel can have thousands of text nodes inside the window's
     // coordinates. Check actual painted lines, not just the parent's bounds.
-    for (let scanned = 0; scanned < 25000 && length < 4000; scanned++) {
+    // Bound both UTF-16 code units (2800) and UTF-8 bytes (8 KiB) so CJK-heavy
+    // pages stay comfortably within Nola's 24 KiB OutputStore inline budget.
+    for (let scanned = 0; scanned < 25000 && length < 2800 && bytes < 8192; scanned++) {
       const node = walker.nextNode();
       if (!node) break;
       const parent = node.parentElement;
@@ -44,10 +49,14 @@ function collectPageState(limit) {
         if (a?.startContainer === node) start = a.startOffset;
         if (b?.startContainer === node && b.startOffset > start) end = b.startOffset;
       }
-      const text = node.data.slice(start, Math.min(end, start + 4000 - length)).replace(/\s+/g, " ").trim();
+      const text = node.data.slice(start, Math.min(end, start + 2800 - length)).replace(/\s+/g, " ").trim();
       if (text) {
-        lines.push(Math.abs(lastY - first.y) > first.height * 0.65 ? "\n" : " ", text);
+        const sep = Math.abs(lastY - first.y) > first.height * 0.65 ? "\n" : " ";
+        const addBytes = utf8Len(text) + 1;
+        if (bytes + addBytes > 8192 && lines.length > 0) break;
+        lines.push(sep, text);
         length += text.length + 1;
+        bytes += addBytes;
         lastY = last.y;
       }
     }
@@ -107,7 +116,7 @@ function collectPageState(limit) {
     const selector = node === document.body ? "body > " + path : path;
     return unique(selector) ? selector : "";
   };
-  const maxElements = Math.min(Math.max(Number(limit) || 80, 1), 80);
+  const maxElements = Math.min(Math.max(Number(limit) || 55, 1), 55);
   const onscreen = [];
   const other = [];
   for (const el of document.querySelectorAll(

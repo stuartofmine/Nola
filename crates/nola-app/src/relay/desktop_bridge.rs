@@ -713,7 +713,7 @@ impl DesktopRelayBridge {
             .filter(|s| !s.trim().is_empty());
         let runtime = crate::shared_conversation_runtime();
         let runtime_snapshot = active_conv.map(|cid| {
-            let snap = runtime.snapshot(cid);
+            let snap = crate::runtime_state::hydrated_conversation_snapshot(&self.ctx.store, &runtime, cid);
             serde_json::to_value(snap).unwrap_or(Value::Null)
         });
         let pending_interactions: Vec<Value> = runtime
@@ -973,11 +973,15 @@ impl DesktopRelayBridge {
                 };
                 match line_rx.recv_timeout(wait) {
                     Ok(line) => {
-                        let urgent = line.contains("approval_requested")
+                        let urgent = line.contains("permission_requested")
+                            || line.contains("approval_requested")
+                            || line.contains("user_question")
                             || line.contains("question_requested")
                             || line.contains("device_tool_request")
                             || line.contains("stream_reset")
                             || line.contains("StreamReset")
+                            || line.contains("turn_completed")
+                            || line.contains("[DONE]")
                             || line.contains("\"type\":\"done\"")
                             || line.contains("\"type\":\"error\"");
                         if batch.is_empty() {

@@ -25,7 +25,6 @@ use crate::McpError;
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const SSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SSE_READ_POLL_TIMEOUT: Duration = Duration::from_millis(250);
-const SSE_HTTPS_READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_MCP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -329,17 +328,18 @@ impl McpConnection {
                 let closed = Arc::new(AtomicBool::new(false));
                 let (p_bg, c_bg, f_bg, pr_bg) = (Arc::clone(&pending), Arc::clone(&closed), Arc::clone(&flags), Arc::clone(&progress_handlers));
                 thread::spawn(move || {
-                    let (mut reader, mut line, mut reason) = (BufReader::new(stdout), String::new(), "mcp stdio closed");
+                    let (mut reader, mut raw_line, mut reason) = (BufReader::new(stdout), Vec::new(), "mcp stdio closed");
                     loop {
-                        match read_bounded_line(&mut reader, &mut line, MAX_MCP_FRAME_BYTES) {
+                        match read_bounded_line(&mut reader, &mut raw_line, MAX_MCP_FRAME_BYTES) {
                             BoundedLine::Eof | BoundedLine::Error => break,
                             BoundedLine::TooLarge => { reason = "mcp stdio frame exceeded 16 MiB limit"; break; }
                             BoundedLine::TimedOut => continue,
                             BoundedLine::Line => {
+                                let line = String::from_utf8_lossy(&raw_line);
                                 if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
                                     dispatch_rpc_frame(&p_bg, &f_bg, &pr_bg, val);
                                 }
-                                line.clear();
+                                raw_line.clear();
                             }
                         }
                     }
@@ -373,7 +373,9 @@ impl McpConnection {
                         let (r, h) = open_plain_http_sse(&url, &hmap)?;
                         (r, Some(h))
                     } else {
-                        let sse_client = build_mcp_http_client(&url, Some(SSE_HTTPS_READ_POLL_TIMEOUT), Some(Duration::from_secs(10)))?;
+                        // Do not set a total response timeout on long-lived HTTPS SSE streams;
+                        // bound TCP/TLS handshake via connect_timeout instead.
+                        let sse_client = build_mcp_http_client(&url, None, Some(Duration::from_secs(10)))?;
                         let resp = sse_client.get(&url).headers(hmap).send().map_err(|e| McpError::Transport(e.to_string()))?;
                         if !resp.status().is_success() {
                             return Err(McpError::Transport(format!("mcp sse GET returned HTTP {}", resp.status())));
@@ -735,7 +737,7 @@ fn consume_sse_stream<R: BufRead>(
     reader: &mut R, stop: Option<&AtomicBool>, flush_on_error: bool,
     mut on_event: impl FnMut(&str, &str) -> ControlFlow<()>,
 ) -> Result<(), &'static str> {
-    let (mut line, mut current_event, mut data_lines, mut event_bytes) = (String::new(), String::new(), Vec::new(), 0usize);
+    let (mut raw_line, mut current_event, mut data_lines, mut event_bytes) = (Vec::new(), String::new(), Vec::new(), 0usize);
     let mut flush = |ev: &mut String, data: &mut Vec<String>, bytes: &mut usize| -> bool {
         *bytes = 0;
         if data.is_empty() { ev.clear(); return true; }
@@ -745,7 +747,7 @@ fn consume_sse_stream<R: BufRead>(
         cont
     };
     while !stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        match read_bounded_line(reader, &mut line, MAX_MCP_FRAME_BYTES) {
+        match read_bounded_line(reader, &mut raw_line, MAX_MCP_FRAME_BYTES) {
             BoundedLine::TimedOut if stop.is_some() => continue,
             BoundedLine::TimedOut | BoundedLine::Error => {
                 if flush_on_error { let _ = flush(&mut current_event, &mut data_lines, &mut event_bytes); }
@@ -755,7 +757,8 @@ fn consume_sse_stream<R: BufRead>(
             BoundedLine::Eof => { let _ = flush(&mut current_event, &mut data_lines, &mut event_bytes); break; }
             BoundedLine::Line => {
                 if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) { break; }
-                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                let decoded = String::from_utf8_lossy(&raw_line);
+                let trimmed = decoded.trim_end_matches(&['\r', '\n'][..]);
                 if trimmed.is_empty() {
                     if !flush(&mut current_event, &mut data_lines, &mut event_bytes) { break; }
                 } else if let Some(ev) = trimmed.strip_prefix("event:") {
@@ -766,7 +769,7 @@ fn consume_sse_stream<R: BufRead>(
                     if event_bytes > MAX_MCP_FRAME_BYTES { return Err("event exceeded 16 MiB limit"); }
                     data_lines.push(piece.to_string());
                 }
-                line.clear();
+                raw_line.clear();
             }
         }
     }
@@ -867,11 +870,11 @@ fn decode_prompt_message(val: &Value) -> Option<McpPromptMessage> {
 
 enum BoundedLine { Eof, Line, TooLarge, TimedOut, Error }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut String, max_bytes: usize) -> BoundedLine {
+fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: usize) -> BoundedLine {
     let remaining = max_bytes.saturating_sub(buf.len());
-    match reader.by_ref().take((remaining as u64).saturating_add(1)).read_line(buf) {
+    match reader.by_ref().take((remaining as u64).saturating_add(1)).read_until(b'\n', buf) {
         Ok(0) => if buf.is_empty() { BoundedLine::Eof } else { BoundedLine::Line },
-        Ok(_) => if buf.len() > max_bytes || (!buf.ends_with('\n') && buf.len() >= max_bytes) {
+        Ok(_) => if buf.len() > max_bytes || (!buf.ends_with(b"\n") && buf.len() >= max_bytes) {
             BoundedLine::TooLarge
         } else {
             BoundedLine::Line
@@ -936,12 +939,13 @@ fn read_sse_header_line<R: BufRead>(
     reader: &mut R, buf: &mut String, max_bytes: usize,
     deadline: Instant, shutdown_handle: &SseShutdownHandle, label: &str,
 ) -> Result<(), McpError> {
+    let mut raw = Vec::new();
     loop {
         if Instant::now() >= deadline {
             shutdown_handle.shutdown();
             return Err(McpError::Transport(format!("timed out waiting for MCP SSE HTTP {label}")));
         }
-        match read_bounded_line(reader, buf, max_bytes) {
+        match read_bounded_line(reader, &mut raw, max_bytes) {
             BoundedLine::TimedOut => continue,
             BoundedLine::TooLarge => {
                 shutdown_handle.shutdown();
@@ -951,7 +955,10 @@ fn read_sse_header_line<R: BufRead>(
                 shutdown_handle.shutdown();
                 return Err(McpError::Transport(format!("mcp sse connection closed before HTTP {label}")));
             }
-            BoundedLine::Line => return Ok(()),
+            BoundedLine::Line => {
+                buf.push_str(&String::from_utf8_lossy(&raw));
+                return Ok(());
+            }
         }
     }
 }

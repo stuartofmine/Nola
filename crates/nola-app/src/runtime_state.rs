@@ -1080,6 +1080,8 @@ pub(crate) fn configure_with_settings(
                 if let Some(fields) = meta.as_object_mut() {
                     fields.remove("permissionProfile");
                     fields.remove("permission_profile");
+                    fields.remove("permissionProfileExplicit");
+                    fields.remove("permission_profile_explicit");
                 }
                 mirror_permission(tx, id, None)?;
             }
@@ -1152,12 +1154,25 @@ pub(crate) fn configure_with_settings(
         }
         let pinned = body.bool_any(&["isPinned"]);
         ConversationShelf::write(&mut meta, pinned, body.bool_any(&["isArchived", "is_archived"]), now_ms());
-        if let Some(backend) = body.get("executionBackend").or_else(|| body.get("execution_backend")) {
-            let backend = parse_execution_backend(backend)
-                .ok_or_else(|| abort("invalid_argument", "invalid execution_backend".into()))?;
-            meta["executionBackend"] = json!(backend);
-            meta["executionBackendExplicit"] = json!(true);
-            if let Some(fields) = meta.as_object_mut() { fields.remove("execution_backend"); }
+        if let Some(raw_backend) = body.get("executionBackend").or_else(|| body.get("execution_backend")) {
+            let backend = parse_execution_backend(raw_backend);
+            if backend.is_none()
+                && !raw_backend.is_null()
+                && !raw_backend.as_str().is_some_and(|s| s.trim().is_empty())
+            {
+                return Err(abort("invalid_argument", "invalid execution_backend".into()));
+            }
+            if let Some(id) = backend {
+                meta["executionBackend"] = json!(id);
+                meta["executionBackendExplicit"] = json!(true);
+            } else if let Some(fields) = meta.as_object_mut() {
+                fields.remove("executionBackend");
+                fields.remove("executionBackendExplicit");
+            }
+            if let Some(fields) = meta.as_object_mut() {
+                fields.remove("execution_backend");
+                fields.remove("execution_backend_explicit");
+            }
         }
         if let Some(model) = patch.get("model_override") {
             if !is_native { clear_native_selection(tx, id)?; }

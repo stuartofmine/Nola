@@ -241,7 +241,11 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
         if canonical.workspace_root.trim().is_empty() {
             canonical.workspace_root = default_workspace.display().to_string();
         }
-        if canonical.schedule.split_whitespace().count() != 5 {
+        if a.str("frequency").is_some_and(|f| {
+            matches!(f.trim().to_ascii_lowercase().as_str(), "manual" | "on_demand" | "webhook")
+        }) {
+            canonical.schedule.clear();
+        } else if canonical.schedule.split_whitespace().count() != 5 {
             if let Some(freq) = a.str("frequency") {
                 canonical.schedule = a.str_trimmed("cron").map(str::to_owned).unwrap_or_else(|| {
                     derive_cron_from_frequency(freq, a.str("time"), raw.get("weekday"))
@@ -763,6 +767,29 @@ fn start_occurrence(
             return Ok(false);
         }
         let session_id = format!("auto_{}", occurrence.id);
+        let started_ms = now_ms();
+        let ws_root = if occurrence.definition.workspace_root.trim().is_empty() {
+            String::new()
+        } else {
+            occurrence.definition.workspace_root.clone()
+        };
+        tx.upsert_session(&nola_types::Session {
+            id: session_id.clone(),
+            title: occurrence.definition.name.clone(),
+            workspace_root: ws_root,
+            model_connection: None,
+            model_id: None,
+            created_at_ms: started_ms,
+            updated_at_ms: started_ms,
+        })?;
+        tx.set_kv(
+            &format!("conv_meta:{session_id}"),
+            &serde_json::json!({
+                "origin": "automation",
+                "automationId": occurrence.definition.id,
+                "trigger": "scheduled",
+            }),
+        )?;
         let prompt = if live["format"] == "script" { &occurrence.definition.name } else { &occurrence.definition.prompt };
         tx.append_event(
             &session_id,

@@ -98,7 +98,22 @@ export function createAdaptiveStreamPacer(
     let lastPush = 0;
     let firstText = true;
     let firstReasoning = true;
+    let draining = false;
+    let drainResolvers: Array<() => void> = [];
+    let drainFallbackTimer: number | undefined;
     const coarse = window.matchMedia('(pointer: coarse)').matches;
+
+    function resolveDrainWaiters() {
+        draining = false;
+        if (drainFallbackTimer !== undefined) {
+            clearTimeout(drainFallbackTimer);
+            drainFallbackTimer = undefined;
+        }
+        if (drainResolvers.length > 0) {
+            const waiters = drainResolvers.splice(0, drainResolvers.length);
+            for (const resolve of waiters) resolve();
+        }
+    }
 
     function stopTimers() {
         if (frame !== undefined) cancelAnimationFrame(frame);
@@ -115,6 +130,7 @@ export function createAdaptiveStreamPacer(
         lastTick = 0;
         firstText = true;
         firstReasoning = true;
+        resolveDrainWaiters();
     }
 
     function flush() {
@@ -127,11 +143,15 @@ export function createAdaptiveStreamPacer(
         textBuf = '';
         reasoningBuf = '';
         if (t || r) emit(t, r);
+        resolveDrainWaiters();
     }
 
     function stepBuffer(buf: string, carry: number, elapsed: number, isFirst: boolean): [string, string, number] {
-        // The first words appear at once.
-        const [cut, rest] = revealStep(buf, elapsed, isFirst ? 1 : (performance.now() - lastPush) / 1000, carry);
+        // During completion drain, accelerate catch-up (~2.2x) while keeping
+        // whole-word & grapheme pacing so buffered synthesis reveals with water-wave.
+        const effectiveElapsed = draining ? elapsed * 2.2 : elapsed;
+        const quiet = draining || isFirst ? 1 : (performance.now() - lastPush) / 1000;
+        const [cut, rest] = revealStep(buf, effectiveElapsed, quiet, carry);
         return [buf.slice(0, cut), buf.slice(cut), rest];
     }
 
@@ -139,10 +159,11 @@ export function createAdaptiveStreamPacer(
         frame = undefined;
         if (!textBuf && !reasoningBuf) {
             lastTick = 0;
+            resolveDrainWaiters();
             return;
         }
         // Phones lay out new text about 30 times a second. The fade still runs on every frame.
-        if (coarse && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
+        if (coarse && !draining && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
         const dt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
         lastTick = now;
 
@@ -157,7 +178,10 @@ export function createAdaptiveStreamPacer(
 
         if (tChunk || rChunk) emit(tChunk, rChunk);
         if (textBuf || reasoningBuf) scheduleNext(0);
-        else lastTick = 0;
+        else {
+            lastTick = 0;
+            resolveDrainWaiters();
+        }
     }
 
     function scheduleNext(delayMs: number) {
@@ -211,13 +235,31 @@ export function createAdaptiveStreamPacer(
         scheduleNext(delayMs);
     }
 
-    return { push, flush, cancel };
+    function drain(maxMs = 240): Promise<void> {
+        if ((!textBuf && !reasoningBuf) || document.hidden || maxMs <= 0) {
+            flush();
+            return Promise.resolve();
+        }
+        draining = true;
+        scheduleNext(0);
+        return new Promise<void>(resolve => {
+            drainResolvers.push(resolve);
+            if (drainFallbackTimer === undefined) {
+                drainFallbackTimer = window.setTimeout(() => {
+                    drainFallbackTimer = undefined;
+                    flush();
+                }, maxMs);
+            }
+        });
+    }
+
+    return { push, flush, cancel, drain };
 }
 
 /** Presentation-only ink reveal. */
 export const TEXT_REVEAL_MS = 200;
 export const TEXT_COMPLETION_MS = replyMotion.leaveMs;
-export const MAX_REVEAL_PIECES = 32;
+export const MAX_REVEAL_PIECES = 48;
 const GRAPHEMES_PER_PIECE = 4;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;

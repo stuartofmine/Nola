@@ -240,6 +240,16 @@ pub fn strip_jsonc(input: &str) -> String {
 
 /// Discover the highest-priority config file path using layered resolution.
 pub fn discover_config_path(cwd: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var("NOLA_CONFIG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+    {
+        if fs::symlink_metadata(&explicit).is_ok() {
+            return Some(explicit);
+        }
+    }
     let probe = |dir: &Path| {
         [".nola/config.jsonc", ".nola/config.json"]
             .into_iter()
@@ -956,7 +966,7 @@ impl AppliedConfig {
 
     fn environment_route(&self, model: Option<&str>) -> Result<ModelRouteConfig, String> {
         let (Ok(endpoint), Ok(default)) = (std::env::var("NOLA_LLM_ENDPOINT"), std::env::var("NOLA_LLM_MODEL")) else {
-            return Err("no model configured. Run `nola config edit` to set a connection and default model, then retry. Nola reads the file on startup. You can also set NOLA_LLM_ENDPOINT and NOLA_LLM_MODEL.".into());
+            return Err("no model configured. Run `nola config`, `nola model import`, or `nola web` to configure a model provider, or set NOLA_LLM_ENDPOINT and NOLA_LLM_MODEL.".into());
         };
         let model = model.unwrap_or(&default);
         let conn = ConnectionConfig {

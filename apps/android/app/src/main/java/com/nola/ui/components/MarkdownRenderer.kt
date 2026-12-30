@@ -1566,7 +1566,6 @@ private class MeasuredMarkdownTextView(
     private val graphemes by lazy(LazyThreadSafetyMode.NONE) {
         android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
     }
-    private var appendAfter = 0L
     private val visibleBounds = android.graphics.Rect()
 
     private fun clearAppends() {
@@ -1585,8 +1584,7 @@ private class MeasuredMarkdownTextView(
     private fun fadeVisibleAppend(rendered: android.text.Spanned): android.text.Spanned {
         val old = text
         val now = android.os.SystemClock.uptimeMillis()
-        if (old.isEmpty()) appendAfter = now + NolaReplyMotion.appendMs
-        if (now < appendAfter || rendered.length <= old.length || !visibleTail() || !rendered.startsWith(old)) {
+        if (rendered.length <= old.length || (old.isNotEmpty() && !visibleTail()) || !rendered.startsWith(old)) {
             clearAppends()
             return rendered
         }
@@ -2041,14 +2039,38 @@ fun SmoothStreamingMarkdownRenderer(
 ) {
     val hasStreamed = remember { isStreaming || revealOnFirstComposition }
     val latestText by rememberUpdatedState(text)
-    var displayedText by remember { mutableStateOf(text) }
+    var displayedText by remember {
+        mutableStateOf(
+            if ((isStreaming || revealOnFirstComposition) && text.length in 1..192) "" else text
+        )
+    }
+    var drainingCompletion by remember { mutableStateOf(false) }
 
     // Bursts from the network appear at a steady pace. Core sets it for every client.
     LaunchedEffect(isStreaming) {
         if (!isStreaming) {
+            if (!hasStreamed || displayedText.isEmpty() || !latestText.startsWith(displayedText) || displayedText.length >= latestText.length) {
+                drainingCompletion = false
+                displayedText = latestText
+                return@LaunchedEffect
+            }
+            drainingCompletion = true
+            val carry = DoubleArray(1)
+            var lastFrame = 0L
+            while (displayedText.length < latestText.length && latestText.startsWith(displayedText)) {
+                val frame = withFrameNanos { it }
+                val target = latestText
+                val waiting = target.substring(displayedText.length)
+                val elapsed = (if (lastFrame > 0L) (frame - lastFrame) / 1e9 else 1.0 / 60.0) * 2.2
+                lastFrame = frame
+                val shown = revealStep(waiting, elapsed, 1.0, carry)
+                if (shown > 0) displayedText = target.substring(0, displayedText.length + shown)
+            }
+            drainingCompletion = false
             displayedText = latestText
             return@LaunchedEffect
         }
+        drainingCompletion = false
         val carry = DoubleArray(1)
         var lastFrame = 0L
         var arrived = 0L
@@ -2075,7 +2097,8 @@ fun SmoothStreamingMarkdownRenderer(
         }
     }
 
-    val presented = if (isStreaming) displayedText else text
+    val activeStream = isStreaming || drainingCompletion
+    val presented = if (activeStream) displayedText else text
 
     // Keep the same TextView, paragraph grouping and keys through the last frame.
     // Closed-fence Mermaid/SVG blocks render during streaming while unclosed fences
@@ -2084,8 +2107,8 @@ fun SmoothStreamingMarkdownRenderer(
         text = presented,
         modifier = modifier.semantics { streamingMarkdownPresentedText = presented },
         replyProse = true,
-        revealAppendedText = hasStreamed || isStreaming,
-        streamInProgress = isStreaming,
+        revealAppendedText = hasStreamed || activeStream,
+        streamInProgress = activeStream,
         enableMermaid = true,
     )
 }

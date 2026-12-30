@@ -7,7 +7,7 @@
     import { locale, t } from '../lib/i18n';
     import ChatGPTPlan from './ChatGPTPlan.svelte';
     import ModelSetupLabel from './ModelSetupLabel.svelte';
-    let { onChanged }: { onChanged: () => void } = $props();
+    let { selectedModelId = '', onChanged }: { selectedModelId?: string; onChanged: () => void } = $props();
     let management = $state<'checking' | 'local' | 'remote' | 'unavailable'>('checking');
     async function checkManagement() {
         if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
@@ -26,7 +26,7 @@
 </script>
 
 {#if management === 'local'}
-    <ChatGPTPlan {onChanged} />
+    <ChatGPTPlan {selectedModelId} {onChanged} />
 {:else if management === 'unavailable'}
     <div class="account-entry provider-row">
         <p role="alert" class="error">{t($locale, 'settings.sessionError')}</p>

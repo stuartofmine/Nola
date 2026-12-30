@@ -11,5 +11,19 @@
 	<array>
 		<string>_nola._tcp</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.gaojc.Nola.account</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nola-account</string>
+				<string>nola</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

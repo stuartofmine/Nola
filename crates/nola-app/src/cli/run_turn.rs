@@ -331,12 +331,6 @@ pub(super) fn execute_agent_turn(
         })
     };
     let initial_turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, None, explicit_memory_override, None);
-    let is_external_backend_override = crate::execution_backends::is_external_backend(
-        overrides.as_ref().and_then(|o| o.execution_backend.as_deref()),
-    );
-    if is_external_backend_override {
-        crate::turn_context::ensure_external_agent_allowed(&initial_turn_policy)?;
-    }
     let mut session_id = overrides.as_ref().and_then(|o| o.session_id.clone()).or_else(|| opts.session_id.clone());
     let mut resume = overrides.as_ref().and_then(|o| o.resume)
         .unwrap_or(opts.resume || opts.continue_last || opts.session_id.is_some());
@@ -350,6 +344,51 @@ pub(super) fn execute_agent_turn(
         }
     }
     let effective_session_id = session_id.unwrap_or_else(new_id);
+    if !opts.host_request_stdin && opts.session_id.is_some() {
+        if store.get_session(&effective_session_id).ok().flatten().is_some()
+            && !store.is_user_conversation_session(&effective_session_id).unwrap_or(true)
+        {
+            return Err(TuiLocale::from_env_or_override(opts.lang.as_deref(), None).pick([
+                "That session belongs to an automation or internal task and cannot be resumed directly in CLI chat.",
+                "该会话属于自动化执行或内部子任务，不能在命令行对话中直接续接。",
+                "該對話屬於自動化執行或內部子任務，無法在命令列對話中直接續接。",
+                "このセッションは自動化または内部タスク用のため、CLI チャットで直接再開できません。",
+                "이 세션은 자동화 또는 내부 작업용이므로 CLI 대화에서 직접 이어갈 수 없습니다.",
+                "Diese Sitzung gehört zu einer Automation oder internen Aufgabe und kann hier nicht fortgesetzt werden.",
+                "Esta sesión pertenece a una automatización o tarea interna y no puede reanudarse aquí.",
+                "Cette session appartient à une automatisation ou tâche interne et ne peut pas être reprise ici.",
+                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть продолжена здесь.",
+            ]).into());
+        }
+    }
+    let persisted_session_backend = if overrides.as_ref().and_then(|o| o.execution_backend.as_deref()).is_none()
+        && opts.backend.is_none()
+    {
+        store.get_kv(&crate::web_api::session_meta_key(&effective_session_id))
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.str_non_empty(&["executionBackend", "execution_backend"]).map(ToString::to_string))
+    } else {
+        None
+    };
+    let requested_backend = overrides
+        .as_ref()
+        .and_then(|o| o.execution_backend.as_deref())
+        .or(opts.backend.as_deref())
+        .or(persisted_session_backend.as_deref());
+    if let Some(raw_b) = opts.backend.as_deref() {
+        if !raw_b.eq_ignore_ascii_case("nola") && !crate::execution_backends::is_external_backend(Some(raw_b)) {
+            return Err(format!("unknown --backend '{raw_b}' (expected nola, codex, claude_code, antigravity, or opencode)"));
+        }
+    }
+    let resolved_external_backend: Option<String> = requested_backend
+        .filter(|b| crate::execution_backends::is_external_backend(Some(b)))
+        .and_then(nola_types::canonical_execution_backend_id)
+        .map(str::to_owned);
+    let is_external_backend_override = resolved_external_backend.is_some();
+    if is_external_backend_override {
+        crate::turn_context::ensure_external_agent_allowed(&initial_turn_policy)?;
+    }
     if let Some(bot) = crate::bot_conversation::conversation_bot_record(store, &effective_session_id) {
         if !bot.enabled {
             return Err("bot_paused".into());
@@ -357,17 +396,35 @@ pub(super) fn execute_agent_turn(
     }
     let _turn_permit = crate::continuity::TurnPermit::reserve(store, &effective_session_id)
         .map_err(|(_, message)| message)?;
-    let mut route = if is_external_backend_override {
+    let persisted_external_model = if is_external_backend_override {
+        store.get_kv(&crate::web_api::session_meta_key(&effective_session_id))
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.str_non_empty(&["executionModel", "execution_model"]).map(ToString::to_string))
+    } else {
+        None
+    };
+    let effective_external_model = overrides
+        .as_ref()
+        .and_then(|o| o.execution_model.clone())
+        .or_else(|| is_external_backend_override.then(|| opts.model.clone()).flatten())
+        .or(persisted_external_model);
+    let mut route = if let Some(ref ext_b) = resolved_external_backend {
         crate::turn_context::external_backend_route(
-            overrides.as_ref().and_then(|o| o.execution_backend.clone()).unwrap_or_else(|| "external".into()),
-            overrides.as_ref().and_then(|o| o.execution_model.clone()).unwrap_or_default(),
+            ext_b.clone(),
+            effective_external_model.clone().unwrap_or_default(),
             overrides.as_ref().and_then(|o| o.reasoning_effort.clone()).or_else(|| opts.reasoning_effort.clone()),
         )
     } else {
         resolve_route_with_overrides(&cfg, opts, overrides.as_ref(), Some((store, &effective_session_id)))
             .map_err(|error| {
-                if error == "model_not_configured" && !opts.json_mode && !opts.host_request_stdin {
-                    TuiLocale::from_env_or_override(opts.lang.as_deref(), None).unavailable_model().into()
+                if (error == "model_not_configured" || error.starts_with("no model configured"))
+                    && !opts.json_mode
+                    && !opts.host_request_stdin
+                {
+                    TuiLocale::from_env_or_override(opts.lang.as_deref(), None)
+                        .model_error_or_onboarding(!cfg.llm.connections.is_empty())
+                        .into()
                 } else { error }
             })?
     };
@@ -446,7 +503,11 @@ pub(super) fn execute_agent_turn(
     }
 
     let json_mode = opts.json_mode || opts.host_request_stdin;
-    let interactive_tty = !cfg!(test) && io::stdin().is_terminal() && !opts.host_request_stdin && !json_mode;
+    let interactive_tty = !cfg!(test)
+        && io::stdin().is_terminal()
+        && io::stderr().is_terminal()
+        && !opts.host_request_stdin
+        && !json_mode;
     let planning = Arc::new(PlanningState::default());
     let stdout_lock = Arc::new(Mutex::new(()));
 
@@ -501,7 +562,10 @@ pub(super) fn execute_agent_turn(
         planning.set_user_input_callback(Some(user_input_cb));
         Some(approval)
     } else if interactive_tty {
-        planning.set_user_input_callback(Some(Arc::new(|q, opts| crate::tui::prompt_question_line_mode(q, opts))));
+        let cancel_q = Arc::clone(&cancel);
+        planning.set_user_input_callback(Some(Arc::new(move |q, opts| {
+            crate::tui::prompt_question_line_mode_cancellable(q, opts, &cancel_q)
+        })));
         Some(crate::tui::build_line_mode_approval_callback(store.clone(), effective_session_id.clone(), workspace.to_path_buf(), Arc::clone(&cancel)))
     } else {
         None
@@ -642,7 +706,7 @@ pub(super) fn execute_agent_turn(
     let mut printer = crate::tui::reply_printer::ReplyPrinter::new();
     let shown = printer.shows_reply();
     let mut rows = (!json_mode).then(|| crate::tui::reply_printer::ToolRows::new(crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None), workspace)).flatten();
-    let res = engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, |ev| {
+    let mut emit_cli_event = |ev: AgentEvent| {
         if json_mode {
             if let Ok(line) = serde_json::to_string(&ev) {
                 let _g = out_lock_ev.lock().unwrap();
@@ -660,7 +724,7 @@ pub(super) fn execute_agent_turn(
                 printer.reset();
                 let Some(rows) = rows.as_mut() else { return };
                 rows.clear();
-                let label = crate::tui::i18n::TuiLocale::detect().pick([
+                let label = crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None).pick([
                     "↻ Retrying response stream…", "↻ 正在重试响应流…", "↻ 正在重試回應串流…",
                     "↻ 応答ストリームを再試行しています…", "↻ 응답 스트림을 다시 시도하는 중…",
                     "↻ Antwort-Stream wird erneut versucht…", "↻ Reintentando flujo de respuesta…",
@@ -683,7 +747,62 @@ pub(super) fn execute_agent_turn(
             }
             _ => {}
         }
-    });
+    };
+    let res = if let Some(ref ext_backend) = resolved_external_backend {
+        let norm_effort = normalize_reasoning_effort(run_cfg.route.reasoning_effort.as_deref());
+        let ext_policy = crate::execution_backends::ExternalTurnPolicy {
+            permission_profile: run_cfg.policy.profile,
+            plan_mode: run_cfg.policy.plan_mode,
+        };
+        let auto_recall = run_cfg.auto_recall_memory;
+        let meta_key = crate::web_api::session_meta_key(&effective_session_id);
+        let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(|| json!({}));
+        meta["executionBackend"] = json!(ext_backend);
+        meta["execution_backend"] = json!(ext_backend);
+        if let Some(ref em) = effective_external_model {
+            meta["executionModel"] = json!(em);
+            meta["execution_model"] = json!(em);
+        }
+        let _ = store.set_kv(&meta_key, &meta);
+        crate::turn_context::run_external_agent_as_engine_turn(
+            store,
+            &effective_session_id,
+            ext_backend,
+            &effective_prompt,
+            if auto_recall { prompt } else { "" },
+            workspace,
+            effective_external_model.as_deref(),
+            norm_effort.as_deref(),
+            overrides.as_ref().and_then(|o| o.external_session_id.as_deref()),
+            ext_policy,
+            &cancel,
+            json_mode,
+            &mut emit_cli_event,
+            |_| {},
+        ).map(|(run_res, reported_model)| {
+            if !run_res.cancelled || !run_res.final_text.trim().is_empty() {
+                let status = if run_res.cancelled { "cancelled" } else { "completed" };
+                let mut payload = json!({
+                    "content": run_res.final_text,
+                    "status": status,
+                    "cancelled": run_res.cancelled,
+                    "usage": run_res.usage,
+                });
+                crate::turn_context::apply_reply_attribution_fields(
+                    &mut payload,
+                    reported_model.as_deref().or(effective_external_model.as_deref()),
+                    false,
+                    Some(ext_backend.as_str()),
+                    None,
+                    None,
+                );
+                let _ = store.append_event(&effective_session_id, "chat_assistant", payload, nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE);
+            }
+            run_res
+        })
+    } else {
+        engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, emit_cli_event)
+    };
     printer.finish();
     drop(rows);
     let res = res.map_err(|e| {

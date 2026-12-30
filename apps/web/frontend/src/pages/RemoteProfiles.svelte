@@ -68,7 +68,10 @@
         const q = endpointQuery.trim().toLowerCase();
         return !q ? groups : groups.filter(g => (g.label || '').toLowerCase().includes(q) || g.address.toLowerCase().includes(q) || g.models.some(m => (m.displayName || m.modelName || '').toLowerCase().includes(q)));
     });
-    const primaryModelId = $derived(primaryChatModelId(draftCatalog));
+    const externalDefaultSelected = $derived(
+        !catalogDirty && profiles.some(p => p.selected && (p.provider !== 'openai-compatible' || Boolean(p.connectionId)))
+    );
+    const primaryModelId = $derived(externalDefaultSelected ? undefined : primaryChatModelId(draftCatalog));
     const selectedGroup = $derived(filteredGroups.find(g => g.endpoint.id === focusedEndpoint) ?? filteredGroups.find(g => g.models.some(m => m.id === primaryModelId)) ?? filteredGroups[0]);
     const editableGroups = $derived(groups.filter(g => g.models.some(m => m.provider === 'openai-compatible')));
     const thinkingOptions = $derived(reasoningOptions(thinking, editing?.endpoint.wireProtocol ?? '', Number(draft.maxOutputTokens ?? 16384)));
@@ -135,8 +138,28 @@
     }
     function setEndpointEnabled(endpointId: string, enabled: boolean) { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, endpointId, { enabled }); }
     function setModelEnabled(model: RemoteProfile, enabled: boolean) { selectionNotice = ''; draftCatalog = stageModel(draftCatalog, model.id, { enabled }); }
-    function setModelAsDefault(target: RemoteProfile) {
+    async function setModelAsDefault(target: RemoteProfile) {
         selectionNotice = '';
+        if (externalDefaultSelected && !catalogDirty && !busy) {
+            busy = true; selectionError = '';
+            try {
+                const res = await api<{ profiles?: RemoteProfile[] }>('/api/models/config', {
+                    method: 'POST',
+                    body: JSON.stringify({ connection_id: target.endpoint.id, model: target.modelName }),
+                });
+                if (Array.isArray(res?.profiles)) {
+                    onSelectionSaved(res.profiles);
+                } else {
+                    await reload();
+                }
+                window.dispatchEvent(new CustomEvent('nola:models-updated'));
+            } catch (cause) {
+                selectionError = errorMessage(cause);
+            } finally {
+                busy = false;
+            }
+            return;
+        }
         const otherMax = draftCatalog.filter(m => m.id !== target.id && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat')).reduce((max, m) => Math.max(max, m.priority), -1);
         if (otherMax < 0) return;
         if (otherMax >= 100) draftCatalog = draftCatalog.map(m => m.id === target.id ? { ...m, priority: 100 } : (m.priority >= 100 && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat')) ? { ...m, priority: 99 } : m);

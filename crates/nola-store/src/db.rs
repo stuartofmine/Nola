@@ -572,7 +572,7 @@ const MEMORY_M_COLS: &str = "m.id, m.namespace, m.title, m.content, m.tags_json,
 const SYMBOL_COLS: &str = "id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature";
 const SYMBOL_S_COLS: &str = "s.id, s.workspace_root, s.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature";
 // ?2 restricts to roots, ?3 excludes namespaced ids, ?4 includes automation.
-const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (?4 OR (
+const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0 OR (?4 AND sessions.id LIKE 'automation:%')) AND (?4 OR (
     sessions.id NOT LIKE 'automation:%'
     AND sessions.id NOT LIKE 'auto-%'
     AND sessions.id NOT LIKE 'auto\\_%' ESCAPE '\\'
@@ -581,6 +581,7 @@ const SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (?4 OR
     sessions.id NOT LIKE 'goal\\_%' ESCAPE '\\'
     AND sessions.id NOT LIKE 'orch\\_work\\_%' ESCAPE '\\'
     AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conv_meta:' || sessions.id AND length(json_extract(value_json, '$.fanoutParentId')) > 0)
     AND NOT EXISTS (
         SELECT 1 FROM kv
         WHERE key = 'conv_settings:' || sessions.id
@@ -1703,6 +1704,16 @@ impl Store {
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_page(limit, 0, false) }
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, true, false) }
+    /// Returns true if `id` exists in `sessions` and passes the user-facing root conversation filter
+    /// (excluding automation runs, subagent/durable-task children, fanout worktrees, and room-owned sessions).
+    pub fn is_user_conversation_session(&self, id: &str) -> Result<bool, StoreError> {
+        self.read_opt(
+            &format!("SELECT 1 FROM sessions WHERE sessions.id = ?1 AND {SESSION_FILTER} LIMIT 1"),
+            params![id, true, true, false],
+            |_| Ok(()),
+        )
+        .map(|opt| opt.is_some())
+    }
     pub fn list_session_page(&self, limit: usize, offset: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
         self.conversation_page(limit.max(1), offset, roots_only, true)
     }
@@ -1746,7 +1757,7 @@ impl Store {
     }
 
     /// Bounded desktop directories include older pinned rows without changing resume order.
-    pub fn list_root_directory(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, false, true) }
+    pub fn list_root_directory(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, true, true) }
 
     fn list_session_rows(
         &self, limit: usize, offset: usize, roots_only: bool, exclude_namespaced: bool, pins_first: bool,
@@ -2785,10 +2796,24 @@ fn run_fts_with_like_fallback<T>(
     Ok(out)
 }
 
+fn is_fts_separator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '：' | '，' | '。' | '；' | '、' | '！' | '？'
+                | '（' | '）' | '【' | '】' | '《' | '》'
+                | '“' | '”' | '‘' | '’' | '「' | '」'
+        )
+}
+
 fn build_fts5_or_query(trimmed: &str) -> Option<String> {
     // Bound tokens to 24 to prevent SQLite FTS5 expression-depth errors on long prompts.
-    let tokens: Vec<String> = trimmed.split_whitespace().filter(|t| !t.is_empty()).take(24)
-        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\""))).collect();
+    let tokens: Vec<String> = trimmed
+        .split(is_fts_separator)
+        .filter(|t| !t.is_empty())
+        .take(24)
+        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
+        .collect();
     (!tokens.is_empty()).then(|| tokens.join(" OR "))
 }
 

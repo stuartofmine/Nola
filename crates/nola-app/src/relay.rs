@@ -94,13 +94,26 @@ pub fn load_relay_config(store: &Store) -> RelayConfig {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     if let Ok(env_relays) = std::env::var("NOLA_RELAYS") {
-        let items: Vec<String> = env_relays
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if let Ok(valid) = validate_relay_list(&items) {
-            cfg.relays = valid;
+        let trimmed = env_relays.trim();
+        if !trimmed.is_empty() {
+            let items: Vec<String> = trimmed
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            // Fail closed on invalid NOLA_RELAYS (e.g. mixed private + public relays)
+            // instead of silently falling back to public relays and causing split-brain.
+            match validate_relay_list(&items) {
+                Ok(valid) => cfg.relays = valid,
+                Err(_) => {
+                    cfg.relays.clear();
+                    cfg.enabled = false;
+                    if cfg.app_url.trim().is_empty() {
+                        cfg.app_url = DEFAULT_RELAY_APP_URL.to_string();
+                    }
+                    return cfg;
+                }
+            }
         }
     }
     if cfg.relays.is_empty() {
@@ -369,7 +382,7 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
 pub(crate) fn account_link_proof(store: &Store) -> Result<Value, String> {
     let identity = load_or_create_desktop_identity(store)?;
     let room = identity.room_id.as_str();
-    let expires = now_ms() / 1000 + 300;
+    let expires = now_ms() / 1000 + 900;
     let nonce = base64url_encode(&random_bytes::<32>()?);
     let payload = format!("nola-account-link-v2\naccount.nola.top\n{room}\n{expires}\n{nonce}");
     let signature = identity.sign_keypair()?.sign(payload.as_bytes());

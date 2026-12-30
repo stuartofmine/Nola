@@ -178,12 +178,18 @@ impl AcpProcess {
 
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
+            use std::io::Read;
+            const MAX_ACP_LINE_BYTES: usize = 16 * 1024 * 1024;
             let mut reader = BufReader::new(stdout);
             let mut buf = String::new();
             loop {
                 buf.clear();
-                match reader.read_line(&mut buf) {
+                match reader.by_ref().take((MAX_ACP_LINE_BYTES as u64) + 1).read_line(&mut buf) {
                     Ok(0) => {
+                        let _ = tx.send(None);
+                        break;
+                    }
+                    Ok(_) if buf.len() > MAX_ACP_LINE_BYTES => {
                         let _ = tx.send(None);
                         break;
                     }

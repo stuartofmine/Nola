@@ -322,8 +322,15 @@ impl RuntimeManager {
                         format!("failed to create isolated agent env dir {}: {e}", dir.display())
                     })?;
                 }
-                env_set.insert("HOME".into(), home.to_string_lossy().into_owned());
-                env_set.insert("TMPDIR".into(), tmp.to_string_lossy().into_owned());
+                let home_str = home.to_string_lossy().into_owned();
+                let tmp_str = tmp.to_string_lossy().into_owned();
+                env_set.insert("HOME".into(), home_str.clone());
+                env_set.insert("USERPROFILE".into(), home_str);
+                env_set.insert("TMPDIR".into(), tmp_str.clone());
+                env_set.insert("TEMP".into(), tmp_str.clone());
+                env_set.insert("TMP".into(), tmp_str);
+                env_set.insert("APPDATA".into(), xdg_config.to_string_lossy().into_owned());
+                env_set.insert("LOCALAPPDATA".into(), xdg_data.to_string_lossy().into_owned());
                 env_set.insert("XDG_CONFIG_HOME".into(), xdg_config.to_string_lossy().into_owned());
                 env_set.insert("XDG_DATA_HOME".into(), xdg_data.to_string_lossy().into_owned());
                 env_set.insert("XDG_CACHE_HOME".into(), xdg_cache.to_string_lossy().into_owned());
@@ -391,8 +398,15 @@ impl RuntimeManager {
                 if let Some(path) = Self::augmented_path(real_home.as_deref(), &prepend) {
                     env_set.insert("PATH".into(), path.to_string_lossy().into_owned());
                 }
-                env_set.insert("HOME".into(), home.to_string_lossy().into_owned());
-                env_set.insert("TMPDIR".into(), tmp.to_string_lossy().into_owned());
+                let home_str = home.to_string_lossy().into_owned();
+                let tmp_str = tmp.to_string_lossy().into_owned();
+                env_set.insert("HOME".into(), home_str.clone());
+                env_set.insert("USERPROFILE".into(), home_str);
+                env_set.insert("TMPDIR".into(), tmp_str.clone());
+                env_set.insert("TEMP".into(), tmp_str.clone());
+                env_set.insert("TMP".into(), tmp_str);
+                env_set.insert("APPDATA".into(), xdg_config.to_string_lossy().into_owned());
+                env_set.insert("LOCALAPPDATA".into(), xdg_data.to_string_lossy().into_owned());
                 env_set.insert("XDG_CONFIG_HOME".into(), xdg_config.to_string_lossy().into_owned());
                 env_set.insert("XDG_DATA_HOME".into(), xdg_data.to_string_lossy().into_owned());
                 env_set.insert("XDG_CACHE_HOME".into(), cache.to_string_lossy().into_owned());

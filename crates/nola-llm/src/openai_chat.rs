@@ -532,6 +532,22 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 SseFrame::Json { payload, .. } => payload,
             };
             if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
+                let code_num = err.get("code").and_then(Value::as_u64)
+                    .or_else(|| err.get("status").and_then(Value::as_u64))
+                    .and_then(|n| u16::try_from(n).ok());
+                let code_str = err.get("code").and_then(Value::as_str)
+                    .or_else(|| err.get("type").and_then(Value::as_str))
+                    .unwrap_or("");
+                let mapped_status = code_num.filter(|s| matches!(*s, 408 | 429 | 500 | 502 | 503 | 504 | 529))
+                    .or_else(|| match code_str {
+                        "rate_limit_exceeded" | "too_many_requests" => Some(429),
+                        "server_error" => Some(500),
+                        "overloaded" | "service_unavailable" => Some(503),
+                        _ => None,
+                    });
+                if let Some(status) = mapped_status {
+                    return Err(LlmError::Status { status, body: err.to_string() });
+                }
                 return Err(LlmError::Wire(format!("chat SSE error frame: {err}")));
             }
             acc.set_id_if_none(str_field(&chunk, "id"));

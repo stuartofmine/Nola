@@ -112,6 +112,7 @@ pub(crate) fn missing_routing_slots(store: &Store, cfg: &AppliedConfig) -> Vec<&
 fn scoped_selection(
     store: &Store, cfg: &AppliedConfig, source: Option<&str>, model: Option<&str>,
 ) -> Result<Option<DefaultModelSelection>, String> {
+    use crate::model_control::chatgpt_plan;
     use crate::product_settings::{chat_default_model, ChatDefaultModelSelection};
     let default;
     let model = match (source, model) {
@@ -125,7 +126,28 @@ fn scoped_selection(
         },
         _ => return Err("model_not_configured".into()),
     };
+    if chatgpt_plan::is_plan_reference(model) {
+        let (plan_src, slug) = model.split_once('/').unwrap_or((model, ""));
+        if !slug.is_empty() && source.is_none_or(|s| s == plan_src || s == "chatgpt-plan") {
+            return Ok(Some(DefaultModelSelection {
+                connection: plan_src.to_owned(),
+                model: slug.to_owned(),
+            }));
+        }
+    }
     if let Some(id) = source {
+        if chatgpt_plan::is_plan_reference(id) {
+            let slug = model
+                .strip_prefix(id)
+                .and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix(':')))
+                .unwrap_or(model);
+            if !slug.trim().is_empty() {
+                return Ok(Some(DefaultModelSelection {
+                    connection: id.to_owned(),
+                    model: slug.trim().to_owned(),
+                }));
+            }
+        }
         let connection = cfg.connection(id).ok_or("model_not_configured")?;
         if connection.models.iter().any(|entry| entry.id == model) {
             return Ok(Some(DefaultModelSelection { connection: id.to_owned(), model: model.to_owned() }));
@@ -140,10 +162,19 @@ fn scoped_selection(
 pub(crate) fn chat_route(
     store: &Store, cfg: &AppliedConfig, source: Option<&str>, model: Option<&str>,
 ) -> Result<nola_types::ModelRouteConfig, String> {
+    use crate::model_control::chatgpt_plan;
     if source == Some("env") { return cfg.selected_route(source, model); }
     match scoped_selection(store, cfg, source, model)? {
+        Some(choice) if chatgpt_plan::is_plan_reference(&choice.connection) => {
+            chatgpt_plan::route(store, &choice.connection, &choice.model).map_err(str::to_owned)
+        }
         Some(choice) => cfg.selected_route(Some(&choice.connection), Some(&choice.model)),
-        None => crate::config::resolve_model_route(cfg),
+        None => {
+            if let Some(def) = cfg.llm.default_model.as_ref().filter(|d| chatgpt_plan::is_plan_reference(&d.connection)) {
+                return chatgpt_plan::route(store, &def.connection, &def.model).map_err(str::to_owned);
+            }
+            crate::config::resolve_model_route(cfg)
+        }
     }
 }
 

@@ -446,14 +446,18 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
     private(set) var initialBlockCount = 0
     private(set) var hasStreamed = false
 
-    // Bursts from the network appear at a steady pace. Core sets it for every client.
     private var authoritativeContent: String
     private var authoritativeStreaming: Bool
     private var displayedText: String
-    private var paceCarry: Double = 0
+    private var fractionalCarry: Double = 0
     private var lastTickDate: Date?
-    private var lastArrival: Date?
-    private var hasWaitingText: Bool { displayedText.utf8.count < authoritativeContent.utf8.count }
+
+    private var remainingTail: Substring {
+        let displayedUTF8 = displayedText.utf8.count
+        guard displayedUTF8 < authoritativeContent.utf8.count else { return "" }
+        let start = authoritativeContent.utf8.index(authoritativeContent.startIndex, offsetBy: displayedUTF8)
+        return authoritativeContent[start...]
+    }
 
     init(_ snapshot: AppleMarkdownRenderSnapshot) {
         self.snapshot = snapshot
@@ -461,13 +465,13 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         self.authoritativeStreaming = snapshot.isStreaming
         self.displayedText = snapshot.content
         if snapshot.isStreaming { buffer.receive(snapshot.content, isStreaming: true) }
-        initialBlockCount = buffer.renderBlocks(settleTail: false).count
-        hasStreamed = snapshot.isStreaming
+        self.initialBlockCount = buffer.renderBlocks(settleTail: false).count
+        self.hasStreamed = snapshot.isStreaming
     }
 
     private func commitVisible(_ visibleContent: String, isStreaming: Bool) {
         let next = AppleMarkdownRenderSnapshot(content: visibleContent, isStreaming: isStreaming)
-        let pendingTick = authoritativeStreaming && hasWaitingText
+        let pendingTick = authoritativeStreaming && displayedText.utf8.count < authoritativeContent.utf8.count
         guard next != snapshot || pendingTick != needsFrameTick else { return }
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -486,19 +490,26 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         }
     }
 
-    /// Shows the next part of the waiting text. Returns false if it is too early for any.
-    private func reveal(elapsed: TimeInterval, at now: Date) -> Bool {
-        let content = authoritativeContent
-        let start = content.utf8.index(content.startIndex, offsetBy: displayedText.utf8.count)
-        var waiting = String(content[start...])
-        // The first words appear at once.
-        let quiet = displayedText.isEmpty ? 1 : lastArrival.map { now.timeIntervalSince($0) } ?? 1
-        var carry = paceCarry
-        let bytes = waiting.withUTF8 { nola_core_reveal_step($0.baseAddress, $0.count, elapsed, quiet, &carry) }
-        paceCarry = carry
-        guard bytes > 0 else { return false }
-        displayedText += waiting[..<waiting.utf8.index(waiting.startIndex, offsetBy: min(bytes, waiting.utf8.count))]
-        return true
+    private func advanceDisplayed(by step: Int) {
+        guard step > 0, displayedText.utf8.count < authoritativeContent.utf8.count else { return }
+        let tail = remainingTail
+        let remaining = tail.count
+        guard remaining > 0 else {
+            displayedText = authoritativeContent
+            return
+        }
+        let clampedStep = min(step, remaining)
+        if clampedStep == remaining {
+            displayedText = authoritativeContent
+            return
+        }
+        var cursor = tail.startIndex
+        var moved = 0
+        while moved < clampedStep, cursor < tail.endIndex {
+            cursor = tail.index(after: cursor)
+            moved += 1
+        }
+        displayedText.append(contentsOf: tail[tail.startIndex..<cursor])
     }
 
     func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
@@ -506,15 +517,13 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             authoritativeContent = next.content
             authoritativeStreaming = false
             displayedText = next.content
-            paceCarry = 0
+            fractionalCarry = 0
             lastTickDate = nil
             commitVisible(next.content, isStreaming: false)
             return
         }
 
         authoritativeStreaming = true
-        let wasIdle = !needsFrameTick
-
         if next.content == authoritativeContent {
             if !snapshot.isStreaming {
                 commitVisible(displayedText, isStreaming: true)
@@ -522,17 +531,31 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             return
         }
 
-        if !next.content.hasPrefix(displayedText) || next.content.utf8.count < displayedText.utf8.count {
-            // A retry starts again from the beginning.
+        // Compare UTF-8 code units rather than `String.hasPrefix`, because appending
+        // combining marks (`e` + `\u{301}`) or ZWJ/skin-tone scalars (`👩` + `🏽` + `\u{200D}` + `💻`)
+        // mutates the trailing extended grapheme cluster while strictly extending UTF-8 bytes.
+        if next.content.utf8.count >= displayedText.utf8.count,
+           next.content.utf8.starts(with: displayedText.utf8) {
+            authoritativeContent = next.content
+        } else {
+            authoritativeContent = next.content
             displayedText = ""
-            paceCarry = 0
+            fractionalCarry = 0
         }
-        authoritativeContent = next.content
-        lastArrival = now
-        if hasWaitingText, wasIdle || displayedText.isEmpty {
-            // After a pause the first words do not wait for a frame.
-            _ = reveal(elapsed: 1.0 / 60.0, at: now)
+
+        let backlog = remainingTail.count
+        guard backlog > 0 else {
+            commitVisible(displayedText, isStreaming: true)
+            return
+        }
+
+        if displayedText.isEmpty {
+            advanceDisplayed(by: min(2, backlog))
             lastTickDate = now
+            fractionalCarry = 0
+        } else {
+            advanceDisplayed(by: min(4, backlog))
+            if lastTickDate == nil { lastTickDate = now }
         }
         commitVisible(displayedText, isStreaming: true)
     }
@@ -542,29 +565,33 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             if needsFrameTick { needsFrameTick = false }
             return
         }
-        guard hasWaitingText else {
-            paceCarry = 0
+        let backlog = remainingTail.count
+        guard backlog > 0 else {
+            fractionalCarry = 0
             lastTickDate = now
             if needsFrameTick { needsFrameTick = false }
             return
         }
         let rawDelta = lastTickDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
-        // On iOS, commit SwiftUI streaming snapshots at ~30Hz (~33ms) so ProMotion 120Hz
-        // displays don't execute 120 full SwiftUI/TextKit layout passes per second while the
-        // native CADisplayLink ink fade still glides at full 60/120Hz inside UITextView.
-        #if os(iOS)
-        let minCommitInterval: TimeInterval = 0.032
-        #else
-        let minCommitInterval: TimeInterval = 0.001
-        #endif
-        guard rawDelta >= minCommitInterval else { return }
+        guard rawDelta >= 0.001 else { return }
+        let dt = min(0.064, max(0.004, rawDelta))
         lastTickDate = now
-        if reveal(elapsed: rawDelta, at: now) { commitVisible(displayedText, isStreaming: true) }
+
+        let charsPerSecond = max(520.0, Double(backlog) * 11.5 + Double(max(0, backlog - 60)) * 45.0)
+        let exactStep = charsPerSecond * dt + fractionalCarry
+        let perFrameCap = backlog > 60 ? backlog : min(backlog, 11)
+        let step = min(perFrameCap, Int(floor(exactStep)))
+        fractionalCarry = min(1.0, exactStep - Double(step))
+
+        if step > 0 {
+            advanceDisplayed(by: step)
+            commitVisible(displayedText, isStreaming: true)
+        }
     }
 
     func cancel() {
         authoritativeStreaming = false
-        paceCarry = 0
+        fractionalCarry = 0
         lastTickDate = nil
         if needsFrameTick { needsFrameTick = false }
     }
@@ -572,7 +599,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
 nonisolated enum AppleStreamingRevealTiming {
     static let duration: TimeInterval = 0.20
-    static let completionDuration: TimeInterval = 0.08
+    static let completionDuration: TimeInterval = 0.16
     #if os(iOS)
     static let maximumAnimatedCharacters = 96
     static let glyphsPerDraw = 4

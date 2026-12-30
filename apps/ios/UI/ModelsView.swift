@@ -2400,15 +2400,11 @@ struct IOSChatGPTAccountCard: View {
     }
 
     private func apply(_ response: IOSChatGPTPlanStatus) {
-        let wasPending = status?.state == "pending"
         let next = response.preservingAuthorization(from: status)
         if browser?.id != next.attemptId { browser = nil }
         status = next
         IOSModelsViewCache.chatGPTStatus = next
         errorMessage = next.failureMessage
-        if wasPending && next.state == "connected" {
-            showsPlanModels = true
-        }
     }
 
     private func observeStatus(_ expected: Int) async {

@@ -110,7 +110,7 @@
     const stoppedAfterWork = $derived(msg.outcome?.status === 'cancelled' && completed.length > 0);
     const unknownStatus = $derived(toolCalls.some(tc => tc.status === 'unknown'));
     const cancelled = $derived(msg.outcome?.status === 'cancelled');
-    const backendStage = $derived(!toolCalls.length && normalizeBackendStage(liveTurn?.stage ?? msg.stage));
+    const backendStage = $derived(!running.length && normalizeBackendStage(liveTurn?.stage ?? msg.stage));
     const liveReasoning = $derived.by(() => {
         if (!isStreamingMessage || !hasReasoning || !msg.reasoning || msg.outcome) return '';
         // Older snapshots have no offsets. Never reopen a prior step after a tool.
@@ -127,8 +127,15 @@
         thinking: hasLiveReasoning || !!backendStage,
         history: hasProcess,
     }));
-    const isProcessLive = $derived(activity !== 'settled' && activity !== 'answer');
-    const isLivePreAnswerReasoning = $derived(isProcessLive && !showBody && hasReasoning && !cancelled);
+    // Keep the live process drawer steady across multi-step tool round-trips
+    // (e.g. web_search #1 -> LLM planning gap -> web_search #2 -> synthesis)
+    // so it never collapses and re-expands between consecutive tool calls,
+    // while keeping non-reasoning tool-only turns collapsed until clicked.
+    const isLivePreAnswerTurn = $derived(
+        isStreamingMessage && !msg.outcome && !cancelled && !showBody
+    );
+    const isProcessLive = $derived((activity !== 'settled' && activity !== 'answer') || (isLivePreAnswerTurn && hasProcess));
+    const isLivePreAnswerReasoning = $derived(isLivePreAnswerTurn && hasReasoning);
     const reasoningOpen = $derived(
         hasProcess && (reasoningChoice ?? (isLivePreAnswerReasoning || replyDetailsOpen(activity, hasLiveReasoning, undefined)))
     );
@@ -357,7 +364,7 @@
                                 {/if}
                                 {#if visibleReasoning}
                                     <div class="reasoning-prose" use:stickReasoningToBottom={activity === 'thinking' ? visibleReasoning : ''}>
-                                        <Markdown prose source={visibleReasoning} initialText={visibleReasoning} streaming={activity === 'thinking'} />
+                                        <Markdown prose source={visibleReasoning} initialText={revealFirstReply && !reasoningChoice ? '' : visibleReasoning} streaming={activity === 'thinking'} />
                                     </div>
                                 {/if}
                             </div>
@@ -370,8 +377,8 @@
         {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
         {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {expertColor} />{/if}
         {#if showBody && !(confirmingEdit && msg.role === 'user')}
-            <div class="message-body" class:first-reply={revealFirstReply}>
-                {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={answerText} streaming={isStreamingMessage} entering={revealFirstReply} />{/if}{/if}
+            <div class="message-body">
+                {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={revealFirstReply ? '' : answerText} streaming={isStreamingMessage} entering={revealFirstReply} />{/if}{/if}
                 {:else}<p class="user-text">{msg.content}</p>{/if}
             </div>
         {/if}
@@ -387,7 +394,7 @@
         </div>
     {/if}
     {#if messageSources.length > 0 && !isStreamingMessage}
-        <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')}>
+        <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')} in:slide={{ duration: 180, easing: cubicOut }}>
             <p class="reply-references-heading">{t($locale, 'chatPage.sourcesTitle')} <span>{messageSources.length}</span></p>
             <ol>{#each visibleSources as src, idx (src.url)}<li><span>[{idx + 1}]</span><a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}{#if src.title !== src.host && !src.title.startsWith(src.host + ' · ')} · <bdi>{src.host}</bdi>{/if}</a></li>{/each}</ol>
             {#if messageSources.length > 3}<button type="button" class="reply-references-toggle" aria-expanded={sourcesExpanded} onclick={() => (sourcesExpanded = !sourcesExpanded)}>{sourcesExpanded ? t($locale, 'chatPage.fewerSources') : t($locale, 'chatPage.allSources')}</button>{/if}
@@ -485,7 +492,6 @@
     .reply-flow:not(.overlay) > .process-disclosure:not(:last-child) { padding-block-end: var(--message-gap); }
     .reply-flow > :not(.process-disclosure) + * { margin-block-start: var(--message-gap); }
     .overlay > .process-disclosure, .overlay > .process-disclosure + * { grid-area: 1 / 1; }
-    .first-reply { animation: first-reply var(--reply-handoff) ease-out; }
     @keyframes first-reply { from { opacity: var(--reply-append-opacity); } }
     /* Keep an intrinsic line of prose. Extend only the target into the gap. */
     .process-disclosure {

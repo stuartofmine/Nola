@@ -104,13 +104,14 @@ pub fn validate_relay_list(relays: &[String]) -> Result<Vec<String>, String> {
 
 pub fn resolve_default_relays() -> Vec<String> {
     if let Ok(raw) = std::env::var("NOLA_RELAYS") {
-        let items: Vec<String> = raw
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if let Ok(valid) = validate_relay_list(&items) {
-            return valid;
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let items: Vec<String> = trimmed
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            return validate_relay_list(&items).unwrap_or_default();
         }
     }
     DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()).collect()

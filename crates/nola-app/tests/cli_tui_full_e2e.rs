@@ -3171,8 +3171,22 @@ fn a_reply_cut_off_by_a_crash_stays_in_the_chat_e2e() {
     let mock = MockLlmServer::start();
     env.write_and_apply_mock_config(&mock.v1_endpoint());
     let t = Duration::from_secs(15);
-    let kill = |pty: &mut PtySession| { pty.child.kill().unwrap(); pty.child.wait().unwrap(); };
+    let kill = |pty: &mut PtySession| {
+        pty.child.kill().unwrap();
+        while pty.child.try_wait().unwrap().is_none() {
+            pty.drain_once();
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
     let long = |mark: &str| MockSseTurn::LiveText(format!("{mark} {}", "and so on ".repeat(400)));
+
+    let pump = |pty: &mut PtySession, dur: Duration| {
+        let deadline = Instant::now() + dur;
+        while Instant::now() < deadline {
+            pty.drain_once();
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
 
     // A reply is stored every two seconds while it arrives.
     let stored = Duration::from_millis(2500);
@@ -3183,7 +3197,7 @@ fn a_reply_cut_off_by_a_crash_stays_in_the_chat_e2e() {
     pty.wait_screen_contains("Ask anything", t);
     let _ = pty.send_command("tell me a story");
     pty.wait_screen_contains("and so on and so on", t);
-    thread::sleep(stored);
+    pump(&mut pty, stored);
     kill(&mut pty);
     let id = env.run_json(&["sessions", "--json"])["sessions"][0]["id"].as_str().unwrap().to_owned();
     let mut pty = PtySession::spawn_command(&env, &env.workspace, "en", 110, 36, &["tui", "--resume"]);
@@ -3198,7 +3212,7 @@ fn a_reply_cut_off_by_a_crash_stays_in_the_chat_e2e() {
     mock.push_turn(long("SECOND"));
     let mut pty = PtySession::spawn_command(&env, &env.workspace, "en", 110, 36, &["run", "again", "--session", &id]);
     pty.wait_screen_contains("and so on and so on", t);
-    thread::sleep(stored);
+    pump(&mut pty, stored);
     kill(&mut pty);
     env.run_ok(&["run", "go on", "--session", &id]);
     let request = sent(mock.chat_requests().last().unwrap());

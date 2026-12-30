@@ -2978,6 +2978,83 @@
       "ja": "ファイルに書き込む",
       "ko": "파일 쓰기",
       "ru": "Записать файл"
+    },
+    "search_notes": {
+      "en": "Search notes",
+      "zh-Hans": "检索备忘录",
+      "zh-Hant": "搜尋備忘錄",
+      "de": "Notizen durchsuchen",
+      "es": "Buscar notas",
+      "fr": "Rechercher dans les notes",
+      "ja": "メモを検索",
+      "ko": "메모 검색",
+      "ru": "Поиск заметок"
+    },
+    "create_note": {
+      "en": "Create note",
+      "zh-Hans": "创建备忘录",
+      "zh-Hant": "建立備忘錄",
+      "de": "Notiz erstellen",
+      "es": "Crear nota",
+      "fr": "Créer une note",
+      "ja": "メモを作成",
+      "ko": "메모 작성",
+      "ru": "Создать заметку"
+    },
+    "append_note": {
+      "en": "Append to note",
+      "zh-Hans": "追加备忘录内容",
+      "zh-Hant": "追加備忘錄內容",
+      "de": "An Notiz anhängen",
+      "es": "Añadir a la nota",
+      "fr": "Ajouter à la note",
+      "ja": "メモに追記",
+      "ko": "메모에 추가",
+      "ru": "Дополнить заметку"
+    },
+    "agent_message": {
+      "en": "Message agent",
+      "zh-Hans": "协作智能体通信",
+      "zh-Hant": "協作代理程式通訊",
+      "de": "Nachricht an Agenten",
+      "es": "Mensaje al agente",
+      "fr": "Message à l’agent",
+      "ja": "エージェント間通信",
+      "ko": "에이전트 메시지 전송",
+      "ru": "Сообщение агенту"
+    },
+    "cluster_blackboard": {
+      "en": "Sync blackboard state",
+      "zh-Hans": "同步协作黑板",
+      "zh-Hant": "同步協作黑板",
+      "de": "Blackboard synchronisieren",
+      "es": "Sincronizar pizarra",
+      "fr": "Synchroniser le tableau partagé",
+      "ja": "共有ブラックボードを同期",
+      "ko": "공유 블랙보드 동기화",
+      "ru": "Синхронизация общей доски"
+    },
+    "task_control": {
+      "en": "Manage delegated tasks",
+      "zh-Hans": "管理子任务",
+      "zh-Hant": "管理子任務",
+      "de": "Teilaufgaben verwalten",
+      "es": "Gestionar subtareas",
+      "fr": "Gérer les sous-tâches",
+      "ja": "サブタスクを管理",
+      "ko": "하위 작업 관리",
+      "ru": "Управление подзадачами"
+    },
+    "list_execution_targets": {
+      "en": "List execution devices",
+      "zh-Hans": "查看可用执行设备",
+      "zh-Hant": "檢視可用執行裝置",
+      "de": "Ausführungsgeräte auflisten",
+      "es": "Listar dispositivos de ejecución",
+      "fr": "Lister les appareils d’exécution",
+      "ja": "実行デバイスを一覧表示",
+      "ko": "실행 기기 목록 보기",
+      "ru": "Показать устройства выполнения"
     }
   }
 }

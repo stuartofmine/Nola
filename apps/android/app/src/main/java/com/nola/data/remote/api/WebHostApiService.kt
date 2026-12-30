@@ -215,7 +215,9 @@ class WebHostApiService @Inject constructor(
         hostBaseUrl: String, token: String, path: String, pinnedCertificateSha256: String,
         client: HttpClient = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256),
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
-    ): JsonObject = requestV2Json(HttpMethod.Get, hostBaseUrl, token, path, null, pinnedCertificateSha256, client, onRoute)
+    ): JsonObject = AndroidHostReadGate.read(hostBaseUrl) {
+        requestV2Json(HttpMethod.Get, hostBaseUrl, token, path, null, pinnedCertificateSha256, client, onRoute)
+    }
 
     suspend fun v2CreateConversation(
         hostBaseUrl: String, token: String, title: String = "", pinnedCertificateSha256: String = "",

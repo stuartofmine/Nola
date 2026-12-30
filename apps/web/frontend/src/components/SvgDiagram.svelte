@@ -2,6 +2,7 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
     import { darkAppearance } from '../lib/appearance';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { sanitizeInlineSvg, svgSandboxDocument } from '../lib/svgSanitizer';
 
@@ -86,7 +87,7 @@
                 style:height={`${Math.round(frameHeight * zoom)}px`}
                 style:transform={zoom === 1 ? undefined : `scale(${zoom})`}
                 style:transform-origin="top left"
-                style:width={zoom === 1 ? '100%' : `${100 / zoom}%`}
+                style:width={zoom > 1 ? `${Math.round(100 * zoom)}%` : zoom === 1 ? '100%' : `${100 / zoom}%`}
             ></iframe>
         </div>
         {#if showSource}
@@ -94,7 +95,7 @@
         {/if}
     </section>
 
-    <dialog bind:this={dialog} class="svg-modal" onclose={() => { modalOpen = false; }} onclick={e => { if (e.target === dialog) closeModal(); }}>
+    <dialog bind:this={dialog} class="svg-modal" use:dialogBackdropDismiss={closeModal} onclose={() => { modalOpen = false; }}>
         <div class="svg-modal-head">
             <span class="svg-badge">SVG</span>
             <div class="svg-actions">
@@ -121,7 +122,17 @@
         </div>
     </dialog>
 {:else}
-    <pre class="svg-code"><code>{source}</code></pre>
+    <section class="svg-card" aria-label={t($locale, 'a2ui.diagram')}>
+        <header class="svg-bar">
+            <span class="svg-badge">SVG</span>
+            <div class="svg-actions">
+                <button type="button" class="svg-btn" class:copied onclick={copySource} aria-label={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')}>
+                    <PrototypeIcon name={copied ? 'check' : 'copy'} size={15} />
+                </button>
+            </div>
+        </header>
+        <pre class="svg-code"><code>{source}</code></pre>
+    </section>
 {/if}
 
 <style>

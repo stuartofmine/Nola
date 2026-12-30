@@ -88,11 +88,15 @@ pub struct Vault {
     mu: Mutex<Option<CachedVaultFile>>,
 }
 
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+}
+
 impl Drop for Vault {
     fn drop(&mut self) {
-        for b in &mut self.master_key {
-            unsafe { std::ptr::write_volatile(b, 0) };
-        }
+        zeroize_bytes(&mut self.master_key);
     }
 }
 
@@ -287,6 +291,7 @@ impl Vault {
                     ciphertext_b64: B64.encode(ct),
                 },
             );
+            zeroize_bytes(&mut nonce_bytes);
         }
         if changed {
             self.persist_and_cache(&mut cache, file)?;
@@ -322,8 +327,14 @@ impl Vault {
                 },
             )
             .map_err(|_| StoreError::Crypto("aes-gcm authentication failed".into()))?;
-        let s = String::from_utf8(pt)
-            .map_err(|e| StoreError::Crypto(format!("non-utf8 secret: {e}")))?;
+        let s = match String::from_utf8(pt) {
+            Ok(valid) => valid,
+            Err(e) => {
+                let mut leaked = e.into_bytes();
+                zeroize_bytes(&mut leaked);
+                return Err(StoreError::Crypto("non-utf8 secret".into()));
+            }
+        };
         Ok(Some(s))
     }
 

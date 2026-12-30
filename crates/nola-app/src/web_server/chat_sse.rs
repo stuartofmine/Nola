@@ -149,10 +149,20 @@ fn session_accepts_turn_result(
     }
 }
 
-/// Identify an explicitly selected subscription profile before generic fallback.
-fn chatgpt_plan_selection(sess: Option<&nola_types::Session>, body: &Value) -> Option<(String, String)> {
-    let (source, model) = crate::model_control::routing::conversation_selection(sess, body);
-    let (source, model) = (source.unwrap_or_default(), model.unwrap_or_default());
+/// Identify an explicitly selected or inherited default ChatGPT subscription profile before generic fallback.
+fn chatgpt_plan_selection(
+    store: &Store,
+    cfg: &crate::config::AppliedConfig,
+    sess: Option<&nola_types::Session>,
+    body: &Value,
+) -> Option<(String, String)> {
+    let (raw_source, raw_model) = crate::model_control::routing::conversation_selection(sess, body);
+    if raw_source.is_none() && raw_model.is_none() {
+        let pid = super::chatgpt_plan::active_default_plan_profile_id(store, cfg)?;
+        let (profile_source, _) = pid.split_once('/').unwrap_or((pid.as_str(), ""));
+        return Some((profile_source.to_owned(), pid));
+    }
+    let (source, model) = (raw_source.unwrap_or_default(), raw_model.unwrap_or_default());
     if super::chatgpt_plan::is_plan_reference(model) {
         let (profile_source, _) = model.split_once('/').unwrap_or((model, ""));
         return Some((profile_source.to_owned(), model.to_owned()));
@@ -247,7 +257,17 @@ fn stage_binary_attachments_for_turn(
         let persisted_entry = if stage_media_for_external && has_data_url {
             sanitized_att
         } else {
-            staged_entry.unwrap_or(sanitized_att)
+            staged_entry.unwrap_or_else(|| {
+                let mut clean = sanitized_att;
+                if should_stage {
+                    if let Some(obj) = clean.as_object_mut() {
+                        for k in ["data_base64", "base64_data", "base64Data", "dataBase64", "bytes_base64", "base64", "data"] {
+                            obj.remove(k);
+                        }
+                    }
+                }
+                clean
+            })
         };
         prepared.push(prepared_entry);
         persisted.push(persisted_entry);
@@ -443,13 +463,18 @@ pub(super) fn handle_sse_chat_turn(
         })
         .map(ToString::to_string);
     let is_external_turn = crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
+    let bot_matches_external_backend = is_external_turn
+        && live_bot_backend.and_then(nola_types::canonical_execution_backend_id)
+            == turn_execution_backend.as_deref().and_then(nola_types::canonical_execution_backend_id);
+    let inherited_external_bot_model = bot_matches_external_backend.then_some(live_bot_model).flatten();
     let turn_execution_model = body.str_non_empty(&["execution_model", "executionModel"])
         .or_else(|| {
             if is_external_turn {
                 if live_bot.is_some() && !explicit_conv_model {
-                    live_bot_model
+                    inherited_external_bot_model
                 } else {
-                    conv_meta.str_non_empty(&["execution_model", "executionModel", "selectedModelId", "model_override"]).or(live_bot_model)
+                    conv_meta.str_non_empty(&["execution_model", "executionModel", "selectedModelId", "model_override"])
+                        .or(inherited_external_bot_model)
                 }
             } else {
                 None
@@ -469,7 +494,7 @@ pub(super) fn handle_sse_chat_turn(
     }
 
     let effective = sess.as_ref().map(|s| crate::conversation_model::effective_session(&store, s, &conv_meta, conversation_settings.as_ref()));
-    let plan_selection = chatgpt_plan_selection(effective.as_deref(), &body);
+    let plan_selection = chatgpt_plan_selection(&store, &cfg, effective.as_deref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
     if !using_plan && !is_external_turn {
         if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, effective.as_deref(), &body) {
@@ -632,7 +657,7 @@ pub(super) fn handle_sse_chat_turn(
             );
             runtime.set_turn_routing(
                 &conversation_id,
-                Some(turn_execution_backend.unwrap_or_else(|| "nola".to_string())),
+                Some(turn_execution_backend.clone().unwrap_or_else(|| "nola".to_string())),
                 turn_reasoning_effort,
                 Some(room_attr),
             );
@@ -671,10 +696,12 @@ pub(super) fn handle_sse_chat_turn(
                         "completed"
                     };
                     if session_accepts_turn_result(&store, &conversation_id, &tx_room, crypto_tok.as_deref()) {
-                        let payload = json!({
+                        let mut payload = json!({
                             "run_id": runtime_run_id, "content": final_content, "reasoning": "", "toolCalls": [], "uiSurfaces": [],
                             "status": status, "roomId": room_id, "expertReplies": replies
                         });
+                        if !sse_route_model.is_empty() { payload["model_id"] = json!(sse_route_model); }
+                        if let Some(ref b) = turn_execution_backend { payload["execution_backend"] = json!(b); }
                         if commit_assistant_turn(&store, &conversation_id, payload, paired_turn,
                             status, &final_content, "", &tx_room, crypto_tok.as_deref())
                         {

@@ -6522,6 +6522,8 @@ where
     let mut acc_usage = nola_types::TokenUsage::default();
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
+    let mut saw_structured_activity = false;
+    let mut plain_stdout_hint = String::new();
 
     let mut reader = BufReader::new(stdout);
     let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
@@ -6536,21 +6538,86 @@ where
         }
         let line = String::from_utf8_lossy(&line_buf);
         let line = line.trim_end_matches(['\r', '\n']);
-        for ev in parse_external_stream_line_with_state(&normalized, line, &mut stream_state) {
+        let parsed_events = parse_external_stream_line_with_state(&normalized, line, &mut stream_state);
+        if parsed_events.is_empty() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('{') && plain_stdout_hint.len() < 2048 {
+                if !plain_stdout_hint.is_empty() {
+                    plain_stdout_hint.push('\n');
+                }
+                let mut clean = String::with_capacity(trimmed.len().min(400));
+                let mut chars = trimmed.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if ch == '\x1b' {
+                        match chars.peek().copied() {
+                            Some('[') => {
+                                chars.next();
+                                while let Some(c) = chars.next() {
+                                    if ('@'..='~').contains(&c) { break; }
+                                }
+                            }
+                            Some(']') => {
+                                chars.next();
+                                while let Some(c) = chars.next() {
+                                    if c == '\x07' { break; }
+                                    if c == '\x1b' && chars.peek() == Some(&'\\') {
+                                        chars.next();
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if !ch.is_control() || ch == '\t' {
+                        clean.push(ch);
+                        if clean.chars().count() >= 400 { break; }
+                    }
+                }
+                if !clean.trim().is_empty() {
+                    plain_stdout_hint.push_str(clean.trim());
+                }
+            }
+        }
+        for ev in parsed_events {
             match &ev {
-                ExternalAgentStreamEvent::TextDelta(t) => acc_text.push_str(t),
+                ExternalAgentStreamEvent::TextDelta(t) => {
+                    if !t.is_empty() {
+                        saw_structured_activity = true;
+                    }
+                    acc_text.push_str(t);
+                }
                 ExternalAgentStreamEvent::ModelReported(m) if reported_model.is_none() => {
                     reported_model = Some(m.clone());
                 }
                 ExternalAgentStreamEvent::SessionStarted(sid) => session_id = Some(sid.clone()),
                 ExternalAgentStreamEvent::Usage(u) => acc_usage.accumulate(u),
-                ExternalAgentStreamEvent::FinalFallback(f) => fallback_text = Some(f.clone()),
+                ExternalAgentStreamEvent::FinalFallback(f) => {
+                    if !f.trim().is_empty() {
+                        saw_structured_activity = true;
+                    }
+                    fallback_text = Some(f.clone());
+                }
                 ExternalAgentStreamEvent::Error(e) => stream_error = Some(e.clone()),
-                ExternalAgentStreamEvent::ModelReported(_)
-                | ExternalAgentStreamEvent::ReasoningDelta(_)
-                | ExternalAgentStreamEvent::ToolStarted { .. }
-                | ExternalAgentStreamEvent::ToolFinished { .. }
-                | ExternalAgentStreamEvent::Diagnostic(_) => {}
+                ExternalAgentStreamEvent::ReasoningDelta(r) => {
+                    if !r.trim().is_empty() {
+                        saw_structured_activity = true;
+                    }
+                }
+                ExternalAgentStreamEvent::ToolStarted { .. }
+                | ExternalAgentStreamEvent::ToolFinished { .. } => {
+                    saw_structured_activity = true;
+                }
+                ExternalAgentStreamEvent::ModelReported(_) => {}
+                ExternalAgentStreamEvent::Diagnostic(d) => {
+                    let trimmed = d.trim();
+                    if !trimmed.is_empty() && plain_stdout_hint.len() < 2048 {
+                        if !plain_stdout_hint.is_empty() {
+                            plain_stdout_hint.push('\n');
+                        }
+                        let clean: String = trimmed.chars().take(400).collect();
+                        plain_stdout_hint.push_str(clean.trim());
+                    }
+                }
             }
             on_event(ev);
         }
@@ -6603,13 +6670,36 @@ where
         if let Some(err) = stream_error {
             return Err(err);
         }
+        let stderr_trimmed = stderr_text.trim();
+        let stdout_hint_trimmed = plain_stdout_hint.trim();
         if !status.success() {
-            let detail = stderr_text.trim();
+            let detail = if !stderr_trimmed.is_empty() {
+                stderr_trimmed
+            } else {
+                stdout_hint_trimmed
+            };
             return Err(if detail.is_empty() {
                 format!("{normalized} exited with status {status}")
             } else {
                 format!(
                     "{normalized} failed: {}",
+                    detail.chars().take(400).collect::<String>()
+                )
+            });
+        }
+        // Prevent silent blank assistant bubbles when an external CLI exits 0 after printing
+        // plain-text auth/help/error output without emitting any structured stream events.
+        if final_text.trim().is_empty() && !saw_structured_activity {
+            let detail = if !stderr_trimmed.is_empty() {
+                stderr_trimmed
+            } else {
+                stdout_hint_trimmed
+            };
+            return Err(if detail.is_empty() {
+                format!("{normalized} returned an empty response; verify CLI sign-in and model configuration")
+            } else {
+                format!(
+                    "{normalized}: {}",
                     detail.chars().take(400).collect::<String>()
                 )
             });

@@ -25,6 +25,7 @@ pub struct SlashCommandSpec {
     pub description: &'static str,
     pub accepts_argument: bool,
     pub allow_mid_run: bool,
+    pub mid_run_scope: &'static str,
     pub requires_conversation: bool,
     pub category: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -55,6 +56,7 @@ fn resolve_locale(locale: Option<&str>) -> TuiLocale {
 }
 
 pub fn list_slash_commands(locale: Option<&str>, running: bool) -> Value {
+    use nola_types::commands::Extent;
     let loc = resolve_locale(locale);
     let commands: Vec<SlashCommandSpec> = slash_commands(APP)
         .filter(|command| !running || command.during_reply.covers(""))
@@ -65,6 +67,11 @@ pub fn list_slash_commands(locale: Option<&str>, running: bool) -> Value {
             description: loc.pick(command.text),
             accepts_argument: command.takes_arguments(APP),
             allow_mid_run: command.during_reply.covers(""),
+            mid_run_scope: match command.during_reply {
+                Extent::Never => "never",
+                Extent::Alone => "alone",
+                Extent::Always => "always",
+            },
             requires_conversation: command.needs_chat,
             category: command.group.id(),
             arguments: command.choices(APP),
@@ -139,7 +146,7 @@ fn parse_slash_input(input: &str) -> Option<(String, String)> {
     }
     let mut parts = trimmed.splitn(2, char::is_whitespace);
     let raw_cmd = parts.next()?.trim().to_ascii_lowercase();
-    if raw_cmd.len() <= 1 {
+    if raw_cmd.len() <= 1 || raw_cmd[1..].contains('/') {
         return None;
     }
     let arg = parts.next().map(str::trim).unwrap_or("").to_string();

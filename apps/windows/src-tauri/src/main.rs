@@ -402,7 +402,8 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
                     .permission("allow-set-login-item")
                     .permission("allow-set-theme")
                     .permission("allow-set-locale")
-                    .permission("allow-open-logs-folder"),
+                    .permission("allow-open-logs-folder")
+                    .permission("allow-focus-window"),
             )
             .map_err(|e| e.to_string());
         if let Err(err) = capability_result {
@@ -461,7 +462,9 @@ fn main() {
     let background = has_background_flag(&args);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !has_background_flag(&args) {
+            if let Some(callback_url) = args.iter().find(|a| a.starts_with("nola-account://")) {
+                native::dispatch_account_callback_url(app, callback_url);
+            } else if !has_background_flag(&args) {
                 native::show(app);
             }
         }))
@@ -489,11 +492,13 @@ fn main() {
             native::set_login_item,
             native::set_theme,
             native::set_locale,
-            native::open_logs_folder
+            native::open_logs_folder,
+            native::focus_window
         ])
         .setup(move |app| {
             // Remove any stale installer shutdown marker left by an aborted earlier install.
             let _ = consume_installer_shutdown_flag(app.handle());
+            native::register_account_url_scheme();
             native::tray(app.handle())?;
             let nav_handle = app.handle().clone();
             let new_window_handle = app.handle().clone();
@@ -636,24 +641,10 @@ fn main() {
                         return;
                     }
                     api.prevent_close();
-                    if native::notify_background_hidden_once(event_window.app_handle()) {
-                        // First hide: keep the window up briefly so the user sees where Nola went
-                        // (Win11 folds the tray icon, so a tooltip alone is invisible).
-                        let _ = event_window.eval(&native::background_notice_dispatch_script(None));
-                        event_window.state::<Desktop>().hide_after_notice.store(true, Ordering::SeqCst);
-                        let delayed = event_window.clone();
-                        thread::spawn(move || {
-                            thread::sleep(std::time::Duration::from_millis(2500));
-                            let window = delayed.clone();
-                            let _ = delayed.run_on_main_thread(move || {
-                                if window.state::<Desktop>().hide_after_notice.swap(false, Ordering::SeqCst) {
-                                    let _ = window.hide();
-                                }
-                            });
-                        });
-                    } else {
-                        let _ = event_window.hide();
-                    }
+                    // Hide the window immediately (0ms) so closing never freezes for 2.5s;
+                    // update the tray tooltip once to indicate Nola continues in the tray.
+                    let _ = native::notify_background_hidden_once(event_window.app_handle());
+                    let _ = event_window.hide();
                 }
                 tauri::WindowEvent::ThemeChanged(theme) => {
                     let follow_system =

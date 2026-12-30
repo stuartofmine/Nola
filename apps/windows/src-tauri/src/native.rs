@@ -224,6 +224,51 @@ pub fn open_logs_folder(window: WebviewWindow) -> Result<(), String> {
     open::that_detached(dir).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn focus_window(window: WebviewWindow) -> Result<(), String> {
+    require_host(&window)?;
+    show(window.app_handle());
+    Ok(())
+}
+
+pub fn register_account_url_scheme() {
+    #[cfg(windows)]
+    {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let exe_str = exe.display().to_string();
+        let command_val = format!("\"{exe_str}\" \"%1\"");
+        let run_reg = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("reg");
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+            let _ = cmd
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        run_reg(&["add", r"HKCU\Software\Classes\nola-account", "/ve", "/d", "URL:Nola Account Protocol", "/f"]);
+        run_reg(&["add", r"HKCU\Software\Classes\nola-account", "/v", "URL Protocol", "/d", "", "/f"]);
+        run_reg(&["add", r"HKCU\Software\Classes\nola-account\shell\open\command", "/ve", "/d", &command_val, "/f"]);
+    }
+}
+
+pub fn dispatch_account_callback_url(app: &AppHandle, raw_url: &str) {
+    if !raw_url.starts_with("nola-account://") || raw_url.len() > 512 {
+        return;
+    }
+    show(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let payload = serde_json::to_string(raw_url)
+            .unwrap_or_else(|_| "\"\"".into())
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let _ = window.eval(&format!(
+            "window.dispatchEvent(new CustomEvent('nola:account-callback', {{ detail: {payload} }}));"
+        ));
+    }
+}
+
 pub fn show(app: &AppHandle) {
     app.state::<super::Desktop>().hide_after_notice.store(false, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
@@ -260,6 +305,7 @@ pub fn background_hint_tooltip(locale: Option<&str>) -> String {
 }
 
 /// Script showing the one-time "still running in the tray" banner in the SPA.
+#[cfg(test)]
 pub fn background_notice_dispatch_script(locale: Option<&str>) -> String {
     let message = background_hint_tooltip(locale);
     tray_error_dispatch_script(&TrayActionError {
@@ -598,6 +644,9 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
                 super::restart_host(app);
             }
             "quit" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
                 let handle = app.clone();
                 std::thread::spawn(move || {
                     super::stop_host(&handle);

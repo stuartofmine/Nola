@@ -19,6 +19,7 @@ if (window.top === window && location.protocol === "http:" && location.hostname 
         setTheme: theme => invoke("set_theme", {theme}),
         setLocale: locale => invoke("set_locale", {locale}),
         openLogsFolder: () => invoke("open_logs_folder"),
+        focusWindow: () => invoke("focus_window"),
     })});
     const markDesktop = () => {
         document.documentElement.dataset.nolaDesktop = "windows";

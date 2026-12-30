@@ -93,6 +93,7 @@ struct CliOptions {
     max_steps: Option<usize>,
     prompt: Option<String>,
     model: Option<String>,
+    backend: Option<String>,
     endpoint: Option<String>,
     reasoning_effort: Option<String>,
     no_tools: bool,
@@ -158,15 +159,6 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if args == ["--internal-verification-runner"] {
         return worker_cmd::runner_main();
     }
-    if args.first().is_some_and(|first| help::expand(first) == ["worker"]) {
-        let rest = &args[1..];
-        if rest.iter().any(|a| a == "--help" || a == "-h") {
-            let lang = rest.windows(2).find(|p| p[0] == "--lang").map(|p| p[1].as_str());
-            print_command_help("worker", lang);
-            return Ok(0);
-        }
-        return worker_cmd::handle_worker_cmd(rest);
-    }
     let opts = parse_args(args)?;
     if opts.json_mode { output::use_json(); }
 
@@ -186,6 +178,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             return Ok(0);
         }
         match cmd {
+            "worker" => return worker_cmd::handle_worker_cmd_with_lang(rest, opts.lang.as_deref()),
             "help" | "--help" | "-h" => { print_command_help(rest.first().map_or("", String::as_str), opts.lang.as_deref()); return Ok(0); }
             "version" | "--version" | "-V" => {
                 let ver = env!("CARGO_PKG_VERSION");
@@ -218,6 +211,15 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     }
 
     let workspace = resolve_workspace_root(opts.project.as_deref());
+    if let Some(ref cfg_path) = opts.config_file {
+        let resolved_cfg = if cfg_path.is_absolute() {
+            cfg_path.clone()
+        } else {
+            workspace.join(cfg_path)
+        };
+        let _ = crate::config::read_config_file_safe(&resolved_cfg)?;
+        std::env::set_var("NOLA_CONFIG", &resolved_cfg);
+    }
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
     if opts.db_path.is_some() || std::env::var_os("NOLA_DB_PATH").is_none() {
         std::env::set_var("NOLA_DB_PATH", &db_path);
@@ -339,13 +341,34 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         };
     }
 
+    let locale = TuiLocale::from_env_or_override(opts.lang.as_deref(), None);
     if opts.prompt.is_some() {
-        return Err("direct prompts via --prompt/-p are not supported on the top-level CLI; run 'nola' to open the interactive TUI.".into());
+        return Err(locale.pick([
+            "Top-level `--prompt/-p` is not supported. Run a one-shot task with: nola run \"<task>\" (or run `nola` for interactive TUI).",
+            "顶层命令不支持 `--prompt/-p`。执行单次任务请运行：nola run \"<任务>\"（或直接运行 `nola` 进入交互式终端）。",
+            "頂層命令不支援 `--prompt/-p`。執行單次任務請執行：nola run \"<任務>\"（或直接執行 `nola` 進入互動式終端）。",
+            "トップレベルでは `--prompt/-p` を使えません。単発タスクは `nola run \"<タスク>\"`（対話画面は `nola`）を実行してください。",
+            "최상위 명령에서는 `--prompt/-p`를 지원하지 않습니다. 단일 작업은 `nola run \"<작업>\"` (대화형 TUI는 `nola`)을 실행하세요.",
+            "`--prompt/-p` wird auf oberster Ebene nicht unterstützt. Für Einzelaufgaben: nola run \"<Aufgabe>\" (oder `nola` für TUI).",
+            "`--prompt/-p` no se admite en el nivel raíz. Para una tarea única ejecuta: nola run \"<tarea>\" (o `nola` para la TUI).",
+            "`--prompt/-p` n’est pas pris en charge à la racine. Pour une tâche unique : nola run \"<tâche>\" (ou `nola` pour le terminal).",
+            "`--prompt/-p` не поддерживается на верхнем уровне. Для разовой задачи запустите: nola run \"<задача>\" (или `nola` для TUI).",
+        ]).into());
     }
     if io::stdin().is_terminal() && !opts.json_mode {
         return crate::tui::run_tui(store, suite, &workspace, tui_launch_opts(&db_path, &opts));
     }
-    Err("interactive terminal required; direct stdin prompts are not supported. Run 'nola' in a TTY or 'nola web' to start the Web UI.".into())
+    Err(locale.pick([
+        "Interactive terminal required for `nola`. For piped/non-TTY tasks run `echo \"<task>\" | nola run`, or start the Web UI with `nola web`.",
+        "直接运行 `nola` 需要交互式终端（TTY）。管道或脚本任务请使用 `echo \"<任务>\" | nola run`，或运行 `nola web` 启动网页端。",
+        "直接執行 `nola` 需要互動式終端（TTY）。管線或指令碼任務請使用 `echo \"<任務>\" | nola run`，或執行 `nola web` 啟動網頁端。",
+        "`nola` には対話型ターミナル（TTY）が必要です。パイプ実行は `echo \"<タスク>\" | nola run`、Web 画面は `nola web` を使ってください。",
+        "`nola` 실행에는 대화형 터미널(TTY)이 필요합니다. 파이프 작업은 `echo \"<작업>\" | nola run`, 웹 UI는 `nola web`을 사용하세요.",
+        "Für `nola` ist ein interaktives Terminal erforderlich. Für Pipes: `echo \"<Aufgabe>\" | nola run`, für Web-UI: `nola web`.",
+        "`nola` requiere una terminal interactiva. Para tuberías usa `echo \"<tarea>\" | nola run`, o inicia la interfaz web con `nola web`.",
+        "`nola` nécessite un terminal interactif. En mode tube utilisez `echo \"<tâche>\" | nola run`, ou lancez `nola web`.",
+        "Для `nola` требуется интерактивный терминал. Для конвейера используйте `echo \"<задача>\" | nola run`, для веб-интерфейса — `nola web`.",
+    ]).into())
 }
 
 fn resolve_explicit_cli_profile(opts: &CliOptions) -> Option<PermissionProfile> {
@@ -382,7 +405,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         let own_options = opts.positional.first().is_some_and(|name| help::has_own_options(name));
         let prev_takes_subcmd_value = opts.positional.last().is_some_and(|p| {
             SHARED_VALUE_FLAGS.contains(&p.as_str())
-                || matches!(p.as_str(), "--archive-incompatible-store" | "--title" | "--content" | "--summary" | "--kind" | "--category" | "--scope" | "--tags" | "--tag")
+                || matches!(p.as_str(), "--archive-incompatible-store" | "--title" | "--content" | "--summary" | "--kind" | "--category" | "--scope" | "--tags" | "--tag" | "--config")
         });
         if prev_takes_subcmd_value { opts.positional.push(a.to_string()); i += 1; continue; }
         if a == "--" { end_of_options = true; opts.double_dash_pos = Some(opts.positional.len()); i += 1; continue; }
@@ -453,6 +476,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             }
             "--prompt" | "-p" => opts.prompt = Some(take_val(&mut i, "--prompt requires text")?),
             "--model" | "-m" => opts.model = Some(take_val(&mut i, "--model requires a model id")?),
+            "--backend" | "--execution-backend" => opts.backend = Some(take_val(&mut i, "--backend requires an execution backend id (nola|codex|claude_code|antigravity|opencode)")?.trim().to_string()),
             "--endpoint" => opts.endpoint = Some(take_val(&mut i, "--endpoint requires a URL")?),
             "--host-request-stdin" if inline_val.is_none() => opts.host_request_stdin = true,
             "--allowed-dir" | "--allow-dir" => opts.allowed_dirs.push(PathBuf::from(take_val(&mut i, "--allowed-dir requires a path")?)),

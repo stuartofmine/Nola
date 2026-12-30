@@ -180,12 +180,31 @@ pub(super) fn save_data_source(
         return Ok(source_failure(("invalid_argument", "location".into())));
     }
     if is_local_source_kind(&kind) {
+        if std::path::Path::new(&location)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Ok(source_failure((
+                "invalid_argument",
+                "location".into(),
+            )));
+        }
         let candidate = suite.workspace_root.join(&location);
         if is_sensitive_local_path(&candidate) {
             return Ok(source_failure((
                 "sensitive_local_path_forbidden",
                 "access to sensitive local path is forbidden".into(),
             )));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return Ok(source_failure(("invalid_argument", "location".into())));
+            }
+            let expect_dir = matches!(kind.as_str(), "localFolder" | "git");
+            if (expect_dir && !ft.is_dir()) || (!expect_dir && !ft.is_file()) {
+                return Ok(source_failure(("invalid_argument", "location".into())));
+            }
         }
         location = candidate.display().to_string();
     }

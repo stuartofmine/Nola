@@ -155,6 +155,20 @@ impl TuiLocale {
         rows[self as usize]
     }
 
+    pub(crate) fn first_run_model_setup_guide(self) -> &'static str {
+        self.pick([
+            "No model is configured yet. Get started in 30 seconds:\n  • Interactive CLI setup:   nola config  (or: nola config edit)\n  • Auto-import local keys:  nola model import\n  • Visual browser setup:    nola web",
+            "当前尚未配置任何模型，30 秒即可完成初始化：\n  • 终端交互式配置向导： nola config（或 nola config edit）\n  • 自动导入本机密钥：   nola model import\n  • 浏览器可视化配置：   nola web",
+            "目前尚未設定任何模型，30 秒即可完成初始化：\n  • 終端互動式設定精靈： nola config（或 nola config edit）\n  • 自動匯入本機金鑰：   nola model import\n  • 瀏覽器視覺化設定：   nola web",
+            "モデルがまだ設定されていません。次のいずれかで 30 秒で開始できます：\n  • 対話型セットアップ：     nola config（または nola config edit）\n  • ローカルキー自動取込：   nola model import\n  • ブラウザ画面で設定：     nola web",
+            "아직 설정된 모델이 없습니다. 30초 만에 시작해 보세요:\n  • 대화형 설정 마법사:      nola config (또는 nola config edit)\n  • 로컬 키 자동 가져오기:   nola model import\n  • 웹 브라우저에서 설정:    nola web",
+            "Noch kein Modell konfiguriert. In 30 Sekunden startklar:\n  • Interaktiver Assistent:  nola config (oder nola config edit)\n  • Lokale Schlüssel laden:  nola model import\n  • Im Browser einrichten:   nola web",
+            "Aún no hay ningún modelo configurado. Empieza en 30 segundos:\n  • Asistente interactivo:   nola config (o nola config edit)\n  • Importar claves locales: nola model import\n  • Configurar en navegador: nola web",
+            "Aucun modèle n’est encore configuré. Démarrez en 30 secondes :\n  • Assistant interactif :   nola config (ou nola config edit)\n  • Importer clés locales :  nola model import\n  • Interface navigateur :   nola web",
+            "Модель ещё не настроена. Начните работу за 30 секунд:\n  • Интерактивный мастер:    nola config (или nola config edit)\n  • Импорт локальных ключей: nola model import\n  • Настройка в браузере:    nola web",
+        ])
+    }
+
     pub(crate) fn unavailable_model(self) -> &'static str {
         self.pick([
             "The selected model or connection is unavailable. Choose another model.",
@@ -167,6 +181,14 @@ impl TuiLocale {
             "Le modèle ou la connexion est indisponible. Choisissez un autre modèle.",
             "Выбранная модель или подключение недоступны. Выберите другую модель.",
         ])
+    }
+
+    pub(crate) fn model_error_or_onboarding(self, has_any_connections: bool) -> &'static str {
+        if has_any_connections {
+            self.unavailable_model()
+        } else {
+            self.first_run_model_setup_guide()
+        }
     }
 
     pub(super) fn queue_hint(self, count: usize, paused: bool) -> String {
@@ -403,11 +425,53 @@ impl TuiLocale {
                 "Im Modus workspace_auto erfordert das Löschen von Dateien eine Genehmigung", "El modo workspace_auto requiere aprobación para eliminar archivos",
                 "Le mode workspace_auto nécessite une approbation pour supprimer un fichier", "В режиме workspace_auto удаление файлов требует подтверждения",
             ]),
+            ("workspace_auto profile requires approval for desktop control via computer", "", false, [
+                "工作区自主模式下桌面控制（computer）需要确认", "工作區自主模式下桌面控制（computer）需要確認",
+                "ワークスペース自律モードではデスクトップ操作（computer）に承認が必要です", "워크스페이스 자율 모드에서는 데스크톱 제어(computer)에 승인이 필요합니다",
+                "Im Modus workspace_auto erfordert die Desktop-Steuerung (computer) eine Genehmigung", "El modo workspace_auto requiere aprobación para el control de escritorio (computer)",
+                "Le mode workspace_auto nécessite une approbation pour le contrôle du bureau (computer)", "В режиме workspace_auto управление рабочим столом (computer) требует подтверждения",
+            ]),
             ("workspace_auto profile requires approval for desktop control via computer_use", "", false, [
                 "工作区自主模式下桌面控制（computer_use）需要确认", "工作區自主模式下桌面控制（computer_use）需要確認",
                 "ワークスペース自律モードではデスクトップ操作（computer_use）に承認が必要です", "워크스페이스 자율 모드에서는 데스크톱 제어(computer_use)에 승인이 필요합니다",
                 "Im Modus workspace_auto erfordert die Desktop-Steuerung (computer_use) eine Genehmigung", "El modo workspace_auto requiere aprobación para el control de escritorio (computer_use)",
                 "Le mode workspace_auto nécessite une approbation pour le contrôle du bureau (computer_use)", "В режиме workspace_auto управление рабочим столом (computer_use) требует подтверждения",
+            ]),
+            ("workspace_auto profile requires approval for browser upload_file", "", false, [
+                "工作区自主模式下浏览器上传本地文件（upload_file）需要确认", "工作區自主模式下瀏覽器上傳本機檔案（upload_file）需要確認",
+                "ワークスペース自律モードではブラウザでのファイルアップロード（upload_file）に承認が必要です", "워크스페이스 자율 모드에서는 브라우저 파일 업로드(upload_file)에 승인이 필요합니다",
+                "Im Modus workspace_auto erfordert der Datei-Upload im Browser (upload_file) eine Genehmigung", "El modo workspace_auto requiere aprobación para subir archivos en el navegador (upload_file)",
+                "Le mode workspace_auto nécessite une approbation pour le téléversement de fichier (upload_file)", "В режиме workspace_auto загрузка файлов в браузере (upload_file) требует подтверждения",
+            ]),
+            ("reading another conversation requires confirmation", "", false, [
+                "读取其他会话的历史记录需要确认", "讀取其他對話的歷史記錄需要確認",
+                "他の会話履歴の読み取りには確認が必要です", "다른 대화 기록을 읽으려면 확인이 필요합니다",
+                "Das Lesen eines anderen Gesprächs erfordert eine Bestätigung", "Leer otra conversación requiere confirmación",
+                "La lecture d’une autre conversation nécessite une confirmation", "Чтение другого диалога требует подтверждения",
+            ]),
+            ("command requested execution outside workspace sandbox", "", false, [
+                "命令请求在工作区沙盒外执行，需要确认", "命令請求在工作區沙盒外執行，需要確認",
+                "ワークスペースサンドボックス外でのコマンド実行に確認が必要です", "워크스페이스 샌드박스 외부에서 명령을 실행하려면 확인이 필요합니다",
+                "Befehl soll außerhalb der Workspace-Sandbox ausgeführt werden", "El comando solicitó ejecutarse fuera del sandbox del espacio de trabajo",
+                "La commande demande une exécution hors du bac à sable de l’espace de travail", "Команда запрашивает выполнение вне песочницы рабочей папки",
+            ]),
+            ("sensitive file read requires confirmation: ", "", false, [
+                "读取敏感文件需要确认：{0}", "讀取敏感檔案需要確認：{0}",
+                "機密ファイルの読み取りには確認が必要です：{0}", "민감한 파일 읽기에 확인이 필요합니다: {0}",
+                "Lesen sensibler Dateien erfordert Bestätigung: {0}", "La lectura de archivo sensible requiere confirmación: {0}",
+                "La lecture d’un fichier sensible nécessite une confirmation : {0}", "Чтение конфиденциального файла требует подтверждения: {0}",
+            ]),
+            ("sensitive file access requires confirmation: ", "", false, [
+                "访问敏感文件需要确认：{0}", "存取敏感檔案需要確認：{0}",
+                "機密ファイルへのアクセスには確認が必要です：{0}", "민감한 파일 접근에 확인이 필요합니다: {0}",
+                "Zugriff auf sensible Dateien erfordert Bestätigung: {0}", "El acceso a archivo sensible requiere confirmación: {0}",
+                "L’accès à un fichier sensible nécessite une confirmation : {0}", "Доступ к конфиденциальному файлу требует подтверждения: {0}",
+            ]),
+            ("outbound external send via '", "' requires confirmation", true, [
+                "通过「{0}」对外发送消息需要确认", "透過「{0}」對外傳送訊息需要確認",
+                "「{0}」による外部送信には確認が必要です", "'{0}'을(를) 통한 외부 전송에는 확인이 필요합니다",
+                "Externes Senden über „{0}“ erfordert Bestätigung", "El envío externo mediante «{0}» requiere confirmación",
+                "L’envoi externe via « {0} » nécessite une confirmation", "Внешняя отправка через «{0}» требует подтверждения",
             ]),
             ("cautious profile requires approval to overwrite existing file via ", "", true, [
                 "谨慎模式下通过「{0}」覆盖已有文件需要确认", "謹慎模式下透過「{0}」覆寫既有檔案需要確認",

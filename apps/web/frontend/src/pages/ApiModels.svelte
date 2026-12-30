@@ -54,7 +54,10 @@
 </script>
 
 <section class="profile-settings" class:setup-group={!profiles.length} aria-label={t($locale, 'models.api')}>
-    <SourceAccounts onChanged={() => { void load(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
+    <SourceAccounts
+        selectedModelId={profiles.find(p => p.selected)?.id ?? ''}
+        onChanged={() => { void load(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }}
+    />
     {#if error}
         <InlineError formattedError={t($locale, 'connections.catalogLoadFailed')} canRetry reload onretry={load} busy={loading} />
     {/if}

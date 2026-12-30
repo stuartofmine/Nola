@@ -234,9 +234,10 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
         i += 1;
     }
 
+    let loc = messages::locale();
     let (bot_database, shared_bots) = selected_bots(&bot_ids, &model_source, &tasks, store)?;
     if model_source == "delegated" && (relay_stdin || cert.is_none()) {
-        return Err(format!("--model-source delegated: {}", delegated_requirement(crate::tui::i18n::TuiLocale::detect())));
+        return Err(format!("--model-source delegated: {}", delegated_requirement(loc)));
     }
     let relay_uri = if relay_stdin {
         let mut buf = zeroize::Zeroizing::new(String::new());
@@ -265,17 +266,57 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
     let mut host = host.trim().trim_end_matches('/').to_string();
     if relay_uri.is_none() {
         if host.is_empty() {
-            return Err("missing --host <url> (or NOLA_WORKER_HOST)".into());
+            return Err(loc.pick([
+                "Missing --host <https-url> (or NOLA_WORKER_HOST), or use --pair <ip:port>.",
+                "缺少 --host <https-url>（或环境变量 NOLA_WORKER_HOST），也可使用 --pair <ip:port> 配对。",
+                "缺少 --host <https-url>（或環境變數 NOLA_WORKER_HOST），也可使用 --pair <ip:port> 配對。",
+                "--host <https-url>（または NOLA_WORKER_HOST）が未指定です。--pair <ip:port> も利用できます。",
+                "--host <https-url>(또는 NOLA_WORKER_HOST)이 없습니다. --pair <ip:port>도 사용할 수 있습니다.",
+                "--host <https-url> (oder NOLA_WORKER_HOST) fehlt; alternativ --pair <ip:port> verwenden.",
+                "Falta --host <https-url> (o NOLA_WORKER_HOST); también puedes usar --pair <ip:port>.",
+                "Option --host <https-url> (ou NOLA_WORKER_HOST) manquante ; ou utilisez --pair <ip:port>.",
+                "Не указан --host <https-url> (или NOLA_WORKER_HOST); либо используйте --pair <ip:port>.",
+            ]).into());
         }
         if !crate::verify_runtime::model::secure_endpoint(&host) {
-            return Err("Remote workers require HTTPS. Generate a pairing command on the host.".into());
+            return Err(loc.pick([
+                "Remote workers require HTTPS. Generate a pairing command on the host.",
+                "远程协作 Worker 必须使用 HTTPS。请在主机端生成配对命令。",
+                "遠端協作 Worker 必須使用 HTTPS。請在主機端產生配對命令。",
+                "リモートワーカーには HTTPS が必要です。ホスト側でペアリングコマンドを生成してください。",
+                "원격 워커는 HTTPS가 필요합니다. 호스트에서 페어링 명령을 생성하세요.",
+                "Remote-Worker erfordern HTTPS. Erzeuge auf dem Host einen Kopplungsbefehl.",
+                "Los nodos remotos requieren HTTPS. Genera un comando de vinculación en el anfitrión.",
+                "Les nœuds distants nécessitent HTTPS. Générez une commande de jumelage sur l’hôte.",
+                "Удалённым узлам требуется HTTPS. Создайте команду сопряжения на хосте.",
+            ]).into());
         }
         if token.trim().is_empty() {
-            return Err("missing --token <nola_wrk_...> (or NOLA_WORKER_TOKEN)".into());
+            return Err(loc.pick([
+                "Missing --token <nola_wrk_...> (or NOLA_WORKER_TOKEN).",
+                "缺少 --token <nola_wrk_...>（或环境变量 NOLA_WORKER_TOKEN）。",
+                "缺少 --token <nola_wrk_...>（或環境變數 NOLA_WORKER_TOKEN）。",
+                "--token <nola_wrk_...>（または NOLA_WORKER_TOKEN）が未指定です。",
+                "--token <nola_wrk_...>(또는 NOLA_WORKER_TOKEN)이 없습니다.",
+                "--token <nola_wrk_...> (oder NOLA_WORKER_TOKEN) fehlt.",
+                "Falta --token <nola_wrk_...> (o NOLA_WORKER_TOKEN).",
+                "Option --token <nola_wrk_...> (ou NOLA_WORKER_TOKEN) manquante.",
+                "Не указан --token <nola_wrk_...> (или NOLA_WORKER_TOKEN).",
+            ]).into());
         }
     }
     if os != default_os_name() {
-        return Err("Worker OS must match the local platform".into());
+        return Err(loc.pick([
+            "Worker --os must match this computer's operating system.",
+            "Worker 的 --os 参数必须与当前电脑操作系统一致。",
+            "Worker 的 --os 參數必須與目前電腦作業系統一致。",
+            "ワーカーの --os はこの端末の OS と一致する必要があります。",
+            "워커의 --os는 이 컴퓨터의 운영체제와 일치해야 합니다.",
+            "Worker --os muss mit dem Betriebssystem dieses Computers übereinstimmen.",
+            "El parámetro --os debe coincidir con el sistema operativo local.",
+            "L’option --os doit correspondre au système d’exploitation local.",
+            "Параметр --os должен совпадать с операционной системой этого компьютера.",
+        ]).into());
     }
     if caps.is_empty() {
         caps.push("default".to_string());
@@ -283,17 +324,57 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
     if !matches!(tasks.as_str(), "models" | "commands" | "all")
         || (cfg!(windows) && tasks != "models" && slots != 1)
     {
-        return Err("Unsupported worker task permission".into());
+        return Err(loc.pick([
+            "Unsupported --tasks permission (expected all, models or commands; Windows command tasks require --slots 1).",
+            "不支持的 --tasks 权限（可选 all、models 或 commands；Windows 命令任务要求 --slots 1）。",
+            "不支援的 --tasks 權限（可選 all、models 或 commands；Windows 指令任務要求 --slots 1）。",
+            "未対応の --tasks 指定です（all・models・commands；Windows のコマンド実行は --slots 1 が必要）。",
+            "지원되지 않는 --tasks 권한입니다 (all, models, commands 중 선택; Windows 명령 작업은 --slots 1 필요).",
+            "Nicht unterstützte --tasks-Option (all, models oder commands; Windows-Befehle erfordern --slots 1).",
+            "Opción --tasks no compatible (usa all, models o commands; en Windows los comandos requieren --slots 1).",
+            "Option --tasks non prise en charge (all, models ou commands ; sous Windows, --slots 1 requis).",
+            "Неподдерживаемый параметр --tasks (ожидается all, models или commands; в Windows нужен --slots 1).",
+        ]).into());
     }
     if !(1..=32).contains(&slots) {
-        return Err("Worker slots must be between 1 and 32".into());
+        return Err(loc.pick([
+            "Worker --slots must be between 1 and 32.",
+            "Worker 的 --slots 并发槽位必须在 1 到 32 之间。",
+            "Worker 的 --slots 並行槽位必須在 1 到 32 之間。",
+            "ワーカーの --slots は 1〜32 の範囲で指定してください。",
+            "워커 --slots는 1에서 32 사이여야 합니다.",
+            "Worker --slots muss zwischen 1 und 32 liegen.",
+            "--slots debe estar entre 1 y 32.",
+            "--slots doit être compris entre 1 et 32.",
+            "Параметр --slots должен быть от 1 до 32.",
+        ]).into());
     }
     match model_source.as_str() {
         "host" | "delegated" if config_path.is_some() => {
-            return Err("--config requires --model-source worker".into())
+            return Err(loc.pick([
+                "--config requires --model-source worker.",
+                "--config 仅在 --model-source worker 模式下可用。",
+                "--config 僅在 --model-source worker 模式下可用。",
+                "--config には --model-source worker が必要です。",
+                "--config는 --model-source worker와 함께 사용해야 합니다.",
+                "--config erfordert --model-source worker.",
+                "--config requiere --model-source worker.",
+                "--config nécessite --model-source worker.",
+                "Для --config требуется --model-source worker.",
+            ]).into())
         }
         "worker" | "host" | "delegated" => {}
-        _ => return Err("--model-source must be host, worker or delegated".into()),
+        _ => return Err(loc.pick([
+            "--model-source must be host, worker or delegated.",
+            "--model-source 必须为 host、worker 或 delegated。",
+            "--model-source 必須為 host、worker 或 delegated。",
+            "--model-source は host・worker・delegated のいずれかを指定してください。",
+            "--model-source는 host, worker, delegated 중 하나여야 합니다.",
+            "--model-source muss host, worker oder delegated sein.",
+            "--model-source debe ser host, worker o delegated.",
+            "--model-source doit être host, worker ou delegated.",
+            "--model-source должен быть host, worker или delegated.",
+        ]).into()),
     }
     let pin = cert.map(|der| identity::pin(&mut host, der)).transpose()?;
     Ok(WorkerCliConfig {
@@ -346,6 +427,11 @@ impl Drop for BusySlotGuard<'_> {
     fn drop(&mut self) {
         self.slots.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.slot_id);
     }
+}
+
+pub(crate) fn handle_worker_cmd_with_lang(args: &[String], lang: Option<&str>) -> Result<u8, String> {
+    messages::set_locale_override(lang);
+    handle_worker_cmd(args)
 }
 
 pub(crate) fn handle_worker_cmd(args: &[String]) -> Result<u8, String> {

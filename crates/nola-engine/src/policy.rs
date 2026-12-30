@@ -3096,9 +3096,9 @@ fn resolve_external_backend_policy_flag(
 fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
     const TABLE: &[(&str, &[&str])] = &[
         ("git", &["status", "diff", "log", "show", "blame", "worktree_list"]),
-        ("notebook", &["read", "list", "get", "inspect", "cells"]),
+        ("notebook", &["", "read", "list", "get", "inspect", "cells"]),
         ("pty_exec", &["list", "read", "screenshot", "resize", "status", "wait", "poll", "get"]),
-        ("workspace_checkpoint", &["list", "diff", "status", "show", "get"]),
+        ("workspace_checkpoint", &["", "list", "diff", "status", "show", "get"]),
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
         ("verify_work", &["nodes", "status", "wait"]),
         ("agent_message", &["inbox", "wait"]),
@@ -3131,15 +3131,18 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         ),
         (
             "plugin_manage",
-            &["list", "status", "get", "inspect", "info", "search", "catalog", "pages", "test"],
+            &[
+                "list", "status", "get", "inspect", "info", "search", "catalog", "pages", "test",
+                "reconcile", "storage_get", "providers",
+            ],
         ),
         (
             "browser",
             &[
-                "status", "snapshot", "accessibility_snapshot", "console_logs", "network_events",
-                "network_body", "inspect_element", "wait_for", "screenshot", "tabs",
-                "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
-                "new_tab", "hover", "start", "emulate",
+                "", "status", "snapshot", "accessibility_snapshot", "console_logs",
+                "network_events", "network_body", "inspect_element", "wait_for", "screenshot",
+                "tabs", "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
+                "new_tab", "hover", "start", "emulate", "storage_state",
             ],
         ),
         (
@@ -3202,7 +3205,8 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "local_model_manage" => action == "download_cancel" && has_non_empty(&["download_id", "id"]),
         "verify_work" => action == "cancel" && has_non_empty(&["job_id", "id"]),
         "task_control" => {
-            matches!(action.as_str(), "stop" | "send_message") && has_non_empty(&["task_id", "id"])
+            matches!(action.as_str(), "stop" | "cancel" | "kill" | "send_message" | "send" | "message")
+                && has_non_empty(&["task_id", "id"])
         }
         "agent_message" => matches!(action.as_str(), "send" | "broadcast"),
         "cluster_blackboard" => matches!(action.as_str(), "set" | "claim_paths" | "release_paths"),

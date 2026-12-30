@@ -693,12 +693,21 @@ where
                 && !cancel.load(std::sync::atomic::Ordering::Acquire)
                 && {
                     let lower = msg.to_ascii_lowercase();
-                    (lower.contains("session") || lower.contains("thread"))
-                        && (lower.contains("not found")
-                            || lower.contains("invalid")
-                            || lower.contains("expired")
-                            || lower.contains("unknown")
-                            || lower.contains("no conversation"))
+                    let mentions_resume_target = lower.contains("session")
+                        || lower.contains("thread")
+                        || lower.contains("conversation")
+                        || lower.contains("rollout")
+                        || lower.contains("resume");
+                    let mentions_missing = lower.contains("not found")
+                        || lower.contains("notfound")
+                        || lower.contains("no such")
+                        || lower.contains("does not exist")
+                        || lower.contains("invalid")
+                        || lower.contains("expired")
+                        || lower.contains("unknown")
+                        || lower.contains("no conversation")
+                        || lower.contains("failed to load");
+                    mentions_resume_target && mentions_missing
                 } =>
         {
             // Stale external CLI session/thread: evict canonical persisted session key and retry fresh once.
@@ -1121,6 +1130,8 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     if lower.contains("rate limit")
         || lower.contains("429")
         || lower.contains("quota exceeded")
+        || lower.contains("individual quota")
+        || lower.contains("resource_exhausted")
         || lower.contains("usage limit")
         || lower.contains("too many requests")
     {
@@ -1128,7 +1139,10 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     }
     if lower.contains("unauthorized")
         || lower.contains("not logged in")
+        || lower.contains("login required")
         || lower.contains("please login")
+        || lower.contains("sign in")
+        || lower.contains("auth login")
         || lower.contains("run `claude login`")
         || lower.contains("authentication")
         || lower.contains("invalid api key")
@@ -1139,6 +1153,7 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     }
     if lower.contains("not installed")
         || lower.contains("binary not found")
+        || lower.contains("not found on path")
         || lower.contains("command not found")
         || lower.contains("no such file or directory")
     {
