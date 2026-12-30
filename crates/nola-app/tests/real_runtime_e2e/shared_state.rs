@@ -807,3 +807,15 @@ fn real_unattended_work_follows_the_settings_e2e() {
     app.web(Method::POST, "/api/security/policy", json!({"domain_policies": {"files": "deny"}, "auto_recall_memory_default": false}));
     assert_eq!(run("after"), [(false, false); 3]);
 }
+
+/// One conversation without an id would keep the clients from reading the whole list.
+#[test]
+fn real_request_that_lost_the_id_makes_no_conversation() {
+    let app = App::new();
+    app.models([64_000, 64_000]);
+    let lost = app.http.post(format!("{}/api/chat/conversations//messages", app.base)).header("Origin", &app.base).json(&json!({"content": "hello"})).send().unwrap();
+    assert_eq!(lost.status(), 404);
+    assert_eq!(app.web(Method::GET, "/api/chat/conversations", Value::Null)["conversations"], json!([]));
+    let nameless = nola_types::Session { id: " ".into(), title: String::new(), workspace_root: String::new(), model_connection: None, model_id: None, created_at_ms: 0, updated_at_ms: 0 };
+    assert!(app.store.upsert_session(&nameless).is_err());
+}

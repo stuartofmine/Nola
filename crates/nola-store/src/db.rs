@@ -1008,6 +1008,8 @@ impl StoreTx<'_> {
     }
 
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
+        // Nobody could open such a conversation, and the clients refuse a list that has one.
+        if session.id.trim().is_empty() { return Err(StoreError::Other("a conversation needs an id".into())); }
         let ts = now_ms();
         self.tx.execute(
             "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)

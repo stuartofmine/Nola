@@ -1009,6 +1009,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     if let Some(rest) = path.strip_prefix("/api/chat/conversations/") {
         let (encoded, suffix) = rest.split_once('/').unwrap_or((rest, ""));
         let id = percent_decode_path(encoded);
+        if id.trim().is_empty() { return reply_err(req, 404, "not_found", crypto_tok); }
         if matches!(suffix, "handoff" | "transcript" | "side-question" | "side-question/promote") {
             if body.str_non_empty(&["expected_host_id"]).is_some_and(|v| v != host_id)
                 || parse_query_str(query, "expected_host_id").is_some_and(|v| v != *host_id) {
