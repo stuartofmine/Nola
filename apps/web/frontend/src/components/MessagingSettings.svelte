@@ -1348,7 +1348,7 @@
                 </div>
 
                 {#if editing.kind === 'weixin'}
-                    <div class="im-group-card im-qr-panel">
+                    <div class="im-group-card">
                         <div class="row between">
                             <strong>{t($locale, 'messaging.provider.weixin')}</strong>
                             <button type="button" class="primary" disabled={busy || qrLoading} onclick={() => void startWeixinQr()}>{t($locale, 'messaging.weixinQrStart')}</button>
@@ -1449,7 +1449,7 @@
     .im-status-pill[data-tone='ok'], .im-checklist-count.all-done, .im-weixin-poll-pill[data-state='ok'] { background: rgba(22, 110, 67, 0.12); border-color: transparent; color: var(--success, #166E43); }
     .im-status-pill[data-tone='warn'], .im-weixin-poll-pill[data-state='warn'] { background: rgba(148, 84, 10, 0.12); border-color: transparent; color: var(--warning, #94540A); }
     .im-notice { padding: 10px 14px; border-radius: 10px; background: rgba(22, 110, 67, 0.10); color: var(--success, #166E43); font-size: var(--text-panel); }
-    .im-empty { padding: 18px; text-align: center; border: 1px dashed var(--dashed-border); border-radius: var(--radius-panel, 16px); font-size: var(--text-panel); }
+    .im-empty { padding: 18px; text-align: center; font-size: var(--text-panel); }
     .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 14px; font-size: var(--text-panel); min-width: 0; }
     .im-worker-disclosure summary { cursor: pointer; line-height: 1.5; font-weight: 600; }
     .im-worker-disclosure summary .im-status-pill { margin-inline-start: 6px; vertical-align: middle; }
@@ -1500,7 +1500,6 @@
     .im-pairing-pill[data-state='on'] { background: rgba(22, 110, 67, 0.13); color: var(--success, #166E43); }
     .im-pairing-pill[data-state='off'] { background: rgba(180, 92, 10, 0.13); color: var(--warning, #94540A); }
     .im-helper-text { font-size: var(--text-detail); line-height: 1.5; margin-top: -6px; }
-    .im-qr-panel { border-style: dashed; }
     .im-qr-status { font-size: var(--text-panel); color: var(--muted); }
     .im-qr-status[data-confirmed='true'] { color: var(--success, #166E43); font-weight: 600; }
     .im-qr-link-row, .im-pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
@@ -1602,7 +1601,7 @@
     .im-format-hint[data-tone='warn'] { color: var(--warning, #94540A); }
     .im-vault-note { display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-radius: 12px; background: var(--wizard-accent-soft); color: var(--content); font-size: var(--text-panel); }
     .im-vault-note :global(svg) { color: var(--wizard-accent); }
-    .im-weixin-qr-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; padding: 26px 20px; border-radius: 16px; border: 1.5px dashed var(--border); background: var(--surface-subtle); }
+    .im-weixin-qr-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; padding: 26px 20px; border-radius: 16px; background: var(--surface-subtle); }
     .im-weixin-qr-icon { width: 68px; height: 68px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; background: rgba(7, 193, 96, 0.14); color: #07C160; }
     .im-weixin-qr-icon[data-confirmed='true'] { background: rgba(22, 110, 67, 0.16); color: var(--success, #166E43); }
     .im-weixin-poll-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 500; background: var(--surface); border: 1px solid var(--border); color: var(--content); }

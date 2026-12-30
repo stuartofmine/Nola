@@ -25,6 +25,8 @@
     import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import RefreshButton from '../components/RefreshButton.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
 
@@ -313,13 +315,9 @@
                 <HeterogeneousVerifyPanel />
             </section>
         {:else}
-            <div class="review-empty-card choose-conversation">
-                <PrototypeIcon name="chat" size={26} />
-                <p>{t($locale, 'chatPage.choose')}</p>
-                <div class="actions start">
-                    <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
-                </div>
-            </div>
+            <InformationEmpty page icon={conceptIcons.chats} title={t($locale, 'chatPage.choose')}>
+                <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
+            </InformationEmpty>
         {/if}
     {:else}
         <!-- Top Summary Bar -->
@@ -436,15 +434,15 @@
             bind:count={dispatchCount} bind:pending={dispatchPending} onmerged={() => void load()} />
 
         {#if loading && !review}
-            <div class="review-empty-card" role="status">
-                <p class="muted">{t($locale, 'chatPage.loading')}</p>
-            </div>
+            <p class="muted review-loading" role="status">{t($locale, 'chatPage.loading')}</p>
         {:else if failed}
-            <div class="review-empty-card" role="alert">
-                <p class="error">{t($locale, failed)}</p>
-            </div>
+            <InformationEmpty page icon="error" title={t($locale, failed)}>
+                <button type="button" onclick={() => void load()}>{t($locale, 'shell.retry')}</button>
+            </InformationEmpty>
         {:else if review}
-            {#if review.isGitRepository === false}
+            {#if review.isGitRepository === false && !review.files.length && !review.truncated}
+                <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} detail={review.root} />
+            {:else if review.isGitRepository === false}
                 <!-- Non-Git Workspace File List -->
                 <div class="non-git-card">
                     {#if review.files.length}
@@ -458,23 +456,16 @@
                                 </li>
                             {/each}
                         </ul>
-                    {:else}
-                        <p class="muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
                     {/if}
                     {#if review.truncated}
                         <p role="status" class="muted">{t($locale, 'chatInspector.filesTruncated')}</p>
                     {/if}
                 </div>
             {:else if !allFileRows.length && (review.staged.failed || review.unstaged.failed || review.truncated)}
-                <div class="review-empty-card" role="alert">
-                    <p class="error">{t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')}</p>
-                </div>
+                <InformationEmpty page icon="error" title={t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')} />
             {:else if allFileRows.length === 0}
                 {#if !showVerify && !(showDispatch && dispatchCount)}
-                    <div class="review-empty-card">
-                        <p class="empty-title">{t($locale, 'chatInspector.noChanges')}</p>
-                        <p class="file-meta"><bdi dir="ltr">{review.root}</bdi></p>
-                    </div>
+                    <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} detail={review.root} />
                 {/if}
             {:else}
                 {#if review.truncated}
@@ -724,18 +715,14 @@
     .workspace-files li:last-child { border-bottom: none; }
     .checkpoint-summary { font-size: var(--text-caption); color: var(--muted); }
     .file-meta { color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
-    p.file-meta { margin: 0; white-space: normal; overflow-wrap: anywhere; }
 
     /* Empty & Non-Git Cards */
-    .review-empty-card.choose-conversation { justify-items: center; padding-block: clamp(36px, 10vh, 104px); background: transparent; border: 0; color: var(--muted); }
-    .review-empty-card,
+    .review-loading { margin: 0; padding: 28px 20px; text-align: center; }
     .non-git-card {
         min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere;
-        display: grid; gap: 8px; padding: 28px 20px; border: 1px dashed var(--dashed-border);
-        border-radius: var(--radius-panel); background: var(--surface); text-align: center;
+        display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-panel); background: var(--surface);
     }
-    .non-git-card { text-align: left; border-style: solid; border-color: var(--glass-rim); padding: 14px 18px; }
-    .empty-title { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--content); }
 
     /* Master-Detail Split Workbench */
     .review-workbench { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); overflow: hidden; min-height: 460px; max-height: calc(100dvh - 210px); }

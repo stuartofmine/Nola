@@ -52,6 +52,9 @@ export function initialWorkspaceLocation(href: string, width: number): URL {
         location.pathname = '/chat';
         location.search = '';
         location.hash = '';
+    } else if (!pageLoader(location.pathname)) {
+        // An old or mistyped address leads to the chats, not to a page that can never load.
+        location.pathname = '/chat';
     }
     if (width <= 760 && location.pathname === '/chat') {
         const content = location.searchParams.get('content');

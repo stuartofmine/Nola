@@ -70,7 +70,6 @@
     --danger-solid: var(--btn-destructive-prominent-fill); --danger-solid-hover: var(--btn-destructive-prominent-hover-fill);
     --on-danger-solid: var(--btn-destructive-prominent-fg); --danger-border: var(--btn-destructive-border);
     --danger-bg: var(--btn-destructive-fill); --danger-hover-bg: var(--btn-destructive-hover-fill); --danger-active-bg: var(--btn-destructive-pressed-fill);
-    --dashed-border: var(--control-hover-border);
 
     /* Reserve the blurred material for floating controls and transient panels. */
     --glass-filter: blur(18px) saturate(115%); --scrim-filter: blur(4px);

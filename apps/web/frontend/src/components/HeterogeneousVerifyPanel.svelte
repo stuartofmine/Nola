@@ -1700,8 +1700,6 @@
         text-align: center;
         font-size: var(--text-detail);
         color: var(--muted);
-        border-radius: var(--radius-control, 10px);
-        border: 1px dashed var(--dashed-border, var(--hairline));
     }
 
     .runs-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
@@ -2063,7 +2061,6 @@
     .invite-next {
         justify-content: center;
         min-height: 84px;
-        border: 1px dashed var(--dashed-border);
         color: var(--muted);
         line-height: 1.6;
         overflow-wrap: anywhere;

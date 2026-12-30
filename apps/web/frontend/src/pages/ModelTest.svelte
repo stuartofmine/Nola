@@ -341,9 +341,9 @@
     .back-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .compact-stop { display: none; }
     .no-model { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; color: var(--content); }
-    .model-test-page > .notice { max-width: 1120px; margin: 0 auto 16px; padding: 12px 16px; }
-    .compact-panes { display: none; max-width: 1120px; margin: 0 auto 12px; padding-inline: 16px; }
-    .model-test-grid { display: grid; align-items: start; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: 1120px; margin-inline: auto; padding: 0 32px 32px; }
+    .model-test-page > .notice { max-width: calc(var(--page-width) - 48px); margin: 0 auto 16px; padding: 12px 16px; }
+    .compact-panes { display: none; max-width: var(--page-width); margin: 0 auto 12px; padding-inline: 16px; }
+    .model-test-grid { display: grid; align-items: start; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: var(--page-width); margin-inline: auto; padding: 0 24px 32px; }
     .card {
         min-width: 0; padding: 18px; background: var(--group-bg);
         border: 0; border-radius: var(--panel-radius); box-shadow: none;
