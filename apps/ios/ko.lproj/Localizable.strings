@@ -2969,9 +2969,9 @@
 "Expand" = "펼치기";
 "common.more" = "더보기";
 "model.media_routing.image_model" = "기본 이미지 생성 모델";
-"model.media_routing.image_model_hint" = "generate_image에서 사용합니다(예: gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.image_model_hint" = "대화에서 그림을 요청할 때 사용합니다. ‘자동’은 그림을 만들 수 있는 연결된 모델 중 첫 번째를 사용합니다.";
 "model.media_routing.video_model" = "기본 동영상 생성 모델";
-"model.media_routing.video_model_hint" = "generate_video에서 사용합니다(예: sora-2, veo-3, seedance, wan2.1).";
+"model.media_routing.video_model_hint" = "대화에서 동영상을 요청할 때 사용합니다. ‘자동’은 동영상을 만들 수 있는 연결된 모델 중 첫 번째를 사용합니다.";
 "chat.video.fullscreen" = "전체 화면";
 "chat.video.loading" = "동영상을 불러오는 중…";
 "chat.video.load_failed" = "동영상을 불러올 수 없습니다";

@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -254,45 +256,51 @@ internal fun SettingsContent(
         saver = mapSaver(save = { it.toMap() }, restore = { it.mapValues { (_, v) -> v as Int }.toMutableMap() })
     ) { mutableMapOf<String, Int>() }
 
-    val renderDetail: @Composable (String?, Boolean) -> Unit = { activeDetail, showBack ->
+    val shownBeside = (detailSection ?: "general").takeIf { dualPane }
+    val renderDetail: @Composable (String?) -> Unit = { activeDetail ->
         var botEditorVisible by rememberSaveable { mutableStateOf(false) }
         var editingBotId by rememberSaveable { mutableStateOf<String?>(null) }
         val botCopy = rememberBotEditorStrings()
         val canActOnBots = state.startingBotKey == null
         val createBot = { editingBotId = null; botEditorVisible = true }
         SettingsPage(
-            activeDetail, settingsScrollOffsets, onBack = if (showBack) ({ detailSection = null }) else null, fillViewport = activeDetail == "about",
+            activeDetail, settingsScrollOffsets, onBack = if (dualPane) null else ({ detailSection = null }), fillViewport = activeDetail == "about",
             actions = {
                 if (activeDetail == "bots" && state.bots.isNotEmpty()) NolaIconButton(botCopy("newBot"), createBot, Modifier.testTag("bots.new"), canActOnBots) {
                     Icon(NolaIcons.Plus, botCopy("newBot"), Modifier.size(20.dp))
                 }
             },
         ) {
-            if (state.loadFailed) {
+            // Beside an open section the list does not say the same again.
+            val tells = !dualPane || activeDetail != null
+            if (state.loadFailed && tells) {
                 NolaCard(plain = true) {
                     Text(stringResource(R.string.settings_load_failed), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
                     Text(stringResource(R.string.settings_load_failed_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     NolaActionButton(onRefresh, Modifier.heightIn(min = 44.dp), enabled = !state.isLoading) { Text(stringResource(R.string.common_retry)) }
                 }
             }
-            operationMessage?.let { SettingsFeedbackCard(it, operationFailed) { operationMessage = null } }
+            operationMessage?.takeIf { tells }?.let { SettingsFeedbackCard(it, operationFailed) { operationMessage = null } }
 
             if (activeDetail == null) {
+                val open: @Composable (ImageVector, String, String) -> Unit = { icon, label, section ->
+                    IMSettingsRow(icon, label, selected = shownBeside == section) { detailSection = section }
+                }
                 NolaRootPageTitle(stringResource(R.string.settings_title))
                 NolaGroup {
-                    IMSettingsRow(NolaConcepts.Settings, R.string.settings_general) { detailSection = "general" }
+                    open(NolaConcepts.Settings, stringResource(R.string.settings_general), "general")
                     NolaGroupDivider(inset = 50.dp)
-                    IMSettingsRow(NolaConcepts.Permissions, rememberPermissionStrings()("title")) { detailSection = "privacy" }
+                    open(NolaConcepts.Permissions, rememberPermissionStrings()("title"), "privacy")
                 }
                 NolaGroup {
-                    IMSettingsRow(NolaConcepts.Bots, rememberBotEditorStrings()("title")) { detailSection = "bots" }
+                    open(NolaConcepts.Bots, rememberBotEditorStrings()("title"), "bots")
                     NolaGroupDivider(inset = 50.dp)
                     IMSettingsRow(NolaConcepts.Experts, R.string.chat_experts, onOpenExperts)
                     NolaGroupDivider(inset = 50.dp)
                     IMSettingsRow(NolaConcepts.Capabilities, R.string.settings_capabilities, onOpenIntelligence)
                 }
                 NolaGroup {
-                    IMSettingsRow(NolaConcepts.About, R.string.settings_about) { detailSection = "about" }
+                    open(NolaConcepts.About, stringResource(R.string.settings_about), "about")
                 }
                 return@SettingsPage
             }
@@ -439,14 +447,14 @@ internal fun SettingsContent(
             val hingeWidth = foldable.hingeSpacerWidthDp()
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                    renderDetail(null, false)
+                    renderDetail(null)
                 }
                 Box(
                     Modifier.width(hingeWidth).fillMaxHeight()
                         .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 )
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    renderDetail(detailSection ?: "general", false)
+                    key(shownBeside) { renderDetail(shownBeside) }
                 }
             }
         }
@@ -456,7 +464,7 @@ internal fun SettingsContent(
             transitionSpec = { fadeIn(tween(NolaMotion.controlState)) togetherWith fadeOut(tween(NolaMotion.fast)) },
             label = "settings-detail-section",
         ) { activeDetail ->
-            renderDetail(activeDetail, true)
+            renderDetail(activeDetail)
         }
     }
 }
@@ -724,16 +732,17 @@ private fun IMSettingsRow(icon: ImageVector, label: Int, onClick: () -> Unit) =
     IMSettingsRowContainer(stringResource(label), onClick) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
 
 @Composable
-private fun IMSettingsRow(icon: ImageVector, label: String, onClick: () -> Unit) =
-    IMSettingsRowContainer(label, onClick) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+private fun IMSettingsRow(icon: ImageVector, label: String, selected: Boolean = false, onClick: () -> Unit) =
+    IMSettingsRowContainer(label, onClick, selected) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
 
 @Composable
 private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent: @Composable () -> Unit) =
-    IMSettingsRowContainer(stringResource(label), onClick, iconContent)
+    IMSettingsRowContainer(stringResource(label), onClick, iconContent = iconContent)
 
 @Composable
-private fun IMSettingsRowContainer(label: String, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
+private fun IMSettingsRowContainer(label: String, onClick: () -> Unit, selected: Boolean = false, iconContent: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+        .semantics { this.selected = selected }.clickable(onClick = onClick).heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconContent() }
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -746,7 +755,7 @@ private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltV
     val modelsState by modelsViewModel.uiState.collectAsStateWithLifecycle()
     var expanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(modelsViewModel) { modelsViewModel.onRoutingVisible() }
-    OnCoreChange("settings") { modelsViewModel.reloadSubagentRouting() }
+    OnCoreChange("models", "settings") { modelsViewModel.reloadSubagentRouting() }
     // The model picker can be opened before ever visiting Connections. Only
     // device-side routing uses this phone's signed-in account.
     LaunchedEffect(modelsViewModel, expanded, modelsState.hasLoaded, modelsState.subagentRoutingUsesHost) {

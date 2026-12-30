@@ -47,19 +47,21 @@ fn builtin_key(record: &Value) -> Option<&str> {
 pub fn builtin_skills() -> Vec<SkillDescriptor> {
     [
         ("code-review", "Systematic security, correctness, and maintainability review workflow",
-            "1. Read git diff and surrounding code context.\n2. Check invariants, error handling, security boundaries, and concurrency.\n3. Report concrete file:line findings ordered by severity."),
+            "1. Read the diff with surrounding context and question where invariants actually hold: trace backwards from final egress, storage, and execution boundaries across all entry points and fallbacks.\n2. Look for duplicated logic or split ownership that belongs in one authoritative source.\n3. Think beyond compilation into runtime, external-contract, and concurrency realities (e.g., platform manifests, partial-write recovery, trust boundaries, explicit error surfacing, cancellation races, graceful degradation)—using these as lenses to uncover whatever blind spots fit the code at hand.\n4. Report concrete file:line findings ordered by severity with root cause and minimal fix."),
         ("debugging", "Root-cause debugging workflow with minimal reproduction before patching",
-            "1. Reproduce the failure deterministically.\n2. Form a hypothesis and verify with targeted logs/tests.\n3. Apply the minimal root-cause fix and add a regression test."),
+            "1. Reproduce the failure deterministically in a realistic environment rather than assuming mocks match runtime behavior.\n2. Question assumptions across layers—inspect actual runtime evidence (logs, wire exchanges, persisted state, environment config) instead of trusting surface symptoms.\n3. Fix the underlying systemic root cause rather than patching downstream symptoms, verify both normal and failure/interrupted paths, and add a regression test."),
         ("tdd", "Test-driven development loop (red -> green -> refactor)",
-            "1. Write a failing test defining the expected contract.\n2. Implement the cleanest code to make it pass.\n3. Refactor while keeping tests green."),
+            "1. Write failing tests for both intended behavior and realistic failure/edge scenarios (e.g., rejected responses, transient faults, concurrency races, or unsupported inputs relevant to the task).\n2. Prefer real-environment integration verification over brittle mocks whenever practical.\n3. Implement the cleanest solution, eliminate duplication during refactor, and verify affected target platforms."),
         ("deep-research", "Structured multi-source research, synthesis, and citation verification",
-            "1. Break the question into verifiable sub-questions.\n2. Gather primary sources and cross-check conflicting claims.\n3. Synthesize findings with clear structure, caveats, and source citations."),
+            "1. Break the question into verifiable sub-questions.\n2. Verify facts and external specs against current primary documentation rather than memory, avoiding volatile hardcoded assumptions.\n3. Cross-check conflicting sources, separate verified facts from unknowns, and present structured findings with clear citations."),
         ("writing-polish", "Clear, concise editing and tone refinement for documents and messages",
             "1. Preserve the author's core intent and factual claims.\n2. Tighten structure, eliminate redundancy, and improve clarity.\n3. Match the requested tone, audience, and language."),
         ("meeting-summary", "Distill notes and discussions into decisions, owners, and action items",
             "1. Summarize key context and outcomes in 3-5 bullet points.\n2. List explicit decisions made and open questions remaining.\n3. Extract concrete action items with owner and due date where stated."),
         ("nola-plugin-builder", "Build, configure, update and verify Nola plugin bundles with model providers, MCP servers, data sources, skills, pages, settings and Bot access.",
             include_str!("skills/nola-plugin-builder.md")),
+        ("invariant-audit", "Systemic backward-egress, SSOT, runtime-contract, and adversarial-lifecycle audit workflow",
+            include_str!("skills/invariant-audit.md")),
     ].into_iter().map(|(name, desc, body)| SkillDescriptor {
         name: name.into(), description: desc.into(), path: format!("builtin://{name}"), body: body.into(),
     }).collect()
@@ -96,7 +98,7 @@ pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
         let name_key = builtin.name.trim().to_ascii_lowercase();
         if known_keys.contains(&stable_id) || known_keys.contains(&name_key) { continue; }
         let category = match name_key.as_str() {
-            "code-review" | "debugging" | "tdd" => "workspace",
+            "code-review" | "debugging" | "tdd" | "invariant-audit" => "workspace",
             "deep-research" => "research",
             "writing-polish" | "meeting-summary" => "communication",
             _ => "general",

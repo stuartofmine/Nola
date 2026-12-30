@@ -931,7 +931,7 @@ impl AppliedConfig {
     }
 
     // Gateway ids include the connection verbatim, which may itself contain colons.
-    fn qualified_model<'a>(&'a self, spec: &'a str) -> Option<(&'a ConnectionConfig, &'a str)> {
+    pub(crate) fn qualified_model<'a>(&'a self, spec: &'a str) -> Option<(&'a ConnectionConfig, &'a str)> {
         spec.rmatch_indices(':').find_map(|(index, _)| {
             Some((self.connection(spec[..index].trim())?, spec[index+1..].trim()))
         })
@@ -1292,10 +1292,9 @@ pub(crate) fn disabled_connections_and_models(store: &Store) -> (HashSet<String>
 }
 
 fn is_fast_tier_model_id(model_id: &str) -> bool {
-    const EXCLUDE: &[&str] = &["image", "dall-e", "imagen", "embed", "sora", "veo", "kling", "seedance", "wan2", "vidu", "hailuo", "runway", "cogvideo"];
     const FAST: &[&str] = &["4o-mini", "deepseek-chat", "deepseek-flash", "mini", "flash", "haiku", "nano", "small", "lite", "fast"];
     let lower = model_id.to_ascii_lowercase();
-    !EXCLUDE.iter().any(|k| lower.contains(k)) && FAST.iter().any(|k| lower.contains(k))
+    crate::model_catalog::made_by(model_id).is_none() && !lower.contains("embed") && FAST.iter().any(|k| lower.contains(k))
 }
 
 fn resolve_configured_slot_route(

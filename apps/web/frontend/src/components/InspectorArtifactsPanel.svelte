@@ -224,7 +224,7 @@
         <div class="art-actions">
             {#if art.pdfUrl || art.imageUrl || art.videoUrl || art.content !== undefined || art.preview}
                 <button type="button" class="art-btn art-open" aria-label={t($locale, 'chatResource.previewTitle', { name: displayTitle(art) })} onclick={() => openPreview(art)}>
-                    {t($locale, art.pdfUrl ? 'chatResource.title' : art.imageUrl || art.videoUrl ? 'chatResource.imagePreview' : 'chatPage.openTextReader')}
+                    {t($locale, art.pdfUrl ? 'chatResource.title' : art.imageUrl ? 'chatResource.imagePreview' : art.videoUrl ? 'chatResource.videoPreview' : 'chatPage.openTextReader')}
                 </button>
             {/if}
             {#if art.downloadUrl}

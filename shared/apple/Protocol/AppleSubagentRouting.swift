@@ -36,10 +36,6 @@ nonisolated public struct SubagentRoutingConfig: Codable, Equatable, Sendable {
         )
     }
 
-    public var hasAnyConfiguredSlot: Bool {
-        defaultSubagentModel != nil || fastModel != nil || strongModel != nil
-    }
-
     public var configuredSlotCount: Int {
         [defaultSubagentModel, fastModel, strongModel].compactMap { $0 }.count
     }
@@ -94,6 +90,20 @@ nonisolated public struct SubagentRoutingConfig: Codable, Equatable, Sendable {
     }
 }
 
+/// The models that can make pictures and videos. Core decides which. The first option stands for no choice.
+nonisolated struct AppleMediaModels: Decodable, Equatable, Sendable {
+    enum Kind: String, Sendable { case image, video }
+    struct Option: Decodable, Equatable, Sendable { let value, label: String }
+    struct Offer: Decodable, Equatable, Sendable { var selected: String; let options: [Option] }
+
+    var image, video: Offer
+
+    subscript(kind: Kind) -> Offer {
+        get { kind == .image ? image : video }
+        set { if kind == .image { image = newValue } else { video = newValue } }
+    }
+}
+
 nonisolated public func appleTaskRoutingPillText(
     executionBackend: String?,
     resolvedModel: String?
@@ -141,53 +151,18 @@ nonisolated extension AppleApplicationCommandExecutor {
         )
     }
 
-    func loadMediaModelSlot(key: String, field: String) throws -> String? {
-        guard let setting = try productSetting(key: key) else { return nil }
-        let trimmed = setting.valueJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "null", let data = trimmed.data(using: .utf8) else { return nil }
-        if let raw = try? JSONDecoder().decode(String.self, from: data) {
-            return SubagentRoutingConfig.normalizedSlot(raw)
-        }
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let val = obj[field] as? String {
-            return SubagentRoutingConfig.normalizedSlot(val)
-        }
-        return nil
+    func loadMediaModels() throws -> AppleMediaModels {
+        try executeCommand(AppleDynamicRPCCommand(type: "media_model_choices", ["locale": ComposerCommand.locale]))
     }
 
-    func loadDefaultImageModel() throws -> String? {
-        try loadMediaModelSlot(key: "chat.default_image_model", field: "default_image_model")
-    }
-
-    func loadDefaultVideoModel() throws -> String? {
-        try loadMediaModelSlot(key: "chat.default_video_model", field: "default_video_model")
-    }
-
-    @discardableResult
-    func saveDefaultImageModel(
-        _ value: String?,
-        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
-    ) throws -> AppleCanonicalProductSetting {
-        let payload: [String: Any] = ["default_image_model": SubagentRoutingConfig.normalizedSlot(value) ?? NSNull()]
-        let data = try JSONSerialization.data(withJSONObject: payload)
-        return try putProductSetting(
-            key: "chat.default_image_model",
+    /// An empty value takes the choice back.
+    func saveMediaModel(_ kind: AppleMediaModels.Kind, value: String) throws {
+        let field = "default_\(kind.rawValue)_model"
+        let data = try JSONSerialization.data(withJSONObject: [field: SubagentRoutingConfig.normalizedSlot(value) ?? NSNull()] as [String: Any])
+        _ = try putProductSetting(
+            key: "chat.\(field)",
             valueJSON: String(decoding: data, as: UTF8.self),
-            updatedAtMs: updatedAtMs
-        )
-    }
-
-    @discardableResult
-    func saveDefaultVideoModel(
-        _ value: String?,
-        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
-    ) throws -> AppleCanonicalProductSetting {
-        let payload: [String: Any] = ["default_video_model": SubagentRoutingConfig.normalizedSlot(value) ?? NSNull()]
-        let data = try JSONSerialization.data(withJSONObject: payload)
-        return try putProductSetting(
-            key: "chat.default_video_model",
-            valueJSON: String(decoding: data, as: UTF8.self),
-            updatedAtMs: updatedAtMs
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
         )
     }
 }

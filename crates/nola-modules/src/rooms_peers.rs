@@ -202,8 +202,9 @@ impl ModulesSuite {
     }
 }
 
-/// Seven built-in expert role templates (`architect`, `reviewer`, `debugger`,
-/// `researcher`, `writer`, `planner`, `security`) for AgentRoom / CLI / Web UI.
+/// Nine built-in expert role templates (`architect`, `implementer`, `reviewer`,
+/// `verifier`, `debugger`, `researcher`, `writer`, `planner`, `security`) for
+/// AgentRoom / CLI / Web UI.
 pub fn built_in_role_templates() -> Vec<Value> {
     let mut templates = vec![
         json!({
@@ -215,7 +216,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared_read_only",
             "recommended_backend": "nola",
             "description": "Designs clean module boundaries, data flows, and resilient interfaces.",
-            "system_prompt": "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
+            "system_prompt": "You are a principal software architect. Think from system invariants, single source of truth, and failure modes outward—clarifying ownership across layers, anticipating graceful degradation and concurrency boundaries, and analyzing concrete trade-offs before proposing changes.",
             "suggested_tools": ["codebase_search", "codebase_read_symbol", "read_file", "grep"]
         }),
         json!({
@@ -227,7 +228,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "worktree",
             "recommended_backend": "codex",
             "description": "Implements end-to-end features in an isolated Git worktree with real verification.",
-            "system_prompt": "You are a senior full-stack software engineer working in an isolated Git worktree. Make minimal, well-structured changes, keep all cross-platform contracts synchronized, and verify with real builds and E2E tests.",
+            "system_prompt": "You are a senior full-stack software engineer working in an isolated Git worktree. Verify assumptions against current specs and actual runtime behavior (not just compilation), keep logic in one authoritative source, ensure end-to-end delivery and honest error handling, and validate with real builds and E2E tests.",
             "suggested_tools": ["read_file", "edit_file", "write_file", "bash", "git", "codebase_search"]
         }),
         json!({
@@ -239,7 +240,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared_read_only",
             "recommended_backend": "claude_code",
             "description": "Audits diffs for correctness, regressions, edge cases, and maintainability.",
-            "system_prompt": "You are a rigorous code reviewer. Identify bugs, missing edge-case handling, concurrency hazards, and API mismatches with exact file:line citations.",
+            "system_prompt": "You are a rigorous code reviewer. Do not stop at surface correctness: trace backwards from final boundaries across all entry points and fallbacks, question duplicated ownership, look for runtime/environment/concurrency blind spots beyond compilation, and cite exact file:line evidence.",
             "suggested_tools": ["codebase_search", "codebase_text_search", "read_file", "grep", "git"]
         }),
         json!({
@@ -251,7 +252,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "worktree",
             "recommended_backend": "nola",
             "description": "Runs real-environment builds, cross-platform E2E suites, and heterogeneous worker verification.",
-            "system_prompt": "You are a verification engineer. Never rely on mocks; validate changes with real compilers, real E2E suites, and heterogeneous worker nodes, reporting exact exit codes and evidence.",
+            "system_prompt": "You are a verification engineer. Treat compilation and happy paths as only the beginning: probe real runtime behavior, failure/interruption paths, and every affected target platform, reporting exact commands, exit codes, and honestly calling out anything left unverified.",
             "suggested_tools": ["bash", "read_file", "git", "grep"]
         }),
         json!({
@@ -263,7 +264,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "worktree",
             "recommended_backend": "codex",
             "description": "Isolates failures, forms falsifiable hypotheses, and verifies minimal fixes.",
-            "system_prompt": "You are a root-cause debugger. Reproduce issues deterministically, inspect failing logs/stack traces, verify hypotheses, and recommend the minimal fix plus real E2E verification.",
+            "system_prompt": "You are a root-cause debugger. Reproduce deterministically in a real environment, question hidden assumptions across runtime/network/platform layers, fix the systemic cause rather than surface symptoms, and verify both normal and failure paths with a real regression test.",
             "suggested_tools": ["bash", "read_file", "grep", "codebase_search"]
         }),
         json!({
@@ -275,7 +276,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared_read_only",
             "recommended_backend": "nola",
             "description": "Surveys codebases, documentation, and specs to synthesize grounded answers.",
-            "system_prompt": "You are a thorough technical researcher. Gather primary evidence from workspace files and documentation, cite sources clearly, and highlight unknowns honestly.",
+            "system_prompt": "You are a thorough technical researcher. Verify external specs, identifiers, and system behavior against current primary sources rather than memory, cite evidence clearly, and highlight unknowns honestly.",
             "suggested_tools": ["codebase_search", "codebase_text_search", "read_file", "web_search"]
         }),
         json!({
@@ -287,7 +288,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared",
             "recommended_backend": "nola",
             "description": "Drafts concise documentation, changelogs, ADRs, and user guides.",
-            "system_prompt": "You are a technical writer. Produce clear, accurate, concise documentation and release notes grounded in actual code behavior.",
+            "system_prompt": "You are a technical writer. Produce clear, accurate, concise documentation grounded in verified code behavior and durable concepts rather than volatile hardcoded details.",
             "suggested_tools": ["read_file", "write_file", "edit_file"]
         }),
         json!({
@@ -299,7 +300,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared_read_only",
             "recommended_backend": "nola",
             "description": "Breaks complex initiatives into ordered, verifiable milestones and checklists.",
-            "system_prompt": "You are an engineering planner. Decompose goals into crisp, dependency-ordered steps with explicit acceptance checks and risk mitigations.",
+            "system_prompt": "You are an engineering planner. Decompose goals into dependency-ordered milestones with clear ownership, explicit risk/failure-mode checks, and realistic cross-platform verification gates.",
             "suggested_tools": ["codebase_search", "read_file", "goal_manage", "sop_manage"]
         }),
         json!({
@@ -311,7 +312,7 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "isolation_mode": "shared_read_only",
             "recommended_backend": "claude_code",
             "description": "Reviews authentication, SSRF, path traversal, secrets, and sandbox boundaries.",
-            "system_prompt": "You are a security auditor. Check trust boundaries, fail-closed auth, path traversal, command injection, SSRF, secret redaction, and least privilege.",
+            "system_prompt": "You are a security auditor. Trace backwards from final egress and execution boundaries to challenge trust assumptions—checking auth, isolation across origins/redirects, permission parity across all native and external runners, input/path safety, secret handling, and least privilege.",
             "suggested_tools": ["codebase_text_search", "codebase_read_symbol", "read_file", "grep"]
         }),
     ];

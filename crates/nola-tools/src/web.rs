@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,75 +12,13 @@ use std::time::{Duration, Instant};
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use scraper::{Html, Node};
 use serde_json::{json, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::{ToolContext, ToolHandler};
 
 const MAX_FETCH_BODY_BYTES: u64 = 4 * 1024 * 1024;
 
-pub fn is_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || o[0] == 0
-                || o[0] >= 240
-                || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmark 198.18.0.0/15
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
-                return is_forbidden_ip(IpAddr::V4(v4));
-            }
-            let seg = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
-                || (seg[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
-                || (seg[0] & 0xffc0) == 0xfec0 // Deprecated site-local fec0::/10
-                || (seg[0] == 0x0064
-                    && seg[1] == 0xff9b
-                    && seg[2] == 0
-                    && seg[3] == 0
-                    && seg[4] == 0
-                    && seg[5] == 0) // NAT64 well-known 64:ff9b::/96
-                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001) // NAT64 local-use 64:ff9b:1::/48
-                || seg[0] == 0x2002 // 6to4 2002::/16
-                || (seg[0] == 0x2001 && seg[1] == 0x0000) // Teredo 2001::/32
-                || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0) // Discard-Only 100::/64
-        }
-    }
-}
-
-pub(crate) fn is_fake_ip_benchmark(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 198 && (o[1] == 18 || o[1] == 19)
-        }
-        IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .or_else(|| v6.to_ipv4())
-            .is_some_and(|v4| is_fake_ip_benchmark(IpAddr::V4(v4))),
-    }
-}
-
-pub(crate) fn is_public_domain_name(dom: &str) -> bool {
-    let lower = dom.trim().trim_end_matches('.').to_ascii_lowercase();
-    if !lower.contains('.') || lower.parse::<IpAddr>().is_ok() {
-        return false;
-    }
-    !matches!(
-        lower.rsplit('.').next().unwrap_or(""),
-        "local" | "localhost" | "internal" | "lan" | "home" | "arpa" | "intranet" | "localdomain"
-    )
-}
+pub use nola_types::net::is_forbidden_ip;
 
 /// Resolve host DNS upfront, reject any private/loopback/link-local/IPv4-mapped address,
 /// and return pinned `SocketAddr`s for `reqwest::ClientBuilder::resolve_to_addrs`.
@@ -93,30 +31,8 @@ pub fn resolve_and_validate_public_url(raw_url: &str) -> Result<(Url, String, Ve
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https schemes are allowed".into());
     }
-    let port = url.port_or_known_default().unwrap_or(80);
-    let (host, addrs, allow_fake_ip_tun): (String, Vec<SocketAddr>, bool) = match url.host() {
-        Some(Host::Ipv4(v4)) => (v4.to_string(), vec![SocketAddr::new(IpAddr::V4(v4), port)], false),
-        Some(Host::Ipv6(v6)) => (v6.to_string(), vec![SocketAddr::new(IpAddr::V6(v6), port)], false),
-        Some(Host::Domain(dom)) => {
-            let resolved: Vec<SocketAddr> = (dom, port)
-                .to_socket_addrs()
-                .map_err(|e| format!("dns resolution failed for {dom}: {e}"))?
-                .collect();
-            (dom.to_string(), resolved, is_public_domain_name(dom))
-        }
-        None => return Err("url missing host".into()),
-    };
-    if addrs.is_empty() {
-        return Err(format!("dns returned no addresses for {host}"));
-    }
-    for addr in &addrs {
-        let ip = addr.ip();
-        if is_forbidden_ip(ip) && !(allow_fake_ip_tun && is_fake_ip_benchmark(ip)) {
-            return Err(format!(
-                "blocked SSRF target: {host} resolved to non-public address {ip}"
-            ));
-        }
-    }
+    let host = url.host_str().ok_or("url missing host")?.trim_matches(['[', ']']).to_owned();
+    let addrs = nola_types::net::public_addresses(&host, url.port_or_known_default().unwrap_or(80))?;
     Ok((url, host, addrs))
 }
 

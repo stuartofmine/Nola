@@ -1573,7 +1573,7 @@
     <string name="models_execution_image_generation">이미지 생성</string>
     <string name="models_execution_video_generation">동영상 생성</string>
     <string name="models_subagent_routing_image_label">기본 이미지 생성 모델</string>
-    <string name="models_subagent_routing_image_hint">generate_image에서 사용합니다(예: gpt-image-1, imagen-3, gemini-2.5-flash-image).</string>
+    <string name="models_subagent_routing_image_hint">대화에서 그림을 요청할 때 사용합니다. ‘자동’은 그림을 만들 수 있는 연결된 모델 중 첫 번째를 사용합니다.</string>
     <string name="models_subagent_routing_video_label">기본 동영상 생성 모델</string>
-    <string name="models_subagent_routing_video_hint">generate_video에서 사용합니다(예: sora-2, veo-3, seedance, wan2.1).</string>
+    <string name="models_subagent_routing_video_hint">대화에서 동영상을 요청할 때 사용합니다. ‘자동’은 동영상을 만들 수 있는 연결된 모델 중 첫 번째를 사용합니다.</string>
 </resources>

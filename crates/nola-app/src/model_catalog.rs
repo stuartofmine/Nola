@@ -207,30 +207,32 @@ impl ProfileCatalog<'_> {
     }
 }
 
-/// Returns true when `model_id` matches a known image generation model family.
-pub fn is_image_generation_model_id(model_id: &str) -> bool {
-    const IMAGE_FAMILIES: &[&str] = &[
-        "gpt-image", "dall-e", "imagen", "nano-banana", "flux", "stable-diffusion",
-        "sdxl", "sd3", "ideogram", "recraft", "seedream", "qwen-image", "wanx", "kolors", "midjourney",
-    ];
-    let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    !is_video_generation_model_id(model_id)
-        && (IMAGE_FAMILIES.iter().any(|k| base.contains(k))
-            || (base.starts_with("gemini-") && base.contains("image")))
+/// What a model makes instead of text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind { Image, Video }
+
+/// Read from the name of a model what it makes, if a provider does not say so itself.
+pub(crate) fn made_by(model_id: &str) -> Option<MediaKind> {
+    let id = model_id.trim().to_ascii_lowercase();
+    let name = id.rsplit('/').next().unwrap_or(&id);
+    let words: Vec<&str> = name.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let one_of = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    let begins = |names: &[&str]| words.iter().any(|word| names.iter().any(|name| word.starts_with(name)));
+    // These look at pictures and videos.
+    if begins(&["embed", "caption", "rerank", "clip", "llava", "videollama"]) || one_of(&["vl", "vlm", "understanding"]) { return None; }
+    // Some families make both, and say what for in the name.
+    if one_of(&["t2v", "i2v", "r2v", "s2v", "v2v", "kf2v", "vace", "video"]) || begins(&["videoedit"]) { return Some(MediaKind::Video); }
+    if one_of(&["t2i", "i2i", "photon"]) || begins(&["image"]) { return Some(MediaKind::Image); }
+    const VIDEO: &[&str] = &["sora", "veo", "kling", "seedance", "wan2", "wan3", "wanx2", "vidu", "hailuo", "runway", "gen3", "gen4", "luma", "ray2", "ray3", "pika", "cogvideo"];
+    if begins(VIDEO) || ["gen-3", "gen-4", "ray-2", "ray-3", "gemini-omni"].iter().any(|start| name.starts_with(start)) { return Some(MediaKind::Video); }
+    const IMAGE: &[&str] = &["dalle", "flux", "sdxl", "sd3", "ideogram", "recraft", "seedream", "seededit", "wanx", "kolors", "midjourney", "hidream", "cogview"];
+    let is_image = begins(IMAGE) || ["dall-e", "nano-banana", "stable-diffusion"].iter().any(|part| name.contains(part));
+    is_image.then_some(MediaKind::Image)
 }
 
-/// Returns true when `model_id` matches a known video generation model family.
-pub fn is_video_generation_model_id(model_id: &str) -> bool {
-    const VIDEO_FAMILIES: &[&str] = &[
-        "sora", "veo", "kling", "seedance", "wan2", "wan-2", "wanx2", "t2v", "i2v",
-        "vidu", "hailuo", "runway", "gen-3", "gen-4", "luma", "ray-2", "pika", "cogvideo", "hunyuan-video",
-    ];
-    let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    VIDEO_FAMILIES.iter().any(|k| base.contains(k))
-        || (base.contains("video") && (base.contains("gen") || base.contains("wan") || base.contains("doubao")))
-}
+pub fn is_image_generation_model_id(model_id: &str) -> bool { made_by(model_id) == Some(MediaKind::Image) }
+
+pub fn is_video_generation_model_id(model_id: &str) -> bool { made_by(model_id) == Some(MediaKind::Video) }
 
 /// Infer default model capabilities when not explicitly declared.
 pub fn infer_model_capabilities(

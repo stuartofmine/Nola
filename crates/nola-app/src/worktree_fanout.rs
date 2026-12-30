@@ -306,7 +306,7 @@ fn build_fanout_status_json(store: &Store, record: &FanoutGroupRecord) -> Value 
                 "files_changed": diff.files_changed,
                 "insertions": diff.insertions,
                 "deletions": diff.deletions,
-                "dirty_files": diff.status.lines().count(),
+                "dirty_files": diff.uncommitted,
                 "latest_reply_preview": latest_reply,
             })
         })

@@ -1054,6 +1054,12 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
     let send_msg_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let msg_c = Arc::clone(&send_msg_texts);
     let in_png_c = inbound_png.clone();
+    let outbound_mp4 = [&[0, 0, 0, 24][..], b"ftypisom\0\0\x02\0isommp41", &[7; 200]].concat();
+    std::fs::write(tmp.path().join("clip.mp4"), &outbound_mp4).unwrap();
+    let send_video_bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let video_c = Arc::clone(&send_video_bodies);
+    let edits: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let edit_c = Arc::clone(&edits);
 
     std::thread::spawn(move || {
         while !stop_c.load(Ordering::Relaxed) {
@@ -1125,6 +1131,11 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
                 let _ = req.respond(tiny_http::Response::from_string(
                     json!({ "ok": true, "result": { "message_id": 901 } }).to_string(),
                 ));
+            } else if url.contains("/sendVideo") {
+                video_c.lock().unwrap().push(raw);
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true, "result": { "message_id": 902 } }).to_string(),
+                ));
             } else if url.contains("/sendMessage") {
                 if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
                     if let Some(t) = v["text"].as_str() {
@@ -1135,9 +1146,10 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
                     json!({ "ok": true, "result": { "message_id": 900 } }).to_string(),
                 ));
             } else if url.contains("/editMessageText") {
+                edit_c.lock().unwrap().push(serde_json::from_slice::<Value>(&raw).unwrap());
                 let _ = req.respond(tiny_http::Response::from_string(
-                    json!({ "ok": true }).to_string(),
-                ));
+                    json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is not modified: specified new message content and reply markup are exactly the same" }).to_string(),
+                ).with_status_code(400));
             } else {
                 let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
             }
@@ -1171,7 +1183,7 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
         call_count: Arc::clone(&call_count),
         outbound_path: tmp.path().join("tg_out.png"),
         outbound_png: outbound_png.clone(),
-        reply_prefix: "Here is your generated image:".into(),
+        reply_prefix: "Here is your **clip**: ![clip](clip.mp4)\n\nHere is your generated image:".into(),
     });
     let mut route = test_route();
     route.capabilities.image_input = true;
@@ -1196,6 +1208,13 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
     assert!(photos[0].0.starts_with("multipart/form-data; boundary="));
     assert!(contains_subslice(&photos[0].1, b"name=\"chat_id\"\r\n\r\n8801"));
     assert!(contains_subslice(&photos[0].1, &outbound_png));
+    let videos = send_video_bodies.lock().unwrap();
+    assert_eq!(videos.len(), 1, "expected exactly 1 Telegram sendVideo call");
+    assert!(contains_subslice(&videos[0], &outbound_mp4) && contains_subslice(&videos[0], b"filename=\"clip.mp4\""));
+    // Telegram refuses an edit that changes nothing. The text stays formatted, and is not sent again.
+    let edits = edits.lock().unwrap();
+    assert!(!edits.is_empty() && edits.iter().all(|edit| edit["parse_mode"] == "HTML" && edit["text"].as_str().unwrap().contains("<b>clip</b>")), "{edits:#?}");
+    assert_eq!(send_msg_texts.lock().unwrap().as_slice(), ["⏳ ..."]);
 
     // Verify channel history exposes both inbound & outbound attachments
     let convs = list_channel_conversations(&store, &ch.id, 10).unwrap();
@@ -1206,7 +1225,7 @@ fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
         .any(|m| m.direction == "inbound" && m.attachments.len() == 1 && m.attachments[0].mime_type == "image/png"));
     assert!(msgs
         .iter()
-        .any(|m| m.direction == "outbound" && m.attachments.len() == 1 && m.attachments[0].filename == "tg_out.png"));
+        .any(|m| m.direction == "outbound" && m.attachments.iter().map(|file| file.filename.as_str()).collect::<Vec<_>>() == ["tg_out.png", "clip.mp4"]));
 
     // Round 2: HTTP 200 HTML payload must be rejected by sniff_image_mime without invoking LLM!
     let n2 = poll_telegram_long_once(

@@ -2094,47 +2094,21 @@ const MAX_OUTBOUND_VIDEO_BYTES: usize = 50 * 1024 * 1024;
 const MAX_OUTBOUND_IMAGES_PER_TURN: usize = 4;
 const MAX_OUTBOUND_VIDEOS_PER_TURN: usize = 2;
 
-fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
-fn sniff_video_mime(bytes: &[u8], path_hint: Option<&Path>) -> Option<&'static str> {
-    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        return Some("video/webm");
-    }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
-        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
-            return None;
-        }
-        if brand == b"qt  " {
-            return Some("video/quicktime");
-        }
-        return Some("video/mp4");
-    }
-    match path_hint.and_then(|p| p.extension()).and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("mp4" | "m4v") => Some("video/mp4"),
-        Some("webm") => Some("video/webm"),
-        Some("mov") => Some("video/quicktime"),
+fn sniff_video_mime(bytes: &[u8], name: &str) -> Option<&'static str> {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+    nola_types::media::video_mime(bytes).or(match ending.as_str() {
+        "mp4" | "m4v" if bytes.get(4..8) != Some(b"ftyp") => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
         _ => None,
-    }
+    })
 }
 
 pub fn build_video_media_attachment(bytes: &[u8], filename: &str) -> Option<MediaAttachment> {
     if bytes.is_empty() || bytes.len() > MAX_INBOUND_VIDEO_BYTES {
         return None;
     }
-    let mime_type = sniff_video_mime(bytes, Some(Path::new(filename)))?.to_string();
+    let mime_type = sniff_video_mime(bytes, filename)?.to_string();
     let sha256 = hex::encode(Sha256::digest(bytes));
     Some(MediaAttachment {
         mime_type,
@@ -2153,7 +2127,7 @@ pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
     if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES {
         return None;
     }
-    let mime_type = sniff_image_mime(bytes)?.to_string();
+    let mime_type = nola_types::media::image_mime(bytes)?.to_string();
     let sha256 = hex::encode(Sha256::digest(bytes));
     Some(MediaAttachment {
         mime_type,
@@ -2165,106 +2139,46 @@ pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
 }
 
 fn extract_markdown_image_targets(markdown: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = markdown.as_bytes();
-    let mut i = 0;
-    while i + 4 < bytes.len() {
-        if bytes[i] == b'!' && bytes[i + 1] == b'[' {
-            let mut j = i + 2;
-            while j < bytes.len() && bytes[j] != b']' {
-                if bytes[j] == b'\\' && j + 1 < bytes.len() {
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-            }
-            if j + 1 < bytes.len() && bytes[j] == b']' && bytes[j + 1] == b'(' {
-                let mut k = j + 2;
-                let mut depth = 1usize;
-                while k < bytes.len() && depth > 0 {
-                    match bytes[k] {
-                        b'(' => depth += 1,
-                        b')' => depth -= 1,
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        k += 1;
-                    }
-                }
-                if depth == 0 {
-                    let raw = markdown[j + 2..k].trim();
-                    let target = if let Some(inner) = raw.strip_prefix('<') {
-                        inner.split('>').next().unwrap_or("").trim()
-                    } else {
-                        raw.split_whitespace().next().unwrap_or("").trim()
-                    };
-                    if !target.is_empty() {
-                        out.push(target.to_string());
-                    }
-                    i = k + 1;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    out
+    markdown.match_indices("![").filter_map(|(at, _)| crate::messaging_format::link(&markdown[at + 1..]))
+        .map(|(_, address, _)| address.to_owned()).filter(|address| !address.is_empty()).collect()
 }
 
-fn try_load_outbound_image(
-    candidate: &Path,
-    allowed_roots: &[PathBuf],
-    seen: &mut std::collections::HashSet<PathBuf>,
-) -> Option<ImOutboundImage> {
-    let canonical = std::fs::canonicalize(candidate).ok()?;
-    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) || !seen.insert(canonical.clone()) {
-        return None;
-    }
-    let meta = std::fs::metadata(&canonical).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INBOUND_IMAGE_BYTES as u64 {
-        return None;
-    }
-    let bytes = std::fs::read(&canonical).ok()?;
-    let mime_type = sniff_image_mime(&bytes)?.to_string();
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let filename = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("image.png")
-        .to_string();
-    let uri = Url::from_file_path(&canonical)
-        .map(|u| u.to_string())
-        .unwrap_or_else(|_| format!("file://{}", canonical.display()));
-    Some(ImOutboundImage { path: canonical, filename, mime_type, bytes_len: bytes.len(), sha256, uri })
+/// The pictures and videos a turn made, each once and within the limits of one reply.
+struct OutboundMedia {
+    allowed_roots: Vec<PathBuf>,
+    seen: std::collections::HashSet<PathBuf>,
+    images: Vec<ImOutboundImage>,
+    videos: Vec<ImOutboundVideo>,
 }
 
-fn try_load_outbound_video(
-    candidate: &Path,
-    allowed_roots: &[PathBuf],
-    seen: &mut std::collections::HashSet<PathBuf>,
-) -> Option<ImOutboundVideo> {
-    let canonical = std::fs::canonicalize(candidate).ok()?;
-    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) || !seen.insert(canonical.clone()) {
-        return None;
+impl OutboundMedia {
+    fn add(&mut self, candidate: &Path) -> Option<()> {
+        let path = std::fs::canonicalize(candidate).ok()?;
+        if !self.allowed_roots.iter().any(|root| path.starts_with(root)) || !self.seen.insert(path.clone()) { return None; }
+        let mut file = std::fs::File::open(&path).ok()?;
+        let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() > 0)?;
+        let mut head = Vec::new();
+        Read::by_ref(&mut file).take(64).read_to_end(&mut head).ok()?;
+        let image = nola_types::media::image_mime(&head);
+        let mime_type = image.or_else(|| sniff_video_mime(&head, &path.to_string_lossy()))?;
+        let (list, most, largest) = if image.is_some() {
+            (&mut self.images, MAX_OUTBOUND_IMAGES_PER_TURN, MAX_INBOUND_IMAGE_BYTES)
+        } else {
+            (&mut self.videos, MAX_OUTBOUND_VIDEOS_PER_TURN, MAX_OUTBOUND_VIDEO_BYTES)
+        };
+        if list.len() >= most || meta.len() > largest as u64 { return None; }
+        let mut bytes = head;
+        file.read_to_end(&mut bytes).ok()?;
+        list.push(ImOutboundImage {
+            filename: path.file_name()?.to_string_lossy().into_owned(),
+            mime_type: mime_type.into(),
+            bytes_len: bytes.len(),
+            sha256: hex::encode(Sha256::digest(&bytes)),
+            uri: Url::from_file_path(&path).map_or_else(|_| format!("file://{}", path.display()), |url| url.to_string()),
+            path,
+        });
+        Some(())
     }
-    let meta = std::fs::metadata(&canonical).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_OUTBOUND_VIDEO_BYTES as u64 {
-        return None;
-    }
-    let bytes = std::fs::read(&canonical).ok()?;
-    let mime_type = sniff_video_mime(&bytes, Some(&canonical))?.to_string();
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let filename = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("video.mp4")
-        .to_string();
-    let uri = Url::from_file_path(&canonical)
-        .map(|u| u.to_string())
-        .unwrap_or_else(|_| format!("file://{}", canonical.display()));
-    Some(ImOutboundVideo { path: canonical, filename, mime_type, bytes_len: bytes.len(), sha256, uri })
 }
 
 fn collect_outbound_media(
@@ -2274,77 +2188,26 @@ fn collect_outbound_media(
     tool_media: &[MediaAttachment],
     final_text: &str,
 ) -> (Vec<ImOutboundImage>, Vec<ImOutboundVideo>) {
-    let mut allowed_roots = Vec::new();
-    for dir in [
-        Some(effective_workspace.to_path_buf()),
-        Some(effective_workspace.join(".artifacts")),
-        user_home.map(|h| h.join(".nola").join("artifacts")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Ok(canon) = std::fs::canonicalize(&dir) {
-            if !allowed_roots.contains(&canon) {
-                allowed_roots.push(canon);
-            }
-        }
-    }
-    if allowed_roots.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
+    let allowed_roots: Vec<PathBuf> = [Some(effective_workspace.to_path_buf()), user_home.map(|home| home.join(".nola/artifacts"))]
+        .into_iter().flatten().filter_map(|dir| std::fs::canonicalize(dir).ok()).collect();
+    if allowed_roots.is_empty() { return (Vec::new(), Vec::new()); }
 
-    let mut out_images = Vec::new();
-    let mut out_videos = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for eff in effects {
-        if !matches!(eff.operation, ResourceOperation::Create | ResourceOperation::Edit) {
-            continue;
-        }
-        let path_opt = if eff.uri.starts_with("file://") {
-            Url::parse(&eff.uri).ok().and_then(|u| u.to_file_path().ok())
+    let mut out = OutboundMedia { allowed_roots, seen: Default::default(), images: Vec::new(), videos: Vec::new() };
+    // The files the turn wrote, then those its text shows.
+    let written = effects.iter()
+        .filter(|effect| matches!(effect.operation, ResourceOperation::Create | ResourceOperation::Edit))
+        .map(|effect| effect.uri.clone());
+    let shown = extract_markdown_image_targets(final_text).into_iter()
+        .filter(|target| !["http://", "https://", "data:"].iter().any(|scheme| target.to_ascii_lowercase().starts_with(scheme)));
+    for target in written.chain(shown) {
+        let path = if target.to_ascii_lowercase().starts_with("file://") {
+            Url::parse(&target).ok().and_then(|url| url.to_file_path().ok())
         } else {
-            let p = PathBuf::from(&eff.uri);
-            Some(if p.is_absolute() { p } else { effective_workspace.join(p) })
+            Some(effective_workspace.join(&target))
         };
-        let Some(path) = path_opt else { continue };
-        if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN {
-            if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
-                out_images.push(img);
-                continue;
-            }
-        }
-        if out_videos.len() < MAX_OUTBOUND_VIDEOS_PER_TURN {
-            if let Some(vid) = try_load_outbound_video(&path, &allowed_roots, &mut seen) {
-                out_videos.push(vid);
-            }
-        }
+        if let Some(path) = path { out.add(&path); }
     }
-
-    for target in extract_markdown_image_targets(final_text) {
-        let lower = target.to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") {
-            continue;
-        }
-        let path = if lower.starts_with("file://") {
-            let Some(p) = Url::parse(&target).ok().and_then(|u| u.to_file_path().ok()) else { continue };
-            p
-        } else {
-            let p = PathBuf::from(&target);
-            if p.is_absolute() { p } else { effective_workspace.join(p) }
-        };
-        if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN {
-            if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
-                out_images.push(img);
-                continue;
-            }
-        }
-        if out_videos.len() < MAX_OUTBOUND_VIDEOS_PER_TURN {
-            if let Some(vid) = try_load_outbound_video(&path, &allowed_roots, &mut seen) {
-                out_videos.push(vid);
-            }
-        }
-    }
+    let OutboundMedia { mut seen, images: mut out_images, videos: out_videos, .. } = out;
 
     // Forward in-memory tool screenshots (e.g. `browser(screenshot)`, `computer(screenshot)`)
     // by materializing them into `<workspace>/.nola/artifacts/screenshots/`.
@@ -2357,13 +2220,8 @@ fn collect_outbound_media(
             if out_images.iter().any(|existing| existing.sha256 == att.sha256) { continue; }
             let Ok(bytes) = BASE64.decode(att.bytes_base64.trim()) else { continue };
             if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
-            let Some(mime) = sniff_image_mime(&bytes) else { continue };
-            let ext = match mime {
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                "image/gif" => "gif",
-                _ => "png",
-            };
+            let Some(mime) = nola_types::media::image_mime(&bytes) else { continue };
+            let ext = nola_types::media::extension(mime).unwrap_or("png");
             let target = shot_dir.join(format!("shot-{}-{idx}.{ext}", &att.sha256[..att.sha256.len().min(12)]));
             if std::fs::write(&target, &bytes).is_ok() {
                 if let Ok(canon) = std::fs::canonicalize(&target) {
@@ -2624,6 +2482,30 @@ fn telegram_register_bot_commands(api_base: &str, bot_token: &str) {
     let _ = client.post(telegram_api_url(api_base, bot_token, "setMyCommands")).json(&json!({ "commands": commands })).send();
 }
 
+/// Send or change a formatted message. Text that Telegram cannot read as formatted goes out as it is.
+/// Any other refusal, such as "too many requests", is no reason to lose the format.
+fn telegram_put_text(
+    client: &reqwest::blocking::Client, api_base: &str, bot_token: &str, method: &str, target: Value, text: &str,
+) -> Result<Value, String> {
+    let put = |text: &str, html: bool| -> Result<Value, (u16, String)> {
+        let mut body = target.clone();
+        body["text"] = json!(text);
+        if html { body["parse_mode"] = json!("HTML"); }
+        let resp = client.post(telegram_api_url(api_base, bot_token, method)).json(&body).send()
+            .map_err(|e| (0, format!("telegram {method} failed: {}", e.without_url())))?;
+        let status = resp.status();
+        let answer: Value = resp.json().unwrap_or_default();
+        if status.is_success() && answer["ok"] != false { return Ok(answer); }
+        let reason = answer["description"].as_str().unwrap_or_default();
+        if reason.contains("message is not modified") { return Ok(answer); }
+        Err((status.as_u16(), format!("telegram {method} HTTP {status}: {reason}")))
+    };
+    match put(&crate::messaging_format::markdown_to_telegram_html(text), true) {
+        Err((400, reason)) if reason.contains("can't parse") || reason.contains("too long") => put(text, false).map_err(|(_, reason)| reason),
+        answer => answer.map_err(|(_, reason)| reason),
+    }
+}
+
 fn telegram_send_message(
     client: &reqwest::blocking::Client,
     api_base: &str,
@@ -2631,29 +2513,8 @@ fn telegram_send_message(
     chat_id: &str,
     text: &str,
 ) -> Result<Option<i64>, String> {
-    let html = crate::messaging_format::markdown_to_telegram_html(text);
-    let resp = client
-        .post(telegram_api_url(api_base, bot_token, "sendMessage"))
-        .json(&json!({ "chat_id": chat_id, "text": html, "parse_mode": "HTML" }))
-        .send()
-        .map_err(|e| format!("telegram sendMessage failed: {e}"))?;
-    let status = resp.status();
-    let body: Value = resp.json().unwrap_or_default();
-    if status.is_success() && body.get("ok").and_then(Value::as_bool) != Some(false) {
-        return Ok(body.pointer("/result/message_id").and_then(Value::as_i64));
-    }
-    // Fallback to plain text if Telegram rejects an HTML entity or tag.
-    let fb = client
-        .post(telegram_api_url(api_base, bot_token, "sendMessage"))
-        .json(&json!({ "chat_id": chat_id, "text": text }))
-        .send()
-        .map_err(|e| format!("telegram sendMessage fallback failed: {e}"))?;
-    let fb_status = fb.status();
-    let fb_body: Value = fb.json().unwrap_or_default();
-    if !fb_status.is_success() || fb_body.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(format!("telegram sendMessage HTTP {fb_status}: {fb_body}"));
-    }
-    Ok(fb_body.pointer("/result/message_id").and_then(Value::as_i64))
+    let answer = telegram_put_text(client, api_base, bot_token, "sendMessage", json!({ "chat_id": chat_id }), text)?;
+    Ok(answer.pointer("/result/message_id").and_then(Value::as_i64))
 }
 
 fn telegram_edit_message(
@@ -2664,24 +2525,7 @@ fn telegram_edit_message(
     message_id: i64,
     text: &str,
 ) -> Result<(), String> {
-    let html = crate::messaging_format::markdown_to_telegram_html(text);
-    let resp = client
-        .post(telegram_api_url(api_base, bot_token, "editMessageText"))
-        .json(&json!({ "chat_id": chat_id, "message_id": message_id, "text": html, "parse_mode": "HTML" }))
-        .send()
-        .map_err(|e| format!("telegram editMessageText failed: {e}"))?;
-    if resp.status().is_success() {
-        return Ok(());
-    }
-    let fb = client
-        .post(telegram_api_url(api_base, bot_token, "editMessageText"))
-        .json(&json!({ "chat_id": chat_id, "message_id": message_id, "text": text }))
-        .send()
-        .map_err(|e| format!("telegram editMessageText fallback failed: {e}"))?;
-    if !fb.status().is_success() {
-        return Err(format!("telegram editMessageText HTTP {}", fb.status()));
-    }
-    Ok(())
+    telegram_put_text(client, api_base, bot_token, "editMessageText", json!({ "chat_id": chat_id, "message_id": message_id }), text).map(drop)
 }
 
 fn telegram_send_video(
@@ -2892,13 +2736,12 @@ fn poll_telegram_long_once_with_vault(
             store, vault, Arc::clone(&caller), route.clone(), workspace_root, channel, &chat_id, &sender_id, text, media, extra_tools,
             |acc| {
                 if let Some(mid) = placeholder_id {
-                    if !acc.trim().is_empty() && acc != last_sent_text && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
-                        let preview: String = acc.chars().take(3800).collect();
-                        if telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, &preview).is_ok() {
-                            last_sent_text = preview;
-                            last_edit = Instant::now();
-                        }
-                    }
+                    if acc.trim().is_empty() || last_edit.elapsed() < Duration::from_millis(STREAM_EDIT_INTERVAL_MS) { return; }
+                    let preview: String = acc.chars().take(3800).collect();
+                    if preview == last_sent_text { return; }
+                    if telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, &preview).is_ok() { last_sent_text = preview; }
+                    // Also after a refusal: Telegram counts every try.
+                    last_edit = Instant::now();
                 }
             },
         );

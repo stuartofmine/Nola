@@ -663,13 +663,7 @@ class AndroidApplicationRuntime(
         exec("get_product_setting") { put("key", key) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
     fun subagentRoutingConfig(): SubagentRoutingConfig {
         val base = productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING)?.let { SubagentRoutingConfig.fromValueJson(it.valueJson) } ?: SubagentRoutingConfig()
-        val imageModel = productSetting(PRODUCT_SETTING_DEFAULT_IMAGE_MODEL)?.let {
-            SubagentRoutingConfig.parseSingleSlotValue(it.valueJson, "default_image_model", "defaultImageModel")
-        }
-        val videoModel = productSetting(PRODUCT_SETTING_DEFAULT_VIDEO_MODEL)?.let {
-            SubagentRoutingConfig.parseSingleSlotValue(it.valueJson, "default_video_model", "defaultVideoModel")
-        }
-        return base.copy(defaultImageModel = imageModel, defaultVideoModel = videoModel)
+        return base.withMediaModels(exec("media_model_choices") { put("locale", java.util.Locale.getDefault().toLanguageTag()) } as? JsonObject)
     }
     fun saveSubagentRoutingConfig(config: SubagentRoutingConfig, updatedAtMs: Long = System.currentTimeMillis()): SubagentRoutingConfig {
         val clean = config.normalized()

@@ -2894,45 +2894,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         | "text/plain"
                 );
                 let served_mime = if safe_inline { mime_lc.as_str() } else { "application/octet-stream" };
-                let total = raw_bytes.len() as u64;
-                let is_head = matches!(req.method(), Method::Head);
-                let range_hdr = header_value(&req, "range").map(str::to_owned);
                 let ct = Header::from_bytes(&b"Content-Type"[..], served_mime.as_bytes()).unwrap();
                 let cd = disposition_header(display_name, safe_inline);
                 let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
                 let csp = Header::from_bytes(&b"Content-Security-Policy"[..], &b"default-src 'none'; sandbox"[..]).unwrap();
-                let accept_ranges = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
-                match range_hdr.as_deref().map(|h| parse_single_byte_range(h, total)) {
-                    Some(Err(())) => {
-                        let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes */{total}").as_bytes()).unwrap();
-                        let _ = req.respond(Response::empty(StatusCode(416)).with_header(cr).with_header(accept_ranges));
-                    }
-                    Some(Ok(Some((start, end)))) => {
-                        let slice = raw_bytes[start as usize..=end as usize].to_vec();
-                        let slice_len = slice.len();
-                        let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/{total}").as_bytes()).unwrap();
-                        let body = if is_head { Vec::new() } else { slice };
-                        let resp = Response::new(
-                            StatusCode(206),
-                            vec![ct, cd, nosniff, csp, accept_ranges, cr],
-                            std::io::Cursor::new(body),
-                            Some(slice_len),
-                            None,
-                        );
-                        let _ = req.respond(resp);
-                    }
-                    _ => {
-                        let body = if is_head { Vec::new() } else { raw_bytes };
-                        let resp = Response::new(
-                            StatusCode(200),
-                            vec![ct, cd, nosniff, csp, accept_ranges],
-                            std::io::Cursor::new(body),
-                            Some(total as usize),
-                            None,
-                        );
-                        let _ = req.respond(resp);
-                    }
-                }
+                let total = raw_bytes.len() as u64;
+                respond_with_ranges(req, vec![ct, cd, nosniff, csp], total, std::io::Cursor::new(raw_bytes));
             } else {
                 let id = found.str_or(&["resourceId", "resource_id", "id"], &resource_id).to_owned();
                 let meta = crate::conversation_resources::metadata(found, &conv_id, &id);
@@ -3076,6 +3043,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/models" | "/api/models/config" | "/api/model-profiles") => {
             let mut payload = crate::web_api::build_model_profiles_response_cached(&store);
             if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+            payload["llm"]["media_models"] = crate::media_generation::choices(&store, &load_active_config(&store), reader_locale(&req));
             reply(req, 200, &payload);
         }
         (Method::Get, "/api/chatgpt-plan/status")
@@ -3168,6 +3136,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 sync_web_model_profiles_cache(&store);
                 let mut payload = build_model_profiles_response(&store);
                 if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+                payload["llm"]["media_models"] = crate::media_generation::choices(&store, &load_active_config(&store), reader_locale(&req));
                 reply(req, 200, &payload);
             }
         }
@@ -4730,42 +4699,54 @@ fn artifact_mime_for_path(path: &std::path::Path, explicit: Option<&str>) -> &'s
 /// Parse an RFC 7233 single byte range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`).
 /// Returns `Ok(None)` when the header is not a `bytes=` range, `Ok(Some((start, end)))` (inclusive)
 /// when satisfiable, or `Err(())` when unsatisfiable (`416 Range Not Satisfiable`).
-fn parse_single_byte_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
-    let trimmed = header.trim();
-    let Some(spec) = trimmed.strip_prefix("bytes=").or_else(|| trimmed.strip_prefix("BYTES=")) else {
-        return Ok(None);
-    };
-    let first = spec.split(',').next().unwrap_or("").trim();
-    if first.is_empty() || total == 0 {
-        return Err(());
-    }
-    let Some((raw_start, raw_end)) = first.split_once('-') else {
-        return Err(());
-    };
-    let raw_start = raw_start.trim();
-    let raw_end = raw_end.trim();
-    if raw_start.is_empty() {
-        let suffix: u64 = raw_end.parse().map_err(|_| ())?;
-        if suffix == 0 {
-            return Err(());
+/// The part of a file that a `Range` header asks for. `Ok(None)` means the whole file: a header that
+/// is not understood, or asks for several parts at once, is to be ignored (RFC 9110, 14.2).
+fn parse_byte_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((unit, spec)) = header.trim().split_once('=') else { return Ok(None) };
+    if !unit.trim().eq_ignore_ascii_case("bytes") || spec.contains(',') { return Ok(None); }
+    let Some((start, end)) = spec.split_once('-') else { return Ok(None) };
+    let (start, end) = match (start.trim(), end.trim()) {
+        ("", last) => match last.parse::<u64>() {
+            Ok(0) => return Err(()),
+            Ok(last) => (total.saturating_sub(last), u64::MAX),
+            Err(_) => return Ok(None),
+        },
+        (start, end) => {
+            let Ok(start) = start.parse::<u64>() else { return Ok(None) };
+            let Ok(end) = (if end.is_empty() { Ok(u64::MAX) } else { end.parse::<u64>() }) else { return Ok(None) };
+            if end < start { return Ok(None); }
+            (start, end)
         }
-        let start = total.saturating_sub(suffix);
-        return Ok(Some((start, total - 1)));
-    }
-    let start: u64 = raw_start.parse().map_err(|_| ())?;
-    if start >= total {
-        return Err(());
-    }
-    let end = if raw_end.is_empty() {
-        total - 1
-    } else {
-        let parsed_end: u64 = raw_end.parse().map_err(|_| ())?;
-        if parsed_end < start {
-            return Err(());
-        }
-        parsed_end.min(total - 1)
     };
-    Ok(Some((start, end)))
+    if start >= total { return Err(()); }
+    Ok(Some((start, end.min(total - 1))))
+}
+
+/// Answer with a file, or with the part of it that was asked for. Players need the length to seek,
+/// and Safari plays nothing without it.
+fn respond_with_ranges<R: Read + std::io::Seek + Send>(req: tiny_http::Request, mut headers: Vec<Header>, total: u64, mut source: R) {
+    let header = |name: &str, value: &str| Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap();
+    headers.push(header("Accept-Ranges", "bytes"));
+    let (status, start, length) = match header_value(&req, "range").map_or(Ok(None), |range| parse_byte_range(range, total)) {
+        Err(()) => {
+            headers.push(header("Content-Range", &format!("bytes */{total}")));
+            let _ = req.respond(Response::new(StatusCode(416), headers, std::io::empty(), Some(0), None));
+            return;
+        }
+        Ok(Some((start, end))) => {
+            headers.push(header("Content-Range", &format!("bytes {start}-{end}/{total}")));
+            (206, start, end - start + 1)
+        }
+        Ok(None) => (200, 0, total),
+    };
+    if source.seek(std::io::SeekFrom::Start(start)).is_err() {
+        let _ = respond_json(req, 500, &json!({ "error": "storage_error" }));
+        return;
+    }
+    // Exactly as long as announced, even if a program shortens the file meanwhile.
+    let body = source.take(length).chain(std::io::repeat(0)).take(length);
+    let response = Response::new(StatusCode(status), headers, body, usize::try_from(length).ok(), None);
+    let _ = req.respond(response.with_chunked_threshold(usize::MAX));
 }
 
 const MAX_SERVED_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
@@ -4946,11 +4927,6 @@ fn serve_conversation_artifact(req: tiny_http::Request, store: &Store, conv_id: 
 
     // Fix the maximum readable length at admission. A preview streams from
     // the opened regular file even if the producing tool continues writing.
-    use std::io::{Seek, SeekFrom};
-    let mut file = file;
-    let total = file_meta.len();
-    let is_head = matches!(req.method(), Method::Head);
-    let range_hdr = header_value(&req, "range").map(str::to_owned);
     let mime = artifact_mime_for_path(&canon, explicit_mime.as_deref());
     let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap_or_else(|_| {
         Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap()
@@ -4961,45 +4937,12 @@ fn serve_conversation_artifact(req: tiny_http::Request, store: &Store, conv_id: 
         &b"Content-Security-Policy"[..],
         &b"default-src 'none'; sandbox"[..],
     ).unwrap();
-    let accept_ranges = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
 
-    let mut headers = vec![ct, cc, nosniff, csp, accept_ranges];
+    let mut headers = vec![ct, cc, nosniff, csp];
     if matches!(mime, "image/svg+xml" | "application/octet-stream") {
         let name = canon.file_name().and_then(|s| s.to_str()).unwrap_or("artifact.svg");
         headers.push(disposition_header(name, false));
     }
 
-    match range_hdr.as_deref().map(|h| parse_single_byte_range(h, total)) {
-        Some(Err(())) => {
-            let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes */{total}").as_bytes()).unwrap();
-            let ar = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
-            let _ = req.respond(Response::empty(StatusCode(416)).with_header(cr).with_header(ar));
-        }
-        Some(Ok(Some((start, end)))) => {
-            let range_len = end - start + 1;
-            let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/{total}").as_bytes()).unwrap();
-            headers.push(cr);
-            if is_head {
-                let response = Response::new(StatusCode(206), headers, std::io::empty(), Some(range_len as usize), None);
-                let _ = req.respond(response);
-                return;
-            }
-            if file.seek(SeekFrom::Start(start)).is_err() {
-                return not_found(req);
-            }
-            let stream = std::io::Read::take(file, range_len);
-            let response = Response::new(StatusCode(206), headers, stream, Some(range_len as usize), None);
-            let _ = req.respond(response);
-        }
-        _ => {
-            if is_head {
-                let response = Response::new(StatusCode(200), headers, std::io::empty(), Some(total as usize), None);
-                let _ = req.respond(response);
-                return;
-            }
-            let stream = std::io::Read::take(file, total);
-            let response = Response::new(StatusCode(200), headers, stream, Some(total as usize), None);
-            let _ = req.respond(response);
-        }
-    }
+    respond_with_ranges(req, headers, file_meta.len(), file);
 }

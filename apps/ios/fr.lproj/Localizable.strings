@@ -3211,10 +3211,10 @@
 "Close" = "Fermer";
 "Expand" = "Développer";
 "common.more" = "Plus";
-"model.media_routing.image_model" = "Modèle d'image par défaut";
-"model.media_routing.image_model_hint" = "Utilisé par generate_image (ex. gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.image_model" = "Modèle d’image par défaut";
+"model.media_routing.image_model_hint" = "Utilisé quand vous demandez une image dans une conversation. « Automatique » prend le premier modèle connecté capable d’en créer une.";
 "model.media_routing.video_model" = "Modèle vidéo par défaut";
-"model.media_routing.video_model_hint" = "Utilisé par generate_video (ex. sora-2, veo-3, seedance, wan2.1).";
+"model.media_routing.video_model_hint" = "Utilisé quand vous demandez une vidéo dans une conversation. « Automatique » prend le premier modèle connecté capable d’en créer une.";
 "chat.video.fullscreen" = "Plein écran";
 "chat.video.loading" = "Chargement de la vidéo…";
 "chat.video.load_failed" = "Impossible de charger la vidéo";

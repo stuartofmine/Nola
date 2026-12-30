@@ -3,24 +3,18 @@
 //! `/images/edits`) and Google Gemini (`:predict` for Imagen, `:generateContent` for
 //! native Gemini image models).
 
-use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use nola_types::{ModelProtocol, ModelRouteConfig};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
-use url::Url;
 
 use crate::adapter::LlmError;
-use crate::client::{is_loopback_url, LlmClient};
-use crate::privacy::is_local_or_lan_endpoint;
+use crate::client::LlmClient;
+use crate::media_http::{base64_decode, base64_encode, bearer_value, build_headers};
 use crate::streaming::resolve_v1_endpoint;
 
 const MAX_DOWNLOADED_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
-const MAX_IMAGE_API_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Reference image input for image-to-image editing.
 #[derive(Debug, Clone)]
@@ -118,7 +112,7 @@ impl LlmClient {
         let is_dalle2 = is_dalle2_model(&route.model);
         if is_dalle3 && !req.reference_images.is_empty() {
             return Err(LlmError::Wire(
-                "dall-e-3 does not support image editing with reference_images; use gpt-image-1, dall-e-2, or a Gemini image model instead".into(),
+                "dall-e-3 does not support image editing with reference_images; choose another image model for this".into(),
             ));
         }
         let count = if is_dalle3 { 1 } else { req.n.clamp(1, 4) };
@@ -146,7 +140,7 @@ impl LlmClient {
         };
 
         let (status, body_text) = if req.reference_images.is_empty() {
-            let url = openai_image_endpoint(&route.endpoint, "/images/generations");
+            let url = openai_endpoint(&route.endpoint, "/images/generations");
             let mut body = json!({
                 "model": route.model,
                 "prompt": req.prompt,
@@ -163,9 +157,9 @@ impl LlmClient {
             }
             let headers = build_headers(route, Some(("authorization", bearer_value(&route.api_key))), "application/json")?;
             let bytes = serde_json::to_vec(&body)?;
-            self.send_post(&url, headers, bytes, cancel)?
+            self.media_api(&url, headers, Some(bytes), cancel)?
         } else {
-            let url = openai_image_endpoint(&route.endpoint, "/images/edits");
+            let url = openai_endpoint(&route.endpoint, "/images/edits");
             let (boundary, multipart_body) = build_openai_edits_multipart(
                 route,
                 req,
@@ -176,7 +170,7 @@ impl LlmClient {
             );
             let content_type = format!("multipart/form-data; boundary={boundary}");
             let headers = build_headers(route, Some(("authorization", bearer_value(&route.api_key))), &content_type)?;
-            let (st, txt) = self.send_post(&url, headers, multipart_body, cancel)?;
+            let (st, txt) = self.media_api(&url, headers, Some(multipart_body), cancel)?;
             if matches!(st, 400 | 415) && txt.to_ascii_lowercase().contains("json") {
                 // Clean JSON fallback for OpenAI-compatible gateways expecting JSON edits.
                 let ref_urls: Vec<String> = req
@@ -207,7 +201,7 @@ impl LlmClient {
                 }
                 let json_headers = build_headers(route, Some(("authorization", bearer_value(&route.api_key))), "application/json")?;
                 let bytes = serde_json::to_vec(&body)?;
-                self.send_post(&url, json_headers, bytes, cancel)?
+                self.media_api(&url, json_headers, Some(bytes), cancel)?
             } else {
                 (st, txt)
             }
@@ -244,7 +238,7 @@ impl LlmClient {
                 .map(ToString::to_string);
 
             if let Some(b64) = item.get("b64_json").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                let bytes = base64_decode(b64)
+                let bytes = base64_decode(b64, MAX_DOWNLOADED_IMAGE_BYTES)
                     .map_err(|e| LlmError::Wire(format!("failed to decode b64_json image: {e}")))?;
                 if bytes.is_empty() {
                     return Err(LlmError::Wire("decoded b64_json image payload is empty (0 bytes)".into()));
@@ -256,7 +250,7 @@ impl LlmClient {
                     revised_prompt,
                 });
             } else if let Some(image_url) = item.get("url").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                let (bytes, header_mime) = self.fetch_generated_image_url(route, image_url, cancel)?;
+                let (bytes, header_mime) = self.download_media(route, image_url, None, MAX_DOWNLOADED_IMAGE_BYTES, cancel)?;
                 if bytes.is_empty() {
                     return Err(LlmError::Wire("downloaded image payload is empty (0 bytes)".into()));
                 }
@@ -296,7 +290,7 @@ impl LlmClient {
         if clean_model.to_ascii_lowercase().starts_with("imagen") {
             if !req.reference_images.is_empty() {
                 return Err(LlmError::Wire(
-                    "Google Imagen ':predict' does not support image editing with reference_images; use a native Gemini image model (e.g. gemini-2.5-flash-image) or OpenAI gpt-image-1 instead".into(),
+                    "Google Imagen ':predict' does not support image editing with reference_images; choose another image model for this".into(),
                 ));
             }
             let url = gemini_action_endpoint(&route.endpoint, clean_model, "predict");
@@ -311,7 +305,7 @@ impl LlmClient {
                 "parameters": parameters,
             });
             let bytes = serde_json::to_vec(&body)?;
-            let (status, body_text) = self.send_post(&url, headers, bytes, cancel)?;
+            let (status, body_text) = self.media_api(&url, headers, Some(bytes), cancel)?;
             if !(200..300).contains(&status) {
                 return Err(LlmError::Status {
                     status,
@@ -337,7 +331,7 @@ impl LlmClient {
                 else {
                     continue;
                 };
-                let bytes = base64_decode(b64)
+                let bytes = base64_decode(b64, MAX_DOWNLOADED_IMAGE_BYTES)
                     .map_err(|e| LlmError::Wire(format!("failed to decode Imagen base64: {e}")))?;
                 if bytes.is_empty() {
                     return Err(LlmError::Wire("decoded Imagen image payload is empty (0 bytes)".into()));
@@ -368,7 +362,7 @@ impl LlmClient {
             return Ok(ImageGenResponse { images, text: None });
         }
 
-        // Native Gemini image generation (`gemini-2.5-flash-image`, `gemini-3-pro-image-preview`, Nano Banana, etc.)
+        // Native Gemini image generation
         let url = gemini_action_endpoint(&route.endpoint, clean_model, "generateContent");
         let mut parts = vec![json!({ "text": req.prompt })];
         for ref_img in &req.reference_images {
@@ -396,7 +390,7 @@ impl LlmClient {
             "generationConfig": gen_config,
         });
         let bytes = serde_json::to_vec(&body)?;
-        let (status, body_text) = self.send_post(&url, headers, bytes, cancel)?;
+        let (status, body_text) = self.media_api(&url, headers, Some(bytes), cancel)?;
         if !(200..300).contains(&status) {
             return Err(LlmError::Status {
                 status,
@@ -430,7 +424,7 @@ impl LlmClient {
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                         {
-                            let bytes = base64_decode(b64).map_err(|e| {
+                            let bytes = base64_decode(b64, MAX_DOWNLOADED_IMAGE_BYTES).map_err(|e| {
                                 LlmError::Wire(format!("failed to decode Gemini inlineData: {e}"))
                             })?;
                             if bytes.is_empty() {
@@ -476,241 +470,6 @@ impl LlmClient {
         let text = (!texts.is_empty()).then(|| texts.join("\n"));
         Ok(ImageGenResponse { images, text })
     }
-
-    fn send_post(
-        &self,
-        url: &str,
-        headers: HeaderMap,
-        body: Vec<u8>,
-        cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<(u16, String), LlmError> {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(LlmError::Cancelled);
-        }
-        let client = self.client_for_url(url);
-        let resp = client
-            .post(url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .map_err(|e| LlmError::Http(e.to_string()))?;
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(LlmError::Cancelled);
-        }
-        let status = resp.status().as_u16();
-        let mut buf = Vec::new();
-        resp.take(MAX_IMAGE_API_RESPONSE_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| LlmError::Http(e.to_string()))?;
-        if buf.len() as u64 > MAX_IMAGE_API_RESPONSE_BYTES {
-            return Err(LlmError::Wire(format!(
-                "image generation API response exceeds {} byte safety limit",
-                MAX_IMAGE_API_RESPONSE_BYTES
-            )));
-        }
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        Ok((status, text))
-    }
-
-    fn fetch_generated_image_url(
-        &self,
-        route: &ModelRouteConfig,
-        raw_url: &str,
-        cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<(Vec<u8>, Option<String>), LlmError> {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(LlmError::Cancelled);
-        }
-        let parsed = Url::parse(raw_url)
-            .map_err(|e| LlmError::Wire(format!("invalid image download URL: {e}")))?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(LlmError::Wire(format!(
-                "refusing non-http(s) image URL scheme '{}'",
-                parsed.scheme()
-            )));
-        }
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(LlmError::Wire("refusing image URL with embedded credentials".into()));
-        }
-        let allow_local = is_loopback_url(&route.endpoint) || is_local_or_lan_endpoint(&route.endpoint);
-        let mut pinned_host_addrs: Option<(String, Vec<SocketAddr>)> = None;
-        if !allow_local {
-            if is_loopback_url(raw_url) || is_local_or_lan_endpoint(raw_url) {
-                return Err(LlmError::Wire(
-                    "refusing to fetch generated image from private or loopback address".into(),
-                ));
-            }
-            let host = parsed
-                .host_str()
-                .ok_or_else(|| LlmError::Wire("image download URL missing host".into()))?;
-            let clean_host = host.trim_start_matches('[').trim_end_matches(']');
-            if let Ok(ip) = clean_host.parse::<IpAddr>() {
-                if is_non_public_ip(ip) {
-                    return Err(LlmError::Wire(
-                        "refusing to fetch generated image from non-public IP".into(),
-                    ));
-                }
-            } else {
-                let port = parsed.port_or_known_default().unwrap_or(443);
-                let addrs: Vec<SocketAddr> = (host, port)
-                    .to_socket_addrs()
-                    .map_err(|e| {
-                        LlmError::Wire(format!(
-                            "refusing to fetch generated image: DNS resolution failed for '{host}': {e}"
-                        ))
-                    })?
-                    .collect();
-                if addrs.is_empty() {
-                    return Err(LlmError::Wire(format!(
-                        "refusing to fetch generated image: DNS returned no addresses for '{host}'"
-                    )));
-                }
-                for addr in &addrs {
-                    if is_non_public_ip(addr.ip()) {
-                        return Err(LlmError::Wire(
-                            "refusing to fetch generated image resolving to non-public IP".into(),
-                        ));
-                    }
-                }
-                pinned_host_addrs = Some((host.to_string(), addrs));
-            }
-        }
-
-        let resp = if let Some((host, addrs)) = pinned_host_addrs {
-            let client = reqwest::blocking::Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                .timeout(Duration::from_secs(60))
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(&host, &addrs)
-                .build()
-                .map_err(|e| LlmError::Http(format!("failed to build image download client: {e}")))?;
-            client
-                .get(raw_url)
-                .send()
-                .map_err(|e| LlmError::Http(format!("failed to download generated image: {e}")))?
-        } else {
-            let client = self.client_for_url(raw_url);
-            client
-                .get(raw_url)
-                .send()
-                .map_err(|e| LlmError::Http(format!("failed to download generated image: {e}")))?
-        };
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(LlmError::Status {
-                status,
-                body: format!("image download returned HTTP {status}"),
-            });
-        }
-        let header_mime = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty());
-
-        let mut buf = Vec::new();
-        resp.take(MAX_DOWNLOADED_IMAGE_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| LlmError::Http(format!("failed reading generated image bytes: {e}")))?;
-        if buf.len() as u64 > MAX_DOWNLOADED_IMAGE_BYTES {
-            return Err(LlmError::Wire(format!(
-                "generated image exceeds {} byte safety limit",
-                MAX_DOWNLOADED_IMAGE_BYTES
-            )));
-        }
-        if buf.is_empty() {
-            return Err(LlmError::Wire(
-                "downloaded image payload is empty (0 bytes)".into(),
-            ));
-        }
-        Ok((buf, header_mime))
-    }
-}
-
-fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let oct = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || oct[0] == 0
-                || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
-                || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
-                || oct[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_non_public_ip(IpAddr::V4(v4));
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-fn bearer_value(api_key: &str) -> String {
-    let trimmed = api_key.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("Bearer {trimmed}")
-    }
-}
-
-fn build_headers(
-    route: &ModelRouteConfig,
-    auth: Option<(&str, String)>,
-    content_type: &str,
-) -> Result<HeaderMap, LlmError> {
-    let mut map = HeaderMap::new();
-    let ct = HeaderValue::from_str(content_type)
-        .map_err(|e| LlmError::Http(format!("invalid content-type header: {e}")))?;
-    map.insert(CONTENT_TYPE, ct);
-
-    if let Some((k, v)) = auth {
-        if !v.is_empty() {
-            let name = if k.eq_ignore_ascii_case("authorization") {
-                AUTHORIZATION
-            } else {
-                HeaderName::from_bytes(k.as_bytes())
-                    .map_err(|e| LlmError::Http(format!("invalid header name '{k}': {e}")))?
-            };
-            let val = HeaderValue::from_str(&v)
-                .map_err(|e| LlmError::Http(format!("invalid auth header value: {e}")))?;
-            map.insert(name, val);
-        }
-    }
-
-    for (k, v) in &route.headers {
-        let key_lc = k.trim().to_ascii_lowercase();
-        if key_lc.is_empty()
-            || key_lc == "content-type"
-            || key_lc == "authorization"
-            || key_lc == "x-api-key"
-            || key_lc == "x-goog-api-key"
-            || k.contains('\r')
-            || k.contains('\n')
-            || v.contains('\r')
-            || v.contains('\n')
-        {
-            continue;
-        }
-        let name = HeaderName::from_bytes(k.trim().as_bytes())
-            .map_err(|e| LlmError::Http(format!("invalid header name '{k}': {e}")))?;
-        let val = HeaderValue::from_str(v.trim())
-            .map_err(|e| LlmError::Http(format!("invalid header value for '{k}': {e}")))?;
-        map.entry(name).or_insert(val);
-    }
-
-    Ok(map)
 }
 
 fn is_gpt_image_model(model: &str) -> bool {
@@ -727,7 +486,7 @@ fn is_dalle2_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().contains("dall-e-2")
 }
 
-fn openai_image_endpoint(base: &str, suffix: &str) -> String {
+pub(crate) fn openai_endpoint(base: &str, suffix: &str) -> String {
     let trimmed = base.trim();
     let (base_part, query_part) = trimmed.split_once('?').unwrap_or((trimmed, ""));
     let mut clean = base_part.trim_end_matches('/');
@@ -895,86 +654,4 @@ fn normalize_mime(mime: &str) -> String {
     }
 }
 
-fn detect_image_mime(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else {
-        "image/png"
-    }
-}
-
-pub(crate) fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let max_bytes = MAX_DOWNLOADED_IMAGE_BYTES as usize;
-    let non_ws_len = input
-        .bytes()
-        .take_while(|&b| b != b'=')
-        .filter(|b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
-        .count();
-    let estimated_decoded = (non_ws_len / 4)
-        .saturating_mul(3)
-        .saturating_add((non_ws_len % 4).saturating_sub(1));
-    if estimated_decoded > max_bytes {
-        return Err(format!(
-            "base64 image payload exceeds {} byte safety limit",
-            MAX_DOWNLOADED_IMAGE_BYTES
-        ));
-    }
-    let mut out = Vec::with_capacity(estimated_decoded);
-    let mut buf: u32 = 0;
-    let mut bits: u32 = 0;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => break,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return Err(format!("invalid base64 byte 0x{b:02x}")),
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            if out.len() >= max_bytes {
-                return Err(format!(
-                    "base64 image payload exceeds {} byte safety limit",
-                    MAX_DOWNLOADED_IMAGE_BYTES
-                ));
-            }
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Ok(out)
-}
+fn detect_image_mime(bytes: &[u8]) -> &'static str { nola_types::media::image_mime(bytes).unwrap_or("image/png") }

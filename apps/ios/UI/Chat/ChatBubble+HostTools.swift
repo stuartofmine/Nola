@@ -1423,13 +1423,7 @@ struct ChatArtifactImagePreview: View {
     }
 
     private var isVideoMime: Bool {
-        Self.matchesVideo(uri: uri, mimeType: mimeType)
-    }
-
-    static func matchesVideo(uri: String, mimeType: String?) -> Bool {
-        if let mime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mime.isEmpty { return mime.hasPrefix("video/") }
-        let pathExt = (uri.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased().split(separator: "?").first.map(String.init) ?? ""
-        return ["mp4", "m4v", "mov", "webm"].contains(pathExt)
+        AppleVideoFile.plays(uri, mimeType: mimeType)
     }
 
     var body: some View {
@@ -1461,9 +1455,8 @@ private struct ChatArtifactVideoPreview: View {
     private var resolvedExtension: String {
         let lowerMime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         if lowerMime.contains("quicktime") { return "mov" }
-        if lowerMime.contains("webm") { return "webm" }
         let ext = (uri.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased().split(separator: "?").first.map(String.init) ?? ""
-        return ["mp4", "m4v", "mov", "webm"].contains(ext) ? ext : "mp4"
+        return ["mp4", "m4v", "mov"].contains(ext) ? ext : "mp4"
     }
 
     var body: some View {

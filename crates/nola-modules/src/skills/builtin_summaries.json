@@ -75,5 +75,16 @@
     "ru": "Улучшение ясности, тона и структуры текста с сохранением исходного смысла.",
     "zh-Hant": "在保留原意的前提下最佳化表達清晰度、語氣與篇章結構。",
     "ko": "원래 의미를 유지하면서 문장의 명확성, 어조 및 구조를 다듬습니다."
+  },
+  "invariant-audit": {
+    "en": "Backward-egress, SSOT, runtime-contract, and adversarial-lifecycle audit workflow.",
+    "zh-Hans": "从终点出口倒推的系统不变量、单一事实源、运行时契约与对抗生命周期审计工作流。",
+    "de": "Audit-Workflow für Rückwärts-Egress-Invarianten, SSOT, Laufzeitverträge und Grenzfälle.",
+    "es": "Flujo de auditoría de invariantes desde la salida, SSOT, contratos de ejecución y casos límite.",
+    "fr": "Processus d’audit des invariants depuis la sortie, SSOT, contrats d’exécution et cas limites.",
+    "ja": "最終出口から逆算する不変条件・SSOT・実行時契約・異常系ライフサイクル監査手順。",
+    "ru": "Аудит инвариантов от точки выхода, SSOT, контрактов времени выполнения и граничных сценариев.",
+    "zh-Hant": "從終點出口倒推的系統不變量、單一事實源、執行時契約與對抗生命週期稽核工作流。",
+    "ko": "최종 출력 경계 역추적, SSOT, 런타임 계약 및 이상 시나리오 감사 워크플로."
   }
 }

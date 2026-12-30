@@ -75,5 +75,16 @@
     "es": "Creación de complementos de Nola",
     "fr": "Création de modules Nola",
     "ru": "Разработка плагинов Nola"
+  },
+  "invariant-audit": {
+    "en": "Systemic invariant audit",
+    "zh-Hans": "系统不变量审计",
+    "zh-Hant": "系統不變量稽核",
+    "ja": "システム不変条件監査",
+    "ko": "시스템 불변성 감사",
+    "de": "Systematische Invariantenprüfung",
+    "es": "Auditoría sistémica de invariantes",
+    "fr": "Audit systémique des invariants",
+    "ru": "Системный аудит инвариантов"
   }
 }

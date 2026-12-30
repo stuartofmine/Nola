@@ -1582,7 +1582,7 @@
     <string name="models_execution_image_generation">Bildgenerierung</string>
     <string name="models_execution_video_generation">Videogenerierung</string>
     <string name="models_subagent_routing_image_label">Standard-Bildmodell</string>
-    <string name="models_subagent_routing_image_hint">Wird von generate_image verwendet (z. B. gpt-image-1, imagen-3, gemini-2.5-flash-image).</string>
+    <string name="models_subagent_routing_image_hint">Wird verwendet, wenn du im Chat um ein Bild bittest. „Automatisch“ nimmt das erste verbundene Modell, das Bilder erstellen kann.</string>
     <string name="models_subagent_routing_video_label">Standard-Videomodell</string>
-    <string name="models_subagent_routing_video_hint">Wird von generate_video verwendet (z. B. sora-2, veo-3, seedance, wan2.1).</string>
+    <string name="models_subagent_routing_video_hint">Wird verwendet, wenn du im Chat um ein Video bittest. „Automatisch“ nimmt das erste verbundene Modell, das Videos erstellen kann.</string>
 </resources>

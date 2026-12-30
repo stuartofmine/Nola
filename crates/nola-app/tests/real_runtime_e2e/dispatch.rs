@@ -359,6 +359,24 @@ fn real_dispatch_works_in_every_kind_of_folder() {
     assert!(status >= 400 && body.to_string().contains("not found"), "{body}");
 }
 
+/// Every changed file is listed once with what happened to it, committed or not, and also when the
+/// patch is too long to show.
+#[test]
+fn real_dispatch_lists_every_changed_file_once() {
+    let host = Host::start();
+    let steps = "$ mkdir -p 'new dir/deep' && echo a > 'new dir/a b.txt' && echo c > 'new dir/deep/c.txt'\n$ git mv shared.txt moved.txt\n$ seq 1 20000 > large.txt\n$ echo z > zz.txt";
+    let (run, _) = host.dispatch(&host.repo, "cautious", json!([{"id": "kept", "prompt": steps}, {"id": "broken", "prompt": format!("{steps}\n$ fail no more")}]));
+    let done = host.finished(&run);
+    for title in ["kept", "broken"] {
+        let report = host.diff(&id(&done, title));
+        let files: Vec<String> = report["files"].as_array().unwrap().iter().map(|file| format!("{} {}", text(&file["mark"]), text(&file["path"]))).collect();
+        let mut sorted = files.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["A large.txt", "A new dir/a b.txt", "A new dir/deep/c.txt", "A zz.txt", "R moved.txt"], "{title}: {}", report["git_status"]);
+        assert_eq!(item(&done, title)["files_changed"], 5, "{title}");
+    }
+}
+
 /// A notification stays as long as there is something to decide, however that is settled.
 #[test]
 fn real_dispatch_notifications_follow_the_work() {

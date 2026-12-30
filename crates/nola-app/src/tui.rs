@@ -1042,10 +1042,7 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 fn sniff_image_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("image/jpeg"); }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { return Some("image/gif"); }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Some("image/webp"); }
+    if let Some(mime) = nola_types::media::image_mime(bytes) { return Some(mime); }
     match Path::new(filename).extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),
@@ -2573,8 +2570,8 @@ impl TuiApp {
                 AttachmentKind::Image(m) => Some(json!({"name": m.filename, "mime_type": m.mime_type, "data_base64": m.bytes_base64})),
                 AttachmentKind::Document { .. } => None,
             }).collect();
-            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true);
-            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, false, true);
+            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true, &|_| false);
+            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, &|_| false, true);
         }
         for att in all_attachments {
             attached_labels.push(att.display_name.clone());

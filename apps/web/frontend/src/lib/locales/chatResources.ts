@@ -16,6 +16,7 @@ const entries: Record<string, readonly [string, string, string, string, string, 
     loadFailed: ['无法加载 PDF，请重试。', 'Could not load PDFs. Try again.', 'PDFs konnten nicht geladen werden. Bitte erneut versuchen.', 'No se pudieron cargar los PDF. Inténtalo de nuevo.', 'Impossible de charger les PDF. Réessayez.', 'PDF を読み込めません。再試行してください。', 'Не удалось загрузить PDF. Повторите попытку.', '無法載入 PDF，請重試。', 'PDF를 불러올 수 없습니다. 다시 시도하세요.'],
     previewUnavailable: ['此附件暂时无法预览。', 'Preview unavailable for this attachment.', 'Für diesen Anhang ist keine Vorschau verfügbar.', 'La vista previa de este adjunto no está disponible.', 'Aperçu indisponible pour cette pièce jointe.', 'この添付ファイルはプレビューできません。', 'Предпросмотр этого вложения недоступен.', '此附件暫時無法預覽。', '이 첨부 파일은 미리 볼 수 없습니다.'],
     imagePreview: ['查看图片', 'View image', 'Bild ansehen', 'Ver imagen', 'Voir l’image', '画像を表示', 'Открыть изображение', '檢視圖片', '이미지 보기'],
+    videoPreview: ['查看视频', 'View video', 'Video ansehen', 'Ver vídeo', 'Voir la vidéo', '動画を表示', 'Открыть видео', '檢視影片', '동영상 보기'],
 };
 
 export const chatResourceMessages: Record<Locale, Record<string, string>> = Object.fromEntries(languages.map((language, index) => [language,
