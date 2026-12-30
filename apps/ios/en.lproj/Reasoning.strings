@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "Thinking effort";
-"reasoning.effort.automatic" = "Provider default";
+"reasoning.effort.automatic" = "Default";
 "reasoning.effort.none" = "None";
 "reasoning.effort.minimal" = "Minimal";
 "reasoning.effort.low" = "Low";

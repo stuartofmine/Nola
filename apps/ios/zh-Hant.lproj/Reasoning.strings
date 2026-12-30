@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "思考強度";
-"reasoning.effort.automatic" = "使用服務商預設值";
+"reasoning.effort.automatic" = "預設";
 "reasoning.effort.none" = "無";
 "reasoning.effort.minimal" = "極低";
 "reasoning.effort.low" = "低";

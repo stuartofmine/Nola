@@ -273,7 +273,6 @@
     <string name="models_inference_test_total">总耗时：%1$d 毫秒</string>
     <string name="models_inference_test_characters">字符数：%1$d</string>
     <string name="models_inference_test_start_local">请先启动该本地模型，再运行测试。</string>
-    <string name="models_official_models">官方模型</string>
     <string name="models_configured_endpoint_models">已配置模型</string>
     <string name="models_local_models">本地模型</string>
     <string name="models_cloud_detail">云端 · OpenAI 兼容端点</string>
@@ -370,9 +369,7 @@
     <string name="chat_error_host_permission_protocol">宿主机授权协议版本不受支持。请升级 Nola 后重新连接。</string>
     <string name="chat_hybrid_device_tools">允许宿主机请求设备工具</string>
     <string name="chat_hybrid_device_tools_hint">每次请求仍需确认，设备结果仅可返回当前宿主机会话。</string>
-    <string name="chat_execution_device">本机</string>
     <string name="chat_execution_cloud">云端</string>
-    <string name="chat_execution_host">宿主机</string>
     <string name="chat_execution_hybrid">宿主机 + 此设备</string>
     <string name="chat_hybrid_files">所选文件</string>
     <string name="chat_hybrid_clipboard">剪贴板</string>
@@ -856,9 +853,6 @@
     <string name="models_reasoning_simple">简单</string>
     <string name="models_reasoning_medium">中等</string>
     <string name="models_reasoning_complex">复杂</string>
-    <string name="execution_scope_local">工具执行位置：本机；使用此设备可用的工具与文件。</string>
-    <string name="execution_scope_host">工具与文件来自所选 Host；连接不会自动授予本机权限。</string>
-    <string name="execution_scope_child">子任务上下文独立；能力不超出委派时的授权范围。</string>
     <string name="chat_unknown_blocked">任务已按受阻状态关闭，上次操作的结果仍未确认。</string>
     <string name="task_recovery_source_host">此任务属于宿主机。请在来源宿主机检查恢复状态；未执行本机操作。</string>
     <string name="chat_unknown_close_detail">不重试，将任务按受阻状态关闭。外部执行可能仍在继续；这不会撤销或确认该操作。</string>

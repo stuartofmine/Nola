@@ -229,7 +229,6 @@
     <string name="data_health_update_required">ローカルの健康要約を読み取るには Health Connect をインストールまたは更新してください。</string>
     <string name="models_title">モデル</string>
     <string name="models_web_host">パソコン</string>
-    <string name="models_official_models">公式モデル</string>
     <string name="models_configured_endpoint_models">設定済みのモデル</string>
     <string name="models_local_models">ローカルモデル</string>
     <string name="models_cloud_detail">クラウド · OpenAI互換エンドポイント</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">接続先ホストは未対応の権限プロトコルを使用しています。再接続する前に Nola を更新してください。</string>
     <string name="chat_hybrid_device_tools">ホストによるデバイスツールの要求を許可</string>
     <string name="chat_hybrid_device_tools_hint">各リクエストには引き続き承認が必要です。デバイスの結果はこのホストセッションにのみ返されます。</string>
-    <string name="chat_execution_device">デバイス上</string>
     <string name="chat_execution_cloud">クラウド</string>
-    <string name="chat_execution_host">Web ホスト</string>
     <string name="chat_execution_hybrid">ホスト + デバイス</string>
     <string name="chat_hybrid_files">選択したファイル</string>
     <string name="chat_hybrid_clipboard">クリップボード</string>
@@ -858,9 +855,6 @@
     <string name="models_reasoning_simple">簡単</string>
     <string name="models_reasoning_medium">標準</string>
     <string name="models_reasoning_complex">複雑</string>
-    <string name="execution_scope_local">ツールはこの端末で実行され、この端末の利用可能なツールとファイルを使用します。</string>
-    <string name="execution_scope_host">ツールとファイルは選択した Host のものです。接続しても端末の権限は付与されません。</string>
-    <string name="execution_scope_child">子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。</string>
     <string name="chat_unknown_blocked">タスクはブロック状態で終了しました。前の操作の結果は不明のままです。</string>
     <string name="task_recovery_source_host">このタスクはホストに属します。元のホストで復旧状態を確認してください。本機では何も実行していません。</string>
     <string name="chat_unknown_close_detail">再試行せず、タスクをブロック状態で終了します。外部での実行は継続している可能性があり、操作の取り消しや結果の確認を意味しません。</string>

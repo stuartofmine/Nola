@@ -896,7 +896,7 @@ private fun ModelRowOverflowButton(
             modifier = Modifier.size(48.dp).testTag("models.row.menu." + model.selectionId),
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         ) { Icon(NolaIcons.More, stringResource(R.string.intelligence_more)) }
-        DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
+        NolaMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
             @Composable
             fun menuItem(labelRes: Int, enabled: Boolean = true, destructive: Boolean = false, icon: @Composable () -> Unit, onClick: () -> Unit) {
                 val color = if (!destructive) Color.Unspecified else MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
@@ -1218,7 +1218,7 @@ private fun EndpointConfigFields(
                     else Text(selectedPreset?.title ?: stringResource(R.string.models_provider_custom))
                     Icon(NolaIcons.ChevronDown, contentDescription = null)
                 }
-                DropdownMenu(expanded = showProviders, onDismissRequest = { showProviders = false }, modifier = Modifier.heightIn(max = 384.dp)) {
+                NolaMenu(expanded = showProviders, onDismissRequest = { showProviders = false }, modifier = Modifier.heightIn(max = 384.dp)) {
                     presets.forEach { preset ->
                         val selected = preset.id == (selectedPreset?.id ?: "custom")
                         DropdownMenuItem(

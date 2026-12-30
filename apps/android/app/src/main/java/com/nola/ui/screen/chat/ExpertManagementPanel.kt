@@ -507,7 +507,7 @@ internal fun ExpertManagementPanel(
                                             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                             Icon(NolaIcons.More, stringResource(R.string.expert_actions, agent.shownName(language)))
                                         }
-                                        DropdownMenu(actionsID == agent.id, { actionsID = null }) {
+                                        NolaMenu(actionsID == agent.id, { actionsID = null }) {
                                             val archived = agent.availability == "archived"
                                             val conflictMsg = stringResource(R.string.expert_conflict_refresh)
                                             DropdownMenuItem(

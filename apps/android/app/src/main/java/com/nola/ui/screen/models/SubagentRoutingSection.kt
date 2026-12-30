@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.models
 
+import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.NolaSize
 import com.nola.ui.components.NolaGroup
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -277,7 +277,7 @@ private fun SubagentRoutingSlotSelector(
                 enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag(testTag),
             )
-            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+            NolaMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 choices.forEach { (value, title) ->
                     DropdownMenuItem(
                         text = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },

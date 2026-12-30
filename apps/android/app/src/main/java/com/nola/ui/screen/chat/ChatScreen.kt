@@ -2,6 +2,7 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaReplyMotion
 import com.nola.ui.components.closesGently
 import com.nola.ui.components.NolaTextField
@@ -86,7 +87,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -139,6 +139,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -168,6 +169,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -588,6 +590,8 @@ internal fun ChatScreen(
     val accessOwner = composerDrafts.ownerKey(state.conversationId)
     val pageOwner = composerDrafts.pageKey(state.conversationId)
     var showModelMenu by remember(accessOwner) { mutableStateOf(false) }
+    var titleWidth by remember { mutableIntStateOf(0) }
+    val modelMenuWidth = 304.dp
     var showAccess by rememberSaveable(accessOwner, state.executionHostBinding, state.currentModel?.source) { mutableStateOf(false) }
     var showIMSearch by rememberSaveable { mutableStateOf(false) }
     var imSearch by rememberSaveable { mutableStateOf("") }
@@ -1608,7 +1612,8 @@ internal fun ChatScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp)
+                    .onSizeChanged { titleWidth = it.width },
                 contentAlignment = Alignment.Center,
             ) {
                 if (activeBotConversation != null) {
@@ -1723,9 +1728,10 @@ internal fun ChatScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
                 }
-                DropdownMenu(
+                NolaMenu(
                     expanded = showModelMenu, onDismissRequest = { showModelMenu = false },
-                    shape = RoundedCornerShape(NolaRadius.panel), modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp),
+                    modifier = Modifier.width(modelMenuWidth).heightIn(max = 480.dp),
+                    offset = DpOffset((with(LocalDensity.current) { titleWidth.toDp() } - modelMenuWidth) / 2, 4.dp),
                 ) {
                     if (isWebHostModel) {
                         DropdownMenuItem(
@@ -1735,23 +1741,26 @@ internal fun ChatScreen(
                             onClick = { showModelMenu = false; hostSheetInitialTab = 1; showHostWorkspaceSheet = true },
                         )
                     }
-                    ReasoningEffortMenu(
-                        efforts, state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
-                        enabled = !savingReasoning && !state.processingState.blocksInput, onSelect = viewModel::selectReasoningPreference,
-                    )
+                    val thinking: @Composable () -> Unit = {
+                        ReasoningEffortChoice(
+                            efforts, state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
+                            enabled = !savingReasoning && !state.processingState.blocksInput, onSelect = viewModel::selectReasoningPreference,
+                        )
+                    }
                     // A borrowed chat stays on its source computer. Its model can still be
                     // selected using the Host model row above.
-                    if (handoff?.held == true) return@DropdownMenu
+                    if (handoff?.held == true) { thinking(); return@NolaMenu }
                     val sourceOrder = listOf(ModelInfo.ModelSource.Local, ModelInfo.ModelSource.WebHost, ModelInfo.ModelSource.Cloud)
                     val modelsBySource = state.availableModels.groupBy { it.source }
                         .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE })
                     modelsBySource.forEach { (source, models) ->
                         val (icon, label) = when (source) {
-                            ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.models_official_models)
+                            ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.chat_execution_cloud)
                             ModelInfo.ModelSource.Local -> NolaIcons.Phone to stringResource(R.string.models_local_models)
                             ModelInfo.ModelSource.WebHost -> NolaIcons.Host to stringResource(R.string.models_web_host)
                         }
-                        DropdownMenuItem(
+                        // One group needs no name.
+                        if (modelsBySource.size > 1) DropdownMenuItem(
                             text = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text(label, style = MaterialTheme.typography.labelSmall) } },
                             onClick = {}, enabled = false,
                         )
@@ -1766,11 +1775,8 @@ internal fun ChatScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                                            Text(stringResource(when (model.source) {
-                                                ModelInfo.ModelSource.Local -> R.string.chat_execution_device
-                                                ModelInfo.ModelSource.Cloud -> R.string.chat_execution_cloud
-                                                ModelInfo.ModelSource.WebHost -> if (state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()) R.string.chat_execution_hybrid else R.string.chat_execution_host
-                                            }), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (model.source == ModelInfo.ModelSource.WebHost && state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty())
+                                                Text(stringResource(R.string.chat_execution_hybrid), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (isSelected) {
                                             Icon(NolaIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -1782,6 +1788,8 @@ internal fun ChatScreen(
                         }
                         if (source != modelsBySource.keys.last()) HorizontalDivider()
                     }
+                    if (efforts.isNotEmpty() && state.availableModels.isNotEmpty()) HorizontalDivider()
+                    thinking()
                     if (state.availableModels.isNotEmpty()) HorizontalDivider()
                     DropdownMenuItem(
                         modifier = Modifier.testTag("chat.modelPicker.manageHost"),
@@ -1798,9 +1806,6 @@ internal fun ChatScreen(
                         leadingIcon = { Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = { showModelMenu = false; onOpenModels() },
                     )
-                    HorizontalDivider()
-                    Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(R.string.execution_scope_child), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -1822,9 +1827,8 @@ internal fun ChatScreen(
                 TopBarActionIconButton(stringResource(R.string.common_more), "chat.topbar.more", onClick = { showActions = true }) {
                     Icon(NolaIcons.More, stringResource(R.string.common_more), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                DropdownMenu(
-                    showActions, { showActions = false }, shape = MaterialTheme.shapes.small,
-                    containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+                NolaMenu(
+                    showActions, { showActions = false },
                 ) {
                     @Composable
                     fun Item(label: Int, icon: ImageVector, tag: String? = null, enabled: Boolean = true, onClick: () -> Unit) = DropdownMenuItem(
@@ -3872,7 +3876,7 @@ internal fun ChatComposerBar(
                         else Icon(painterResource(R.drawable.nola_plus), stringResource(R.string.chat_attach), Modifier.size(20.dp))
                     }
                     if (onAttachPhotos != null) {
-                        DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                        NolaMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
                             val attachLoc = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
                             DropdownMenuItem(text = { Text(nolaImageActionLabel("photos", attachLoc)) }, leadingIcon = { Icon(NolaIcons.Image, null, Modifier.size(18.dp)) },
                                 onClick = { showAttachMenu = false; onAttachPhotos() })

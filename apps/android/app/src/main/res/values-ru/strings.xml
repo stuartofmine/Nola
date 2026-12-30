@@ -229,7 +229,6 @@
     <string name="data_health_update_required">Установите или обновите Health Connect, чтобы читать локальные сводки здоровья.</string>
     <string name="models_title">Модели</string>
     <string name="models_web_host">Компьютер</string>
-    <string name="models_official_models">Официальные модели</string>
     <string name="models_configured_endpoint_models">Настроенные модели</string>
     <string name="models_local_models">Локальные модели</string>
     <string name="models_cloud_detail">Облако · OpenAI-совместимый endpoint</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">Подключённый хост использует неподдерживаемый протокол разрешений. Обновите Nola перед повторным подключением.</string>
     <string name="chat_hybrid_device_tools">Разрешить хосту запрашивать инструменты устройства</string>
     <string name="chat_hybrid_device_tools_hint">Каждый запрос по-прежнему требует одобрения. Результаты устройства могут возвращаться только в этот сеанс хоста.</string>
-    <string name="chat_execution_device">На устройстве</string>
     <string name="chat_execution_cloud">Облако</string>
-    <string name="chat_execution_host">Веб-хост</string>
     <string name="chat_execution_hybrid">Хост + устройство</string>
     <string name="chat_hybrid_files">Выбранные файлы</string>
     <string name="chat_hybrid_clipboard">Буфер обмена</string>
@@ -856,9 +853,6 @@
     <string name="models_reasoning_simple">Простой</string>
     <string name="models_reasoning_medium">Средний</string>
     <string name="models_reasoning_complex">Сложный</string>
-    <string name="execution_scope_local">Инструменты выполняются локально, используя доступные ресурсы и файлы этого устройства.</string>
-    <string name="execution_scope_host">Инструменты и файлы находятся на выбранном Host; подключение не даёт локальных разрешений.</string>
-    <string name="execution_scope_child">У подзадач отдельный контекст; их полномочия ограничены делегированными разрешениями.</string>
     <string name="chat_unknown_blocked">Задача закрыта как заблокированная. Результат предыдущей операции остаётся неизвестным.</string>
     <string name="task_recovery_source_host">Эта задача принадлежит хосту. Проверьте восстановление на исходном хосте; локальные операции не выполнялись.</string>
     <string name="chat_unknown_close_detail">Закрыть задачу как заблокированную без повтора. Внешнее выполнение может продолжаться; это не отменяет и не подтверждает операцию.</string>

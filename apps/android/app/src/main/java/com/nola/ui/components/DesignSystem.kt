@@ -526,6 +526,19 @@ fun NolaPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
 }
 
 // Liquid Obsidian & Porcelain Dialog / Popup / Button System
+/** Every pop-up menu has the same surface, corner and text. */
+@Composable
+fun NolaMenu(
+    expanded: Boolean, onDismissRequest: () -> Unit, modifier: Modifier = Modifier,
+    offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, content: @Composable ColumnScope.() -> Unit,
+) = DropdownMenu(
+    expanded, onDismissRequest, modifier, offset, shape = RoundedCornerShape(NolaRadius.panel), containerColor = NolaDialogTokens.containerColor,
+    tonalElevation = 0.dp, shadowElevation = 10.dp, border = BorderStroke(0.5.dp, NolaDialogTokens.borderColor),
+) {
+    val column = this
+    MaterialTheme(typography = MaterialTheme.typography.copy(labelLarge = MaterialTheme.typography.bodyMedium)) { column.content() }
+}
+
 object NolaDialogTokens {
     val shape = RoundedCornerShape(NolaRadius.card)
     val buttonShape = RoundedCornerShape(NolaRadius.md)

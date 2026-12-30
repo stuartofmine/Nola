@@ -282,7 +282,6 @@
     <string name="models_inference_test_total">Total: %1$d ms</string>
     <string name="models_inference_test_characters">Characters: %1$d</string>
     <string name="models_inference_test_start_local">Start this local model before testing it.</string>
-    <string name="models_official_models">Official Models</string>
     <string name="models_configured_endpoint_models">Configured models</string>
     <string name="models_local_models">Local models</string>
     <string name="models_cloud_detail">Cloud · OpenAI-compatible endpoint</string>
@@ -381,9 +380,7 @@
     <string name="chat_error_host_permission_protocol">The connected host uses an unsupported permission protocol. Update Nola before reconnecting.</string>
     <string name="chat_hybrid_device_tools">Allow host to request device tools</string>
     <string name="chat_hybrid_device_tools_hint">Each request still requires approval. Device results may return to this host session only.</string>
-    <string name="chat_execution_device">On Device</string>
     <string name="chat_execution_cloud">Cloud</string>
-    <string name="chat_execution_host">Host</string>
     <string name="chat_execution_hybrid">Host + Device</string>
     <string name="chat_hybrid_files">Selected files</string>
     <string name="chat_hybrid_clipboard">Clipboard</string>
@@ -867,9 +864,6 @@
     <string name="models_reasoning_simple">Simple</string>
     <string name="models_reasoning_medium">Medium</string>
     <string name="models_reasoning_complex">Complex</string>
-    <string name="execution_scope_local">Tools run locally, using this device’s available tools and files.</string>
-    <string name="execution_scope_host">Tools and files belong to the selected Host; connecting does not grant local permissions.</string>
-    <string name="execution_scope_child">Child tasks have separate context and stay within their delegated permissions.</string>
     <string name="chat_unknown_blocked">The task is closed as blocked. The previous operation’s outcome remains unknown.</string>
     <string name="task_recovery_source_host">This task belongs to a Host. Review recovery on its source Host; no local operation was performed.</string>
     <string name="chat_unknown_close_detail">Close this task as blocked without retrying. External execution may still be running; this does not undo or confirm the operation.</string>

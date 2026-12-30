@@ -229,7 +229,6 @@
     <string name="data_health_update_required">Instala o actualiza Health Connect para leer resúmenes locales de salud.</string>
     <string name="models_title">Modelos</string>
     <string name="models_web_host">Ordenador</string>
-    <string name="models_official_models">Modelos oficiales</string>
     <string name="models_configured_endpoint_models">Modelos configurados</string>
     <string name="models_local_models">Modelos locales</string>
     <string name="models_cloud_detail">Nube · endpoint compatible con OpenAI</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">El host conectado usa un protocolo de permisos no compatible. Actualiza Nola antes de volver a conectarte.</string>
     <string name="chat_hybrid_device_tools">Permitir que el host solicite herramientas del dispositivo</string>
     <string name="chat_hybrid_device_tools_hint">Cada solicitud sigue requiriendo aprobación. Los resultados del dispositivo solo pueden volver a esta sesión del host.</string>
-    <string name="chat_execution_device">En el dispositivo</string>
     <string name="chat_execution_cloud">Nube</string>
-    <string name="chat_execution_host">Host web</string>
     <string name="chat_execution_hybrid">Host + dispositivo</string>
     <string name="chat_hybrid_files">Archivos seleccionados</string>
     <string name="chat_hybrid_clipboard">Portapapeles</string>
@@ -856,9 +853,6 @@
     <string name="models_reasoning_simple">Sencillo</string>
     <string name="models_reasoning_medium">Medio</string>
     <string name="models_reasoning_complex">Complejo</string>
-    <string name="execution_scope_local">Las herramientas se ejecutan localmente con los recursos y archivos de este dispositivo.</string>
-    <string name="execution_scope_host">Las herramientas y archivos pertenecen al Host seleccionado; conectarse no concede permisos locales.</string>
-    <string name="execution_scope_child">Las subtareas tienen contexto propio y respetan los permisos delegados.</string>
     <string name="chat_unknown_blocked">La tarea se cerró como bloqueada. El resultado de la operación anterior sigue siendo desconocido.</string>
     <string name="task_recovery_source_host">Esta tarea pertenece a un Host. Revisa la recuperación en el Host de origen; no se ejecutó ninguna operación local.</string>
     <string name="chat_unknown_close_detail">Cerrar esta tarea como bloqueada sin reintentar. La ejecución externa puede continuar; esto no deshace ni confirma la operación.</string>

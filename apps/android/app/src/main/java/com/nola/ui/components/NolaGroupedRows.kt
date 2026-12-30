@@ -117,9 +117,8 @@ internal fun <T> NolaChoiceRow(
         label, choices.firstOrNull { it.first == selected }?.second ?: placeholder, { onOpen(); expanded = true },
         modifier, enabled, detail, icon,
     ) {
-        DropdownMenu(
+        NolaMenu(
             expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 360.dp),
-            shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor,
         ) {
             choices.forEach { (value, text) ->
                 DropdownMenuItem(

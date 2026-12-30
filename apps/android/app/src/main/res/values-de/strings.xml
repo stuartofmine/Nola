@@ -229,7 +229,6 @@
     <string name="data_health_update_required">Installiere oder aktualisiere Health Connect, um lokale Gesundheitszusammenfassungen zu lesen.</string>
     <string name="models_title">Modelle</string>
     <string name="models_web_host">Computer</string>
-    <string name="models_official_models">Offizielle Modelle</string>
     <string name="models_configured_endpoint_models">Eingerichtete Modelle</string>
     <string name="models_local_models">Lokale Modelle</string>
     <string name="models_cloud_detail">Cloud · OpenAI-kompatibler Endpoint</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">Der verbundene Host verwendet ein nicht unterstütztes Berechtigungsprotokoll. Aktualisieren Sie Nola, bevor Sie die Verbindung erneut herstellen.</string>
     <string name="chat_hybrid_device_tools">Host darf Gerätewerkzeuge anfordern</string>
     <string name="chat_hybrid_device_tools_hint">Jede Anfrage muss weiterhin genehmigt werden. Geräteergebnisse dürfen nur an diese Host-Sitzung zurückgegeben werden.</string>
-    <string name="chat_execution_device">Auf dem Gerät</string>
     <string name="chat_execution_cloud">Cloud</string>
-    <string name="chat_execution_host">Web-Host</string>
     <string name="chat_execution_hybrid">Host + Gerät</string>
     <string name="chat_hybrid_files">Ausgewählte Dateien</string>
     <string name="chat_hybrid_clipboard">Zwischenablage</string>
@@ -856,9 +853,6 @@
     <string name="models_reasoning_simple">Einfach</string>
     <string name="models_reasoning_medium">Mittel</string>
     <string name="models_reasoning_complex">Komplex</string>
-    <string name="execution_scope_local">Werkzeuge laufen lokal und verwenden die Werkzeuge und Dateien dieses Geräts.</string>
-    <string name="execution_scope_host">Werkzeuge und Dateien gehören zum ausgewählten Host; eine Verbindung erteilt keine lokalen Berechtigungen.</string>
-    <string name="execution_scope_child">Unteraufgaben haben eigenen Kontext und bleiben innerhalb der delegierten Berechtigungen.</string>
     <string name="chat_unknown_blocked">Die Aufgabe wurde als blockiert geschlossen. Das Ergebnis des vorherigen Vorgangs bleibt unbekannt.</string>
     <string name="task_recovery_source_host">Diese Aufgabe gehört zu einem Host. Prüfe die Wiederherstellung auf dem Quellhost; lokal wurde nichts ausgeführt.</string>
     <string name="chat_unknown_close_detail">Diese Aufgabe ohne Wiederholung als blockiert schließen. Die externe Ausführung kann weiterlaufen; der Vorgang wird weder rückgängig gemacht noch bestätigt.</string>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">思考強度</string>
-    <string name="reasoning_effort_automatic">供應商預設</string>
+    <string name="reasoning_effort_automatic">預設</string>
     <string name="reasoning_effort_none">無</string>
     <string name="reasoning_effort_minimal">極低</string>
     <string name="reasoning_effort_low">低</string>

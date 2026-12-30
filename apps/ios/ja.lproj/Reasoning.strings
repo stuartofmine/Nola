@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "思考の強さ";
-"reasoning.effort.automatic" = "プロバイダーの既定値";
+"reasoning.effort.automatic" = "既定";
 "reasoning.effort.none" = "なし";
 "reasoning.effort.minimal" = "最小";
 "reasoning.effort.low" = "低";

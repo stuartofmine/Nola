@@ -337,7 +337,7 @@ internal fun SavedWebHostsCard(
                             IconButton({ expanded = true }, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 Icon(NolaIcons.More, stringResource(R.string.common_more))
                             }
-                            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                            NolaMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.host_roster_rename_title)) },
                                     onClick = { expanded = false; onRename(host) },

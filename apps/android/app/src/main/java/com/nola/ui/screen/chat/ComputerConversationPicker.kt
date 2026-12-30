@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaRadius
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -358,7 +359,7 @@ private fun ComputerSourceRow(
             TextButton({ if (canSwitch) expanded = true else manage() }, Modifier.testTag("chat.handoff.switch")) {
                 Text(stringResource(if (canSwitch) R.string.handoff_switch_host else R.string.chat_manage_host_connection))
             }
-            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            NolaMenu(expanded, onDismissRequest = { expanded = false }) {
                 sources.forEach { source ->
                     DropdownMenuItem(
                         text = {

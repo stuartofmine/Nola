@@ -275,7 +275,6 @@
     <string name="models_inference_test_total">總耗時：%1$d 毫秒</string>
     <string name="models_inference_test_characters">字元數：%1$d</string>
     <string name="models_inference_test_start_local">請先啟動此本機模型再進行測試。</string>
-    <string name="models_official_models">官方模型</string>
     <string name="models_configured_endpoint_models">已設定的模型</string>
     <string name="models_local_models">本機模型</string>
     <string name="models_cloud_detail">雲端 · OpenAI 相容端點</string>
@@ -370,9 +369,7 @@
     <string name="chat_error_host_permission_protocol">已連線的主機使用不支援的權限通訊協定。請先更新 Nola 再重新連線。</string>
     <string name="chat_hybrid_device_tools">允許主機請求裝置工具</string>
     <string name="chat_hybrid_device_tools_hint">每次請求仍需核准，裝置結果僅會回傳至此主機對話。</string>
-    <string name="chat_execution_device">本機</string>
     <string name="chat_execution_cloud">雲端</string>
-    <string name="chat_execution_host">主機</string>
     <string name="chat_execution_hybrid">主機 + 此裝置</string>
     <string name="chat_hybrid_files">選取的檔案</string>
     <string name="chat_hybrid_clipboard">剪貼簿</string>
@@ -848,9 +845,6 @@
     <string name="models_reasoning_simple">簡單</string>
     <string name="models_reasoning_medium">中等</string>
     <string name="models_reasoning_complex">複雜</string>
-    <string name="execution_scope_local">工具於本機執行，使用此裝置可用的工具與檔案。</string>
-    <string name="execution_scope_host">工具與檔案屬於所選主機；連線不會授予本機權限。</string>
-    <string name="execution_scope_child">子任務擁有獨立上下文，且權限不超出委派範圍。</string>
     <string name="chat_unknown_blocked">此任務已標記為受阻並關閉，先前操作的結果仍為未知。</string>
     <string name="task_recovery_source_host">此任務屬於主機。請在來源主機上檢視復原狀態；未執行本機操作。</string>
     <string name="chat_unknown_close_detail">不重試並將此任務標記為受阻關閉。外部執行可能仍在進行；此動作不會復原或確認該操作。</string>

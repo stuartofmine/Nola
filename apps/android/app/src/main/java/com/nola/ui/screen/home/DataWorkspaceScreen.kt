@@ -662,7 +662,7 @@ private fun CustomDataSourceRow(
             IconButton({ showMenu = true }, Modifier.size(32.dp).testTag("data.sources.menu.${source.id}")) {
                 Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            DropdownMenu(showMenu, { showMenu = false }, shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor) {
+            NolaMenu(showMenu, { showMenu = false }) {
                 DropdownMenuItem({ Text(stringResource(R.string.data_sources_action_index)) }, { showMenu = false; onIndex() },
                     Modifier.testTag("data.sources.index.${source.id}"), enabled = !validating && !indexing && !busy,
                     leadingIcon = { Icon(NolaIcons.Refresh, null, Modifier.size(18.dp)) })

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "Effort de raisonnement";
-"reasoning.effort.automatic" = "Valeur du fournisseur";
+"reasoning.effort.automatic" = "Par défaut";
 "reasoning.effort.none" = "Aucun";
 "reasoning.effort.minimal" = "Minimal";
 "reasoning.effort.low" = "Faible";

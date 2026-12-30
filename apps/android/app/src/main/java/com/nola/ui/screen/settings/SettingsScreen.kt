@@ -529,7 +529,7 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
                 Text(stringResource(R.string.settings_log_level))
                 Box {
                     TextButton({ levelMenu = true }) { Text(stringResource(level.labelResource())) }
-                    DropdownMenu(levelMenu, { levelMenu = false }) {
+                    NolaMenu(levelMenu, { levelMenu = false }) {
                         DiagnosticLevel.entries.forEach { choice ->
                             DropdownMenuItem({ Text(stringResource(choice.labelResource())) }, {
                                 DiagnosticLog.select(choice); level = DiagnosticLog.effectiveLevel(); levelMenu = false

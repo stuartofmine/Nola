@@ -328,7 +328,7 @@ fun ScheduledActionCard(
                     IconButton({ showMenu = true }, enabled = !locked, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                         Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options))
                     }
-                    DropdownMenu(showMenu, { showMenu = false }, shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor) {
+                    NolaMenu(showMenu, { showMenu = false }) {
                         DropdownMenuItem({ Text(stringResource(R.string.scheduled_run_now)) }, { showMenu = false; onRunNow() },
                             Modifier.testTag("scheduled.run_now.${action.id}"), leadingIcon = { Icon(NolaIcons.Play, null, Modifier.size(18.dp)) })
                         DropdownMenuItem({ Text(stringResource(R.string.scheduled_edit)) }, { showMenu = false; onRequestEdit() },

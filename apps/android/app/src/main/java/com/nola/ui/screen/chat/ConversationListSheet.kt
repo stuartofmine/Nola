@@ -190,7 +190,7 @@ internal fun ConversationListScreen(
                             onClick = { focusManager.clearFocus(); filterExpanded = true },
                             modifier = actionTarget.testTag("chat.conversations.filter").semantics { selected = needsResponseOnly },
                         ) { Icon(NolaIcons.Filter, stringResource(R.string.conversations_filter), Modifier.size(21.dp)) }
-                        DropdownMenu(expanded = filterExpanded, onDismissRequest = { filterExpanded = false }) {
+                        NolaMenu(expanded = filterExpanded, onDismissRequest = { filterExpanded = false }) {
                             val waiting = stringResource(R.string.conversations_waiting)
                             listOf(stringResource(R.string.activity_all), if (waitingCount > 0) "$waiting ($waitingCount)" else waiting).forEachIndexed { index, label ->
                                 val waitingOnly = index == 1
@@ -394,7 +394,7 @@ internal fun ConversationListScreen(
                                     ) {
                                         Text(stringResource(R.string.handoff_switch_host), style = MaterialTheme.typography.labelMedium)
                                     }
-                                    DropdownMenu(expanded = switchExpanded, onDismissRequest = { switchExpanded = false }) {
+                                    NolaMenu(expanded = switchExpanded, onDismissRequest = { switchExpanded = false }) {
                                         hostComputers.forEach { source ->
                                             val selected = source.hostId == hostDirectory?.source?.hostId
                                             DropdownMenuItem(
@@ -611,7 +611,7 @@ private fun ConversationListRow(
                     )
                     if (isPinned) Icon(NolaIcons.Pin, null, Modifier.padding(top = 6.dp).size(14.dp), tint = NolaColors.inkMuted)
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
+                NolaMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
                     if (!isArchived) DropdownMenuItem(
                         text = { Text(stringResource(if (isPinned) R.string.conversation_unpin else R.string.conversation_pin)) },
                         onClick = { onDismissMenu(); onTogglePin() },

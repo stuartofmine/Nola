@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">Усилие рассуждения</string>
-    <string name="reasoning_effort_automatic">Настройка провайдера</string>
+    <string name="reasoning_effort_automatic">По умолчанию</string>
     <string name="reasoning_effort_none">Нет</string>
     <string name="reasoning_effort_minimal">Минимум</string>
     <string name="reasoning_effort_low">Низкое</string>
