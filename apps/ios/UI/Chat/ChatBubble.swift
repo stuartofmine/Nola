@@ -92,7 +92,6 @@ struct ChatBubble: View {
     let message: ChatMessage
     let isLatestAssistant: Bool
     let isStreaming: Bool
-    let isRetrieving: Bool
     var modelRetry: String? = nil
     var hasPendingUserQuestion = false
     // Each surface owns its decision controls. Only project their status here.
@@ -142,7 +141,7 @@ struct ChatBubble: View {
                 userMessage
             } else {
                 let livePresentation = ChatAssistantPresentation(
-                    message: message, streaming: isStreaming, retrieving: isRetrieving, modelRetry: modelRetry,
+                    message: message, streaming: isStreaming, modelRetry: modelRetry,
                     awaitingInteraction: hasPendingUserQuestion || awaitingApproval
                 )
                 let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
@@ -721,7 +720,7 @@ struct ChatBubble: View {
                 }
             }
         case .skill(_, _, _, let skillID, let name, _, let state, let turns, let tools, let millis, _, let failure):
-            IOSSkillSummary(skillID: skillID, name: name, state: state, live: isStreaming || isRetrieving, turns: turns, tools: tools, millis: millis, failure: failure)
+            IOSSkillSummary(skillID: skillID, name: name, state: state, live: isStreaming, turns: turns, tools: tools, millis: millis, failure: failure)
         case .error(_, _, let code, let displayKey, let recoverable):
             if code != "run_failed" || ChatResponseStatusPolicy.terminalState(message.metadata) != .failed {
                 Label(ChatExecutionProcessPolicy.errorTitle(displayKey: displayKey), systemImage: "exclamationmark.circle").foregroundStyle(DesignTokens.dangerColor)
@@ -843,7 +842,7 @@ struct ChatBubble: View {
 
     private var assistantMessage: some View {
         let presentation = ChatAssistantPresentation(
-            message: message, streaming: isStreaming, retrieving: isRetrieving, modelRetry: modelRetry,
+            message: message, streaming: isStreaming, modelRetry: modelRetry,
             awaitingInteraction: hasPendingUserQuestion || awaitingApproval
         )
         return VStack(alignment: .leading, spacing: 5) {

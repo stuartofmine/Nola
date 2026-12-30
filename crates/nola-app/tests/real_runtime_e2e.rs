@@ -11545,7 +11545,7 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
         Some(nola_types::PermissionProfile::Cautious),
         false,
     );
-    nola_modules::tool_policy::apply_grants(
+    nola_engine::EffectivePolicy::grant_tool_types(
         &mut sched_policy,
         &["files".to_string(), "browser_desktop".to_string()],
     );

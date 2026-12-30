@@ -1899,27 +1899,27 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission: workspace_auto", m, t);
+    pty.wait_for("Permission mode: Workspace Auto", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("not a Git repository", m, t);
 
     // 4. `/permissions` under both of its names, and a mode that does not exist
     let m = pty.send_command("/permissions cautious");
-    pty.wait_for("Switched permission profile to 'cautious'", m, t);
+    pty.wait_for("Permission mode is now 'Cautious'", m, t);
 
     let m = pty.send_command("/allow workspace_auto");
-    pty.wait_for("Switched permission profile to 'workspace_auto'", m, t);
+    pty.wait_for("Permission mode is now 'Workspace Auto'", m, t);
 
     let m = pty.send_command("/allow allow_all");
-    pty.wait_for("Switched permission profile to 'allow_all'", m, t);
+    pty.wait_for("Permission mode is now 'Allow all'", m, t);
 
     let m = pty.send_command("/allow accept_edits");
     pty.wait_for("workspace_auto · cautious · allow_all", m, t);
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission: allow_all", m, t);
+    pty.wait_for("Permission mode: Allow all", m, t);
 
     // 5. `/thinking high` & `/thinking none`
     let m = pty.send_command("/thinking high");
@@ -2109,9 +2109,11 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     // 4. `/allow` opens interactive permission picker -> verify full box -> move to 全部允许
     let _ = pty.send_command("/allow");
-    pty.wait_screen_contains("选择权限模式", t);
+    pty.wait_screen_contains("权限模式 (2/3)", t);
     pty.vt.assert_all_boxes_closed_and_aligned();
-    let _ = pty.send_raw(b"\x1b[B\x1b[B");
+    let _ = pty.send_raw(b"\x1b[B");
+    pty.wait_screen_contains("不再询问，直接执行，包括删除和敏感文件", t);
+    pty.vt.assert_all_boxes_closed_and_aligned();
     thread::sleep(Duration::from_millis(80));
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);

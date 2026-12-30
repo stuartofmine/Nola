@@ -314,7 +314,6 @@
 "notification.notes.title" = "备注";
 /* Chat */
 "chat.ai_thinking" = "AI 正在思考...";
-"chat.retrieval_in_progress" = "联网检索中…";
 "chat.thinking.short" = "思考过程";
 "chat.thinking.process" = "思考过程";
 "chat.state.idle" = "准备就绪";
@@ -1705,7 +1704,6 @@
 "personal.intelligence.page.subtitle" = "长期记忆、可复用能力与学习依据。";
 "chat.host_pairing.verified" = "已验证";
 "chat.host_pairing.unverified" = "未验证";
-"chat.more_settings.retrieval" = "检索已连接知识";
 "chat.more_settings.scope.current" = "上下文与记忆";
 "chat.more_settings.conversation.header" = "当前对话";
 
@@ -1747,12 +1745,6 @@
 "Original field not loaded" = "原始字段尚未加载";
 
 "chat.permission.guidance" = "指导已记录。工具参数未改变，仍需明确批准。";
-"permission.mode.cautious" = "谨慎";
-"permission.mode.allow_all" = "全部允许";
-"permission.mode.cautious.detail" = "删除、覆盖、敏感数据访问、外发内容和新连接先确认；普通读取与新建直接执行。";
-"permission.mode.allow_all.detail" = "此会话内无需 Nola 确认，系统权限仍然生效。";
-"permission.mode.workspace_auto" = "工作区自主";
-"permission.mode.workspace_auto.detail" = "工作区沙箱内自动放行；涉及敏感路径、破坏性命令或工作区外操作时先确认。";
 "chat.compaction.show_sources_format" = "查看原始上下文（%d 项）";
 "model.parameters.invalid_values" = "请检查参数是否处于标注范围内；随机种子必须是整数。";
 "chat.style.inherit_model" = "继承模型默认";
@@ -2816,53 +2808,6 @@
 "chat.permission.copy" = "复制";
 "chat.permission.high_risk" = "高风险";
 "settings.navigation.permissionsAndData" = "权限与数据";
-"settings.permissions.add" = "添加";
-"settings.permissions.bash_prefixes.empty" = "尚未配置自定义命令前缀。";
-"settings.permissions.bash_prefixes.placeholder" = "例如 git status、cargo test";
-"settings.permissions.clear_all" = "一键清空";
-"settings.permissions.decision.allow" = "允许";
-"settings.permissions.decision.ask" = "询问";
-"settings.permissions.decision.deny" = "拒绝";
-"settings.permissions.default_profile" = "默认权限模式";
-"settings.permissions.disclosure.allow_cloud" = "允许作为云端上下文";
-"settings.permissions.disclosure.local_only" = "仅限本地";
-"settings.permissions.domain.browser_desktop" = "浏览器与桌面控制";
-"settings.permissions.domain.browser_desktop.detail" = "自动化操作浏览器标签页与桌面控件。";
-"settings.permissions.domain.external_agents" = "外部代理执行";
-"settings.permissions.domain.external_agents.detail" = "将轮次委派给 Codex、Claude Code、Antigravity 或 OpenCode。";
-"settings.permissions.domain.files" = "文件读写";
-"settings.permissions.domain.files.detail" = "读取、创建与修改工作区文件。";
-"settings.permissions.domain.mcp" = "MCP 与外部服务";
-"settings.permissions.domain.mcp.detail" = "调用已连接 MCP 服务器提供的工具。";
-"settings.permissions.domain.network" = "联网搜索与访问";
-"settings.permissions.domain.network.detail" = "网页搜索、页面抓取与远程 HTTP 请求。";
-"settings.permissions.domain.shell" = "终端与命令执行";
-"settings.permissions.domain.shell.detail" = "执行终端命令与本地开发脚本。";
-"settings.permissions.local_dev_tools" = "启用本地开发工具";
-"settings.permissions.memory_auto_recall" = "默认自动召回长期记忆";
-"settings.permissions.pii.always" = "始终脱敏";
-"settings.permissions.pii.auto" = "自动（仅云端）";
-"settings.permissions.pii.never" = "从不脱敏";
-"settings.permissions.pii_mode" = "PII 隐私脱敏";
-"settings.permissions.profile.allow_all" = "完全放行";
-"settings.permissions.profile.cautious" = "谨慎确认";
-"settings.permissions.profile.workspace_auto" = "工作区自动";
-"settings.permissions.remove" = "移除";
-"settings.permissions.retrieval_default" = "默认启用索引检索";
-"settings.permissions.revoke" = "撤销";
-"settings.permissions.section.bash_prefixes" = "命令白名单前缀";
-"settings.permissions.section.data_sources" = "数据源云端放行清单";
-"settings.permissions.section.default_profile" = "默认权限模式";
-"settings.permissions.section.domain_matrix" = "能力域策略矩阵";
-"settings.permissions.section.privacy_memory" = "隐私与记忆默认设置";
-"settings.permissions.section.saved_rules" = "已保存的「始终允许」规则";
-"settings.permissions.section.trust_tiers" = "模型与外部代理数据信任档位";
-"settings.permissions.tab.data_boundary" = "数据边界";
-"settings.permissions.tab.saved_rules" = "已授权规则";
-"settings.permissions.tab.tool_permissions" = "工具权限";
-"settings.permissions.tier.controlled_cloud" = "受控云端";
-"settings.permissions.tier.local_trusted" = "本地可信";
-"settings.permissions.tier.strict_isolated" = "严格隔离";
 
 /* Wave 2 Desktop-Parity UX */
 "chat.context.ring.segment.system" = "系统";
@@ -2919,9 +2864,6 @@
 "chat.execution.stage.compacting.group" = "上下文压缩";
 "chat.execution.stage.compacting.completed_count" = "压缩 %d 次";
 "chat.execution.stage.drafting.active" = "正在撰写回复…";
-"settings.permissions.fallback_notice" = "当前显示本地默认设置，请重新加载权限后再编辑。";
-"settings.permissions.trust_tiers.detail" = "控制每个模型连接或外部代理允许接收的本地上下文范围。";
-"settings.permissions.data_sources.empty" = "尚未配置数据源。新数据源默认仅限本地使用。";
 "chat.suggest.schedule.title" = "规划并执行";
 "chat.suggest.signals.title" = "梳理近期动态";
 "chat.suggest.document.title" = "处理文档内容";
@@ -3066,14 +3008,6 @@
 "model.parameters.optional" = "可选";
 "tab.chat" = "对话";
 "memory.title" = "记忆";
-"settings.permissions.tier.local_trusted.detail" = "包含工作区文件、全部记忆和本地数据源；凭据将自动脱敏。";
-"settings.permissions.tier.controlled_cloud.detail" = "包含工作区文件、非敏感记忆及云端已授权数据源，并对敏感信息脱敏。";
-"settings.permissions.tier.strict_isolated.detail" = "仅限当前对话文本，禁止访问记忆、数据源和文件上传。";
-"settings.permissions.profile.cautious.detail" = "执行文件修改、终端命令或网络操作前先询问。";
-"settings.permissions.profile.workspace_auto.detail" = "允许工作区内文件编辑和沙盒命令；涉及敏感路径或外部操作时询问。";
-"settings.permissions.profile.allow_all.detail" = "除非领域策略明确拒绝，否则无需提示直接允许工具操作。";
-"settings.permissions.saved_rules.empty" = "暂无已保存的「始终允许」规则。";
-"settings.permissions.bash_prefixes.detail" = "已批准在工作区内自动执行的终端命令前缀。";
 "Icon" = "图标";
 "Enter a number" = "输入数字";
 "Update service unavailable" = "更新服务不可用";

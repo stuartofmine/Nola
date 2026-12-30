@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use nola_engine::{AgentEngine, AgentEvent, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller};
+use nola_engine::{AgentEngine, AgentEvent, AgentRunConfig, ForceToolSet, ModelCaller};
 use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{SandboxMode, ToolContext};
 use nola_types::commands::{find_slash_command, slash_commands, MESSAGES};
@@ -2351,7 +2351,7 @@ pub(crate) fn run_bound_im_turn(
         hook(store, &mut registry);
     }
     let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
-    let policy = EffectivePolicy::load(&effective_workspace, user_home.as_deref(), false, Some(nola_types::PermissionProfile::Cautious), true);
+    let policy = crate::tool_policy::unattended(store, &effective_workspace, user_home.as_deref());
     let mut ctx = ToolContext::new(&effective_workspace).with_session_id(session_id);
     ctx.permission_profile = policy.profile;
     ctx.network_allowed = policy.network_allowed;
@@ -2378,7 +2378,7 @@ pub(crate) fn run_bound_im_turn(
         stream,
         json_schema: None,
         cancel: Arc::new(AtomicBool::new(false)),
-        auto_recall_memory: true,
+        auto_recall_memory: crate::memory::brings_memories(store, Some(session_id)),
         inbox: None,
     };
 

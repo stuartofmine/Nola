@@ -3107,7 +3107,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         ])
 
         // Product settings (assistant preferences + custom theme/locale/notifications/privacy redaction)
-        MacAssistantPreferences.setMemoryEnabled(true, in: sourcePort)
+        _ = try sourcePort.executeRawCommand(Data(
+            #"{"type":"security_policy_patch","auto_recall_memory_default":false,"default_permission_profile":"cautious"}"#.utf8))
         MacAssistantPreferences.setRetrievalEnabled(false, in: sourcePort)
         MacAssistantPreferences.setUserPreferences("Prefer terse Rust diffs and explicit SQLite assertions.", in: sourcePort)
         MacAssistantPreferences.setContextLimit(131_072, in: sourcePort)
@@ -3330,7 +3331,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         XCTAssertEqual(try verifyPort.listAutomations().count, 1)
         XCTAssertEqual(try verifyPort.listAutomations().first?.name, "Backup Verified Daily Check")
-        XCTAssertEqual(MacAssistantPreferences.memoryEnabled(in: verifyPort), true)
+        XCTAssertEqual(MacAssistantPreferences.memoryEnabled(in: verifyPort), false)
+        XCTAssertEqual(MacAssistantPreferences.defaultPermissionMode(in: verifyPort), .cautious)
         XCTAssertEqual(MacAssistantPreferences.retrievalEnabled(in: verifyPort), false)
         XCTAssertEqual(MacAssistantPreferences.userPreferences(in: verifyPort), "Prefer terse Rust diffs and explicit SQLite assertions.")
         XCTAssertEqual(MacAssistantPreferences.contextLimit(in: verifyPort), 131_072)
@@ -5213,9 +5215,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             AppleSecurityPolicyState.decode(from: securityPolicyData),
             "Real Core security_policy_get must decode via AppleSecurityPolicyState.decode(from:)"
         )
-        XCTAssertFalse(securityPolicy.usingLocalFallback)
         XCTAssertEqual(securityPolicy.domainDecisions.count, AppleToolCapabilityDomain.allCases.count)
-        XCTAssertTrue(AppleUnifiedPermissionProfile.allCases.contains(securityPolicy.defaultPermissionProfile))
+        XCTAssertTrue(ApplePermissionMode.allCases.contains(securityPolicy.defaultPermissionProfile))
         XCTAssertTrue(ApplePiiRedactionMode.allCases.contains(securityPolicy.piiRedactionMode))
 
         // 4. Real Core conversation_queue_enqueue & conversation_queue_steer_now -> AppleConversationQueueResponse

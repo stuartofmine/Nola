@@ -230,7 +230,7 @@ struct ChatAssistantPresentation {
             answer: answer, thinking: false, history: false) == .waiting
     }
 
-    init(message: ChatMessage, streaming: Bool, retrieving: Bool, modelRetry: String? = nil, awaitingInteraction: Bool) {
+    init(message: ChatMessage, streaming: Bool, modelRetry: String? = nil, awaitingInteraction: Bool) {
         let interrupted = ChatResponseStatusPolicy.terminalState(message.metadata) != nil
         let isActive = streaming && !interrupted &&
             message.metadata[ChatConversationSurfaceMeta.stateKey] != IOSConversationProjectionV1.MessageState.completed.rawValue
@@ -298,7 +298,7 @@ struct ChatAssistantPresentation {
         case "planning": "chat.assistant.phase.planning"
         case "searching", "retrieving": "chat.assistant.phase.searching"
         case "verifying": "chat.assistant.phase.verifying"
-        default: retrieving ? "chat.assistant.phase.searching" : nil
+        default: nil
         }
         let runningTool = events.contains { $0.status == .running }
         let projection = CorePresentationPolicy.replyActivity(

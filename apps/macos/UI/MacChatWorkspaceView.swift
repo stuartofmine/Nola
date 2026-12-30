@@ -1795,7 +1795,7 @@ struct MacChatWorkspaceView: View {
             showsToolsets: state.localToolsetsEnabled && !state.conversationID.isEmpty, toolsetsEnabled: !state.isRunning,
             ensureOwner: { nil }
         ) {
-            ForEach(MacPermissionMode.allCases) { mode in
+            ForEach(ApplePermissionMode.allCases) { mode in
                 Button {
                     _ = model.selectComposerPermissionMode(mode, conversationID: state.conversationID)
                 } label: { Label(mode.title, systemImage: state.permissionMode == mode ? "checkmark" : "shield") }

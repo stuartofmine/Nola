@@ -808,8 +808,9 @@ impl AgentEngine {
         let session_id = session_id.to_owned();
         let guidance = self.runtime.as_ref().filter(|_| cfg.json_schema.is_none())
             .and_then(|rt| rt.attach_guidance(&self.store, &session_id, &cfg.cancel));
-        // The choice in the settings counts, also for a run that already began.
+        // The choices in the settings count for every run, also for one that already began.
         cfg.route.data_tier = data_tier(&self.store, &cfg.route)?;
+        cfg.policy.apply_saved_limits(&self.store);
         let registry = if cfg.route.receives_only_chat_text() { Arc::default() } else { Arc::clone(&self.registry) };
         let (dc, dr, tiers) = (Arc::clone(&self.caller), cfg.route.clone(), self.store.clone());
         let mut run_ctx = ctx.clone()

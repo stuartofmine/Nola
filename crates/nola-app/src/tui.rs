@@ -2629,8 +2629,7 @@ impl TuiApp {
 
         let mut effective_turn_policy = self.base_policy.clone();
         effective_turn_policy.network_allowed = turn_policy.network_allowed;
-        crate::turn_context::apply_local_dev_tools_policy(&mut effective_turn_policy, turn_policy.enable_local_dev_tools);
-        crate::turn_context::apply_security_domain_policies(&mut effective_turn_policy, &turn_policy);
+        effective_turn_policy.apply_saved_limits(&self.store);
 
         let run_cfg = AgentRunConfig {
             session_id: Some(self.session_id.clone()),
@@ -3619,14 +3618,10 @@ impl TuiApp {
         if rest.is_empty() {
             if self.interactive {
                 let cur = self.permission_profile.as_canonical_str();
-                let items = [
-                    ("workspace_auto", "workspace_auto", "工作区自主 (workspace_auto)", "Auto-approve in-workspace edits & sandboxed commands", "自动放行工作区编辑与沙盒命令，高风险操作需确认"),
-                    ("cautious", "cautious", "谨慎模式 (cautious)", "Ask before write/exec/network actions", "写文件/执行命令/联网操作前需确认"),
-                    ("allow_all", "allow_all", "全部允许 (allow_all)", "Auto-approve workspace tools without prompts", "自动放行工作区工具调用（免确认）"),
-                ].into_iter().map(|(val, l_en, l_zh, d_en, d_zh)| {
-                    PickerItem::new(val, self.locale.t(l_en, l_zh), self.locale.t(d_en, d_zh), cur == val)
-                }).collect();
-                self.open_picker(PickerKind::Permission, self.locale.t("Select Permission Mode", "选择权限模式"), items);
+                let items = ["cautious", "workspace_auto", "allow_all"].into_iter().map(|mode| PickerItem::new(
+                    mode, self.locale.permission_word(&format!("mode.{mode}")), "", cur == mode,
+                ).with_preview("", self.locale.permission_word(&format!("modeDesc.{mode}")))).collect();
+                self.open_picker(PickerKind::Permission, self.locale.permission_word("mode.label"), items);
                 return;
             }
             return self.push_setting("/permissions", self.permission_profile.as_canonical_str());
@@ -5253,7 +5248,7 @@ impl TuiApp {
                     ("2", "Allow in session", "本会话始终允许", "Grant for this target in session", "本会话对该目标自动放行"),
                     ("3", "Pause & return", "暂停并返回输入", "Cancel turn and return to prompt", "暂停当前轮次回到输入框"),
                     ("4", "Deny", "拒绝", "Reject this tool call", "拒绝本次工具执行"),
-                    ("5", "Allow all in session", "本会话全部自动放行", "Switch this session to allow_all (no more prompts)", "将本会话切至全部允许模式（不再重复弹窗）"),
+                    ("5", "Allow all in session", "本会话全部允许", "Do not ask again in this conversation", "这个会话不再询问"),
                 ];
                 let sel_idx = *selected;
                 for (idx, (num, l_en, l_zh, d_en, d_zh)) in options.iter().filter(|row| reply.can_grant || row.0 != "2").enumerate() {
@@ -5375,7 +5370,12 @@ impl TuiApp {
     fn draw_list_picker_modal(&self, picker: &PickerState, box_w: usize, inner_w: usize, max_rows: usize) -> Vec<String> {
         let filtered = picker.filtered_indices();
         let show_session_preview = picker.kind == PickerKind::Session && max_rows >= 8;
-        let preview_reserve = if show_session_preview { 3 } else { 0 };
+        // A choice that needs a sentence shows it below the list, always in the same height.
+        let explained = |item: &PickerItem| wrap_modal_paragraph(&item.preview_body, inner_w.saturating_sub(4), 4);
+        let explain_rows = if picker.kind == PickerKind::Permission && max_rows >= 10 {
+            picker.items.iter().map(|item| explained(item).len()).max().unwrap_or(0)
+        } else { 0 };
+        let preview_reserve = if show_session_preview { 3 } else if explain_rows > 0 { explain_rows + 1 } else { 0 };
         let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3 + preview_reserve).clamp(1, 10));
         let mut scroll = picker.scroll.min(total.saturating_sub(max_visible.min(total)));
         if total > 0 {
@@ -5426,6 +5426,11 @@ impl TuiApp {
                     body.push(format!("  \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(&sel.preview_body, inner_w.saturating_sub(4))));
                 }
             }
+        }
+        if explain_rows > 0 {
+            body.push(format!("  \x1b[38;5;238m{}\x1b[0m", "─".repeat(inner_w.saturating_sub(4).max(8))));
+            let lines = picker.selected_item().map(explained).unwrap_or_default();
+            body.extend((0..explain_rows).map(|row| format!("  \x1b[38;5;252m{}\x1b[0m", lines.get(row).map_or("", String::as_str))));
         }
         let hint = if picker.kind == PickerKind::Model {
             self.locale.t("↑↓ Model · ←→ Thinking · Type to filter · Enter Next · Esc Cancel", "↑↓ 选择模型 · ←→ 切换思考强度 · 输入过滤 · Enter 下一步 · Esc 取消")
@@ -6245,7 +6250,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let network_allowed = startup_turn_policy.network_allowed;
     let mut base_policy = EffectivePolicy::load(workspace, suite.user_home.as_deref(), workspace_trusted, explicit_cli_profile, network_allowed);
     crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut base_policy, startup_turn_policy.enable_local_dev_tools);
     if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::default() && startup_turn_policy.effective_permission_profile != PermissionProfile::default() {
         base_policy.profile = startup_turn_policy.effective_permission_profile;
     }
@@ -6794,7 +6798,7 @@ fn prompt_approval_line_mode(
         (ApprovalChoice::AllowForTargetInSession, "2", locale.t("Allow in session", "本会话始终允许")),
         (ApprovalChoice::ReturnToInput, "3", locale.t("Return", "返回")),
         (ApprovalChoice::Deny, "4", locale.t("Deny", "拒绝")),
-        (ApprovalChoice::AllowAllInSession, "5", locale.t("Allow all in session", "本会话全部自动放行")),
+        (ApprovalChoice::AllowAllInSession, "5", locale.t("Allow all in session", "本会话全部允许")),
     ];
     let field = |name: &str, value: &str| format!("\x1b[38;5;245m{name}\x1b[0m  {value}");
     let mut body = Vec::new();

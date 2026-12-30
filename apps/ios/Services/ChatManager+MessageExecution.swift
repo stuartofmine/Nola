@@ -37,7 +37,6 @@ extension ChatManager {
                   let session = executionForConversation(conversationID, prepareForSubmission: true) else {
                 throw ChatManagerError.failedToCreateConversation("Missing conversation execution")
             }
-            session.enableRetrieval = enableRetrieval
             session.preferredNativeAppHostId = preferredNativeAppHostId
             session.hybridDeviceToolsEnabled = hybridDeviceToolsEnabled
             session.hybridDeviceCapabilities = hybridDeviceCapabilities
@@ -298,7 +297,6 @@ extension ChatManager {
                 conversationID: owner.uuidString, runID: turnIdentity.submissionID, assistantID: turnIdentity.assistantMessageID)
 
             currentResponse = ""; thinking = ""; thinkingFinished = false; hostToolEvents = []; v2CompactionSummary = nil
-            if enableRetrieval { retrievalInProgress = true }
             let streamOutputEnabled = uiParams.streamOutput
             showThinking = thinkingEnabled
 
@@ -348,7 +346,6 @@ extension ChatManager {
             func consumeStreamChunk(_ chunk: String) throws {
                 guard myGeneration == activeGenerationId else { throw CancellationError() }
                 chunkIdx += 1
-                if chunkIdx == 1 && retrievalInProgress { retrievalInProgress = false }
                 accumulated += chunk
                 if !sawThinkingTagInStream && (chunk.contains("<think") || chunk.contains("</think") || accumulated.contains("<think")) { sawThinkingTagInStream = true }
                 if sawThinkingTagInStream {
@@ -471,7 +468,6 @@ extension ChatManager {
                     guard let cursor = journalConsumer.receivedAssistantCursor,
                           cursor.advances(previous, conversationID: conversationID, observedRunID: turnIdentity.submissionID)
                     else { continue }
-                    if retrievalInProgress { retrievalInProgress = false }
                     if permissionOwnerProjectionRunID != bound.identity.submission_id, let owner = generationConversationId {
                         permissionOwnerProjectionRunID = bound.identity.submission_id
                         refreshPermissionOwnerProjection(conversationID: owner)
@@ -498,7 +494,6 @@ extension ChatManager {
                           let expiresAt = request.expiresAt, expiresAt >= Int64(Date().timeIntervalSince1970) else {
                         throw NolaError.llm(.invalidResponse(reason: "The host permission request did not match the paired host identity."))
                     }
-                    retrievalInProgress = false
                     processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                     startHostPermissionInteraction(
                         request, conversationId: generationConversationId, isCurrent: { myGeneration == self.activeGenerationId },
@@ -516,7 +511,6 @@ extension ChatManager {
                           !request.nonce.isEmpty, request.expiresAt >= Int64(Date().timeIntervalSince1970) else {
                         throw NolaError.llm(.invalidResponse(reason: "The device tool request did not match this paired host session."))
                     }
-                    retrievalInProgress = false
                     guard let prepared = prepareHybridDeviceTool(request) else {
                         throw NolaError.llm(.invalidResponse(reason: "The paired host requested a device tool that is not enabled by the current Core plan."))
                     }
@@ -550,7 +544,7 @@ extension ChatManager {
                     try store.updateConversationConfiguration(conversation)
                 case .v2SessionStarted(let sessionId):
                     v2SessionID = sessionId.isEmpty ? conversationID : sessionId
-                    retrievalInProgress = false; processingState = .streaming(progress: 0.05)
+                    processingState = .streaming(progress: 0.05)
                     applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                 case .v2StreamReset:
                     accumulated = ""; webAgentThinkingOpen = false
@@ -567,7 +561,7 @@ extension ChatManager {
                     if !delta.isEmpty {
                         accumulated += delta; chunkIdx += 1
                         if currentConversationId == generationConversationId {
-                            retrievalInProgress = false; thinkingFinished = true
+                            thinkingFinished = true
                             if streamOutputEnabled { currentResponse += delta }
                             processingState = .streaming(progress: min(0.99, Double(chunkIdx) * 0.04))
                         }
@@ -576,7 +570,7 @@ extension ChatManager {
                     replyGoesOn()
                     guard journalConsumer?.receivedAssistantCursor == nil else { continue }
                     if !delta.isEmpty, currentConversationId == generationConversationId {
-                        retrievalInProgress = false; thinkingFinished = false
+                        thinkingFinished = false
                         if thinkingEnabled { thinking += delta }
                         processingState = .streaming(progress: min(0.98, max(0.05, Double(chunkIdx) * 0.04)))
                     }
@@ -585,7 +579,7 @@ extension ChatManager {
                     if currentConversationId == generationConversationId {
                         if !thinking.isEmpty && !thinkingFinished { thinkingFinished = true }
                         applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                        retrievalInProgress = false; processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                        processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                     }
                 case .v2ToolFinished:
                     replyGoesOn()
@@ -602,7 +596,7 @@ extension ChatManager {
                     upsertV2UiSurface(snapshot)
                 case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target, let suggestedPrefix):
                     guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-                    retrievalInProgress = false; thinkingFinished = true
+                    thinkingFinished = true
                     processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                     let v2Request = HostAgentPermissionRequest(
                         id: requestID, allowConversation: allowSessionGrant, supportsIntervention: false,
@@ -626,7 +620,7 @@ extension ChatManager {
                         throw IOSApplicationRuntimeError.invalidResponse
                     }
                     applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                    retrievalInProgress = false; thinkingFinished = true
+                    thinkingFinished = true
                     enqueuePendingV2UserQuestion(V2UserQuestionPrompt(requestID: requestID, conversationID: bound.identity.conversation_id, question: question, options: options))
                     processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                 case .v2UserQuestionResolved(let requestID):
@@ -663,7 +657,6 @@ extension ChatManager {
             let finalClean = ChatTextPolicy.trimmingLeadingNewlines(from: finalJournalContent.text)
             guard myGeneration == activeGenerationId else { return finalClean }
 
-            retrievalInProgress = false
             if currentConversationId == generationConversationId {
                 currentResponse = finalClean
                 thinking = thinkingEnabled ? finalThinking : ""
@@ -707,12 +700,10 @@ extension ChatManager {
                 }
                 if !remoteSubmissionRetired, let owner = generationConversationId,
                    let content = try? await settledHostJournal(journalConsumer, conversationID: owner, assistantID: turnIdentity.assistantMessageID, generation: myGeneration) {
-                    retrievalInProgress = false
                     finishHostTurn(journalConsumer, onConfirmedCompletion: sourceAdmitted ? advanceAfterSeal : nil)
                     return content.text
                 }
             }
-            retrievalInProgress = false
             if myGeneration == activeGenerationId {
                 refreshCommittedAssistant()
                 cancelHostPermissionInteraction()
@@ -812,13 +803,11 @@ extension ChatManager {
                 pendingTextDelta.removeAll(keepingCapacity: false); pendingReasoningDelta.removeAll(keepingCapacity: false); return
             }
             if !pendingReasoningDelta.isEmpty {
-                if retrievalInProgress { retrievalInProgress = false }
                 thinking += pendingReasoningDelta; pendingReasoningDelta.removeAll(keepingCapacity: true)
                 if thinkingFinished { thinkingFinished = false }
             }
             if !pendingTextDelta.isEmpty {
                 if !thinking.isEmpty && !thinkingFinished { thinkingFinished = true }
-                if retrievalInProgress { retrievalInProgress = false }
                 if renderedCharacterCount < 4_000 { renderedCharacterCount += pendingTextDelta.count }
                 currentResponse += pendingTextDelta; pendingTextDelta.removeAll(keepingCapacity: true)
                 let nextProg = min(0.98, Double(renderedCharacterCount) / 4_000.0)
@@ -1003,8 +992,8 @@ extension ChatManager {
             // Normal interactive turns let Core resolve the authoritative live conversation / Bot permission policy.
             permissionProfileOverride = nil
         } else if conversationId == nil, let automationSpec, automationLease != nil,
-                  automationSpec.permissionProfile == IOSPermissionMode.cautious.rawValue {
-            permissionProfileOverride = IOSPermissionMode.cautious.rawValue
+                  automationSpec.permissionProfile == ApplePermissionMode.cautious.rawValue {
+            permissionProfileOverride = ApplePermissionMode.cautious.rawValue
         } else {
             throw IOSConversationPermissionError()
         }

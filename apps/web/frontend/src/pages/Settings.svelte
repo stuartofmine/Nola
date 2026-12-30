@@ -497,15 +497,6 @@
                 {#if agentPrefError}<p role="alert" class="error">{agentPrefError}</p>{/if}
             </section>
             <SubagentRoutingSettingsCard />
-            <section class="card permissions-redirect-card">
-                <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
-                <p class="muted">{t($locale, 'settings.agentPermissionsLink.body')}</p>
-                <div class="actions">
-                    <button type="button" class="primary" onclick={() => select('permissions')}>
-                        {t($locale, 'settings.agentPermissionsLink.open')}
-                    </button>
-                </div>
-            </section>
         {/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>

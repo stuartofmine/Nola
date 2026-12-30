@@ -523,7 +523,7 @@ final class MacCanonicalConversationRepository {
             guard let value = storedProfile as? String else {
                 throw MacApplicationPortError.invalidResponse
             }
-            _ = try MacPermissionMode.configured(value)
+            _ = try ApplePermissionMode.configured(value)
         }
         let sanitized = try JSONSerialization.data(withJSONObject: object)
         return try decoder.decode(StoredMetadata.self, from: sanitized)
@@ -558,6 +558,7 @@ final class MacCanonicalConversationRepository {
     func submissionParentMessageID(conversationID: String) throws -> String? {
         try store.loadConversationWindow(conversationID, limit: 1, contentByteLimit: 1).projection.messages.last?.messageID
     }
+    var defaultPermissionMode: ApplePermissionMode { MacAssistantPreferences.defaultPermissionMode(in: store) }
     var memoryEnabledDefault: Bool { MacAssistantPreferences.memoryEnabled(in: store) }
     func memoryEnabledDefaultAsync() async -> Bool {
         let store = store; return await Task.detached(priority: .userInitiated) { MacAssistantPreferences.memoryEnabled(in: store) }.value
@@ -965,11 +966,11 @@ final class MacCanonicalConversationRepository {
     }
 
     nonisolated struct PermissionConfigurationReceipt: Sendable {
-        let mode: MacPermissionMode
+        let mode: ApplePermissionMode
         let revision: Int64
     }
 
-    func enqueuePermissionConfiguration(conversationID: String, expectedRevision: Int64, expectedRunID: String?, expectedSourceHostID: String?, mode: MacPermissionMode,
+    func enqueuePermissionConfiguration(conversationID: String, expectedRevision: Int64, expectedRunID: String?, expectedSourceHostID: String?, mode: ApplePermissionMode,
         completion: @escaping @MainActor @Sendable (Result<PermissionConfigurationReceipt, Error>) -> Void) {
         enqueueOnMetadataQueue({ backgroundStore in
             let committed = try backgroundStore.setConversationPermission(.init(conversationID: conversationID,
@@ -995,7 +996,7 @@ final class MacCanonicalConversationRepository {
                 throw MacApplicationPortError.rejected("Conversation is unavailable for permission editing.")
             }
             let control = try backgroundStore.conversationRuntimeSnapshot(conversationID: conversationID).control
-            return PermissionConfigurationReceipt(mode: try MacPermissionMode.configured(control.permissionProfile),
+            return PermissionConfigurationReceipt(mode: try ApplePermissionMode.configured(control.permissionProfile),
                 revision: try Self.requireConfigurationRevision(stored))
         }, completion: completion)
     }

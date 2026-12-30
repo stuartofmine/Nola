@@ -23,6 +23,7 @@ pub mod policy;
 pub mod project_instructions;
 pub mod runtime;
 pub mod subagents;
+pub mod tool_policy;
 pub mod toolsets;
 pub mod verify_gate;
 

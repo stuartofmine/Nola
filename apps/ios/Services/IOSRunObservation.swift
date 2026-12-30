@@ -70,7 +70,7 @@ nonisolated struct IOSContextMeasurement: Codable, Equatable, Sendable {
 nonisolated struct IOSRemotePermissionConfiguration: Decodable, Sendable {
     let conversation_id: String
     let configuration_revision: Int64
-    let permission_profile: IOSPermissionMode?
+    let permission_profile: ApplePermissionMode?
     let active_run_id: String?
     let active_policy: AgentActivePermissionPolicy?
     enum ApplicationState: String, Decodable, Sendable { case inactive, pending, active }

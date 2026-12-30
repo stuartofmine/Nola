@@ -389,7 +389,6 @@ fn run_nola_agent(
     let home = Some(crate::config::default_home_dir());
     let mut policy = nola_engine::EffectivePolicy::load(workspace_dir, home.as_deref(), workspace_trusted, Some(profile), network_allowed);
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
     if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
         policy.apply_durable_grants(store, cid, workspace_dir);
     }

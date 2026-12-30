@@ -543,6 +543,8 @@ impl ToolExecutionMiddleware {
                 effective.apply_durable_grants(store, id, workspace_root);
             }
             effective.apply_stored_user_rules(store);
+            // A new limit counts at once.
+            effective.apply_saved_limits(store);
             for id in &chain {
                 let key = format!("plan_mode:{id}");
                 if store.get_kv(&key).ok().flatten().is_some() {

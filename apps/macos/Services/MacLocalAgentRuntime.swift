@@ -84,7 +84,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     let externalSessionID: String?
     let inputOrigin: String
     let memoryEnabled: Bool
-    let permissionMode: MacPermissionMode
+    let permissionMode: ApplePermissionMode
     let isPlanMode: Bool
     let databaseURLOverride: URL?
     let appEnvironment: MacAppEnvironment
@@ -116,7 +116,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         modelExecutionCapabilities: MacModelExecutionCapabilities? = nil, wireProtocol: MacModelWireProtocol? = nil,
         samplingOverride: Bool = false, executionBackend: String = "nola", externalSessionID: String? = nil,
         inputOrigin: String = "interactive_user", memoryEnabled: Bool = false,
-        permissionMode: MacPermissionMode = .workspaceAuto, isPlanMode: Bool = false,
+        permissionMode: ApplePermissionMode = .workspaceAuto, isPlanMode: Bool = false,
         databaseURLOverride: URL? = nil, appEnvironment: MacAppEnvironment = .shared,
         applicationPort: MacApplicationPort? = .shared, submissionTicket: MacRunSubmissionTicket? = nil,
         submissionAccepted: (@MainActor @Sendable () async -> Void)? = nil
@@ -559,7 +559,7 @@ nonisolated struct MacCorePendingPermissionIdentity: Codable, Sendable, Equatabl
 nonisolated struct MacActivePermissionPolicy: Codable, Sendable, Equatable {
     let runID: String
     let configurationRevision: Int64
-    let profile: MacPermissionMode
+    let profile: ApplePermissionMode
 
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
@@ -1087,7 +1087,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
               let executable = locateExecutable() else { throw MacLocalAgentResumeError.snapshotUnavailable }
         let descriptor = try MacFrozenLaunchDescriptor.load(exact)
         try descriptor.validate(authorization)
-        guard let mode = MacPermissionMode(rawValue: descriptor.permission_mode),
+        guard let mode = ApplePermissionMode(rawValue: descriptor.permission_mode),
               fallbackRoutes.count == descriptor.fallback_profile_ids.count else {
             throw MacLocalAgentResumeError.credentialUnavailable
         }
@@ -1176,7 +1176,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         try MacFrozenLaunchDescriptor.validatePermissionRules(frozen: descriptor.permission_rules, current: currentRules)
         var configuration: [String: Any] = [
             "submission_id": expectedRunID, "assistant_message_id": assistantMessageID,
-            "execution_backend": external?.backend ?? "nola", "permission_profile": mode.permissionProfile,
+            "execution_backend": external?.backend ?? "nola", "permission_profile": mode.rawValue,
             "llm_fallbacks": fallbacks, "max_iterations": descriptor.max_iterations,
             "model_capabilities": descriptor.model_capabilities, "vision_input": descriptor.vision_input,
             "permission_rules": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(descriptor.permission_rules)),
@@ -2526,7 +2526,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 contextComponents.append(MacPlanModePolicy.contextComponentPayload)
             }
         }
-        let effectivePermissionMode: MacPermissionMode = request.isPlanMode ? .cautious : request.permissionMode
+        let effectivePermissionMode: ApplePermissionMode = request.isPlanMode ? .cautious : request.permissionMode
         var payload: [String: Any] = [
             "prompt": turnInput.input,
             "plan_mode": request.isPlanMode,
@@ -2564,7 +2564,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             },
         ]
         if request.expectedConfigurationRevision == nil {
-            payload["permission_profile"] = effectivePermissionMode.permissionProfile
+            payload["permission_profile"] = effectivePermissionMode.rawValue
         }
         payload["expert_mentions"] = try MacRemoteContextPayload.mentions(request.contextComponents)
         payload["locale"] = ComposerCommand.locale
@@ -2919,7 +2919,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     private func runtimeEnvironment(
         projectURL: URL,
-        permissionMode: MacPermissionMode = .workspaceAuto,
+        permissionMode: ApplePermissionMode = .workspaceAuto,
         appEnvironment: MacAppEnvironment = .shared
     ) -> [String: String] {
         var environment = appEnvironment.processEnvironment(projectURL: projectURL)
@@ -2933,7 +2933,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         // for the concrete irreversible invocation.
         environment["NOLA_CLIENT_SURFACE"] = "mac"
         environment["NOLA_DESKTOP_HOST"] = "1"
-        environment["NOLA_PERMISSION_PROFILE"] = permissionMode.permissionProfile
+        environment["NOLA_PERMISSION_PROFILE"] = permissionMode.rawValue
         environment["NO_COLOR"] = "1"
         MacDebugLoggingConfiguration.apply(to: &environment)
         return environment

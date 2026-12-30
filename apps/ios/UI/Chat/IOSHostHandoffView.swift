@@ -881,7 +881,6 @@ struct IOSHostHandoffView: View {
 
     private func bubble(_ message: ChatMessage, live: Bool) -> some View {
         ChatBubble(conversationID: nil, message: message, isLatestAssistant: live, isStreaming: live,
-            isRetrieving: false,
             hasPendingUserQuestion: live && session.pending?.kind == "user_question",
             awaitingApproval: live && session.pending?.kind == "approval",
             surfaceInteractionsEnabled: false, readOnlyHistoryOwner: row.id)

@@ -439,8 +439,7 @@ pub(super) fn execute_agent_turn(
     let mut policy = loaded.filter(|policy| !workspace_trusted && policy.profile == profile)
         .unwrap_or_else(|| EffectivePolicy::load(workspace, home.as_deref(), workspace_trusted, Some(profile), network_allowed));
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
-    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
+    policy.apply_saved_limits(store);
 
     let fallbacks = fallback_resolver(&cfg);
     let mut http_caller = crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?

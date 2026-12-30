@@ -452,7 +452,6 @@
 "notification.notes.title" = "Notes";
 /* Chat */
 "chat.ai_thinking" = "AI is thinking...";
-"chat.retrieval_in_progress" = "Retrieving web results…";
 "chat.thinking.short" = "Thinking process";
 "chat.thinking.process" = "Thinking process";
 "model.no_available.title" = "Choose how to chat";
@@ -1710,7 +1709,6 @@
 "personal.intelligence.page.subtitle" = "Long-term memory, reusable capabilities, and learning evidence.";
 "chat.host_pairing.verified" = "Verified";
 "chat.host_pairing.unverified" = "Not verified";
-"chat.more_settings.retrieval" = "Search connected knowledge";
 "chat.more_settings.scope.current" = "Context and memory";
 "chat.more_settings.conversation.header" = "This conversation";
 
@@ -1752,12 +1750,6 @@
 "Original field not loaded" = "Original field not loaded";
 
 "chat.permission.guidance" = "Guidance recorded. Tool arguments are unchanged; explicit approval is still required.";
-"permission.mode.cautious" = "Cautious";
-"permission.mode.allow_all" = "Allow All";
-"permission.mode.cautious.detail" = "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.";
-"permission.mode.allow_all.detail" = "No Nola approval prompts in this conversation. System permissions still apply.";
-"permission.mode.workspace_auto" = "Workspace Auto";
-"permission.mode.workspace_auto.detail" = "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.";
 "chat.compaction.show_sources_format" = "Show original context (%d items)";
 "chat.style.inherit_model" = "Use model default";
 "chat.more_settings.model_output.scoped_footer" = "Conversation limits affect only this conversation; advanced defaults apply to every conversation using the model.";
@@ -2820,53 +2812,6 @@
 "chat.permission.copy" = "Copy";
 "chat.permission.high_risk" = "High Risk";
 "settings.navigation.permissionsAndData" = "Permissions & Data";
-"settings.permissions.add" = "Add";
-"settings.permissions.bash_prefixes.empty" = "No custom command prefixes configured.";
-"settings.permissions.bash_prefixes.placeholder" = "e.g. git status, cargo test";
-"settings.permissions.clear_all" = "Clear All";
-"settings.permissions.decision.allow" = "Allow";
-"settings.permissions.decision.ask" = "Ask";
-"settings.permissions.decision.deny" = "Deny";
-"settings.permissions.default_profile" = "Default permission mode";
-"settings.permissions.disclosure.allow_cloud" = "Allow cloud context";
-"settings.permissions.disclosure.local_only" = "Local only";
-"settings.permissions.domain.browser_desktop" = "Browser & Desktop";
-"settings.permissions.domain.browser_desktop.detail" = "Automate browser tabs and desktop controls.";
-"settings.permissions.domain.external_agents" = "External Agents";
-"settings.permissions.domain.external_agents.detail" = "Delegate turns to Codex, Claude Code, Antigravity, or OpenCode.";
-"settings.permissions.domain.files" = "Files";
-"settings.permissions.domain.files.detail" = "Read, create, and modify workspace files.";
-"settings.permissions.domain.mcp" = "MCP & External Services";
-"settings.permissions.domain.mcp.detail" = "Invoke tools exposed by connected MCP servers.";
-"settings.permissions.domain.network" = "Network & Web";
-"settings.permissions.domain.network.detail" = "Web search, page fetches, and remote HTTP requests.";
-"settings.permissions.domain.shell" = "Shell & Terminal";
-"settings.permissions.domain.shell.detail" = "Execute terminal commands and local developer scripts.";
-"settings.permissions.local_dev_tools" = "Enable local developer tools";
-"settings.permissions.memory_auto_recall" = "Auto-recall long-term memory by default";
-"settings.permissions.pii.always" = "Always Redact";
-"settings.permissions.pii.auto" = "Automatic (Cloud Only)";
-"settings.permissions.pii.never" = "Never";
-"settings.permissions.pii_mode" = "PII redaction";
-"settings.permissions.profile.allow_all" = "Allow All";
-"settings.permissions.profile.cautious" = "Cautious";
-"settings.permissions.profile.workspace_auto" = "Workspace Auto";
-"settings.permissions.remove" = "Remove";
-"settings.permissions.retrieval_default" = "Use indexed retrieval by default";
-"settings.permissions.revoke" = "Revoke";
-"settings.permissions.section.bash_prefixes" = "Allowed Command Prefixes";
-"settings.permissions.section.data_sources" = "Data Source Cloud Disclosure";
-"settings.permissions.section.default_profile" = "Default Permission Profile";
-"settings.permissions.section.domain_matrix" = "Capability Domain Matrix";
-"settings.permissions.section.privacy_memory" = "Privacy & Memory Defaults";
-"settings.permissions.section.saved_rules" = "Saved Always-Allow Rules";
-"settings.permissions.section.trust_tiers" = "Model & External Agent Data Trust";
-"settings.permissions.tab.data_boundary" = "Data Boundary";
-"settings.permissions.tab.saved_rules" = "Saved Rules";
-"settings.permissions.tab.tool_permissions" = "Tool Permissions";
-"settings.permissions.tier.controlled_cloud" = "Controlled Cloud";
-"settings.permissions.tier.local_trusted" = "Local Trusted";
-"settings.permissions.tier.strict_isolated" = "Strict Isolated";
 
 /* Wave 2 Desktop-Parity UX */
 "chat.context.ring.segment.system" = "System";
@@ -2923,9 +2868,6 @@
 "chat.execution.stage.compacting.group" = "Compacted context";
 "chat.execution.stage.compacting.completed_count" = "Compacted %d";
 "chat.execution.stage.drafting.active" = "Drafting reply…";
-"settings.permissions.fallback_notice" = "Showing local defaults. Reload permissions before editing.";
-"settings.permissions.trust_tiers.detail" = "Control what local context each model connection or external agent is allowed to receive.";
-"settings.permissions.data_sources.empty" = "No data sources configured yet. New data sources default to local-only.";
 "chat.suggest.schedule.title" = "Plan and execute";
 "chat.suggest.signals.title" = "Review recent updates";
 "chat.suggest.document.title" = "Work with a document";
@@ -3070,14 +3012,6 @@
 "model.parameters.optional" = "Optional";
 "tab.chat" = "Chat";
 "memory.title" = "Memory";
-"settings.permissions.tier.local_trusted.detail" = "Workspace files, all memories, and local data sources. Credentials redacted.";
-"settings.permissions.tier.controlled_cloud.detail" = "Workspace files, non-sensitive memories, and cloud-approved sources with PII redaction.";
-"settings.permissions.tier.strict_isolated.detail" = "Current conversation text only. Blocks memory, data sources, and file uploads.";
-"settings.permissions.profile.cautious.detail" = "Ask before file edits, shell commands, or network actions.";
-"settings.permissions.profile.workspace_auto.detail" = "Allow in-workspace edits and sandboxed commands; ask on sensitive paths or external actions.";
-"settings.permissions.profile.allow_all.detail" = "Allow tool operations without prompting unless explicitly denied by a domain policy.";
-"settings.permissions.saved_rules.empty" = "No saved \"Always Allow\" rules yet.";
-"settings.permissions.bash_prefixes.detail" = "Shell command prefixes approved for automatic execution inside the workspace.";
 "Clear" = "Clear";
 "Status" = "Status";
 "Icon" = "Icon";

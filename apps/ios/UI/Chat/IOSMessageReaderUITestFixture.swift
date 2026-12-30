@@ -151,7 +151,7 @@ struct IOSMessageReaderUITestFixture: View {
             }
             ScrollView {
                 ChatBubble(conversationID: inputs.conversationID, message: inputs.message,
-                    isLatestAssistant: true, isStreaming: false, isRetrieving: false)
+                    isLatestAssistant: true, isStreaming: false)
                     .padding(16)
             }
         }

@@ -545,7 +545,6 @@
 "prompt.response_style.professional" = "Professionell";
 "prompt.response_style.casual" = "Locker";
 "prompt.response_style.playful" = "Verspielt";
-"chat.retrieval_in_progress" = "Web-Ergebnisse werden abgerufen…";
 "autogen.DataSources.33b55947" = "Datenquellenstatistik";
 "autogen.ModelDownloader.71608408" = "ModelScope (China)";
 "autogen.ModelDownloader.0d54c9d0" = "Leichtgewichtiges intelligentes Modell, geeignet für den täglichen Gebrauch";
@@ -1600,7 +1599,6 @@
 "personal.intelligence.page.subtitle" = "Langzeitgedächtnis, wiederverwendbare Fähigkeiten und Lernbelege.";
 "chat.host_pairing.verified" = "Verifiziert";
 "chat.host_pairing.unverified" = "Nicht verifiziert";
-"chat.more_settings.retrieval" = "Verbundene Wissensquellen durchsuchen";
 "chat.more_settings.scope.current" = "Kontext und Gedächtnis";
 "chat.more_settings.conversation.header" = "Diese Unterhaltung";
 
@@ -1633,12 +1631,6 @@
 /* Capability library read and import recovery. */
 "personal.capabilities.load_failed" = "Fähigkeiten konnten nicht geladen werden. Die bisherigen Ergebnisse bleiben erhalten. Vor dem Bearbeiten erneut laden.";
 "personal.capabilities.retry" = "Erneut versuchen";
-"permission.mode.cautious" = "Vorsichtig";
-"permission.mode.allow_all" = "Alles erlauben";
-"permission.mode.cautious.detail" = "Löschen, Überschreiben, sensible Daten, ausgehende Inhalte und neue Verbindungen bestätigen. Normales Lesen und neue Dateien sind erlaubt.";
-"permission.mode.allow_all.detail" = "Keine Nola-Bestätigungen in diesem Gespräch. Systemberechtigungen gelten weiterhin.";
-"permission.mode.workspace_auto" = "Workspace Auto";
-"permission.mode.workspace_auto.detail" = "In der Workspace-Sandbox automatisch erlauben; bei sensiblen Pfaden, destruktiven Befehlen oder Aktionen außerhalb des Workspaces fragen.";
 "chat.compaction.show_sources_format" = "Ursprünglichen Kontext anzeigen (%d Elemente)";
 "chat.style.inherit_model" = "Modellstandard verwenden";
 "chat.more_settings.model_output.scoped_footer" = "Unterhaltungslimits gelten nur für diese Unterhaltung; erweiterte Standardwerte gelten für alle Unterhaltungen mit diesem Modell.";
@@ -2685,53 +2677,6 @@
 "chat.permission.copy" = "Kopieren";
 "chat.permission.high_risk" = "Hohes Risiko";
 "settings.navigation.permissionsAndData" = "Berechtigungen & Daten";
-"settings.permissions.add" = "Hinzufügen";
-"settings.permissions.bash_prefixes.empty" = "Keine benutzerdefinierten Befehlspräfixe konfiguriert.";
-"settings.permissions.bash_prefixes.placeholder" = "z. B. git status, cargo test";
-"settings.permissions.clear_all" = "Alle löschen";
-"settings.permissions.decision.allow" = "Erlauben";
-"settings.permissions.decision.ask" = "Fragen";
-"settings.permissions.decision.deny" = "Verweigern";
-"settings.permissions.default_profile" = "Standard-Berechtigungsmodus";
-"settings.permissions.disclosure.allow_cloud" = "Cloud-Kontext erlauben";
-"settings.permissions.disclosure.local_only" = "Nur lokal";
-"settings.permissions.domain.browser_desktop" = "Browser & Desktop";
-"settings.permissions.domain.browser_desktop.detail" = "Browser-Tabs und Desktop-Steuerungen automatisieren.";
-"settings.permissions.domain.external_agents" = "Externe Agenten";
-"settings.permissions.domain.external_agents.detail" = "Aufgaben an Codex, Claude Code, Antigravity oder OpenCode delegieren.";
-"settings.permissions.domain.files" = "Dateien";
-"settings.permissions.domain.files.detail" = "Arbeitsbereichsdateien lesen, erstellen und bearbeiten.";
-"settings.permissions.domain.mcp" = "MCP & externe Dienste";
-"settings.permissions.domain.mcp.detail" = "Werkzeuge verbundener MCP-Server aufrufen.";
-"settings.permissions.domain.network" = "Netzwerk & Web";
-"settings.permissions.domain.network.detail" = "Websuche, Seitenabrufe und Remote-HTTP-Anfragen.";
-"settings.permissions.domain.shell" = "Shell & Terminal";
-"settings.permissions.domain.shell.detail" = "Terminalbefehle und lokale Entwicklungsskripte ausführen.";
-"settings.permissions.local_dev_tools" = "Lokale Entwicklerwerkzeuge aktivieren";
-"settings.permissions.memory_auto_recall" = "Langzeitgedächtnis standardmäßig automatisch abrufen";
-"settings.permissions.pii.always" = "Immer schwärzen";
-"settings.permissions.pii.auto" = "Automatisch (nur Cloud)";
-"settings.permissions.pii.never" = "Nie";
-"settings.permissions.pii_mode" = "PII-Schwärzung";
-"settings.permissions.profile.allow_all" = "Alle erlauben";
-"settings.permissions.profile.cautious" = "Vorsichtig";
-"settings.permissions.profile.workspace_auto" = "Arbeitsbereich Auto";
-"settings.permissions.remove" = "Entfernen";
-"settings.permissions.retrieval_default" = "Indizierte Suche standardmäßig verwenden";
-"settings.permissions.revoke" = "Widerrufen";
-"settings.permissions.section.bash_prefixes" = "Erlaubte Befehlspräfixe";
-"settings.permissions.section.data_sources" = "Cloud-Freigabe für Datenquellen";
-"settings.permissions.section.default_profile" = "Standard-Berechtigungsprofil";
-"settings.permissions.section.domain_matrix" = "Fähigkeitsbereich-Matrix";
-"settings.permissions.section.privacy_memory" = "Datenschutz- & Speicherstandards";
-"settings.permissions.section.saved_rules" = "Gespeicherte „Immer erlauben“-Regeln";
-"settings.permissions.section.trust_tiers" = "Datenvertrauen für Modelle & externe Agenten";
-"settings.permissions.tab.data_boundary" = "Datengrenze";
-"settings.permissions.tab.saved_rules" = "Gespeicherte Regeln";
-"settings.permissions.tab.tool_permissions" = "Werkzeugberechtigungen";
-"settings.permissions.tier.controlled_cloud" = "Kontrollierte Cloud";
-"settings.permissions.tier.local_trusted" = "Lokal vertrauenswürdig";
-"settings.permissions.tier.strict_isolated" = "Streng isoliert";
 
 /* Wave 2 Desktop-Parity UX */
 "chat.context.ring.segment.system" = "System";
@@ -2788,9 +2733,6 @@
 "chat.execution.stage.compacting.group" = "Kontext komprimiert";
 "chat.execution.stage.compacting.completed_count" = "%d komprimiert";
 "chat.execution.stage.drafting.active" = "Antwort wird verfasst…";
-"settings.permissions.fallback_notice" = "Lokale Standardwerte werden angezeigt. Lade die Berechtigungen vor dem Bearbeiten erneut.";
-"settings.permissions.trust_tiers.detail" = "Lege fest, welchen lokalen Kontext jede Modellverbindung oder jeder externe Agent erhalten darf.";
-"settings.permissions.data_sources.empty" = "Noch keine Datenquellen konfiguriert. Neue Datenquellen sind standardmäßig nur lokal verfügbar.";
 "chat.suggest.schedule.title" = "Planen & umsetzen";
 "chat.suggest.signals.title" = "Aktuelle Änderungen prüfen";
 "chat.suggest.document.title" = "Mit Dokument arbeiten";
@@ -2935,14 +2877,6 @@
 "model.parameters.optional" = "Optional";
 "tab.chat" = "Chat";
 "memory.title" = "Speicher";
-"settings.permissions.tier.local_trusted.detail" = "Workspace-Dateien, alle Erinnerungen und lokale Datenquellen. Zugangsdaten werden geschwärzt.";
-"settings.permissions.tier.controlled_cloud.detail" = "Workspace-Dateien, nicht sensible Erinnerungen und für die Cloud freigegebene Quellen mit PII-Schwärzung.";
-"settings.permissions.tier.strict_isolated.detail" = "Nur der aktuelle Unterhaltungstext. Blockiert Speicher, Datenquellen und Datei-Uploads.";
-"settings.permissions.profile.cautious.detail" = "Vor Dateibearbeitungen, Shell-Befehlen oder Netzwerkaktionen nachfragen.";
-"settings.permissions.profile.workspace_auto.detail" = "Bearbeitungen im Workspace und Sandbox-Befehle erlauben; bei sensiblen Pfaden oder externen Aktionen nachfragen.";
-"settings.permissions.profile.allow_all.detail" = "Tool-Aktionen ohne Nachfrage erlauben, sofern sie nicht durch eine Bereichsrichtlinie ausdrücklich verweigert werden.";
-"settings.permissions.saved_rules.empty" = "Noch keine gespeicherten „Immer erlauben“-Regeln.";
-"settings.permissions.bash_prefixes.detail" = "Für die automatische Ausführung im Workspace genehmigte Shell-Befehlspräfixe.";
 "Icon" = "Symbol";
 "Enter a number" = "Zahl eingeben";
 "Update service unavailable" = "Updatedienst nicht verfügbar";

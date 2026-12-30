@@ -152,7 +152,6 @@
     let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
     let accessSectionOpen = $state(true);
     let memoryEnabledOverride = $state<boolean | null>(null);
-    let useRetrieval = $state<boolean>(true);
     let workingContextSaving = $state(false);
     let workingContextError = $state('');
 
@@ -815,7 +814,6 @@
             savedWiki = cfg.wikiMarkdown;
             knowledgeLoaded = true;
             memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
-            useRetrieval = cfg.useRetrieval ?? true;
             if (!wasKnowledgeDirty) {
                 keyPointsDraft = cfg.keyPointsMarkdown;
                 wikiDraft = cfg.wikiMarkdown;
@@ -863,7 +861,7 @@
     }
 
     async function patchWorkingContext(
-        patch: { memoryEnabledOverride?: boolean | null; useRetrieval?: boolean },
+        patch: { memoryEnabledOverride?: boolean | null },
         apply: () => void,
         rollback: () => void,
     ) {
@@ -1704,7 +1702,7 @@
                 {/if}
             </section>
 
-            <!-- 3. Working Context: Long-term Memory Override + Use Retrieval + Capability Access -->
+            <!-- 3. Working Context: Long-term Memory Override + Capability Access -->
             <section class="inspector-section working-context-section" data-testid="inspector-working-context-section">
                 <h3>{t($locale, 'chatInspector.workingContext')}</h3>
                 <div class="working-context-controls">
@@ -1716,10 +1714,6 @@
                             {/each}
                         </div>
                     </div>
-                    <label class="access-option wc-toggle-row">
-                        <span>{t($locale, 'chatInspector.useRetrieval')}</span>
-                        <input type="checkbox" role="switch" checked={useRetrieval} disabled={workingContextSaving} onchange={event => { const next = event.currentTarget.checked; const prev = useRetrieval; void patchWorkingContext({ useRetrieval: next }, () => (useRetrieval = next), () => (useRetrieval = prev)); }} />
-                    </label>
                     {#if workingContextError}<p class="inspector-error" role="alert">{workingContextError}</p>{/if}
                 </div>
 
@@ -2097,7 +2091,6 @@
     .working-context-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .wc-row { gap: 6px; }
     .wc-label { font-size: var(--text-caption); font-weight: 500; color: var(--content); }
-    .wc-toggle-row { min-height: var(--control-hit-size); padding: 2px 0; }
     .participant-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; font-size: var(--text-caption); }
     .participant-copy { min-width: 0; flex: 1; }
     .expert-history-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; font-size: var(--text-caption); }

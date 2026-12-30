@@ -1695,7 +1695,7 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var modelConfigurationWaiters: [String: [CheckedContinuation<Void, Error>]] = [:]
     private var modelConfigurationErrors: [String: Error] = [:]
     private var permissionConfigurationErrors: [String: Error] = [:]
-    @ObservationIgnored private var queuedPermissionModeByConversation: [String: MacPermissionMode] = [:]
+    @ObservationIgnored private var queuedPermissionModeByConversation: [String: ApplePermissionMode] = [:]
     @ObservationIgnored private var queuedModelSelectionByConversation: [String: (id: String?, name: String, host: MacExecutionHost?, sourceAcknowledged: Bool)] = [:]
     @ObservationIgnored private var queuedModelOverrideByConversation: [String: (key: String, baseline: MacConversationModelOverride, value: MacConversationModelOverride)] = [:]
     var selectedModelConfigurationPending: Bool {
@@ -2197,10 +2197,16 @@ final class MacWorkspaceModel {
         set { updateSelectedConversation { $0.retrievalEnabledOverride = newValue } }
     }
 
-    var permissionMode: MacPermissionMode {
+    /// What a chat without a mode of its own uses. Views follow a change in the settings.
+    private var defaultPermissionMode: ApplePermissionMode {
+        _ = modelConfigurationRevision
+        return canonicalRepository?.defaultPermissionMode ?? .workspaceAuto
+    }
+
+    var permissionMode: ApplePermissionMode {
         get {
             selectedConversation?.permissionModeRawValue
-                .flatMap(MacPermissionMode.init(rawValue:)) ?? .workspaceAuto
+                .flatMap(ApplePermissionMode.init(rawValue:)) ?? defaultPermissionMode
         }
         set {
             guard let owner = selectedConversationID, let conversation = selectedConversation else { return }
@@ -2564,7 +2570,7 @@ final class MacWorkspaceModel {
     }
 
     private func observeRemotePermissionPolicy(identity: MacRemoteSubmissionIdentity, target: MacRemoteSubmissionTarget,
-                                               profile: MacPermissionMode, revision: Int64) {
+                                               profile: ApplePermissionMode, revision: Int64) {
         let owner = identity.conversation_id
         permissionPolicyObservationTasks[owner]?.cancel()
         permissionPolicyObservationTasks[owner] = Task { [weak self] in
@@ -2629,7 +2635,7 @@ final class MacWorkspaceModel {
                     guard let self else { return }
                     do {
                         let source = try await self.remoteHost.fetchConversationRuntimeSnapshot(conversationID: owner)
-                        let mode = try MacPermissionMode.configured(source.control.permissionProfile)
+                        let mode = try ApplePermissionMode.configured(source.control.permissionProfile)
                         self.reloadPermissionReceipt(repository, conversationID: owner, runID: nil, sourceMode: mode)
                     } catch { self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: nil) }
                 }
@@ -2641,7 +2647,7 @@ final class MacWorkspaceModel {
     }
 
     private func reloadPermissionReceipt(_ repository: MacCanonicalConversationRepository,
-                                         conversationID owner: String, runID: String?, sourceMode: MacPermissionMode? = nil) {
+                                         conversationID owner: String, runID: String?, sourceMode: ApplePermissionMode? = nil) {
         repository.reloadPermissionConfiguration(conversationID: owner) { [weak self] result in
             guard let self else { return }
             let receipt = result.flatMap { local -> Result<MacCanonicalConversationRepository.PermissionConfigurationReceipt, Error> in
@@ -2660,8 +2666,8 @@ final class MacWorkspaceModel {
         }
     }
 
-    private var committedPermissionModes: [String: MacPermissionMode] = [:]
-    private var permissionModeDrafts: [String: MacPermissionMode] = [:]
+    private var committedPermissionModes: [String: ApplePermissionMode] = [:]
+    private var permissionModeDrafts: [String: ApplePermissionMode] = [:]
     private var planModeByConversation: [String: Bool] = [:]
     private(set) var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
 
@@ -2738,7 +2744,7 @@ final class MacWorkspaceModel {
                 reconcileLiveQuestions(snapshot, owner: conversationID, local: !isRemote)
             }
             planModeByConversation[conversationID] = snapshot.control.planMode
-            if let profile = MacPermissionMode(rawValue: snapshot.control.permissionProfile),
+            if let profile = ApplePermissionMode(rawValue: snapshot.control.permissionProfile),
                permissionModeDrafts[conversationID] == nil, !modelConfigurationPendingOwners.contains(conversationID),
                queuedPermissionModeByConversation[conversationID] == nil,
                let index = conversations.firstIndex(where: { $0.id == conversationID }) {
@@ -2827,7 +2833,7 @@ final class MacWorkspaceModel {
         return .active
     }
 
-    var selectedPermissionActiveMode: MacPermissionMode? {
+    var selectedPermissionActiveMode: ApplePermissionMode? {
         guard let owner = selectedConversationID, let policyOwner = permissionDisplayOwners[owner],
               let runID = policyOwner.runID else { return nil }
         if case .remote = policyOwner {
@@ -3326,7 +3332,7 @@ final class MacWorkspaceModel {
     }
 
     @discardableResult
-    func selectComposerPermissionMode(_ mode: MacPermissionMode, conversationID: String) -> Bool {
+    func selectComposerPermissionMode(_ mode: ApplePermissionMode, conversationID: String) -> Bool {
         guard !conversationID.isEmpty, selectedConversationID == conversationID else { return false }
         permissionMode = mode
         return true
@@ -3874,7 +3880,7 @@ final class MacWorkspaceModel {
                     rows[index].updatedAt = shown.updatedAt
                     rows[index].browserSnapshot = shown.browserSnapshot
                     rows[index].workspaceRoot = shown.workspaceRoot ?? row.workspaceRoot
-                    if let mode = try? MacPermissionMode.configured(row.permissionModeRawValue) { committedPermissionModes[row.id] = mode }
+                    if let mode = try? ApplePermissionMode.configured(row.permissionModeRawValue, default: defaultPermissionMode) { committedPermissionModes[row.id] = mode }
                     // A choice refused because of this very change is settled by what now shows.
                     modelConfigurationErrors[row.id] = nil
                     reconfigured = reconfigured || row.id == selectedConversationID
@@ -4834,9 +4840,9 @@ final class MacWorkspaceModel {
             || conversationModelOverride.temperature != nil || conversationModelOverride.topP != nil
             || runModelParameters.temperature != 0.7 || runModelParameters.topP != 0.9
         let runIsPlanMode = isPlanMode
-        let runPermissionMode: MacPermissionMode
+        let runPermissionMode: ApplePermissionMode
         do {
-            let configuredMode = try MacPermissionMode.configured(selectedConversation?.permissionModeRawValue)
+            let configuredMode = try ApplePermissionMode.configured(selectedConversation?.permissionModeRawValue, default: defaultPermissionMode)
             runPermissionMode = runIsPlanMode ? .cautious : configuredMode
         } catch { recordPreDispatchFailure("invalid_permission_mode", String(localized: "Permissions"), error.localizedDescription); return }
         let externalModelID = selectedConversation?.externalExecutionModelIDs?[runExecutionBackend]
@@ -4875,7 +4881,7 @@ final class MacWorkspaceModel {
                 guard let revision = try canonicalRepository.ensureConversation(conversations[index]) else { throw MacApplicationPortError.invalidResponse }
                 conversations[index].configurationRevision = revision
                 conversations[index].isPersisted = true
-                if let committedMode = try? MacPermissionMode.configured(conversations[index].permissionModeRawValue) {
+                if let committedMode = try? ApplePermissionMode.configured(conversations[index].permissionModeRawValue, default: defaultPermissionMode) {
                     committedPermissionModes[selectedConversationID] = committedMode
                 }
                 permissionModeDrafts.removeValue(forKey: selectedConversationID)
@@ -6417,7 +6423,7 @@ final class MacWorkspaceModel {
 
     private func runLocally(reasoningPreference: String, reasoningTier: String?,
         reasoningConfiguration: MacReasoningConfiguration, modelParameters: ModelParameters,
-        wireProtocol: MacModelWireProtocol, samplingOverride: Bool, permissionMode: MacPermissionMode,
+        wireProtocol: MacModelWireProtocol, samplingOverride: Bool, permissionMode: ApplePermissionMode,
         isPlanMode: Bool = false, conversationID: String, submissionID: String, userMessageID: UUID, prompt: String,
         contextComponents: [MacCoreContextComponent], attachmentURLs: [URL], modelID: String, modelConfigurationID: String?,
         modelRoute: MacLocalRunModelRoute, snapshot: MacRunSubmissionSnapshot, submissionTicket: MacRunSubmissionTicket,
@@ -6921,7 +6927,8 @@ final class MacWorkspaceModel {
                    localRecoverySelection?.runID == recovery.expectedRunID {
                     let workspace = try await bookmarkStore.resolveSubmissionSelection(selection)
                     guard recovery.generationID == activeGenerationID, localRunRecovery == recovery else { return }
-                    let mode = try MacPermissionMode.configured(conversations.first { $0.id == recovery.conversationID }?.permissionModeRawValue)
+                    let mode = try ApplePermissionMode.configured(conversations.first { $0.id == recovery.conversationID }?.permissionModeRawValue,
+                        default: defaultPermissionMode)
                     let port = try MacApplicationPort.pooled(databaseURL: canonicalRepository.databaseURL)
                     try await localAgentRuntime.prepareColdResume(conversationID: recovery.conversationID,
                         expectedRunID: recovery.expectedRunID, assistantMessageID: recovery.canonicalAssistantMessageID,
@@ -7096,7 +7103,8 @@ final class MacWorkspaceModel {
                         let workspace = try await self.bookmarkStore.resolveSubmissionSelection(selection)
                         guard self.isCurrentLocalResume(recovery, generationID: generation),
                               self.cancellationRequestedGenerationID != generation else { throw CancellationError() }
-                        let currentMode = try MacPermissionMode.configured(self.conversations.first { $0.id == recovery.conversationID }?.permissionModeRawValue)
+                        let currentMode = try ApplePermissionMode.configured(self.conversations.first { $0.id == recovery.conversationID }?.permissionModeRawValue,
+                            default: self.defaultPermissionMode)
                         return MacLocalAgentResumeAuthorization(projectURL: workspace.projectURL,
                             authorizedWorkspaceURLs: workspace.authorizedURLs, permissionMode: currentMode)
                     }, transportReady: { [weak self] in

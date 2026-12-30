@@ -333,15 +333,17 @@ impl TuiLocale {
         })
     }
 
+    /// Permission words are the same on every client.
+    pub(super) fn permission_word(self, key: &str) -> &'static str {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/permissions.json"))
+                .expect("valid shared permission words")
+        });
+        CATALOG[self.code()][format!("securityPolicy.{key}")].as_str().unwrap_or_default()
+    }
+
     pub(super) fn permission_label(self, profile: PermissionProfile) -> &'static str {
-        const WS_AUTO: [&str; 9] = ["workspace_auto", "工作区自主", "工作區自主", "ワークスペース自律", "워크스페이스 자율", "workspace_auto", "workspace_auto", "workspace_auto", "workspace_auto"];
-        const CAUTIOUS: [&str; 9] = ["cautious", "谨慎", "謹慎", "慎重", "신중", "vorsichtig", "prudente", "prudent", "осторожно"];
-        const ALLOW_ALL: [&str; 9] = ["allow_all", "全部允许", "全部允許", "すべて許可", "모두 허용", "alle zulassen", "permitir todo", "tout autoriser", "разрешить всё"];
-        self.pick(match profile {
-            PermissionProfile::WorkspaceAuto => WS_AUTO,
-            PermissionProfile::Cautious => CAUTIOUS,
-            PermissionProfile::AllowAll => ALLOW_ALL,
-        })
+        self.permission_word(&format!("mode.{}", profile.as_canonical_str()))
     }
 
     pub(crate) fn task_status_label(self, status: &TaskStatus) -> &'static str {
@@ -539,7 +541,7 @@ impl TuiLocale {
     pub(super) fn format_switched_permission(self, profile: PermissionProfile) -> String {
         let lbl = self.permission_label(profile);
         self.fmt([
-            "Switched permission profile to '{0}'", "已切换权限模式为「{0}」",
+            "Permission mode is now '{0}'", "已切换权限模式为「{0}」",
             "已切換權限模式為「{0}」", "権限モードを「{0}」に切り替えました",
             "권한 모드를 '{0}'(으)로 전환했습니다", "Berechtigungsmodus auf „{0}“ umgestellt",
             "Modo de permisos cambiado a «{0}»", "Mode de permissions changé sur « {0} »",
@@ -692,7 +694,7 @@ impl TuiLocale {
         let l_sess = self.pick(["Session", "会话", "工作階段", "セッション", "세션", "Sitzung", "Sesión", "Session", "Сессия"]);
         let l_model = self.pick(["Model", "模型", "模型", "モデル", "모델", "Modell", "Modelo", "Modèle", "Модель"]);
         let l_think = self.pick(["Thinking", "思考强度", "思考強度", "思考強度", "사고 강도", "Denktiefe", "Razonamiento", "Réflexion", "Мышление"]);
-        let l_perm = self.pick(["Permission", "权限模式", "權限模式", "権限モード", "권한 모드", "Berechtigung", "Permisos", "Permissions", "Права"]);
+        let l_perm = self.permission_word("mode.label");
         let l_plan = self.pick(["Plan Mode", "计划模式", "計畫模式", "プランモード", "플랜 모드", "Planmodus", "Modo Plan", "Mode Plan", "Режим плана"]);
         let l_exp = self.pick(["Expert", "当前专家", "目前專家", "エキスパート", "전문가", "Experte", "Experto", "Expert", "Эксперт"]);
         let l_state = self.pick(["State", "运行状态", "執行狀態", "状態", "상태", "Status", "Estado", "État", "Состояние"]);
@@ -773,7 +775,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("Select Model", ["選擇模型", "モデルを選択", "모델 선택", "Modell auswählen", "Seleccionar modelo", "Choisir un modèle", "Выбор модели"]),
     ("Reasoning Effort", ["選擇思考強度", "思考強度を選択", "사고 강도 선택", "Denktiefe auswählen", "Intensidad de razonamiento", "Choisir la réflexion", "Глубина мышления"]),
     ("Select Reasoning Effort", ["選擇思考強度", "思考強度を選択", "사고 강도 선택", "Denktiefe auswählen", "Intensidad de razonamiento", "Choisir la réflexion", "Глубина мышления"]),
-    ("Select Permission Mode", ["選擇權限模式", "権限モードを選択", "권한 모드 선택", "Berechtigungsmodus wählen", "Seleccionar modo de permisos", "Choisir les permissions", "Режим разрешений"]),
     ("Select Language", ["選擇介面語言", "言語を選択", "언어 선택", "Sprache wählen", "Seleccionar idioma", "Choisir la langue", "Выбор языка"]),
     ("Follow system environment locale", ["自動偵測終端環境語言", "システム環境変数に従う", "시스템 환경 언어 따르기", "Systemsprache aus Umgebung verwenden", "Seguir el idioma del sistema", "Suivre la langue du système", "Использовать язык системы"]),
     ("System Default", ["跟隨系統預設", "システム既定", "시스템 기본값", "Systemstandard", "Predeterminado del sistema", "Par défaut (système)", "Системный"]),
@@ -783,12 +784,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("low", ["輕度 (low)", "低 (low)", "낮음 (low)", "Niedrig (low)", "Bajo (low)", "Bas (low)", "Низкий (low)"]),
     ("medium", ["中等 (medium)", "中 (medium)", "보통 (medium)", "Mittel (medium)", "Medio (medium)", "Moyen (medium)", "Средний (medium)"]),
     ("high", ["深度 (high)", "高 (high)", "높음 (high)", "Hoch (high)", "Alto (high)", "Élevé (high)", "Высокий (high)"]),
-    ("workspace_auto", ["工作區自主 (workspace_auto)", "ワークスペース自律 (workspace_auto)", "워크스페이스 자율 (workspace_auto)", "Workspace-Auto (workspace_auto)", "Espacio auto (workspace_auto)", "Espace auto (workspace_auto)", "Авто-рабочая (workspace_auto)"]),
-    ("Auto-approve in-workspace edits & sandboxed commands", ["自動放行工作區編輯與沙盒命令，高風險操作需確認", "ワークスペース内編集・サンドボックス実行を自動許可", "워크스페이스 편집 및 샌드박스 명령 자동 승인", "Workspace-Bearbeitungen & Sandbox-Befehle automatisch erlauben", "Autoaprobar ediciones y comandos en sandbox del workspace", "Auto-approuver éditions et commandes sandboxées du workspace", "Авторазрешение правок и песочницы в рабочей области"]),
-    ("cautious", ["謹慎模式 (cautious)", "慎重 (cautious)", "신중 (cautious)", "Vorsichtig (cautious)", "Prudente (cautious)", "Prudent (cautious)", "Осторожный (cautious)"]),
-    ("allow_all", ["全部允許 (allow_all)", "すべて許可 (allow_all)", "모두 허용 (allow_all)", "Alle zulassen (allow_all)", "Permitir todo (allow_all)", "Tout autoriser (allow_all)", "Разрешить всё (allow_all)"]),
-    ("Ask before write/exec/network actions", ["寫檔案/執行命令/聯網操作前需確認", "書込・実行・通信の前に確認", "쓰기/실행/네트워크 전 확인", "Vor Schreib-/Shell-/Netzaktionen fragen", "Confirmar antes de escribir/ejecutar/red", "Demander avant écriture/exec/réseau", "Запрашивать перед записью/запуском/сетью"]),
-    ("Auto-approve workspace tools without prompts", ["自動放行工作區工具呼叫（免確認）", "ワークスペース内ツールを自動許可", "워크스페이스 도구 자동 승인", "Workspace-Tools ohne Rückfrage erlauben", "Autoaprobar herramientas del workspace", "Auto-approuver les outils du workspace", "Автоматически разрешать инструменты"]),
     ("Focus", ["目前專注", "フォーカス", "현재 포커스", "Fokus", "Enfoque", "Focus", "Фокус"]),
     ("done", ["完成", "完了", "완료", "fertig", "hecho", "terminé", "готово"]),
     ("Plan step", ["目前計畫", "現在の計画", "현재 계획", "Planschritt", "Paso del plan", "Étape du plan", "Шаг плана"]),
@@ -876,8 +871,8 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("Usage: /mouse [on|off]", ["用法：/mouse [on|off]", "使用法：/mouse [on|off]", "사용법: /mouse [on|off]", "Verwendung: /mouse [on|off]", "Uso: /mouse [on|off]", "Usage : /mouse [on|off]", "Использование: /mouse [on|off]"]),
     ("clipboard copy failed", ["複製到剪貼簿失敗", "クリップボードへのコピーに失敗", "클립보드 복사 실패", "Kopieren in Zwischenablage fehlgeschlagen", "Error al copiar al portapapeles", "Échec de la copie dans le presse-papiers", "Ошибка копирования в буфер обмена"]),
     ("Waiting for task", ["正在等待任務", "タスクを待機中", "작업 대기 중", "Warte auf Aufgabe", "Esperando tarea", "En attente de la tâche", "Ожидание задачи"]),
+    ("Do not ask again in this conversation", ["這個對話不再詢問", "この会話では今後確認しません", "이 대화에서는 다시 묻지 않습니다", "In diesem Chat nicht mehr fragen", "No volver a preguntar en este chat", "Ne plus demander dans cette conversation", "Больше не спрашивать в этом чате"]),
     ("Allow all in session", ["本工作階段全部自動放行", "このセッションですべて許可", "이 세션에서 모두 허용", "Alle in Sitzung erlauben", "Permitir todo en la sesión", "Tout autoriser dans la session", "Разрешить всё в сессии"]),
-    ("Switch this session to allow_all (no more prompts)", ["將本工作階段切至全部允許模式（不再重複彈窗）", "このセッションを allow_all に切替（以降の承認省略）", "이 세션을 allow_all 모드로 전환 (추가 확인 없음)", "Sitzung auf allow_all umstellen (keine Rückfragen mehr)", "Cambiar esta sesión a allow_all (sin más avisos)", "Passer cette session en allow_all (sans autre demande)", "Переключить сессию в allow_all (без подтверждений)"]),
     ("A compaction is already running in the background.", ["背景上下文壓縮已在執行中。", "バックグラウンドでコンテキスト圧縮を実行中です。", "백그라운드에서 컨텍스트 압축이 이미 실행 중입니다.", "Eine Komprimierung läuft bereits im Hintergrund.", "Ya hay una compactación en curso en segundo plano.", "Une compaction est déjà en cours en arrière-plan.", "Сжатие контекста уже выполняется в фоне."]),
     ("Context compaction is still running; wait for it to finish before sending.", ["上下文壓縮仍在執行，請等待完成後再傳送訊息。", "コンテキスト圧縮の完了を待ってから送信してください。", "컨텍스트 압축이 진행 중입니다. 완료 후 전송하세요.", "Kontextkomprimierung läuft noch; bitte vor dem Senden abwarten.", "La compactación sigue en curso; espera a que termine antes de enviar.", "La compaction est en cours ; attendez la fin avant d'envoyer.", "Сжатие контекста ещё идёт; дождитесь завершения перед отправкой."]),
     ("Mouse capture enabled (wheel scrolling active; run `/mouse off` for native terminal text selection).", ["已開啟滑鼠擷取（支援滾輪捲動；需要終端原生選取複製時可執行 `/mouse off`）。", "マウス捕捉を有効にしました（ホイールスクロール可；テキスト選択は `/mouse off`）。", "마우스 캡처 활성화 (휠 스크롤 사용 가능; 기본 텍스트 선택은 `/mouse off`).", "Maus-Erfassung aktiviert (Mausrad aktiv; `/mouse off` für native Textauswahl).", "Captura de ratón activada (rueda activa; usa `/mouse off` para seleccionar texto).", "Capture souris activée (molette active ; `/mouse off` pour sélectionner du texte).", "Захват мыши включён (прокрутка колесом; `/mouse off` для выделения текста)."]),

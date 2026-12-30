@@ -957,7 +957,7 @@ final class MacAutomationStore {
             contextWindowTokens: provider.contextWindowTokens, reasoningConfiguration: provider.reasoning,
             modelParameters: provider.parameters, modelExecutionCapabilities: provider.executionCapabilities,
             wireProtocol: provider.wireProtocol, inputOrigin: "scheduled_action", memoryEnabled: false,
-            permissionMode: MacPermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
+            permissionMode: ApplePermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
             databaseURLOverride: canonicalDatabaseURL, appEnvironment: appEnvironment, applicationPort: applicationPort
         )
         request.allowedDirectoryArguments = ["--allow-dir", request.projectURL.standardizedFileURL.path]
@@ -1010,7 +1010,7 @@ final class MacAutomationStore {
         let descriptor = try MacFrozenLaunchDescriptor.load(exact)
         let project = URL(fileURLWithPath: descriptor.project_path, isDirectory: true)
         let authorized = descriptor.authorized_workspace_paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard let permissionMode = MacPermissionMode(rawValue: descriptor.permission_mode),
+        guard let permissionMode = ApplePermissionMode(rawValue: descriptor.permission_mode),
               ([project] + authorized).allSatisfy(authorizationResolver) else {
             throw MacLocalAgentResumeError.authorizationChanged
         }
@@ -1226,7 +1226,7 @@ final class MacAutomationStore {
     private static func decodeDefinition(_ record: MacCanonicalAutomation) throws -> MacAutomation {
         guard case .agent(let spec) = record.executionSpec,
               case .localWorkspace(let workspaceRoot) = spec.executionScope,
-              MacPermissionMode(rawValue: spec.permissionProfile) != nil, spec.modelSelection == "use_current_default_at_admission",
+              ApplePermissionMode(rawValue: spec.permissionProfile) != nil, spec.modelSelection == "use_current_default_at_admission",
               spec.skillRefs.count <= 1, spec.contextRefs.allSatisfy({ ["personal_data", "web_source"].contains($0.kind) }),
               var fields = try JSONSerialization.jsonObject(with: Data(record.metadataJSON.utf8)) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
@@ -1271,7 +1271,7 @@ final class MacAutomationStore {
     private static func validateExecutionSpec(_ spec: MacAutomationExecutionSpec, for automation: MacAutomation) throws {
         guard spec.prompt == automation.prompt, !spec.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               spec.executionScope == .localWorkspace(root: automation.workspacePath),
-              MacPermissionMode(rawValue: spec.permissionProfile) != nil,
+              ApplePermissionMode(rawValue: spec.permissionProfile) != nil,
               spec.modelSelection == "use_current_default_at_admission",
               Set(spec.contextRefs).count == spec.contextRefs.count,
               Set(spec.skillRefs).count == spec.skillRefs.count else { throw CocoaError(.coderInvalidValue) }

@@ -2,6 +2,7 @@ package com.nola.ui.screen.chat
 
 import com.nola.ui.components.NolaToggleRow
 import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.rememberPermissionStrings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -256,7 +257,7 @@ internal fun ConversationAccessSheet(
                                     sources.forEachIndexed { idx, source ->
                                         val detail = when (source.reason) {
                                             "conversation_access_denied" -> stringResource(R.string.chat_access_source_restricted)
-                                            "cloud_disclosure_denied" -> stringResource(R.string.data_sources_cloud_local_only)
+                                            "cloud_disclosure_denied" -> rememberPermissionStrings()("dataSources.localOnly")
                                             "device_unavailable" -> stringResource(R.string.data_health_unavailable)
                                             "authorization_unavailable" -> stringResource(R.string.data_sources_status_access_needed)
                                             "blocked" -> stringResource(R.string.data_sources_policy_blocked_detail)

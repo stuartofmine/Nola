@@ -640,7 +640,7 @@ private fun CustomDataSourceRow(
         if (indexing) stringResource(R.string.data_sources_status_indexing) else sourceStatusLabel(state),
         source.validationContract?.let { stringResource(R.string.data_sources_records_count, it.recordCount) },
         source.lastSuccessfulReadAt?.let { nolaRelativeTime(it) },
-        stringResource(if (source.allowCloudContext) R.string.data_sources_cloud_allowed else R.string.data_sources_cloud_local_only),
+        rememberPermissionStrings()(if (source.allowCloudContext) "dataSources.allowCloud" else "dataSources.localOnly"),
     )
     var showMenu by remember { mutableStateOf(false) }
     SourceRow(
@@ -810,8 +810,8 @@ private fun DataSourceEditorDialog(
                         )
                         NolaGroupDivider()
                         NolaToggleRow(
-                            stringResource(R.string.data_sources_editor_cloud), allowCloud, { allowCloud = it; clearErr() },
-                            detail = stringResource(R.string.data_sources_editor_cloud_hint), enabled = !validating,
+                            rememberPermissionStrings()("dataSources.allowCloud"), allowCloud, { allowCloud = it; clearErr() },
+                            detail = rememberPermissionStrings()("dataSources.cloudHint"), enabled = !validating,
                         )
                     }
                 }

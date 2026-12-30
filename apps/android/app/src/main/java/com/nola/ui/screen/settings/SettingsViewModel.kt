@@ -44,6 +44,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -62,9 +63,8 @@ data class SettingsUiState(
     val isExportingData: Boolean = false,
     val exportedArchiveFile: File? = null,
     val exportErrorMessage: String? = null,
-    val securityPolicy: AndroidSecurityPolicyState? = null,
-    val securityPolicyLoading: Boolean = false,
-    val securityPolicyError: String? = null,
+    val securityPolicy: SecurityPolicyState? = null,
+    val securityPolicyFailed: Boolean = false,
     val bots: List<MobileBotRecord> = emptyList(),
     val botsLoading: Boolean = false,
     val botsError: String? = null,
@@ -216,68 +216,34 @@ class SettingsViewModel @Inject constructor(
         return context.getSystemService(ActivityManager::class.java).clearApplicationUserData()
     }
 
-    fun refreshSecurityPolicy() {
-        submitSecurityPolicy(refresh = true) { loadSecurityPolicy() }
+    fun loadSecurityPolicy() = securityPolicy(null)
+
+    fun changeSecurityPolicy(key: String, value: JsonElement) = securityPolicy { changePolicy(key, value) }
+
+    fun editCommandPrefixes(edit: (List<String>) -> List<String>) = securityPolicy {
+        changePolicy("bash_prefixes", JsonArray(edit(it.prefixes).map(::JsonPrimitive)))
     }
 
-    fun applySecurityPolicyPatch(patch: JsonObject) {
-        submitSecurityPolicy { patchSecurityPolicy(patch) }
+    fun revokePermissionRule(ruleId: String?) = securityPolicy {
+        buildJsonObject { put("type", "security_policy_revoke_rule"); ruleId?.let { put("rule_id", it) } }
     }
 
-    fun applySecurityPolicyPrefixEdit(edit: (List<String>) -> List<String>) {
-        submitSecurityPolicy {
-            val currentPrefixes = _uiState.value.securityPolicy?.bashPrefixes.orEmpty()
-            val prefixes = edit(currentPrefixes)
-            patchSecurityPolicy(buildJsonObject { put("bash_prefixes", JsonArray(prefixes.map(::JsonPrimitive))) })
-        }
-    }
+    private fun changePolicy(key: String, value: JsonElement) =
+        buildJsonObject { put("type", "security_policy_patch"); put("input", buildJsonObject { put(key, value) }) }
 
-    fun applyRevokeSecurityPolicyRule(ruleId: String?) {
-        submitSecurityPolicy { revokeSecurityPolicyRule(ruleId) }
-    }
-
-    private fun submitSecurityPolicy(
-        refresh: Boolean = false,
-        command: suspend () -> Result<AndroidSecurityPolicyState>,
-    ) {
+    /** Core answers every one of these with all the settings, so the page shows what Core kept. */
+    private fun securityPolicy(change: ((SecurityPolicyState) -> JsonObject)?) {
+        val read = { SecurityPolicyState.decode(runtime.executeQuery(buildJsonObject { put("type", "security_policy_get") }).jsonObject) }
         viewModelScope.launch {
             securityPolicyMutex.withLock {
-                val existing = _uiState.value.securityPolicy
-                if (!refresh && (existing == null || existing.usingLocalFallback)) return@withLock
-                val showSpinner = existing == null
-                if (showSpinner) {
-                    _uiState.update { it.copy(securityPolicyLoading = true) }
+                val shown = _uiState.value.securityPolicy
+                val (loaded, failed) = withContext(Dispatchers.IO) {
+                    val answer = runCatching { if (change == null) read() else SecurityPolicyState.decode(runtime.execute(change(checkNotNull(shown))).jsonObject) }
+                    // A refused change leaves the control where Core has it.
+                    val known = if (answer.isSuccess || change == null) answer else runCatching(read)
+                    (known.getOrNull() ?: shown) to answer.isFailure
                 }
-                try {
-                    command().onSuccess { loaded ->
-                        _uiState.update {
-                            it.copy(
-                                securityPolicy = loaded,
-                                securityPolicyLoading = false,
-                                securityPolicyError = null,
-                            )
-                        }
-                    }.onFailure { failure ->
-                        val fallbackPolicy = if (refresh) {
-                            _uiState.value.securityPolicy ?: AndroidSecurityPolicyState.localFallback()
-                        } else {
-                            loadSecurityPolicy().getOrElse {
-                                _uiState.value.securityPolicy ?: AndroidSecurityPolicyState.localFallback()
-                            }
-                        }
-                        _uiState.update {
-                            it.copy(
-                                securityPolicy = fallbackPolicy,
-                                securityPolicyLoading = false,
-                                securityPolicyError = failure.localizedMessage ?: failure::class.java.simpleName,
-                            )
-                        }
-                    }
-                } finally {
-                    if (showSpinner) {
-                        _uiState.update { it.copy(securityPolicyLoading = false) }
-                    }
-                }
+                _uiState.update { it.copy(securityPolicy = loaded, securityPolicyFailed = failed) }
             }
         }
     }
@@ -388,45 +354,6 @@ class SettingsViewModel @Inject constructor(
             } finally {
                 _uiState.update { it.copy(startingBotKey = null) }
             }
-        }
-    }
-
-    suspend fun loadSecurityPolicy(): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        try {
-            val response = runtime.executeQuery(buildJsonObject { put("type", "security_policy_get") })
-            val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
-            Result.success(decoded)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
-    }
-
-    suspend fun patchSecurityPolicy(patch: JsonObject): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        try {
-            val response = runtime.execute(AndroidSecurityPolicyCodec.patchCommand(patch))
-            val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
-            Result.success(decoded)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
-    }
-
-    suspend fun revokeSecurityPolicyRule(ruleId: String?): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        try {
-            val response = runtime.execute(AndroidSecurityPolicyCodec.revokeRuleCommand(ruleId))
-            val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
-            Result.success(decoded)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
         }
     }
 

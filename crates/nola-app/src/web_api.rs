@@ -1826,7 +1826,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "plugin_hooks_enabled": plugin_hooks_enabled,
         "hooks_count": hooks_count,
         "bash_prefixes": saved.arr_any(&["bash_prefixes"]).cloned().unwrap_or_default(),
-        "auto_recall_memory": saved.bool_any(&["auto_recall_memory"]).unwrap_or(true),
+        "auto_recall_memory": nola_modules::memory::brings_memories(store, None),
         "uploaded_skills": capabilities["skills"],
         "uploaded_documents": saved.arr_any(&["uploaded_documents"]).cloned().unwrap_or_default(),
         "computer_use": {"feature_enabled": false, "token_configured": false, "connected": false, "available": false},

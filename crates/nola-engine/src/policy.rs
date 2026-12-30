@@ -2534,8 +2534,8 @@ pub struct EffectivePolicy {
     #[serde(default)]
     pub read_only: bool,
     /// Tool patterns from `SecurityPolicy.tool_policy.domain_policies` set to `Ask`
-    /// (for non-network domains). Evaluated AFTER read-only / reversible-internal
-    /// exemptions so mutating actions require approval without spamming read-only tools.
+    /// Evaluated AFTER read-only / reversible-internal exemptions so mutating actions require
+    /// approval without spamming read-only tools. Web tools have no such exemption.
     #[serde(default)]
     pub domain_ask_patterns: Vec<String>,
 }
@@ -2994,11 +2994,15 @@ impl EffectivePolicy {
             }
         }
 
-        if is_plan_mode_allowed || is_reversible_coordination {
+        let asks_first = self.profile != PermissionProfile::AllowAll
+            && self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, tool_name, domain));
+        // Web tools only ever read, so asking before web access means asking before reading.
+        let reads_without_asking = !(asks_first && domain == CapabilityDomain::Network);
+        if (is_plan_mode_allowed || is_reversible_coordination) && reads_without_asking {
             return decide(PermissionAction::Allow, "read-only or reversible non-destructive tool allowed".into());
         }
-        if self.profile != PermissionProfile::AllowAll && self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, tool_name, domain)) {
-            return decide(PermissionAction::Ask, format!("domain policy requires approval for mutating call '{tool_name}'"));
+        if asks_first {
+            return decide(PermissionAction::Ask, format!("tool type set to ask first: '{tool_name}'"));
         }
 
         let is_pure_new_file_write = match tool_name {

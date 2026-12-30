@@ -216,7 +216,7 @@ final class MacRealModelE2ETests: XCTestCase {
             "workspaceModel.configuredModelOptions should include newly enabled API model \(selectedCatalogModel.model_id)"
         )
         XCTAssertEqual(configuredOption.modelID, selectedCatalogModel.model_id)
-        XCTAssertEqual(MacPermissionMode.allCases, [.workspaceAuto, .cautious, .allowAll])
+        XCTAssertEqual(ApplePermissionMode.allCases, [.cautious, .workspaceAuto, .allowAll])
         workspaceModel.selectModel(configuredOption)
         try await workspaceModel.waitForModelConfigurationCommit()
         await settle(chatHosting)
@@ -644,7 +644,7 @@ final class E2ENoOpRemoteHost: MacRemoteAgentRunning {
     nonisolated func captureSubmissionTarget() throws -> MacRemoteSubmissionTarget { throw Self.unsupported("captureSubmissionTarget") }
     func permissionConfiguration(
         identity: MacRemoteSubmissionIdentity, target: MacRemoteSubmissionTarget,
-        expectedRevision: Int64?, profile: MacPermissionMode?, minimumPolicyRevision: Int64?
+        expectedRevision: Int64?, profile: ApplePermissionMode?, minimumPolicyRevision: Int64?
     ) async throws -> MacRemotePermissionConfiguration { throw Self.unsupported("permissionConfiguration") }
     func saveConversationSelection(
         conversationID: String, title: String, profile: MacRemoteModelProfile?,

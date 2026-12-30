@@ -57,6 +57,20 @@ pub struct MemorySearchFilter {
     pub min_relevance: Option<f64>,
 }
 
+/// Whether a run brings along saved memories that fit it: what was chosen for the conversation,
+/// else what was chosen for all new ones. Asked by every run, also those that nobody attends.
+pub fn brings_memories(store: &Store, conversation: Option<&str>) -> bool {
+    let read = |key: &str| match store.get_kv(key).ok().flatten() {
+        Some(Value::String(text)) => serde_json::from_str(&text).ok(),
+        saved => saved,
+    };
+    conversation.and_then(|id| read(&format!("conv_settings:{id}")))
+        .and_then(|own| ["memoryEnabledOverride", "memory_enabled_override", "memory_enabled", "auto_recall_memory"].iter().find_map(|key| own[*key].as_bool()))
+        .or_else(|| read("assistant_memory_default").and_then(|v| v["enabled"].as_bool().or(v.as_bool())))
+        .or_else(|| read("agent_settings").and_then(|v| v["auto_recall_memory"].as_bool()))
+        .unwrap_or(true)
+}
+
 /// Persist a Memory v2/v3 record (`MemoryItem` in FTS5 + `MemoryMetadata` sidecar).
 /// Automatically marks any older IDs listed in `meta.provenance.supersedes` with
 /// `superseded_by = Some(item.id)` so outdated/contradicted facts never pollute recall.

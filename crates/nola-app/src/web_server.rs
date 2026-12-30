@@ -210,7 +210,7 @@ where
     resolve_model_route(&cfg).and_then(|mut route| {
         crate::config::ensure_fresh_route_credentials(store, &mut route);
         let caller: Arc<dyn ModelCaller> = Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-        let policy = EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false, Some(PermissionProfile::Cautious), true);
+        let policy = nola_modules::tool_policy::unattended(store, &suite.workspace_root, suite.user_home.as_deref());
         f(caller, route, policy)
     })
 }
@@ -3488,11 +3488,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(entries) = &mut mcp { (changed_servers, removed_servers) = replace_settings_mcp_servers(tx, entries, &current)?; }
                 if let Some(obj) = merged.as_object_mut() { obj.remove("uploaded_skills"); }
                 crate::product_settings::project_agent_patch(tx, &mut merged, &body)?;
-                if let Some(ret_val) = body.get("retrieval_default").or_else(|| body.get("retrieval_enabled")) {
-                    if let Some(enabled) = ret_val.as_bool() {
-                        tx.set_kv("assistant_retrieval_default", &json!({"enabled": enabled}))?;
-                    } else if ret_val.is_object() { tx.set_kv("assistant_retrieval_default", ret_val)?; }
-                }
                 if body.get("enable_local_dev_tools").is_none() {
                     if let Some(enabled) = body.bool_any(&["local_dev_tools_enabled"]) { merged["enable_local_dev_tools"] = json!(enabled); }
                 }
@@ -3535,24 +3530,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"count": flat.len(), "tools": flat}));
         }
         (Method::Get, "/api/assistant/memory-default") => {
-            let enabled = store.get_kv("assistant_memory_default").ok().flatten()
-                .and_then(|v| v.bool_any(&["enabled"]).or_else(|| v.as_bool())).unwrap_or(true);
+            let enabled = nola_modules::memory::brings_memories(&store, None);
             reply(req, 200, &json!({"enabled": enabled, "hostAllowed": true}));
         }
         (Method::Put, "/api/assistant/memory-default") => {
             let enabled = body.bool_any(&["enabled"]).unwrap_or(true);
             match crate::security_policy::patch_security_policy(&store, &json!({"data_boundary": {"auto_recall_memory_default": enabled}})) {
                 Ok(_) => reply_ok(req, &json!({"enabled": enabled, "hostAllowed": true}), crypto_tok),
-                Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
-            }
-        }
-        (Method::Get, "/api/assistant/retrieval-default") => {
-            let val = store.get_kv("assistant_retrieval_default").ok().flatten().unwrap_or_else(|| json!({"enabled": true}));
-            reply_ok(req, &val, crypto_tok);
-        }
-        (Method::Put, "/api/assistant/retrieval-default") => {
-            match crate::security_policy::patch_security_policy(&store, &json!({"data_boundary": {"retrieval_default": body}})) {
-                Ok(snap) => reply_ok(req, &snap.data_boundary.retrieval_default, crypto_tok),
                 Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
             }
         }
@@ -3917,7 +3901,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
             };
             let network_allowed = turn_policy.network_allowed && active_caps.iter().any(|c| c == "network");
-            if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies.script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
+            if format == "script" && !nola_engine::tool_policy::ToolLimits::saved(&store).script_allowed(&active_caps) {
                 return reply(req, 403, &json!({"error": "approval_required"}));
             }
             // Upsert conversation Session BEFORE running so Automation Center run detail never 404s,
@@ -3975,7 +3959,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 let mut policy = crate::turn_context::hydrate_effective_policy(
                                     &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
                                 );
-                                nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
+                                policy.grant_tool_types(&active_caps);
                                 let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
                                 let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
                                 let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);

@@ -1823,7 +1823,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
                 window.backgroundColor = .systemBackground
                 let page = ChatMessageTimeline(conversationID: conversation, messages: history,
-                    activeAssistantMessageID: nil, retrievalInProgress: false,
+                    activeAssistantMessageID: nil,
                     modelChoices: timelineModelChoices, modelNotice: nil,
                     hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
                     pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
@@ -1893,7 +1893,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 VStack(spacing: 0) {
                     ChatMessageTimeline(conversationID: conversation,
                         messages: history + [ChatMessage(id: reply, role: .assistant, content: answer)],
-                        activeAssistantMessageID: reply, retrievalInProgress: false,
+                        activeAssistantMessageID: reply,
                         modelChoices: timelineModelChoices, modelNotice: nil,
                         hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
                         pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
@@ -2627,7 +2627,6 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             AppleSecurityPolicyState.decode(from: secGetData),
             "GET /api/mobile/security/policy must decode via AppleSecurityPolicyState.decode(from:)"
         )
-        XCTAssertFalse(hostSecurityPolicy.usingLocalFallback)
         XCTAssertEqual(hostSecurityPolicy.domainDecisions.count, AppleToolCapabilityDomain.allCases.count)
 
         let (secPatchStatus, secPatchedObj) = try await mobileJSON(
@@ -3015,7 +3014,6 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                         message: state.message,
                         isLatestAssistant: true,
                         isStreaming: state.isStreaming,
-                        isRetrieving: false,
                         ownerIsRunning: state.isStreaming
                     )
                     .padding(.horizontal, 16)

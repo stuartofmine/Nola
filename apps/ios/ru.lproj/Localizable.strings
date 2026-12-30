@@ -546,7 +546,6 @@
 "prompt.response_style.professional" = "Профессиональный";
 "prompt.response_style.casual" = "Повседневный";
 "prompt.response_style.playful" = "Игривый";
-"chat.retrieval_in_progress" = "Получение веб-результатов…";
 "autogen.DataSources.33b55947" = "Статистика источников данных";
 "autogen.ModelDownloader.71608408" = "ModelScope (локально)";
 "autogen.ModelDownloader.0d54c9d0" = "Лёгкая интеллектуальная модель, подходящая для повседневного использования";
@@ -1601,7 +1600,6 @@
 "personal.intelligence.page.subtitle" = "Долговременная память, повторно используемые возможности и данные обучения.";
 "chat.host_pairing.verified" = "Проверено";
 "chat.host_pairing.unverified" = "Не проверено";
-"chat.more_settings.retrieval" = "Искать в подключённых знаниях";
 "chat.more_settings.scope.current" = "Контекст и память";
 "chat.more_settings.conversation.header" = "Этот диалог";
 
@@ -1634,12 +1632,6 @@
 /* Capability library read and import recovery. */
 "personal.capabilities.load_failed" = "Не удалось загрузить возможности. Предыдущие результаты сохранены. Перед редактированием повторите загрузку.";
 "personal.capabilities.retry" = "Повторить";
-"permission.mode.cautious" = "Осторожный";
-"permission.mode.allow_all" = "Разрешить всё";
-"permission.mode.cautious.detail" = "Подтверждать удаление, перезапись, доступ к конфиденциальным данным, отправку и новые подключения. Обычное чтение и создание файлов разрешены.";
-"permission.mode.allow_all.detail" = "Без подтверждений Nola в этой беседе. Системные разрешения остаются в силе.";
-"permission.mode.workspace_auto" = "Авто в рабочей области";
-"permission.mode.workspace_auto.detail" = "Автоматически разрешать в песочнице рабочей области; запрашивать подтверждение для конфиденциальных путей, разрушительных команд и действий вне рабочей области.";
 "chat.compaction.show_sources_format" = "Показать исходный контекст (элементов: %d)";
 "chat.style.inherit_model" = "Использовать настройку модели";
 "chat.more_settings.model_output.scoped_footer" = "Лимиты беседы действуют только здесь; расширенные настройки по умолчанию применяются ко всем беседам с этой моделью.";
@@ -2686,53 +2678,6 @@
 "chat.permission.copy" = "Копировать";
 "chat.permission.high_risk" = "Высокий риск";
 "settings.navigation.permissionsAndData" = "Разрешения и данные";
-"settings.permissions.add" = "Добавить";
-"settings.permissions.bash_prefixes.empty" = "Пользовательские префиксы команд не заданы.";
-"settings.permissions.bash_prefixes.placeholder" = "напр. git status, cargo test";
-"settings.permissions.clear_all" = "Очистить всё";
-"settings.permissions.decision.allow" = "Разрешить";
-"settings.permissions.decision.ask" = "Спрашивать";
-"settings.permissions.decision.deny" = "Запретить";
-"settings.permissions.default_profile" = "Режим разрешений по умолчанию";
-"settings.permissions.disclosure.allow_cloud" = "Разрешить в облачном контексте";
-"settings.permissions.disclosure.local_only" = "Только локально";
-"settings.permissions.domain.browser_desktop" = "Браузер и рабочий стол";
-"settings.permissions.domain.browser_desktop.detail" = "Автоматизация вкладок браузера и управления рабочим столом.";
-"settings.permissions.domain.external_agents" = "Внешние агенты";
-"settings.permissions.domain.external_agents.detail" = "Делегировать задачи Codex, Claude Code, Antigravity или OpenCode.";
-"settings.permissions.domain.files" = "Файлы";
-"settings.permissions.domain.files.detail" = "Чтение, создание и изменение файлов рабочей области.";
-"settings.permissions.domain.mcp" = "MCP и внешние сервисы";
-"settings.permissions.domain.mcp.detail" = "Вызов инструментов подключённых MCP-серверов.";
-"settings.permissions.domain.network" = "Сеть и веб";
-"settings.permissions.domain.network.detail" = "Веб-поиск, загрузка страниц и удалённые HTTP-запросы.";
-"settings.permissions.domain.shell" = "Терминал и команды";
-"settings.permissions.domain.shell.detail" = "Выполнение команд терминала и локальных скриптов.";
-"settings.permissions.local_dev_tools" = "Включить локальные инструменты разработки";
-"settings.permissions.memory_auto_recall" = "Автоматически использовать долговременную память";
-"settings.permissions.pii.always" = "Всегда скрывать";
-"settings.permissions.pii.auto" = "Авто (только облако)";
-"settings.permissions.pii.never" = "Никогда";
-"settings.permissions.pii_mode" = "Маскирование PII";
-"settings.permissions.profile.allow_all" = "Разрешить всё";
-"settings.permissions.profile.cautious" = "Осторожный";
-"settings.permissions.profile.workspace_auto" = "Авто в рабочей области";
-"settings.permissions.remove" = "Удалить";
-"settings.permissions.retrieval_default" = "Использовать индексированный поиск по умолчанию";
-"settings.permissions.revoke" = "Отозвать";
-"settings.permissions.section.bash_prefixes" = "Разрешённые префиксы команд";
-"settings.permissions.section.data_sources" = "Передача источников данных в облако";
-"settings.permissions.section.default_profile" = "Профиль разрешений по умолчанию";
-"settings.permissions.section.domain_matrix" = "Матрица доменов возможностей";
-"settings.permissions.section.privacy_memory" = "Конфиденциальность и память по умолчанию";
-"settings.permissions.section.saved_rules" = "Сохранённые правила «Всегда разрешать»";
-"settings.permissions.section.trust_tiers" = "Уровень доверия моделей и внешних агентов";
-"settings.permissions.tab.data_boundary" = "Границы данных";
-"settings.permissions.tab.saved_rules" = "Сохранённые правила";
-"settings.permissions.tab.tool_permissions" = "Права инструментов";
-"settings.permissions.tier.controlled_cloud" = "Контролируемое облако";
-"settings.permissions.tier.local_trusted" = "Локальное доверие";
-"settings.permissions.tier.strict_isolated" = "Строгая изоляция";
 
 /* Wave 2 Desktop-Parity UX */
 "chat.context.ring.segment.system" = "Система";
@@ -2789,9 +2734,6 @@
 "chat.execution.stage.compacting.group" = "Сжатие контекста";
 "chat.execution.stage.compacting.completed_count" = "Сжато: %d";
 "chat.execution.stage.drafting.active" = "Подготовка ответа…";
-"settings.permissions.fallback_notice" = "Показаны локальные настройки по умолчанию. Перед изменением загрузите разрешения заново.";
-"settings.permissions.trust_tiers.detail" = "Управляйте тем, какой локальный контекст может получать каждое подключение модели или внешний агент.";
-"settings.permissions.data_sources.empty" = "Источники данных ещё не настроены. Новые источники по умолчанию доступны только локально.";
 "chat.suggest.schedule.title" = "План и выполнение";
 "chat.suggest.signals.title" = "Обзор последних изменений";
 "chat.suggest.document.title" = "Работа с документом";
@@ -2936,14 +2878,6 @@
 "model.parameters.optional" = "Необязательно";
 "tab.chat" = "Чат";
 "memory.title" = "Память";
-"settings.permissions.tier.local_trusted.detail" = "Файлы рабочей области, вся память и локальные источники данных. Учётные данные скрываются.";
-"settings.permissions.tier.controlled_cloud.detail" = "Файлы рабочей области, неконфиденциальная память и одобренные для облака источники со скрытием ПДн.";
-"settings.permissions.tier.strict_isolated.detail" = "Только текст текущего диалога. Блокирует память, источники данных и загрузку файлов.";
-"settings.permissions.profile.cautious.detail" = "Спрашивать перед изменением файлов, выполнением команд оболочки или сетевыми действиями.";
-"settings.permissions.profile.workspace_auto.detail" = "Разрешать правки в рабочей области и команды в песочнице; спрашивать при доступе к чувствительным путям или внешним действиям.";
-"settings.permissions.profile.allow_all.detail" = "Разрешать операции инструментов без запроса, если они явно не запрещены политикой области.";
-"settings.permissions.saved_rules.empty" = "Сохранённых правил «Всегда разрешать» пока нет.";
-"settings.permissions.bash_prefixes.detail" = "Префиксы команд оболочки, одобренные для автоматического выполнения в рабочей области.";
 "Icon" = "Значок";
 "Enter a number" = "Введите число";
 "Update service unavailable" = "Служба обновлений недоступна";

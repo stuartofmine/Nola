@@ -46,30 +46,6 @@ nonisolated public enum AgentCorePermissionDecision: String, Codable, Sendable {
     case allowOnce = "allow_once", allowConversation = "allow_conversation", allowAlways = "allow_always", deny
 }
 
-nonisolated public enum IOSPermissionMode: String, CaseIterable, Codable, Identifiable, Sendable {
-    case workspaceAuto = "workspace_auto", cautious, allowAll = "allow_all"
-
-    public var id: String { rawValue }
-    public var autoApprove: Bool { true }
-    public var networkPolicy: String { self == .allowAll ? "allow" : "ask" }
-
-    public var title: String {
-        switch self {
-        case .workspaceAuto: NSLocalizedString("permission.mode.workspace_auto", value: "Workspace Auto", comment: "Workspace auto permission mode")
-        case .cautious: NSLocalizedString("permission.mode.cautious", value: "Cautious", comment: "Cautious permission mode")
-        case .allowAll: NSLocalizedString("permission.mode.allow_all", value: "Allow All", comment: "Allow all permission mode")
-        }
-    }
-
-    public var detail: String {
-        switch self {
-        case .workspaceAuto: NSLocalizedString("permission.mode.workspace_auto.detail", value: "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.", comment: "Workspace auto permission mode detail")
-        case .cautious: NSLocalizedString("permission.mode.cautious.detail", value: "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.", comment: "Cautious permission mode detail")
-        case .allowAll: NSLocalizedString("permission.mode.allow_all.detail", value: "No Nola approval prompts in this conversation. System permissions still apply.", comment: "Allow all permission mode detail")
-        }
-    }
-}
-
 nonisolated public struct AgentCorePermissionSpec: Codable, Sendable, Equatable {
     public var capability: AgentCoreCapability
     public var rationale: String
@@ -167,14 +143,14 @@ nonisolated public struct AgentCoreRuntimeConfig: Codable, Sendable {
     public var contextWindowTokens: Int?
     public var reservedOutputTokens: Int
     public var grantedCapabilities: [AgentCoreCapability]
-    public var permissionProfile: IOSPermissionMode
+    public var permissionProfile: ApplePermissionMode
 
     public init(
         platform: AgentCorePlatform = .ios, executionMode: AgentCoreExecutionMode = .deviceLocal,
         hostId: String? = nil, model: String? = nil, stablePromptDigest: String? = nil,
         promptFragmentIds: [String] = [], stablePromptFragmentDigests: [String: String]? = nil,
         maxIterations: Int = 0, contextWindowTokens: Int? = nil, reservedOutputTokens: Int = 4_096,
-        grantedCapabilities: [AgentCoreCapability] = [.network], permissionProfile: IOSPermissionMode = .workspaceAuto
+        grantedCapabilities: [AgentCoreCapability] = [.network], permissionProfile: ApplePermissionMode = .workspaceAuto
     ) {
         self.platform = platform; self.executionMode = executionMode; self.hostId = hostId; self.model = model
         self.stablePromptDigest = stablePromptDigest; self.promptFragmentIds = promptFragmentIds
@@ -364,7 +340,7 @@ nonisolated public struct AgentCorePermissionProjection: Codable, Sendable {
 nonisolated public struct AgentActivePermissionPolicy: Codable, Sendable {
     public let runID: String
     public let configurationRevision: Int64
-    public let profile: IOSPermissionMode
+    public let profile: ApplePermissionMode
     enum CodingKeys: String, CodingKey { case runID = "run_id", configurationRevision = "configuration_revision", profile }
 }
 

@@ -65,6 +65,7 @@
     import { identitySolid } from '../lib/identityColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import { PERMISSION_PROFILE_MODES } from '../lib/securityPolicy';
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
@@ -1067,14 +1068,12 @@
     let accessButton = $state<HTMLButtonElement>();
     let accessPanel = $state<HTMLDivElement>();
     function permissionName(profile: V2PermissionProfile) {
-        return profile === 'allow_all' ? t($locale, 'chatSession.allowAll')
-        : profile === 'cautious' ? t($locale, 'chatSession.cautious')
-        : t($locale, 'chatSession.workspaceAuto');
+        return t($locale, `securityPolicy.mode.${profile}`);
     }
     const accessLabel = $derived(
         permissionSaving ? t($locale, 'models.saving')
         : permissionProfile ? permissionName(permissionProfile)
-        : t($locale, 'chatSession.permission')
+        : t($locale, 'securityPolicy.mode.label')
     );
     let canonicalError = $state<CanonicalError | null>(null);
     let recoveringError = $state(false);
@@ -4547,7 +4546,7 @@
         <div class="composer-permission-anchor">
             <button type="button" class="composer-context-pill permission-control" bind:this={accessButton}
                 class:active={accessOpen} class:unrestricted={selectedExecutionBackend === 'nola' && permissionProfile === 'allow_all'}
-                aria-expanded={accessOpen} aria-label={[t($locale, 'chatSession.permission'), accessSummary].join(' · ')}
+                aria-expanded={accessOpen} aria-label={[t($locale, 'securityPolicy.mode.label'), accessSummary].join(' · ')}
                 title={accessSummary} disabled={loading} onclick={toggleAccess}>
                 <svg class="permission-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M12 3 4 6v6c0 4.5 4 7.5 8 9 4-1.5 8-4.5 8-9V6Z" />
@@ -4569,15 +4568,13 @@
             {#if accessOpen}
                 <div class="toolset-popover" bind:this={accessPanel} transition:fly={{ y: 6, duration: 150 }}>
                     <label class="access-mode">
-                        {t($locale, 'chatSession.permission')}
-                        <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
+                        {t($locale, 'securityPolicy.mode.label')}
+                        <select class="toolbar-select" aria-label={t($locale, 'securityPolicy.mode.label')}
                             value={permissionChange?.profile ?? permissionProfile ?? ''}
                             disabled={permissionSaving || permissionReadFailed || loading || hydratingControls || slashExecuting || (sending && !streaming) || (!active && conversationWriting)}
                             onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
-                            {#if !permissionProfile}<option value="" disabled>{t($locale, 'chatSession.permission')}</option>{/if}
-                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                            <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                            <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
+                            {#if !permissionProfile}<option value="" disabled>{t($locale, 'securityPolicy.mode.label')}</option>{/if}
+                            {#each PERMISSION_PROFILE_MODES as mode}<option value={mode}>{permissionName(mode)}</option>{/each}
                         </select>
                     </label>
                     {#if selectedExecutionBackend === 'nola'}

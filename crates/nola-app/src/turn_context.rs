@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use crate::config::AppliedConfig;
 use crate::json_args::JsonValueExt;
 use crate::security_policy::{
-    load_explicit_domain_policies, load_security_policy, SecurityPolicySnapshot, ToolDomainDecision,
+    load_security_policy, SecurityPolicySnapshot, ToolDomainDecision,
 };
 
 /// Read the exact user text used by both queue binding and host admission.
@@ -62,7 +62,6 @@ pub(crate) fn conversation_engine(
 #[derive(Debug, Clone)]
 pub struct ResolvedTurnPolicy {
     pub security_policy: SecurityPolicySnapshot,
-    pub explicit_domains: BTreeSet<String>,
     pub network_allowed: bool,
     pub external_agents_allowed: bool,
     pub enable_local_dev_tools: bool,
@@ -81,7 +80,7 @@ pub struct ResolvedTurnPolicy {
 /// - Derives `enable_local_dev_tools` from
 ///   `security_policy.tool_policy.enable_local_dev_tools`.
 /// - Resolves `auto_recall_memory` from `explicit_auto_recall` (when supplied) or
-///   `security_policy.data_boundary.auto_recall_memory_default`.
+///   `nola_modules::memory::brings_memories`.
 /// - Resolves `effective_permission_profile` consistently with `runtime_state` and
 ///   `security_policy.tool_policy.default_permission_profile`.
 pub fn resolve_turn_policy(
@@ -131,7 +130,6 @@ fn configured_turn_policy(
     store: &Store, cfg: &AppliedConfig, conv_id: Option<&str>, explicit_auto_recall: Option<bool>,
 ) -> ResolvedTurnPolicy {
     let security_policy = load_security_policy(store, cfg);
-    let explicit_domains = load_explicit_domain_policies(store);
 
     let cfg_allows_network = !cfg
         .network_policy
@@ -145,9 +143,7 @@ fn configured_turn_policy(
 
     let enable_local_dev_tools = security_policy.tool_policy.enable_local_dev_tools;
 
-    let auto_recall_memory = explicit_auto_recall
-        .or_else(|| conv_id.and_then(|id| load_conversation_memory_override(store, id)))
-        .unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
+    let auto_recall_memory = explicit_auto_recall.unwrap_or_else(|| nola_modules::memory::brings_memories(store, conv_id));
 
     // The security page saves its default profile here too.
     let has_saved_profile = store.get_kv("agent_settings").ok().flatten().is_some_and(|v| {
@@ -169,31 +165,12 @@ fn configured_turn_policy(
 
     ResolvedTurnPolicy {
         security_policy,
-        explicit_domains,
         network_allowed,
         external_agents_allowed,
         enable_local_dev_tools,
         auto_recall_memory,
         effective_permission_profile: default_profile,
     }
-}
-
-/// Read the per-conversation long-term memory override from `conv_settings:{conv_id}`
-/// (supporting both JSON object and JSON-encoded string storage formats).
-fn load_conversation_memory_override(store: &Store, conv_id: &str) -> Option<bool> {
-    let raw = store.get_kv(&format!("conv_settings:{conv_id}")).ok().flatten()?;
-    let parsed: Option<Value> = match raw {
-        Value::Object(_) => Some(raw),
-        Value::String(ref s) => serde_json::from_str(s).ok(),
-        _ => None,
-    };
-    let obj = parsed.as_ref()?.as_object()?;
-    for key in ["memoryEnabledOverride", "memory_enabled_override", "memory_enabled", "auto_recall_memory"] {
-        if let Some(b) = obj.get(key).and_then(Value::as_bool) {
-            return Some(b);
-        }
-    }
-    None
 }
 
 /// Gate external agent execution against the resolved security policy.
@@ -206,12 +183,6 @@ pub fn ensure_external_agent_allowed(policy: &ResolvedTurnPolicy) -> Result<(), 
                 .into(),
         )
     }
-}
-
-pub use nola_modules::tool_policy::apply_local_dev_tools_policy;
-
-pub fn apply_security_domain_policies(policy: &mut EffectivePolicy, turn: &ResolvedTurnPolicy) {
-    turn.security_policy.tool_policy.domain_policies.apply(policy, &turn.explicit_domains);
 }
 
 /// Resolve explicit expert references against the local directory. A selected ID
@@ -332,7 +303,8 @@ pub(crate) fn external_backend_route(
     }
 }
 
-/// Load and hydrate `EffectivePolicy` with store permission rules, local dev tools, and security domains.
+/// The rules of a turn. An external agent asks these directly. A run of the engine reads the saved
+/// rules and limits again by itself.
 pub(crate) fn hydrate_effective_policy(
     store: &Store,
     workspace: &Path,
@@ -355,8 +327,7 @@ pub(crate) fn hydrate_effective_policy(
     }
     policy.network_allowed = network_allowed;
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
-    apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
-    apply_security_domain_policies(&mut policy, turn_policy);
+    policy.apply_saved_limits(store);
     policy
 }
 

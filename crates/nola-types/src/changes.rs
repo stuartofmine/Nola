@@ -99,7 +99,7 @@ impl ChangeTopic {
             "permission_rules" | "security_policy_v1" => &[Permissions],
             "agent_settings" => &[Settings, Permissions],
             "notification_preferences" => &[Notifications, Settings],
-            "assistant_memory_default" | "assistant_retrieval_default" => &[Settings, Memory],
+            "assistant_memory_default" => &[Settings, Memory],
             "product_setting" | "tui_locale" => &[Settings],
             "latest_update_snapshot" => &[Updates],
             "paired_worker" | "paired_latest" | "relay" => &[Devices],

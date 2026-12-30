@@ -16,7 +16,6 @@
         PERMISSION_PROFILE_MODES,
         PII_REDACTION_MODES,
         TOOL_DOMAINS,
-        TOOL_DOMAIN_DECISIONS,
         fetchSecurityPolicy,
         parseUniqueLines,
         patchSecurityPolicy,
@@ -39,11 +38,8 @@
 
     let confirmation: ConfirmationHandle;
     function ruleActionLabel(action: string): string {
-        const normalized = action.trim().toLowerCase();
-        if (normalized === 'allow') return t($locale, 'securityPolicy.decision.allow');
-        if (normalized === 'deny') return t($locale, 'securityPolicy.decision.deny');
-        if (normalized === 'ask') return t($locale, 'securityPolicy.decision.ask');
-        return action;
+        const known = action.trim().toLowerCase();
+        return ['allow', 'ask', 'deny'].includes(known) ? t($locale, `securityPolicy.rules.action.${known}`) : action;
     }
 
     let activeSubTab = $state<SubTab>('data_boundary');
@@ -182,9 +178,9 @@
         if (!policy || policy.permission_profile === mode) return;
         if (mode === 'allow_all') {
             const confirmed = await confirmation.ask({
-                title: t($locale, 'agentAccess.allowAllTitle'),
-                description: t($locale, 'agentAccess.allowAllBody'),
-                confirmLabel: t($locale, 'agentAccess.allowAllConfirm'),
+                title: t($locale, 'securityPolicy.allowAll.title'),
+                description: t($locale, 'securityPolicy.allowAll.body'),
+                confirmLabel: t($locale, 'securityPolicy.allowAll.confirm'),
                 destructive: true,
             });
             if (!confirmed || disposed) return;
@@ -374,13 +370,6 @@
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
                 {#if !policy.memory_host_allowed}<p role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
-                <label class="toggle-row">
-                    <input type="checkbox" role="switch" checked={policy.retrieval_default} disabled={busy}
-                        onchange={e => policy && changePolicyControl(e.currentTarget, policy.retrieval_default, {
-                            retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' },
-                        })} />
-                    <span>{t($locale, 'securityPolicy.retrievalDefault')}</span>
-                </label>
             </section>
 
             <section class="card preferences-card policy-section" aria-labelledby="sec-ds-disclosure-title">
@@ -437,7 +426,7 @@
                                 <span class="muted small">{t($locale, `securityPolicy.domainDesc.${domain}`)}</span>
                             </div>
                             <div class="tabs" use:slideTabs={policy.tool_domains[domain]} role="group" aria-label={t($locale, `securityPolicy.domain.${domain}`)}>
-                                {#each TOOL_DOMAIN_DECISIONS as decision}
+                                {#each policy.tool_choices[domain] as decision}
                                     <button type="button" aria-pressed={policy.tool_domains[domain] === decision} data-decision={decision} disabled={busy} onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}>
                                         {t($locale, `securityPolicy.decision.${decision}`)}
                                     </button>
@@ -455,9 +444,9 @@
                         onchange={e => policy && changePolicyControl(e.currentTarget, policy.enable_local_dev_tools, {
                             enable_local_dev_tools: e.currentTarget.checked,
                         })} />
-                    <span>{t($locale, 'agentAccess.enableDevTools')}</span>
+                    <span>{t($locale, 'securityPolicy.devTools.label')}</span>
                 </label>
-                <p>{t($locale, 'agentAccess.devHint')}</p>
+                <p>{t($locale, 'securityPolicy.devTools.hint')}</p>
                 <div class="field-group">
                     <div class="field-label-row">
                         <label for="sec-default-workspace-dir">{t($locale, 'agentAccess.defaultWorkspaceDir')}</label>
@@ -528,7 +517,7 @@
 
             <section class="card preferences-card policy-section" aria-labelledby="sec-prefixes-title">
                 <h3 id="sec-prefixes-title">{t($locale, 'securityPolicy.prefixes.title')}</h3>
-                <p class="muted">{t($locale, 'agentAccess.prefixHint')}</p>
+                <p class="muted">{t($locale, 'securityPolicy.prefixes.hint')}</p>
                 <textarea rows="4" spellcheck="false" bind:value={bashPrefixesDraft} disabled={busy} placeholder={t($locale, 'securityPolicy.prefixes.placeholder')}></textarea>
                 <div class="actions">
                     <button type="button" class="primary" disabled={busy || !prefixesDirty} onclick={() => void applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) })}>{t($locale, 'securityPolicy.prefixes.save')}</button>
@@ -659,5 +648,11 @@
     .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @media (pointer: coarse), (max-width: 760px) {
         .dir-chip-remove { min-width: 44px; min-height: 44px; padding: 0 8px; }
+    }
+    /* On a phone the choice stands beside the name, and what it means runs below both. */
+    @media (max-width: 760px) {
+        .policy-row-info:has(+ select) { display: contents; }
+        .policy-row-info:has(+ select) > strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+        .policy-row-info:has(+ select) > .small { order: 1; flex: 1 0 100%; padding-bottom: 6px; }
     }
 </style>

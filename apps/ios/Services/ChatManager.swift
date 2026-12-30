@@ -37,7 +37,6 @@ nonisolated extension ModelInfo {
         let metadata: [String: String]?
         let attachments: [ModelInput.Attachment]
         let responseStyle: PromptResponseStyle
-        let retrievalEnabled: Bool
         let preferredHostID: String
         let hybridToolsEnabled: Bool
         let hybridCapabilities: Set<String>
@@ -90,7 +89,6 @@ nonisolated extension ModelInfo {
         guard runs[owner] == nil else { return }
         let identity = prepared.identity.visibleAssistantMessageID, execution = prepared.execution, submittedDraft = prepared.draft
         execution.beginSubmissionAttempt()
-        execution.enableRetrieval = input.retrievalEnabled
         execution.preferredNativeAppHostId = input.preferredHostID
         execution.hybridDeviceToolsEnabled = input.hybridToolsEnabled
         execution.hybridDeviceCapabilities = input.hybridCapabilities
@@ -273,10 +271,10 @@ public final class ChatManager: ObservableObject {
     var permissionConfigurationRunIDs: [UUID: String] = [:]
     @Published var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
     var permissionOwnerProjectionRunID: String?
-    var permissionCommittedModes: [UUID: IOSPermissionMode] = [:]
-    var draftPermissionSelection: IOSPermissionMode?
+    var permissionCommittedModes: [UUID: ApplePermissionMode] = [:]
+    var draftPermissionSelection: ApplePermissionMode?
     /// Chosen for this draft, or else the default from Permissions & Data.
-    public var draftPermissionMode: IOSPermissionMode {
+    public var draftPermissionMode: ApplePermissionMode {
         get { draftPermissionSelection ?? container.applicationRuntime.defaultPermissionMode() }
         set { draftPermissionSelection = newValue }
     }
@@ -298,8 +296,6 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var currentExecutionBackend: String = "nola"
     @Published public var preferredNativeAppHostId: String = ""
     @Published public var modelFallbackNotice: String? = nil
-    @Published public var enableRetrieval: Bool = false
-    @Published public var retrievalInProgress: Bool = false
     /// Why the live reply waits, in the words of Core. Gone as soon as it goes on.
     @Published var modelRetry: String?
     var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
@@ -628,7 +624,6 @@ public final class ChatManager: ObservableObject {
         cancelHostPermissionInteraction(); clearPendingV2UserQuestions()
         v2CompactionSummary = nil; localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
         localAgentPermissionQueue.removeAll(); localAgentPermissionDecisions.removeAll()
-        retrievalInProgress = false
         activeCoreAgentTurnPump?.cancel(); activeCoreAgentTurnPump = nil
         activeCoreAgentTurnTask?.cancel(); activeCoreAgentTurnTask = nil
         processingState = .idle
@@ -745,7 +740,7 @@ public final class ChatManager: ObservableObject {
             committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedAssistantJournalBatch = []; committedJournalPresentation = nil
             agentTraceProjection = AgentRunProjection(); agentTaskProjection = AgentCoreTaskProjection()
             agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
-            currentTokenCount = 0; retrievalInProgress = false; modelRetry = nil; thinkingFinished = false; sourceReferences = []
+            currentTokenCount = 0; modelRetry = nil; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
             remoteRunNeedsResume = false; remoteSubmissionPending = false; remoteRunObservationError = nil
@@ -812,7 +807,6 @@ public final class ChatManager: ObservableObject {
         bind(session.$localAgentScopedResourceRequest, to: \.localAgentScopedResourceRequest)
         bindEq(session.$currentTokenCount, to: \.currentTokenCount)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
-        bindEq(session.$retrievalInProgress, to: \.retrievalInProgress)
         bindEq(session.$modelRetry, to: \.modelRetry)
         bindEq(session.$remoteRunNeedsResume, to: \.remoteRunNeedsResume)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
@@ -856,7 +850,6 @@ public final class ChatManager: ObservableObject {
             bridgeScopedResourceContinuation?.resume(returning: nil); bridgeScopedResourceContinuation = nil
             localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
             localAgentPermissionQueue.removeAll(); localAgentPermissionDecisions.removeAll()
-            if retrievalInProgress { retrievalInProgress = false }
             thinkingFinished = true
             processingState = .streaming(progress: 0)
         }
@@ -1039,7 +1032,6 @@ public final class ChatManager: ObservableObject {
     }
 
     public func getStateDescription() -> String {
-        if retrievalInProgress { return L10n.chatRetrievalInProgress }
         switch processingState {
         case .idle: return L10n.chatStateIdle
         case .loadingLocalModel: return L10n.chatStateLoadingLocal
@@ -1052,7 +1044,6 @@ public final class ChatManager: ObservableObject {
     }
 
     public func getStateIcon() -> String {
-        if retrievalInProgress { return "magnifyingglass" }
         switch processingState {
         case .idle: return "checkmark.circle"
         case .loadingLocalModel, .processingWithLocal, .processingWithCloud, .streaming: return "hourglass"
@@ -1062,7 +1053,6 @@ public final class ChatManager: ObservableObject {
     }
 
     public func getStateColor() -> Color {
-        if retrievalInProgress { return Color.purple }
         switch processingState {
         case .idle: return .gray
         case .loadingLocalModel, .processingWithLocal, .processingWithCloud, .streaming: return .blue

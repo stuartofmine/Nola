@@ -49,10 +49,10 @@ nonisolated public struct Conversation: Identifiable, Codable {
     public var promptResponseStyle: PromptResponseStyle? = nil
     public var externalExecutionSessions: [String: String]
     public var persistenceEnabled: Bool
-    public var permissionMode: IOSPermissionMode
+    public var permissionMode: ApplePermissionMode
     public var compactedMemoryEntries: [CompactedMemoryEntry]
 
-    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: IOSPermissionMode = .workspaceAuto, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
+    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: ApplePermissionMode = .workspaceAuto, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
         self.id = id; self.title = title; self.createdAt = createdAt; self.lastActiveAt = lastActiveAt; self.language = language
         self.sessionMemory = sessionMemory; self.knowledgePoints = knowledgePoints; self.wiki = wiki; self.lastCompactedAt = lastCompactedAt
         self.selectedPromptTemplateID = selectedPromptTemplateID; self.dataSourceOverrides = dataSourceOverrides
@@ -87,7 +87,7 @@ nonisolated public struct Conversation: Identifiable, Codable {
         executionBackend = try v.decode(String.self, forKey: .executionBackend)
         externalExecutionSessions = try v.decode([String: String].self, forKey: .externalExecutionSessions)
         persistenceEnabled = try v.decode(Bool.self, forKey: .persistenceEnabled)
-        permissionMode = v.contains(.permissionMode) ? try v.decode(IOSPermissionMode.self, forKey: .permissionMode) : .workspaceAuto
+        permissionMode = v.contains(.permissionMode) ? try v.decode(ApplePermissionMode.self, forKey: .permissionMode) : .workspaceAuto
         compactedMemoryEntries = try v.decode([CompactedMemoryEntry].self, forKey: .compactedMemoryEntries)
     }
 }
@@ -154,14 +154,14 @@ nonisolated protocol ConversationGenerationOverrideStore: AnyObject {
 nonisolated struct IOSHostBotBinding: Sendable {
     let conversationID: UUID
     let identity: AppleBotReplyIdentity
-    let permission: IOSPermissionMode
+    let permission: ApplePermissionMode
     let modelOverride: String?
 }
 
 nonisolated protocol ConfiguredConversationCreationStore: AnyObject, Sendable {
     func attachHostBot(_ binding: IOSHostBotBinding, model: ModelInfo, parameters: ModelParameters, recovering: Bool) throws
-    func createConversation(title: String?, language: String?, permission: IOSPermissionMode?) throws -> Conversation
-    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters, permission: IOSPermissionMode?) throws -> Conversation
+    func createConversation(title: String?, language: String?, permission: ApplePermissionMode?) throws -> Conversation
+    func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters, permission: ApplePermissionMode?) throws -> Conversation
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws
 }
 
@@ -171,14 +171,14 @@ nonisolated struct IOSConversationPermissionError: LocalizedError {
 
 extension IOSApplicationRuntime {
     /// What a chat without a mode of its own uses.
-    func defaultPermissionMode() -> IOSPermissionMode {
-        (try? AppleDirectoryPreference(key: "assistant.default_permission_profile", fallback: IOSPermissionMode.workspaceAuto).read(from: self).value) ?? .workspaceAuto
+    func defaultPermissionMode() -> ApplePermissionMode {
+        (try? AppleDirectoryPreference(key: "assistant.default_permission_profile", fallback: ApplePermissionMode.workspaceAuto).read(from: self).value) ?? .workspaceAuto
     }
 
-    func effectivePermissions(for owner: String) throws -> IOSPermissionMode {
+    func effectivePermissions(for owner: String) throws -> ApplePermissionMode {
         guard let control: AppleConversationControlState = try? executeQuery(
             AppleDynamicRPCCommand(type: "conversation_control_get", ["conversation_id": owner])
-        ), let mode = IOSPermissionMode(rawValue: control.permissionProfile) else {
+        ), let mode = ApplePermissionMode(rawValue: control.permissionProfile) else {
             throw IOSConversationPermissionError()
         }
         return mode
@@ -218,7 +218,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try createConversation(title: title, language: language, permission: .workspaceAuto)
     }
 
-    func createConversation(title: String?, language: String?, permission: IOSPermissionMode?) throws -> Conversation {
+    func createConversation(title: String?, language: String?, permission: ApplePermissionMode?) throws -> Conversation {
         try queue.sync {
             let now = Date()
             let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language,
@@ -252,7 +252,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
     }
 
     func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters,
-                                      permission: IOSPermissionMode?) throws -> Conversation {
+                                      permission: ApplePermissionMode?) throws -> Conversation {
         try createConfiguredConversation(title: title, language: language, model: model, parameters: parameters,
                                         permission: permission, hostBot: nil)
     }
@@ -279,7 +279,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
     }
 
     private func createConfiguredConversation(title: String?, language: String?, model: ModelInfo,
-                                              parameters: ModelParameters, permission: IOSPermissionMode?,
+                                              parameters: ModelParameters, permission: ApplePermissionMode?,
                                               hostBot: IOSHostBotBinding?) throws -> Conversation {
         try queue.sync {
             let now = Date()
@@ -305,7 +305,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         }
     }
 
-    private func create(_ conversation: Conversation, settings: String, permission: IOSPermissionMode?) throws -> Conversation {
+    private func create(_ conversation: Conversation, settings: String, permission: ApplePermissionMode?) throws -> Conversation {
         let id = conversation.id.uuidString
         try applicationRuntime.createConversation(id: id, title: conversation.title ?? "", settingsJSON: settings, createdAtMs: conversation.createdAt.millisecondsSince1970, updatedAtMs: conversation.lastActiveAt.millisecondsSince1970)
         guard let created = try applicationRuntime.loadConversationHeader(id: id) else { throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable") }
@@ -584,7 +584,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys]), as: UTF8.self))
     }
 
-    private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil, initialPermission: IOSPermissionMode? = nil) throws -> String {
+    private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil, initialPermission: ApplePermissionMode? = nil) throws -> String {
         var settings = conversation
         if !settings.dataSourceOverrides.isEmpty {
             let canonicalIDs = Set(try applicationRuntime.listDataSources().map(\.id))
@@ -608,14 +608,14 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         return String(decoding: try JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]), as: UTF8.self)
     }
 
-    private func permissionMode(for owner: String, fields: [String: Any]) throws -> IOSPermissionMode {
+    private func permissionMode(for owner: String, fields: [String: Any]) throws -> ApplePermissionMode {
         // Match Core's stored_permission precedence for conversation settings.
         // A missing profile inherits Core's default. A malformed value must block dispatch.
         for key in ["permissionModeRawValue", "permissionProfile", "permission_profile"] {
             guard let value = fields[key], !(value is NSNull) else { continue }
             guard let raw = value as? String else { throw IOSConversationPermissionError() }
             if raw.isEmpty { continue }
-            guard let mode = IOSPermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            guard let mode = ApplePermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 throw IOSConversationPermissionError()
             }
             return mode
@@ -785,12 +785,12 @@ nonisolated enum IOSConversationSettingsObject {
     // A new, unbound draft can select permissions before there is a Host
     // session. Core mirrors a later permission PATCH into both spellings.
     // Never replay that mirror, a Bot policy or an inherited default.
-    static func initialHostPermission(_ tail: IOSCanonicalConversation, confirmed: Conversation) throws -> IOSPermissionMode? {
+    static func initialHostPermission(_ tail: IOSCanonicalConversation, confirmed: Conversation) throws -> ApplePermissionMode? {
         guard tail.messages.isEmpty, confirmed.botIdentity == nil else { return nil }
         let settings = try decode(tail.settingsJSON)
         guard settings["permissionProfile"] == nil, settings["permission_profile"] == nil,
               let raw = settings["permissionModeRawValue"] as? String, !raw.isEmpty else { return nil }
-        guard IOSPermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) == confirmed.permissionMode else {
+        guard ApplePermissionMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) == confirmed.permissionMode else {
             throw IOSConversationPermissionError()
         }
         return confirmed.permissionMode
@@ -838,7 +838,7 @@ nonisolated private struct IOSConversationSettings: Encodable {
     let promptResponseStyle: PromptResponseStyle?
     let externalExecutionSessions: [String: String]
     let persistenceEnabled: Bool
-    let permissionMode: IOSPermissionMode?
+    let permissionMode: ApplePermissionMode?
     let compactedMemoryEntries: [CompactedMemoryEntry]
 
     init(_ c: Conversation) {

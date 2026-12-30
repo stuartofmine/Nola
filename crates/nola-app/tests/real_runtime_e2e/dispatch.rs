@@ -477,6 +477,17 @@ fn real_dispatch_to_nola_can_work_in_its_copy() {
         assert_eq!(std::fs::read_to_string(root.join("made.txt")).unwrap(), "made\n");
         assert!(!root.join(".env").exists(), "a secret file needs someone to allow it");
     }
+    // A type of tool that the person switched off stays off in work that Nola hands out to itself.
+    assert!(host.http.post(format!("{}/api/security/policy", host.base)).header("Origin", &host.base)
+        .json(&json!({"domain_policies": {"files": "deny"}})).send().unwrap().status().is_success());
+    let last = host.home.join("last");
+    std::fs::create_dir(&last).unwrap();
+    std::fs::write(last.join("shared.txt"), "one\n").unwrap();
+    let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": last, "items": [
+        {"id": "own", "title": "own", "backend": "nola", "prompt": "Make the file.", "verify_cmd": "test ! -e made.txt"}]}));
+    assert_eq!(status, 200, "{made}");
+    let done = host.finished(text(&made["run"]["id"]));
+    assert_eq!((&item(&done, "own")["output_summary"], &item(&done, "own")["files_changed"]), (&json!("All done."), &json!(0)), "{done:#}");
 }
 
 /// A reply that only hands out work ends its program at once, on the Mac after every reply.

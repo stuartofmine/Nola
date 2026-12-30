@@ -609,6 +609,7 @@
                         <p class="muted">{[
                             Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy,
                             sourceKindLabel(source.kind, $locale),
+                            ...(source.privacy === 'local-only' ? [t($locale, 'securityPolicy.dataSources.localOnly')] : []),
                             ...(source.validationContract ? [`${source.validationContract.recordCount} ${t($locale, 'data_sources.contract.records')}`, resultTime(source.validationContract.validatedAt, $locale)] : []),
                         ].join(' · ')}</p>
                         <div class="actions">
@@ -665,6 +666,8 @@
                 {/if}
                 <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
                 {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="source-guidance">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
+                <label class="toggle-row"><input type="checkbox" role="switch" bind:checked={draft.cloud} /><span>{t($locale, 'securityPolicy.dataSources.allowCloud')}</span></label>
+                <p class="source-guidance">{t($locale, 'securityPolicy.dataSources.cloudHint')}</p>
             </fieldset>
             {#if existing?.validationContract}
                 <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>

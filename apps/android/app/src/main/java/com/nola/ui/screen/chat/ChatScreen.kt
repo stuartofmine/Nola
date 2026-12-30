@@ -229,6 +229,7 @@ import com.nola.ui.components.nolaPrimaryButtonBorder
 import com.nola.ui.components.nolaPrimaryButtonColors
 import com.nola.ui.components.nolaTactilePress
 import com.nola.ui.components.rememberNolaHaptics
+import com.nola.ui.components.rememberPermissionStrings
 import com.nola.ui.screen.intelligence.IntelligenceEntryKind
 import com.nola.ui.screen.intelligence.IntelligenceViewModel
 import com.nola.ui.screen.models.HostPairingSheet
@@ -761,6 +762,7 @@ internal fun ChatScreen(
         (' ' !in mentionQuery || mentionCandidates.isNotEmpty())
     val context = LocalContext.current
     var commandError by remember(state.conversationId) { mutableStateOf<String?>(null) }
+    val permissionWords = rememberPermissionStrings()
     var slashCommandOutput by remember(composerDraft) { mutableStateOf<CommandDisplay?>(null) }
     var commandDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var attachments by composerDraft.attachments
@@ -2200,7 +2202,7 @@ internal fun ChatScreen(
                         modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).testTag("chat.controls.permission"),
                     ) {
                         Column {
-                            Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(permissionModeLabel(state.failedPermissionMode ?: state.permissionMode)))
+                            Text(permissionWords("mode.label") + ": " + permissionWords.mode(state.failedPermissionMode ?: state.permissionMode))
                             Text(stringResource(when (permissionStatus) {
                                 "saving" -> R.string.chat_permission_state_saving
                                 "failed" -> R.string.chat_permission_state_failed
@@ -2424,7 +2426,7 @@ internal fun ChatScreen(
                 permissionControl = {
                     var showPermissionModeMenu by remember { mutableStateOf(false) }
                     Box {
-                        val permLabel = stringResource(permissionModeLabel(state.permissionMode))
+                        val permLabel = permissionWords.mode(state.permissionMode)
                         ConversationAccessMenu(
                             model = viewModel,
                             owner = if (state.executionHostBinding == null) viewModel.toolsetOwner(state.conversationId) else null,
@@ -2439,7 +2441,7 @@ internal fun ChatScreen(
                                         com.nola.core.AndroidAgentPermissionMode.AllowAll -> NolaIcons.Warning
                                         com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> NolaIcons.Shield
                                     },
-                                    contentDescription = stringResource(R.string.chat_permission_mode) + ", " + permLabel,
+                                    contentDescription = permissionWords("mode.label") + ", " + permLabel,
                                     tint = when {
                                         state.permissionSaveFailed -> MaterialTheme.colorScheme.error
                                         state.permissionSaving -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -2452,13 +2454,13 @@ internal fun ChatScreen(
                             onDismissRequest = { showPermissionModeMenu = false },
                         ) {
                             Text(
-                                stringResource(R.string.chat_permission_mode),
+                                permissionWords("mode.label"),
                                 modifier = Modifier.padding(12.dp),
                                 style = MaterialTheme.typography.labelMedium,
                             )
                             com.nola.core.AndroidAgentPermissionMode.entries.forEach { mode ->
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(permissionModeLabel(mode))) },
+                                    text = { Text(permissionWords.mode(mode)) },
                                     trailingIcon = {
                                         if (state.permissionMode == mode) {
                                             Icon(NolaIcons.Check, contentDescription = null)

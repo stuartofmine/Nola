@@ -795,7 +795,7 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithTag("chat.permissionMode.cautious").performProductClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(hasTestTag("chat.composer.permissionMode") and isEnabled() and
-                hasContentDescription(context.getString(R.string.chat_permission_mode_cautious), substring = true)).fetchSemanticsNodes().isNotEmpty()
+                hasContentDescription(com.nola.ui.components.PermissionStrings(context).mode(AndroidAgentPermissionMode.Cautious), substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
         val prior = runtime.listConversations().map { it.id }.toSet()
         val file = File(runtime.databaseFile.parentFile, "review.txt")
@@ -869,7 +869,7 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().size == 1 }
         composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
         val cautious = hasTestTag("chat.composer.permissionMode") and isEnabled() and
-            hasContentDescription(context.getString(R.string.chat_permission_mode_cautious), substring = true)
+            hasContentDescription(com.nola.ui.components.PermissionStrings(context).mode(AndroidAgentPermissionMode.Cautious), substring = true)
         val editor = hasTestTag("chat.composer.input") and isEnabled()
         composeRule.waitUntil(20_000) {
             composeRule.onAllNodes(cautious).fetchSemanticsNodes().size == 1 &&

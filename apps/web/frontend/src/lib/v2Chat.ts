@@ -395,7 +395,7 @@ export interface V2WorkspaceCheckpoint { id: string; label: string; summary?: st
 export interface V2DataSourceItem { id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean; }
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
-    wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null; useRetrieval?: boolean;
+    wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null;
 }
 interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopReason?: string; error?: string; }
 
@@ -764,7 +764,6 @@ export async function getV2ConversationConfiguration(
         selectedModelId: rawModelId || undefined,
         configurationRevision: pickNum(res, 'configurationRevision'),
         memoryEnabledOverride: pickBool(res, 'memoryEnabledOverride', 'memory_enabled_override') ?? null,
-        useRetrieval: pickBool(res, 'useRetrieval', 'use_retrieval') ?? true,
     };
 }
 
@@ -778,7 +777,6 @@ export async function patchV2ConversationConfiguration(
         selectedModelId?: string;
         selectedModelSource?: string;
         memoryEnabledOverride?: boolean | null;
-        useRetrieval?: boolean;
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Obj }> {

@@ -819,7 +819,7 @@ struct MacSettingsView: View {
     private let hostConfigurationStore: MacRemoteHostConfigurationStore
     @AppStorage(MacManagedNolaServer.enabledKey) private var managedServerEnabled = false
     @AppStorage(MacManagedNolaServer.permissionProfileKey)
-    private var managedServerPermissionProfile = MacPermissionMode.workspaceAuto.permissionProfile
+    private var managedServerPermissionProfile = ApplePermissionMode.workspaceAuto.rawValue
     @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = MacManagedTailcatConfiguration.defaultEnabled()
     @AppStorage(MacManagedNolaServer.tailcatHelperPathKey) private var managedServerTailcatHelperPath = ""
     @AppStorage(MacManagedNolaServer.tailcatHelperSHA256Key) private var managedServerTailcatHelperSHA256 = ""
@@ -1320,7 +1320,7 @@ struct MacSettingsView: View {
 
             if managedServerPermissionModeIsEditable {
                 Picker(macSettingsText("mac.settings.server.permission_mode", "Server permission mode"), selection: $managedServerPermissionProfile) {
-                    ForEach(MacPermissionMode.allCases) { mode in Text(mode.title).tag(mode.permissionProfile) }
+                    ForEach(ApplePermissionMode.allCases) { mode in Text(mode.title).tag(mode.rawValue) }
                 }.pickerStyle(.segmented)
             } else if let mode = managedServerPermissionMode {
                 LabeledContent(macSettingsText("mac.settings.server.permission_mode", "Server permission mode")) { Label(mode.title, systemImage: "shield").foregroundStyle(.primary) }
@@ -1437,8 +1437,8 @@ struct MacSettingsView: View {
         withAnimation(MacDesignTokens.Motion.reveal) { serverCopyFeedback = feedback }
     }
 
-    private var managedServerPermissionMode: MacPermissionMode? {
-        MacPermissionMode(rawValue: managedServerPermissionProfile)
+    private var managedServerPermissionMode: ApplePermissionMode? {
+        ApplePermissionMode(rawValue: managedServerPermissionProfile)
     }
 
     private var managedServerPermissionModeIsEditable: Bool {

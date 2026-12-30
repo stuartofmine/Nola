@@ -16,6 +16,8 @@ export type DataSourceContract = {
 export type DataSource = {
     id: string; name: string; kind: string; location: string; accessPolicy: string;
     revision: number; maximumAgeMinutes: number;
+    /** Core always says who may receive it. */
+    privacy: 'local-only' | 'allow-cloud-context';
     validationContract?: DataSourceContract | null; lastError?: string; updatedAt?: string;
     metadata?: Record<string, unknown>;
 };
@@ -24,7 +26,7 @@ export type SourceUsage = {
     conversationId?: string; usedAt: string; disclosedToCloud?: boolean | null;
 };
 export type SourceDraft = {
-    name: string; kind: string; location: string; accessPolicy: string; maximumAgeMinutes: string;
+    name: string; kind: string; location: string; accessPolicy: string; maximumAgeMinutes: string; cloud: boolean;
     imapUsername: string; imapPassword: string; imapMailbox: string;
 };
 export class DataSourceError extends Error {
@@ -75,6 +77,7 @@ export function sourceDraft(source?: DataSource): SourceDraft {
         location: source?.location ?? '',
         accessPolicy: source?.accessPolicy ?? 'conversationOptIn',
         maximumAgeMinutes: String(source?.maximumAgeMinutes ?? 60),
+        cloud: source?.privacy !== 'local-only',
         imapUsername: typeof meta.username === 'string' ? meta.username : '',
         imapPassword: '',
         imapMailbox: typeof meta.mailbox === 'string' && meta.mailbox.trim() ? meta.mailbox : 'INBOX',
@@ -85,7 +88,7 @@ export function sourcePayload(draft: SourceDraft) {
     if (!sourceKinds.includes(draft.kind as typeof sourceKinds[number]) || !sourcePolicies.includes(draft.accessPolicy as typeof sourcePolicies[number])) throw new DataSourceError('data_sources.error.unsupported');
     const age = Number(draft.maximumAgeMinutes);
     if (!Number.isSafeInteger(age) || age < 1 || age > 10080) throw new DataSourceError('data_sources.error.invalid_freshness');
-    const base: Record<string, unknown> = { name: draft.name.trim(), kind: draft.kind, location: draft.location.trim(), accessPolicy: draft.accessPolicy, maximumAgeMinutes: age };
+    const base: Record<string, unknown> = { name: draft.name.trim(), kind: draft.kind, location: draft.location.trim(), accessPolicy: draft.accessPolicy, maximumAgeMinutes: age, privacy: draft.cloud ? 'allow-cloud-context' : 'local-only' };
     if (draft.kind === 'imap') {
         if (!draft.imapUsername.trim()) throw new DataSourceError('data_sources.error.required_fields');
         base.metadata = {

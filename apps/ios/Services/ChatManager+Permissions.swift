@@ -230,7 +230,7 @@ extension ChatManager {
     }
 
 
-    public func setPermissionModeForCurrentConversation(_ mode: IOSPermissionMode) async throws {
+    public func setPermissionModeForCurrentConversation(_ mode: ApplePermissionMode) async throws {
         guard let conversationID = currentConversationId else {
             draftPermissionMode = mode
             return
@@ -307,7 +307,7 @@ extension ChatManager {
 
     func observeRemotePermissionPolicy(conversationID: UUID, execution: ChatManager,
                                                provider: WebAgentProvider, identity: IOSRemoteSubmissionIdentity,
-                                               saved: IOSRemotePermissionConfiguration, mode: IOSPermissionMode) {
+                                               saved: IOSRemotePermissionConfiguration, mode: ApplePermissionMode) {
         permissionPolicyObservationTasks[conversationID]?.cancel()
         // Source ACK remains observable when a later, independent mirror save fails.
         permissionPolicyObservationTasks[conversationID] = Task { @MainActor [weak self, weak execution] in
