@@ -6,6 +6,7 @@ import com.nola.core.bool
 import com.nola.core.int
 import com.nola.core.obj
 import com.nola.core.str
+import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelWireProtocol
 import com.nola.domain.model.providerMessages
@@ -58,6 +59,7 @@ internal object CoreRemoteLlmClient {
             put("endpoint", config.baseUrl)
             if (config.chatGptPlan == null) put("api_key", config.apiKey)
             put("model", config.model)
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
             put("max_output_tokens", config.maxCompletionTokens)
             put("stream", true)
             if (config.executionCapabilities.samplingParameters) {
@@ -120,12 +122,13 @@ internal object CoreRemoteLlmClient {
     }
 
     fun streamEvents(
+        runtime: AndroidApplicationRuntime,
         input: ModelInput,
         config: OpenAiProvider.Config,
     ): Flow<LlmStreamEvent> = flow {
         check(AgentCoreNative.isLlmStreamAvailable)
         val payload = buildCoreRequestPayload(input, config)
-        val handle = config.chatGptPlan?.startStream(payload) ?: AgentCoreNative.nativeLlmStreamStart(payload)
+        val handle = runtime.startModelStream(payload)
         if (handle == 0L) {
             throw IllegalStateException("Core remote LLM stream failed to start for model '${config.model}'")
         }

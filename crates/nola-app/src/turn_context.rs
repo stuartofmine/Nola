@@ -328,6 +328,7 @@ pub(crate) fn external_backend_route(
         reasoning_effort,
         prompt_cache_key: None,
         headers: Default::default(),
+        data_tier: None,
     }
 }
 

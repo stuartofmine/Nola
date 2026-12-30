@@ -699,6 +699,10 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
     Ok(resp)
 }
 
+fn data_tier(store: &Store, route: &ModelRouteConfig) -> Result<Option<nola_types::DataTrustTier>, StoreError> {
+    nola_store::data_tier::connection_tier(store, &route.connection_id)
+}
+
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
 pub struct AgentEngine {
@@ -804,9 +808,15 @@ impl AgentEngine {
         let session_id = session_id.to_owned();
         let guidance = self.runtime.as_ref().filter(|_| cfg.json_schema.is_none())
             .and_then(|rt| rt.attach_guidance(&self.store, &session_id, &cfg.cancel));
-        let (dc, dr) = (Arc::clone(&self.caller), cfg.route.clone());
+        // The choice in the settings counts, also for a run that already began.
+        cfg.route.data_tier = data_tier(&self.store, &cfg.route)?;
+        let registry = if cfg.route.receives_only_chat_text() { Arc::default() } else { Arc::clone(&self.registry) };
+        let (dc, dr, tiers) = (Arc::clone(&self.caller), cfg.route.clone(), self.store.clone());
         let mut run_ctx = ctx.clone()
-            .with_route_disclosure(move || dc.discloses_externally(&dr))
+            .with_route_disclosure(move || {
+                let mut route = dr.clone();
+                data_tier(&tiers, &dr).map_or(true, |tier| { route.data_tier = tier; dc.discloses_externally(&route) })
+            })
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
         let activities = Arc::new(TurnActivities::default());
@@ -823,7 +833,7 @@ impl AgentEngine {
 
         let state_key = format!("session_state:{session_id}");
         let mut active_policy = cfg.policy.clone();
-        let mut catalog = ToolCatalog::build_initial(&self.registry, cfg.host_capabilities, cfg.force_tool_set);
+        let mut catalog = ToolCatalog::build_initial(&registry, cfg.host_capabilities, cfg.force_tool_set);
         let mut session_usage = TokenUsage::default();
         let mut accounting = SessionAccounting::default();
         let mut state_revision: u64 = 0;
@@ -836,7 +846,7 @@ impl AgentEngine {
                 match deserialize_persisted_session_state(val) {
                     Ok((saved, recovered_legacy)) => {
                         let _ = &saved.policy;
-                        catalog.restore_activated(&saved.activated_tools, &self.registry);
+                        catalog.restore_activated(&saved.activated_tools, &registry);
                         learned_context_window = saved.learned_window(&cfg.route);
                         session_usage = saved.usage;
                         accounting = saved.accounting;
@@ -860,13 +870,13 @@ impl AgentEngine {
         // Restore the old prefix first. Newly available tools are appended,
         // never selected by matching the user's prompt.
         if cfg.json_schema.is_none() {
-            catalog.activate_tail(&self.registry.session_tools(&session_id), &self.registry);
+            catalog.activate_tail(&registry.session_tools(&session_id), &registry);
         }
         if cfg.frozen_system_blocks.iter().any(|b| b.id == "active_expert_mentions") {
-            catalog.activate_tail(&["delegate_expert".into()], &self.registry);
+            catalog.activate_tail(&["delegate_expert".into()], &registry);
         }
         if cfg.frozen_system_blocks.iter().any(|b| b.conversation_source_id().is_some()) {
-            catalog.activate_tail(&["document_search".into()], &self.registry);
+            catalog.activate_tail(&["document_search".into()], &registry);
         }
 
         self.store.with_write_tx(|tx| {
@@ -922,7 +932,7 @@ impl AgentEngine {
         let live_workspace: Arc<RwLock<PathBuf>> = Arc::new(RwLock::new(run_ctx.workspace_root.clone()));
         let base_inner_ctx = run_ctx.clone();
         let code_mode_dispatcher: CodeModeDispatcher = {
-            let (reg, mw, eff_buf, rem_buf, ws_lock) = (Arc::clone(&self.registry), Arc::clone(&middleware), Arc::clone(&nested_effects), Arc::clone(&nested_reminders), Arc::clone(&live_workspace));
+            let (reg, mw, eff_buf, rem_buf, ws_lock) = (Arc::clone(&registry), Arc::clone(&middleware), Arc::clone(&nested_effects), Arc::clone(&nested_reminders), Arc::clone(&live_workspace));
             Arc::new(move |tool_name: &str, args: Value| -> Result<Value, String> {
                 let mut inner_ctx = base_inner_ctx.clone();
                 inner_ctx.workspace_root = ws_lock.read().map(|g| g.clone()).unwrap_or_else(|p| p.into_inner().clone());
@@ -932,7 +942,7 @@ impl AgentEngine {
                 if outcome.result.is_error { Err(outcome.result.payload.to_model_string()) } else { Ok(outcome.result.payload.to_model_value()) }
             })
         };
-        let available_tool_names: Vec<String> = self.registry.all_specs().into_iter().map(|s| s.schema.name).filter(|n| n != "code_exec").collect();
+        let available_tool_names: Vec<String> = registry.all_specs().into_iter().map(|s| s.schema.name).filter(|n| n != "code_exec").collect();
         let mut run_ctx = run_ctx.with_code_mode_dispatcher(code_mode_dispatcher, available_tool_names);
 
         let mut effective_context_window = learned_context_window.unwrap_or(configured_context_window);
@@ -947,7 +957,7 @@ impl AgentEngine {
                 HookDecision::Allow | HookDecision::ModifyInput { .. } => {}
             }
         }
-        if cfg.auto_recall_memory && !nola_store::conversation_access::blocked(&self.store, &session_id)?.contains("memory") {
+        if cfg.auto_recall_memory && !cfg.route.receives_only_chat_text() && !nola_store::conversation_access::blocked(&self.store, &session_id)?.contains("memory") {
             let recall_query = extract_context_aware_recall_query(user_prompt, &history);
             if !recall_query.is_empty() {
                 let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
@@ -1050,7 +1060,7 @@ impl AgentEngine {
                 }
             }
 
-            let tools = catalog.compile_preserving_prefix_order(&self.registry);
+            let tools = catalog.compile_preserving_prefix_order(&registry);
             let raw_overhead = estimate_request_tokens(&StructuredModelRequest {
                 frozen_system_prefix: cfg.frozen_system_blocks.clone(), prefix_stable_tools: tools.clone(),
                 history: Vec::new(), ephemeral_tail_reminders: pending_reminders.clone(),
@@ -1102,14 +1112,21 @@ impl AgentEngine {
                 });
             }
             let step_reminders = std::mem::take(&mut pending_reminders);
+            active_route.data_tier = data_tier(&self.store, &active_route)?;
             let mut request = StructuredModelRequest {
                 frozen_system_prefix: cfg.frozen_system_blocks.clone(), prefix_stable_tools: tools.clone(),
                 history: history.clone(), ephemeral_tail_reminders: step_reminders,
                 max_output_tokens: budget.reserved_output_tokens, json_schema: cfg.json_schema.clone(),
             };
             let restrict = {
-                let (store, owner, check_source, reg, dc, dr) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&self.registry), Arc::clone(&self.caller), cfg.route.clone());
+                let (store, owner, check_source, reg, dc, dr) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&registry), Arc::clone(&self.caller), cfg.route.clone());
                 Arc::new(move |req: &mut StructuredModelRequest| -> Result<(), StoreError> {
+                    let mut dr = dr.clone();
+                    dr.data_tier = data_tier(&store, &dr)?;
+                    if dr.receives_only_chat_text() {
+                        req.keep_only_chat_text();
+                        return Ok(());
+                    }
                     let external = std::cell::OnceCell::new();
                     for block in std::mem::take(&mut req.frozen_system_prefix) {
                         if let Some(src) = block.conversation_source_id() {
@@ -1447,7 +1464,7 @@ impl AgentEngine {
             let all_read_only = !mixed_skill_batch && resp.tool_calls.len() > 1 && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
                 "set_workspace" => false,
                 "git" => matches!(tc.arguments.get("action").and_then(Value::as_str).unwrap_or(""), "status" | "diff" | "log" | "show" | "blame" | "worktree_list"),
-                name => self.registry.get(name).is_some_and(|h| h.spec().read_only),
+                name => registry.get(name).is_some_and(|h| h.spec().read_only),
             });
 
             // Publish only admitted tools. A serial command is not running
@@ -1461,7 +1478,7 @@ impl AgentEngine {
             let width = if all_read_only { MAX_PARALLEL_READ_TOOLS } else { 1 };
             // Nola can be killed while a command runs. The next turn must know
             // that the command was started, so its record is stored before it runs.
-            if calls.iter().any(|tc| self.registry.get(&tc.name).is_none_or(|h| !h.spec().read_only)) {
+            if calls.iter().any(|tc| registry.get(&tc.name).is_none_or(|h| !h.spec().read_only)) {
                 let completed = history.len();
                 history.extend(resp.tool_calls.iter().map(|tc| HistoryMessage::Tool {
                     call_id: tc.call_id.clone(), tool_name: tc.name.clone(), is_error: true, media: Vec::new(),
@@ -1499,7 +1516,7 @@ impl AgentEngine {
                     let effective_payload = if tc.name != "tool_output" && !private_tool_result(&tc.name) {
                         if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(&session_id, &tc.name, &out.result.payload, nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES) {
                             full_output_ref = Some(meta.path.display().to_string());
-                            catalog.activate_tail(&["tool_output".into()], &self.registry);
+                            catalog.activate_tail(&["tool_output".into()], &registry);
                             compact
                         } else { out.result.payload.clone() }
                     } else { out.result.payload.clone() };
@@ -1521,9 +1538,9 @@ impl AgentEngine {
                     receive(0, err_outcome("mixed_skill_load_batch",
                         "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools."));
                 } else if chunk.len() == 1 {
-                    receive(0, execute_admitted_tool(&self.registry, &middleware, &run_ctx, &chunk[0], &cfg.cancel));
+                    receive(0, execute_admitted_tool(&registry, &middleware, &run_ctx, &chunk[0], &cfg.cancel));
                 } else {
-                    stream_parallel_reads(&self.registry, &middleware, &run_ctx, chunk, &cfg.cancel, receive);
+                    stream_parallel_reads(&registry, &middleware, &run_ctx, chunk, &cfg.cancel, receive);
                 }
 
                 // Provider history, effects and verification stay in request order.
@@ -1534,7 +1551,7 @@ impl AgentEngine {
                     if tc.name == "tool_search" && !out.result.is_error {
                         if let Some(arr) = out.result.payload.to_model_value().get("activate_names").and_then(Value::as_array) {
                             let names: Vec<String> = arr.iter().filter_map(Value::as_str).take(nola_tools::MAX_TOOL_ACTIVATIONS).map(ToString::to_string).collect();
-                            catalog.activate_tail(&names, &self.registry);
+                            catalog.activate_tail(&names, &registry);
                         }
                     }
                     if tc.name == "skill_load" && !out.result.is_error {
@@ -1931,6 +1948,8 @@ fn summarize_history_with(
     route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>,
     mut invoke: impl FnMut(&ModelRouteConfig, &StructuredModelRequest, &CallParams) -> Option<NormalizedModelResponse>,
 ) -> Option<String> {
+    let visible = route.receives_only_chat_text().then(|| nola_types::data_tier::chat_text(slice));
+    let slice = visible.as_deref().unwrap_or(slice);
     if slice.is_empty() { return None; }
     let mut summary_route = route.clone();
     summary_route.reasoning_effort = Some("none".into());

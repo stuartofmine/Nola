@@ -402,7 +402,7 @@ pub(crate) fn engine_bot_context(
         } => Some(text.as_str()),
         HistoryMessage::Tool { .. } => None,
     });
-    let prompt = crate::turn_attachments::prompt_without_attachments(prompt);
+    let prompt = nola_types::data_tier::prompt_without_attachments(prompt);
     resolve_bot_context(store, id, prompt, visible)
 }
 

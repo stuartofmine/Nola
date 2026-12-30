@@ -635,7 +635,7 @@ pub(super) fn handle_sse_chat_turn(
     // Multi-agent `@expert` room execution when `selectedExperts` is non-empty on legacy composers.
     if !main_agent_dispatch && !selected_expert_ids.is_empty() {
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
-            Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes)),
+            Ok(c) => Arc::new(c.with_fallbacks(fallback_routes)),
             Err(e) => {
                 drop(cancel_guard);
                 let _ = respond_api_json(req, 500, &json!({"error": e.user_friendly_message()}), crypto_tok.as_deref());
@@ -818,8 +818,7 @@ pub(super) fn handle_sse_chat_turn(
         let (tx_retry, crypto_retry, model_retry_frame) = (Mutex::new(tx.clone()), crypto_tok.clone(), retry_frame.clone());
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(
-                c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
-                    .with_fallbacks(fallback_routes)
+                c.with_fallbacks(fallback_routes)
                     .with_retry_notice(move |notice| {
                         if let Ok(guard) = tx_retry.lock() { send_sse(&guard, &model_retry_frame(&notice), crypto_retry.as_deref()); }
                     }),

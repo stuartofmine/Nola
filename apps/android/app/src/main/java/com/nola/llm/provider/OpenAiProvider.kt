@@ -4,6 +4,7 @@ import com.nola.core.NolaJson
 import com.nola.core.arr
 import com.nola.core.obj
 import com.nola.core.str
+import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.ChatGptPlanRoute
 import com.nola.domain.model.ModelExecutionCapabilities
 import com.nola.domain.model.ModelInput
@@ -15,10 +16,6 @@ import com.nola.domain.model.providerMessages
 import com.nola.llm.LlmClient
 import com.nola.llm.LlmStreamEvent
 import com.nola.llm.LlmStreamUsage
-import io.ktor.client.HttpClient
-import io.ktor.client.call.body
-import io.ktor.client.request.get
-import io.ktor.client.request.header
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -54,7 +51,7 @@ private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) 
 
 @Singleton
 class OpenAiProvider @Inject constructor(
-    private val httpClient: HttpClient
+    private val runtime: AndroidApplicationRuntime,
 ) : LlmClient {
 
     data class Config(
@@ -104,7 +101,7 @@ class OpenAiProvider @Inject constructor(
 
     // The returned instance is not the mutable application-wide provider.
     internal fun clientForTurn(configuration: Config): LlmClient =
-        OpenAiProvider(httpClient).apply { config = configuration }
+        OpenAiProvider(runtime).apply { config = configuration }
 
     override val supportsNativeEventStream: Boolean get() = true
 
@@ -204,7 +201,7 @@ class OpenAiProvider @Inject constructor(
     override fun generateEventStream(input: ModelInput): Flow<LlmStreamEvent> = flow {
         val cfg = config ?: error("No model configured")
         validateExecution(input, cfg)
-        emitAll(CoreRemoteLlmClient.streamEvents(input, cfg))
+        emitAll(CoreRemoteLlmClient.streamEvents(runtime, input, cfg))
     }
 
     override suspend fun chat(

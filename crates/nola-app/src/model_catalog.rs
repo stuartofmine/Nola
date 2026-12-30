@@ -1095,6 +1095,7 @@ pub(crate) fn perform_text_generation_probe(
         prompt_cache_key: None,
         capabilities,
         headers: Default::default(),
+        data_tier: None,
     };
     let req = nola_types::StructuredModelRequest {
         frozen_system_prefix: vec![nola_types::FrozenSystemBlock { id: "probe".into(), text: "Reply with OK.".into() }],

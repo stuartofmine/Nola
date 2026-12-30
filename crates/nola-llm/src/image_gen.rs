@@ -78,6 +78,9 @@ impl LlmClient {
         if req.prompt.trim().is_empty() {
             return Err(LlmError::Wire("image generation prompt must not be empty".into()));
         }
+        if route.receives_only_chat_text() && !req.reference_images.is_empty() {
+            return Err(LlmError::Wire(nola_types::data_tier::CHAT_TEXT_ONLY.into()));
+        }
         match route.protocol {
             ModelProtocol::OpenAiChat | ModelProtocol::OpenAiResponses => {
                 self.generate_images_openai(route, req, cancel.as_ref())

@@ -21,18 +21,22 @@
 ## 2. 三层统一心智模型
 
 ### 第一层：模型数据边界（Model Data Boundary）
-回答：**「什么数据可以发给哪个模型 / 外部代理？」**
+回答：**「什么数据可以发给哪个模型？」** 外部代理自己读取文件，不在此列。
 
-| 数据信任档位 (`DataTrustTier`) | 默认适用对象 | 允许外发的上下文 | 脱敏与拦截行为 |
-| --- | --- | --- | --- |
-| `local_trusted`（本地可信） | 本地模型、局域网私有部署 | 工作区文件、普通与敏感记忆、本地数据源 | 仅凭证脱敏，默认免 PII 脱敏 |
-| `controlled_cloud`（受控云端） | 云端 API、ChatGPT 账户、外部代理 | 工作区文件、普通记忆、标记为 `allow-cloud-context` 的数据源 | 自动凭证 + PII 脱敏；拦截敏感记忆与 `local-only` 数据源 |
-| `strict_isolated`（严格隔离） | 不可信/试用第三方模型 | 仅当前对话纯文本 | 禁止记忆、数据源、附件与工作区文件外发 |
+| 档位（`nola_types::DataTrustTier`，按模型连接保存） | 模型能收到 | 不会收到 |
+| --- | --- | --- |
+| `local_trusted`（全部数据） | 工作区文件、所有记忆、所有资料，包括敏感记忆和仅限本机的资料 | 凭证 |
+| `controlled_cloud`（不含敏感内容） | 工作区文件、普通记忆、允许云端使用的资料 | 凭证、敏感记忆、仅限本机的资料 |
+| `strict_isolated`（仅对话文字） | 双方在对话里写的文字 | 工具及其结果、附件、记忆、资料、工作区信息、自定义说明 |
 
-同页统一收口：
-- **PII 脱敏模式**（`auto` / `always` / `never`）：落库持久化并直接生效，不再仅依赖 `NOLA_REDACT_PII` 环境变量。
-- **记忆自动召回 / 检索默认值**：单一真源同步写入，消除 `assistant_memory_default` 与 `agent_settings.auto_recall_memory` 双 key 漂移。
-- **数据源云端放行清单**：5 端统一展示与切换各数据源的 `local-only` vs `allow-cloud-context`。
+- **没有选择时**：Nola 自己运行的本地模型按 `local_trusted`，其他模型按 `controlled_cloud`。页面显示的就是这个结果（`LocalModelProcessManager::may_receive_private_data`）。局域网地址不算本机模型，需要用户自己选。
+- **在哪里生效**：对话引擎每次发送前重新读取档位，改完后的下一次请求就按新档位发送，运行中的任务也一样。`PrivacyRedactor::request_for_route` 在发出前再检查一次，备用模型按它自己的档位处理。
+- **手机上手动添加的地址也是连接**：它没有单独的记录，由它的模型说明（`profiles::native_endpoints`）。手机只发送地址，Core 按地址和模型找到对应的档位；有多个时取最严格的。
+- **早前内容的摘要**：由工具结果写成的摘要不发给严格档；只由对话文字写成的可以发（`data_tier::SUMMARY_OF_CHAT`）。
+- **严格档无法判断内容的任务直接拒绝**（`data_tier::CHAT_TEXT_ONLY`）：应用自己拼的后台任务（日历摘要等）、设备上的模型任务（内含仓库文件）、带参考图的图片生成。
+- **个人信息隐藏**（`auto` / `always` / `never`）：`auto` 对本机、局域网和 `local_trusted` 的模型不隐藏，其他隐藏。凭证始终隐藏。
+- **资料的 `privacy`**：只有 `local-only` 和 `allow-cloud-context`，没有选择时为后者，由 `source_access::source_privacy` 统一判断。编辑资料时写入其他词不会改动用户的选择。
+- **记忆自动召回 / 检索默认值**：同一个值，设置页和对话读的是同一处。
 
 ### 第二层：工具执行权限（Tool Execution Permissions）
 回答：**「模型能对我的电脑做什么？」**

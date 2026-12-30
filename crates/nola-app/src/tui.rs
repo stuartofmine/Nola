@@ -6222,7 +6222,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let retry_tx = Mutex::new(worker_tx.clone());
     let caller: Arc<dyn ModelCaller> = Arc::new(TuiModelCaller {
         inner: crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks.clone())
             .with_retry_notice(move |notice| {
                 let msg = notice.display_message(locale.code());
@@ -6233,7 +6232,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     });
     let raw_caller: Arc<dyn ModelCaller> = Arc::new(
         crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks),
     );
     let llm_client = LlmClient::new(120).ok();

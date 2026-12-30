@@ -136,6 +136,13 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Der Agent hat alle {} Schritte verbraucht und ist noch nicht fertig. Mit „Fortsetzen“ geht es weiter.", "El agente usó sus {} pasos sin terminar. Pulsa «Continuar» para seguir.",
         "L’agent a utilisé ses {} étapes sans terminer. Choisissez « Continuer » pour poursuivre.", "Агент израсходовал все шаги ({}), но не закончил. Нажмите «Продолжить».",
     ]),
+    (nola_types::data_tier::CHAT_TEXT_ONLY, [
+        "This model may only receive the text of a chat. Choose another model, or change this under Permissions & Data.",
+        "这个模型只能接收对话文字。请换一个模型，或在“权限与数据”中更改。", "這個模型只能接收對話文字。請換一個模型，或在「權限與資料」中變更。",
+        "このモデルが受け取れるのはチャットの文章だけです。別のモデルを選ぶか、「権限とデータ」で変更してください。", "이 모델은 대화 텍스트만 받을 수 있습니다. 다른 모델을 선택하거나 ‘권한 및 데이터’에서 변경하세요.",
+        "Dieses Modell darf nur den Text eines Chats erhalten. Wähle ein anderes Modell oder ändere das unter „Berechtigungen & Daten“.", "Este modelo solo puede recibir el texto de un chat. Elige otro o cámbialo en «Permisos y datos».",
+        "Ce modèle ne peut recevoir que le texte d’une conversation. Choisissez-en un autre ou modifiez ce réglage dans « Permissions et données ».", "Эта модель может получать только текст чата. Выберите другую или измените это в разделе «Права и данные».",
+    ]),
     ("the agent stopped before it finished", [
         "The agent stopped before it finished.", "代理未完成就停止了。", "代理未完成就停止了。",
         "エージェントは完了前に停止しました。", "에이전트가 끝나기 전에 멈췄습니다.",

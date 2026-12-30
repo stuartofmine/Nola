@@ -151,10 +151,6 @@ JNI_METHOD(jbyteArray, GithubSkillPackage)(
     return consume_json(env, nola_mobile_github_skill_package_json(path.c_str(), body.c_str()));
 }
 
-JNI_METHOD(jlong, LlmStreamStart)(JNIEnv* env, jobject, jbyteArray input) {
-    return start(env, input, nola_core_llm_stream_start);
-}
-
 JNI_METHOD(jlong, ApplicationLlmStreamStart)(JNIEnv* env, jobject, jlong application, jbyteArray input) {
     return application ? start(env, input, nola_core_application_llm_stream_start, from_handle<NolaCoreApplication>(application)) : 0;
 }

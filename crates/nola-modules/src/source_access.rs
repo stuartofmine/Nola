@@ -15,6 +15,25 @@ const ENABLED_BINDINGS: &[&str] = &[
 const DISABLED_BINDINGS: &[&str] = &["disabled", "disabledIds", "blocked", "blockedIds"];
 use std::collections::{BTreeSet, HashMap};
 
+pub const LOCAL_ONLY: &str = "local-only";
+pub const ALLOW_CLOUD: &str = "allow-cloud-context";
+
+/// What the person chose for a source. Older clients also wrote words here that nobody chose.
+pub fn chosen_privacy(raw: &Value) -> Option<&'static str> {
+    match raw.as_str()?.trim() {
+        "local-only" | "local_only" => Some(LOCAL_ONLY),
+        "allow-cloud-context" | "allow_cloud_context" => Some(ALLOW_CLOUD),
+        _ => None,
+    }
+}
+
+/// Whether only a model on this device may see a source. Every page shows what this says.
+pub fn source_privacy(record: &Value) -> &'static str {
+    chosen_privacy(&record["privacy"]).unwrap_or_else(|| {
+        if record["allowCloudContext"] == false || record["allow_cloud_context"] == false { LOCAL_ONLY } else { ALLOW_CLOUD }
+    })
+}
+
 /// Evaluate a conversation's source access before considering validation or freshness.
 pub fn source_policy_gate(policy: &str, selection: Option<bool>) -> Result<(), &'static str> {
     let inherited = match policy.trim() {
@@ -123,11 +142,7 @@ impl<'a> SourceAccess<'a> {
         if self.bot_sources.as_ref().is_some_and(|ids| !ids.contains(id)) || source_group_blocked(record, &self.groups) {
             return Ok(Some("conversation_access_denied"));
         }
-        if self.cloud
-            && (record["privacy"] == "local-only"
-                || record["allowCloudContext"] == false
-                || record["allow_cloud_context"] == false)
-        {
+        if self.cloud && source_privacy(record) == LOCAL_ONLY {
             return Ok(Some("cloud_disclosure_denied"));
         }
         if record

@@ -67,6 +67,7 @@ impl ModelCaller for StreamingEchoCaller {
 
 fn test_route() -> ModelRouteConfig {
     ModelRouteConfig {
+        data_tier: None,
         connection_id: "test".into(),
         model: "test-im-model".into(),
         protocol: ModelProtocol::OpenAiChat,

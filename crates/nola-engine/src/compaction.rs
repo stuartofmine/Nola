@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use nola_types::data_tier::{is_chat_text, SUMMARY_OF_CHAT, SUMMARY_OPENING};
 use nola_types::{
     estimate_history_message_tokens, sha256_hex, ContextBudget, HistoryMessage, ToolModelPayload,
 };
@@ -327,8 +328,9 @@ fn summarized_history(
     let mut result = Vec::with_capacity(history.len() - cut + 2);
     result.push(HistoryMessage::User {
         content: format!(
-            "<compacted_history_summary>\n[lineage: messages={} range={}..{} sha256={}]\n{summary}\n</compacted_history_summary>",
-            meta.message_count, meta.start_index, meta.end_index, &meta.source_sha256[..16]
+            "{SUMMARY_OPENING} messages={} range={}..{} sha256={}{}\n{summary}\n</compacted_history_summary>",
+            meta.message_count, meta.start_index, meta.end_index, &meta.source_sha256[..16],
+            if is_chat_text(&history[..cut]) { SUMMARY_OF_CHAT } else { "]" }
         ),
         media: Vec::new(),
     });
@@ -338,7 +340,7 @@ fn summarized_history(
     if let Some(index) = last_user.filter(|index| *index < cut) {
         let is_previous_summary = index == 0 && matches!(
             &history[index], HistoryMessage::User { content, .. }
-                if content.starts_with("<compacted_history_summary>\n[lineage:")
+                if content.starts_with(SUMMARY_OPENING)
                     && content.ends_with("</compacted_history_summary>")
         );
         if !is_previous_summary {

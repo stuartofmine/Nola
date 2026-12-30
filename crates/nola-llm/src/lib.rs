@@ -34,7 +34,7 @@ pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
 pub use image_gen::{GeneratedImage, ImageGenRequest, ImageGenResponse, ReferenceImage};
 pub use privacy::{
     is_local_or_lan_endpoint, pii_redaction_mode_override, set_pii_redaction_mode_override,
-    should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,
+    redacts_pii, should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,
 };
 pub use sse::{
     should_stop_repetitive_output, ReasoningProgressGuard, SseEvent, SseReader, MAX_SSE_LINE_BYTES,

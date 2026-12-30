@@ -64,6 +64,9 @@ pub struct AppliedConfig {
     pub model_capabilities: Option<Value>,
     #[serde(skip)]
     pub capability_overrides: BTreeMap<String, BTreeMap<String, Value>>,
+    /// What the person lets each connection receive.
+    #[serde(skip)]
+    pub data_tiers: BTreeMap<String, nola_types::DataTrustTier>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connection_extras: BTreeMap<String, ConnectionExtras>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -696,6 +699,7 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
             cfg.llm.default_image_model = None;
         }
     }
+    cfg.data_tiers = nola_store::data_tier::connection_tiers(store).unwrap_or_default();
     cfg
 }
 
@@ -815,6 +819,7 @@ impl ConnectionConfig {
             reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
             prompt_cache_key: Some(format!("nola-v2-{}", self.id)),
             headers: self.headers.clone(),
+            data_tier: None,
         }
     }
 
@@ -916,6 +921,7 @@ impl AppliedConfig {
         // The implicit OpenAI key belongs only to the environment route.
         let environment = conn.id == "env" && self.connection("env").is_none();
         let mut route = conn.route(model, self.network_policy.as_deref() != Some("deny"), environment);
+        route.data_tier = self.data_tiers.get(&conn.id).copied();
         if let Some(value) = self.capability_override(&conn.id, route.protocol.as_str(), model) {
             let caps = &mut route.capabilities;
             caps.chat_output_token_field = serde_json::from_value(value["chatOutputTokenField"].clone()).ok();
@@ -1009,7 +1015,9 @@ impl AppliedConfig {
             id: connection.unwrap_or("host").to_owned(), endpoint: endpoint.to_owned(),
             api_key: env_matches.then(|| bound_key(Some("NOLA_API_KEY"), None)).flatten(), ..Default::default()
         };
-        Ok(conn.route(model, self.network_policy.as_deref() != Some("deny"), env_matches))
+        let mut route = conn.route(model, self.network_policy.as_deref() != Some("deny"), env_matches);
+        route.data_tier = self.data_tiers.get(&conn.id).copied();
+        Ok(route)
     }
 }
 
@@ -1180,7 +1188,8 @@ pub(crate) fn shared_llm_client(timeout: u64) -> Result<nola_llm::LlmClient, nol
 
 pub fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {
     Ok(nola_engine::HttpModelCaller::from_client(shared_llm_client(timeout)?)
-        .with_expert_route_resolver(resolve_expert_route))
+        .with_expert_route_resolver(resolve_expert_route)
+        .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::may_receive_private_data))
 }
 
 fn resolve_chatgpt_plan_selection(store: &Store, trimmed: &str) -> Result<ModelRouteConfig, &'static str> {

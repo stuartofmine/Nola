@@ -167,7 +167,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     private let config: Config
-    private let accountApplication: (any CoreAccountStreamSource)?
+    private let application: (any CoreModelStreamSource)?
     public var auxiliaryModelIdentity: String? { effectiveModel }
     public var auxiliaryConfigurationIdentity: Data {
         // Only a SHA256 of these bytes enters the canonical operation. The
@@ -189,13 +189,9 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         config.promptCacheEnabled ?? (config.baseURL.host?.lowercased() == "api.openai.com")
     }
 
-    public convenience init(config: Config) {
-        self.init(config: config, application: nil)
-    }
-
-    init(config: Config, application: (any CoreAccountStreamSource)?) {
+    init(config: Config, application: (any CoreModelStreamSource)?) {
         self.config = config
-        self.accountApplication = config.baseURL.scheme == "chatgpt-plan" ? application : nil
+        self.application = application
     }
 
     nonisolated deinit {}
@@ -260,7 +256,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             ],
         ]
         if config.baseURL.scheme == "chatgpt-plan" {
-            guard accountApplication != nil, config.apiKey.isEmpty else { throw NolaError.llm(.notConfigured) }
+            guard application != nil, config.apiKey.isEmpty else { throw NolaError.llm(.notConfigured) }
         } else {
             payload["api_key"] = config.apiKey
         }
@@ -487,8 +483,9 @@ extension OpenAIProvider: LLMControlledEventStreamingClient {
         do {
             guard CoreRemoteLlmStreamClient.isAvailable else { throw NolaError.llm(.notConfigured) }
             var payload = try buildCoreRemotePayload(input: input)
+            payload["locale"] = ComposerCommand.locale
             if let timeout, timeout.isFinite { payload["timeout_secs"] = Int(min(900, max(10, timeout.rounded(.up)))) }
-            return CoreRemoteLlmStreamClient.stream(payload: payload, application: accountApplication, producer: producer)
+            return CoreRemoteLlmStreamClient.stream(payload: payload, application: application, producer: producer)
         } catch {
             return AsyncThrowingStream { $0.finish(throwing: error) }
         }

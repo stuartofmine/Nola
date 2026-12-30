@@ -221,10 +221,6 @@ public final class ModelService: LLMClient {
         self.provider = PlaceholderLocalProvider.shared
     }
 
-    public func useOpenAIProvider(config: OpenAIProvider.Config) throws {
-        try useOpenAIProvider(config: config, application: nil)
-    }
-
     func useOpenAIProvider(config: OpenAIProvider.Config, application: IOSApplicationRuntime?) throws {
         try OpenAIProvider.validateGenerationConfiguration(config)
         let openai = OpenAIProvider(config: config, application: application)

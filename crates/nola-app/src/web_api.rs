@@ -2177,7 +2177,8 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
         .or_else(|| raw.str_non_empty(&["updatedAt", "updated_at"]).map(str::to_owned)).unwrap_or_else(|| Utc::now().to_rfc3339());
     let mut out = json!({
         "id":id, "name":raw.str_non_empty(&["name","title"]).unwrap_or(&id), "kind":kind,"location":source_location(raw),"accessPolicy":policy,
-        "maximumAgeMinutes":age,"updatedAt":updated,"revision":raw["revision"].as_u64().unwrap_or(1)
+        "maximumAgeMinutes":age,"updatedAt":updated,"revision":raw["revision"].as_u64().unwrap_or(1),
+        "privacy":nola_modules::source_access::source_privacy(raw),
     });
     // Only expose the fields used by the editor. Headers, vault references and
     // platform configuration stay in the store.

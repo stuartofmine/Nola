@@ -15,7 +15,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
-use nola_types::{HistoryMessage, StructuredModelRequest, ToolModelPayload};
+use nola_types::{DataTrustTier, HistoryMessage, ModelRouteConfig, StructuredModelRequest, ToolModelPayload};
 use regex::{Captures, Regex};
 use serde_json::Value;
 
@@ -210,6 +210,15 @@ pub fn should_redact_pii(endpoint: &str) -> bool {
         }
     }
     !is_local_or_lan_endpoint(endpoint)
+}
+
+/// The same for a model connection. A model that may receive everything gets personal details too,
+/// unless the person hides them from every model.
+pub fn redacts_pii(endpoint: &str, tier: Option<DataTrustTier>) -> bool {
+    if tier == Some(DataTrustTier::LocalTrusted) && pii_redaction_mode_override() == PiiRedactionModeOverride::Auto {
+        return false;
+    }
+    should_redact_pii(endpoint)
 }
 
 fn is_bind_placeholder(value: &str) -> bool {
@@ -746,10 +755,17 @@ impl PrivacyRedactor {
         req: &StructuredModelRequest,
         extra_secrets: &[&str],
     ) -> StructuredModelRequest {
-        let options = RedactionOptions {
-            redact_pii: should_redact_pii(endpoint),
-        };
+        Self::redact_request(req.clone(), extra_secrets, RedactionOptions { redact_pii: should_redact_pii(endpoint) })
+    }
+
+    /// The request as this connection may receive it. Every request passes here last.
+    pub fn request_for_route(route: &ModelRouteConfig, req: &StructuredModelRequest) -> StructuredModelRequest {
         let mut out = req.clone();
+        if route.receives_only_chat_text() { out.keep_only_chat_text(); }
+        Self::redact_request(out, &[&route.api_key], RedactionOptions { redact_pii: redacts_pii(&route.endpoint, route.data_tier) })
+    }
+
+    fn redact_request(mut out: StructuredModelRequest, extra_secrets: &[&str], options: RedactionOptions) -> StructuredModelRequest {
         for tool in &mut out.prefix_stable_tools {
             redact_string_in_place(&mut tool.description, extra_secrets, options);
             redact_value(

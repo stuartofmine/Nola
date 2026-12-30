@@ -726,8 +726,7 @@ impl LlmClient {
                 req
             };
             let sanitized = if self.privacy_redaction {
-                let extra_secrets: [&str; 1] = [route.api_key.as_str()];
-                PrivacyRedactor::sanitize_request_with_secrets(&route.endpoint, req, &extra_secrets)
+                PrivacyRedactor::request_for_route(route, req)
             } else {
                 req.clone()
             };

@@ -6,7 +6,7 @@ use nola_types::{PermissionAction, PermissionRule, RuleScope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const KV_SECURITY_POLICY: &str = "security_policy_v1";
+pub use nola_store::data_tier::KV_SECURITY_POLICY;
 pub const KV_APPLIED_CONFIG: &str = "nola_v2_applied_config";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

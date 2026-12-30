@@ -595,9 +595,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let pty_manager = Arc::new(PtyManager::default());
     let shell_pipeline = Arc::new(ShellExecutionPipeline::default());
     let initial_subagents = crate::config::http_model_caller(300).ok().map(|caller| {
-        let caller: Arc<dyn ModelCaller> = Arc::new(
-            caller.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route),
-        );
+        let caller: Arc<dyn ModelCaller> = Arc::new(caller);
         crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let mgr = Arc::new(SubagentManager::new(store.clone(), caller));

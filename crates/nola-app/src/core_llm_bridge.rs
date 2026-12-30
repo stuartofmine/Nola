@@ -31,12 +31,10 @@ pub struct CoreLlmStream {
 
 impl CoreLlmStream {
     /// Start a remote LLM streaming turn from a canonical JSON specification.
-    pub fn start(req_json: &Value) -> Result<Self, String> {
-        Self::start_scoped(req_json, None)
-    }
-
-    pub(crate) fn start_scoped(req_json: &Value, store: Option<&nola_store::Store>) -> Result<Self, String> {
-        let parsed = parse_stream_request(req_json, store)?;
+    pub fn start(req_json: &Value, store: &nola_store::Store) -> Result<Self, String> {
+        let parsed = parse_stream_request(req_json, store).map_err(|reason| {
+            crate::reasons::explain(&reason, crate::tui::i18n::TuiLocale::from_lang_str(req_json.str_or(&["locale"], crate::tui::tool_locale(None))))
+        })?;
         let client = LlmClient::new(parsed.timeout_secs)
             .map_err(|e| format!("failed to initialize Core LlmClient: {e}"))?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -198,7 +196,7 @@ pub(crate) fn parse_tool_schema(raw: &Value) -> Option<ToolSchema> {
 
 /// Both native agent turns and direct inference use the same provider contract.
 pub(crate) fn native_route(
-    store: Option<&nola_store::Store>,
+    store: &nola_store::Store,
     obj: &serde_json::Map<String, Value>,
     endpoint: &str,
     model: &str,
@@ -208,7 +206,7 @@ pub(crate) fn native_route(
     // Device callbacks and independent native endpoints have no Core binding.
     // A scoped request naming a Core account must still match the saved route.
     if !local {
-        if let (Some(store), Some(id)) = (store, obj.str_non_empty(&["connection_id"])) {
+        if let Some(id) = obj.str_non_empty(&["connection_id"]) {
             crate::config::check_model_binding(store, id, endpoint, model)?;
             let saved = store.get_kv(crate::config::KV_APPLIED_CONFIG).map_err(|e| e.to_string())?;
             if let Some(conn) = saved.as_ref().and_then(|v| v["llm"]["connections"].as_array())
@@ -294,9 +292,14 @@ pub(crate) fn native_route(
             }
         }
     }
+    let connection_id = match obj.str_non_empty(&["connection_id"]) {
+        Some(id) => id.to_owned(),
+        None if local => default_connection.to_owned(),
+        None => crate::model_control::profiles::native_endpoint_id(store, endpoint, model)?.unwrap_or_else(|| default_connection.to_owned()),
+    };
+    let data_tier = nola_store::data_tier::connection_tier(store, &connection_id).map_err(|e| e.to_string())?;
     Ok(ModelRouteConfig {
-        connection_id: obj.str_non_empty(&["connection_id"]).unwrap_or(default_connection)
-            .to_string(),
+        connection_id,
         protocol,
         endpoint: if local { "local://on-device" } else { endpoint }.to_owned(),
         api_key,
@@ -311,6 +314,7 @@ pub(crate) fn native_route(
         prompt_cache_key,
         capabilities,
         headers,
+        data_tier,
     })
 }
 
@@ -326,7 +330,7 @@ pub(crate) fn parse_generation(obj: &serde_json::Map<String, Value>) -> Result<G
     Ok(generation)
 }
 
-fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Result<ParsedStreamRequest, String> {
+fn parse_stream_request(req: &Value, store: &nola_store::Store) -> Result<ParsedStreamRequest, String> {
     let obj = req
         .as_object()
         .ok_or_else(|| "Core LLM stream request must be a JSON object".to_string())?;
@@ -338,7 +342,7 @@ fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Resul
         || crate::model_control::chatgpt_plan::is_plan_reference(model)
     {
         crate::model_control::chatgpt_plan::native_route(
-            store.ok_or("chatgpt_plan requires an application handle")?, obj, endpoint, model,
+            store, obj, endpoint, model,
         )?
     } else {
         native_route(store, obj, endpoint, model, "core_ffi")?
@@ -531,6 +535,10 @@ fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Resul
         json_schema: obj.get("json_schema").cloned().filter(|v| !v.is_null()),
     };
 
+    // A chat runs in the turn engine. What comes here is a task that an app wrote, such as a
+    // summary of the calendar, and Core cannot tell which part of it is the text of a chat.
+    if request_route_is_limited(&route, &request) { return Err(nola_types::data_tier::CHAT_TEXT_ONLY.into()); }
+
     let stream = obj.bool_any(&["stream"]).unwrap_or(true);
     let timeout_secs = obj.u64_any(&["timeout_secs"])
         .unwrap_or(180)
@@ -543,6 +551,11 @@ fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Resul
         stream,
         timeout_secs,
     })
+}
+
+fn request_route_is_limited(route: &ModelRouteConfig, request: &StructuredModelRequest) -> bool {
+    route.receives_only_chat_text() && !(request.frozen_system_prefix.is_empty() && request.prefix_stable_tools.is_empty()
+        && nola_types::data_tier::is_chat_text(&request.history))
 }
 
 fn extract_text_content(val: Option<&Value>) -> String {

@@ -349,7 +349,6 @@ fn run_nola_agent(
 
     let base_caller: Arc<dyn nola_engine::ModelCaller> = Arc::new(
         crate::config::http_model_caller(300).map_err(|e| e.to_string())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(crate::config::fallback_resolver(&cfg)),
     );
     let parsed_tier = item.model_tier.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ModelTier::parse_strict).transpose()?;

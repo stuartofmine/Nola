@@ -12,32 +12,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::config::{load_active_config, AppliedConfig};
+use crate::config::{load_active_config, AppliedConfig, ConnectionConfig};
 use crate::json_args::JsonValueExt;
 
 pub use nola_modules::tool_policy::KV_SECURITY_POLICY;
 pub const SECURITY_POLICY_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DataTrustTier {
-    LocalTrusted,
-    ControlledCloud,
-    StrictIsolated,
-}
-
-impl DataTrustTier {
-    pub fn parse_strict(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "local_trusted" => Ok(Self::LocalTrusted),
-            "controlled_cloud" => Ok(Self::ControlledCloud),
-            "strict_isolated" => Ok(Self::StrictIsolated),
-            other => Err(format!(
-                "invalid data trust tier '{other}': expected local_trusted, controlled_cloud, or strict_isolated"
-            )),
-        }
-    }
-}
+pub use nola_types::DataTrustTier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,16 +332,6 @@ fn collect_string_array(val: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn normalize_data_source_privacy(raw: &str) -> Result<&'static str, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "local-only" | "local_only" | "local" => Ok("local-only"),
-        "allow-cloud-context" | "allow_cloud_context" | "cloud" => Ok("allow-cloud-context"),
-        other => Err(format!(
-            "invalid data source privacy '{other}': expected local-only or allow-cloud-context"
-        )),
-    }
-}
-
 /// Load the unified `SecurityPolicySnapshot` (`schema_version = 1`) from SQLite KV,
 /// active config, and stored data sources, and synchronize the runtime PII redaction override.
 pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPolicySnapshot {
@@ -407,85 +378,44 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
     let shared_root_dirs = collect_string_array(settings.get("shared_root_dirs"));
     let bash_prefixes = collect_string_array(settings.get("bash_prefixes"));
 
-    let mut connections = Vec::new();
-    let mut seen_conn_ids = std::collections::HashSet::new();
-    for conn in &config.llm.connections {
-        let id = conn.id.trim().to_string();
-        if id.is_empty() || !seen_conn_ids.insert(id.clone()) {
-            continue;
-        }
-        let raw_name = config
-            .connection_extras
-            .get(&id)
-            .and_then(|ex| ex.name.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&id);
-        let display_name = crate::model_control::connections::normalize_chatgpt_connection_name(raw_name);
-        let is_local_or_lan = nola_llm::is_local_or_lan_endpoint(&conn.endpoint);
-        let trust_tier = persisted
-            .connection_trust_tiers
-            .get(&id)
-            .copied()
-            .unwrap_or(if is_local_or_lan {
-                DataTrustTier::LocalTrusted
-            } else {
-                DataTrustTier::ControlledCloud
-            });
-        let pii_redacted = match persisted.pii_redaction_mode {
-            PiiRedactionMode::Always => true,
-            PiiRedactionMode::Never => false,
-            PiiRedactionMode::Auto => !is_local_or_lan,
-        };
-        connections.push(ConnectionBoundaryItem {
-            id,
-            display_name,
-            endpoint: conn.endpoint.clone(),
-            is_local_or_lan,
-            trust_tier,
-            pii_redacted,
+    let mut connections: Vec<ConnectionBoundaryItem> = Vec::new();
+    let mut add_connection = |conn: &ConnectionConfig, name: Option<&str>| {
+        if conn.id.is_empty() || connections.iter().any(|item| item.id == conn.id) { return; }
+        let mut route = conn.declared_route("", false);
+        route.data_tier = persisted.connection_trust_tiers.get(&conn.id).copied();
+        // The same check that decides what a run sends.
+        let trust_tier = route.data_tier.unwrap_or(if nola_modules::LocalModelProcessManager::may_receive_private_data(&route) {
+            DataTrustTier::LocalTrusted
+        } else {
+            DataTrustTier::ControlledCloud
         });
+        connections.push(ConnectionBoundaryItem {
+            id: conn.id.clone(),
+            display_name: crate::model_control::connections::normalize_chatgpt_connection_name(
+                name.filter(|s| !s.trim().is_empty()).unwrap_or(&conn.id),
+            ),
+            endpoint: conn.endpoint.clone(),
+            is_local_or_lan: nola_llm::is_local_or_lan_endpoint(&conn.endpoint),
+            trust_tier,
+            pii_redacted: nola_llm::redacts_pii(&conn.endpoint, route.data_tier),
+        });
+    };
+    for conn in &config.llm.connections {
+        add_connection(conn, config.connection_extras.get(&conn.id).and_then(|ex| ex.name.as_deref()));
     }
-
-    if let Ok(stored_conns) = store.list_module_records::<Value>("model_connection") {
-        for rec in stored_conns {
-            if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
-                continue;
-            }
-            let Some(id) = rec.str_non_empty(&["id"]).map(ToString::to_string) else {
-                continue;
-            };
-            if !seen_conn_ids.insert(id.clone()) {
-                continue;
-            }
-            let raw_name = rec.str_non_empty(&["display_name", "name"]).unwrap_or(&id);
-            let display_name = crate::model_control::connections::normalize_chatgpt_connection_name(raw_name);
-            let endpoint = rec
-                .str_or(&["base_url", "baseURL", "endpoint"], "")
-                .to_string();
-            let is_local_or_lan = nola_llm::is_local_or_lan_endpoint(&endpoint);
-            let trust_tier = persisted
-                .connection_trust_tiers
-                .get(&id)
-                .copied()
-                .unwrap_or(if is_local_or_lan {
-                    DataTrustTier::LocalTrusted
-                } else {
-                    DataTrustTier::ControlledCloud
-                });
-            let pii_redacted = match persisted.pii_redaction_mode {
-                PiiRedactionMode::Always => true,
-                PiiRedactionMode::Never => false,
-                PiiRedactionMode::Auto => !is_local_or_lan,
-            };
-            connections.push(ConnectionBoundaryItem {
-                id,
-                display_name,
-                endpoint,
-                is_local_or_lan,
-                trust_tier,
-                pii_redacted,
-            });
-        }
+    for rec in store.list_module_records::<Value>("model_connection").unwrap_or_default() {
+        if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) { continue; }
+        add_connection(&ConnectionConfig {
+            id: rec.str_or(&["id"], "").to_owned(),
+            endpoint: rec.str_or(&["base_url", "baseURL", "endpoint"], "").to_owned(),
+            protocol: rec.str_non_empty(&["protocol", "wire_protocol", "wireProtocol"]).map(str::to_owned),
+            ..Default::default()
+        }, rec.str_non_empty(&["display_name", "name"]));
+    }
+    for item in crate::model_control::profiles::native_endpoints(store).unwrap_or_default() {
+        add_connection(&ConnectionConfig {
+            id: item.id, endpoint: item.address, protocol: Some(item.protocol), ..Default::default()
+        }, Some(&item.name));
     }
 
     let mut data_sources = Vec::new();
@@ -502,10 +432,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
                 .unwrap_or(&id)
                 .to_string();
             let kind = nola_modules::data_sources::connector_kind(rec.str_or(&["kind"], "http")).to_string();
-            let raw_privacy = rec.str_or(&["privacy"], "local-only");
-            let privacy = normalize_data_source_privacy(raw_privacy)
-                .unwrap_or("local-only")
-                .to_string();
+            let privacy = nola_modules::source_access::source_privacy(&rec).to_owned();
             let default_enabled = rec.bool_any(&["default_enabled", "enabled"]).unwrap_or(false);
             data_sources.push(DataSourcePrivacyItem {
                 id,
@@ -670,8 +597,9 @@ pub fn patch_security_policy(
                     format!("data_source_privacy.{ds_id} must be a string"),
                 )
             })?;
-            let canonical =
-                normalize_data_source_privacy(s).map_err(|e| ("invalid_argument", e))?;
+            let canonical = nola_modules::source_access::chosen_privacy(v).ok_or_else(|| (
+                "invalid_argument", format!("invalid data source privacy '{s}': expected local-only or allow-cloud-context"),
+            ))?;
             data_source_privacy_patch.insert(ds_id.clone(), canonical);
         }
     }

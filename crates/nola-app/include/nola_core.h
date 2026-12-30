@@ -150,12 +150,7 @@ size_t nola_core_reveal_step(const uint8_t *waiting, size_t len, double elapsed,
 
 /* Core-owned remote LLM streaming transport (OpenAI Chat/Responses, Anthropic, Gemini) */
 uint32_t nola_core_llm_stream_abi_version(void);
-NolaCoreLlmStream *nola_core_llm_stream_start(
-    const uint8_t *json_ptr,
-    size_t json_len,
-    char **error_out
-);
-/* Same stream contract with access to the calling application's account vault. */
+/* The application holds the accounts and what the person lets each model receive. */
 NolaCoreLlmStream *nola_core_application_llm_stream_start(
     NolaCoreApplication *app,
     const uint8_t *json_ptr,

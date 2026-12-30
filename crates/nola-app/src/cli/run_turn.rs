@@ -444,7 +444,6 @@ pub(super) fn execute_agent_turn(
 
     let fallbacks = fallback_resolver(&cfg);
     let mut http_caller = crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
-        .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
         .with_fallbacks(fallbacks.clone());
     let retry_locale = crate::tui::tool_locale(overrides.as_ref().and_then(|ov| ov.locale.as_deref()).or(opts.lang.as_deref()));
     let (for_script, for_host) = (opts.json_mode, opts.host_request_stdin);

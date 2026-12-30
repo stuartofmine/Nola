@@ -707,7 +707,7 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     );
     assert!(matches!(turn, Err(reason) if reason.contains("chatgpt_plan_reauthorization_required")));
     let bytes = serde_json::to_vec(&route).unwrap();
-    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route).is_err());
+    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route, &store).is_err());
     unsafe {
         use nola_app::ffi::*;
         let name = db.to_str().unwrap();
@@ -5181,6 +5181,7 @@ fn real_e2e_gemini_wire_schema_sanitization_thinking_and_probe() {
     caps.reasoning = true;
 
     let route_3_pro = ModelRouteConfig {
+        data_tier: None,
         connection_id: "gemini".into(),
         endpoint: "https://generativelanguage.googleapis.com/v1beta".into(),
         protocol: ModelProtocol::Gemini,
@@ -5853,6 +5854,7 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
     );
 
     let make_base_route = || nola_types::ModelRouteConfig {
+        data_tier: None,
         connection_id: "nola-base".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -7207,6 +7209,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 1. OpenAI Images API protocol test
     let openai_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "img-openai".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -7241,6 +7244,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 2. Gemini Native Image (`responseModalities: ["TEXT", "IMAGE"]`) protocol test
     let gemini_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "img-gemini".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1beta"),
         protocol: ModelProtocol::Gemini,
@@ -7776,6 +7780,7 @@ fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
     let parent_caller: std::sync::Arc<dyn nola_engine::ModelCaller> =
         std::sync::Arc::new(nola_app::config::http_model_caller(15).expect("http caller"));
     let base_route = || ModelRouteConfig {
+        data_tier: None,
         connection_id: "openai".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: ModelProtocol::OpenAiChat,
@@ -11630,6 +11635,7 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
     let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
     let caller = Arc::new(nola_app::config::http_model_caller(30).expect("http caller"));
     let route = nola_types::ModelRouteConfig {
+        data_tier: None,
         connection_id: "e2e-local".into(),
         endpoint: format!("http://127.0.0.1:{llm_port}/v1/chat/completions"),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -13751,6 +13757,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     // 1a. OpenAI-compatible streaming request with active-turn reasoning_content, tool result,
     //     mid-turn user guidance, and x-nola-* tool schema key -> must survive 400 downgrade retry.
     let oa_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "deepseek-test".into(),
         endpoint: format!("http://127.0.0.1:{port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -13844,6 +13851,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     let mut ant_headers = std::collections::BTreeMap::new();
     ant_headers.insert("Authorization".into(), "Bearer custom-gateway-token".into());
     let ant_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "anthropic-gateway".into(),
         endpoint: format!("http://127.0.0.1:{port}/anthropic"),
         protocol: ModelProtocol::AnthropicMessages,
@@ -14979,6 +14987,7 @@ fn real_round2_audit_regressions_e2e() {
     // -------------------------------------------------------------------------
     let dead_port = free_local_port();
     let siwc_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "chatgpt-plan:acct-e2e".into(),
         endpoint: format!("http://127.0.0.1:{dead_port}/backend-api/codex"),
         protocol: ModelProtocol::SiwcResponses,

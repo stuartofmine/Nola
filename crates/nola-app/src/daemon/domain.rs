@@ -130,6 +130,7 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
 
 fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) -> Value {
     let ts = now_ms();
+    let privacy = nola_modules::source_access::source_privacy(&rec);
     let Some(obj) = rec.as_object_mut() else { return json!({}) };
     let id = fallback_id.or_else(|| obj.str_non_empty(&["id"])).map(str::to_owned).unwrap_or_else(new_id);
     let name = obj.str_non_empty(&["name", "title"]).unwrap_or(&id).to_owned();
@@ -137,6 +138,7 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
     let enabled = obj.bool_any(&["default_enabled", "enabled"]).unwrap_or(false);
     let policy = obj.get("accessPolicy").cloned().unwrap_or_else(|| json!("read_only"));
     let location = obj.str_or(&["location"], "").to_owned();
+    obj.insert("privacy".into(), json!(privacy));
     obj.insert("id".into(), json!(id));
     obj.insert("name".into(), json!(name));
     obj.insert("revision".into(), json!(revision));
@@ -146,7 +148,7 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
         ("configuration", json!({"connector_id": "generic", "location_kind": "http_url", "location": location, "parameters": {}, "secret_references": []})),
         ("authorization", json!({"state": "not_required", "capability": null, "observed_at_ms": ts})),
         ("freshness_policy", json!({"maximum_age_minutes": 60, "allow_stale_fallback": true})),
-        ("kind", json!("http")), ("lifecycle", json!("draft")), ("capabilities", json!([])), ("privacy", json!("local")),
+        ("kind", json!("http")), ("lifecycle", json!("draft")), ("capabilities", json!([])),
         ("last_successful_read_at_ms", Value::Null), ("created_at_ms", json!(ts)), ("updated_at_ms", json!(ts)), ("deleted_at_ms", Value::Null),
     ] { obj.entry(k).or_insert(default); }
     for (key, status, fields) in [
@@ -243,6 +245,8 @@ fn change_source(rec: &mut Value, op: &str, payload: &Value, input: &Value, reco
             if create { rec["created_at_ms"] = json!(record["created_at_ms"].as_i64().unwrap_or(ts)); rec["default_enabled"] = json!(false); }
             let mut changed = create;
             for key in ["name", "title", "kind", "configuration", "access_policy", "authorization", "freshness_policy", "capabilities", "privacy"] {
+                // An editor that does not know this choice must not undo it.
+                if key == "privacy" && nola_modules::source_access::chosen_privacy(&record[key]).is_none() { continue; }
                 if let Some(v) = fields.get(key) {
                     changed |= matches!(key, "kind" | "configuration") && rec[key] != *v;
                     rec[key] = v.clone();

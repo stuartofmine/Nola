@@ -170,7 +170,7 @@ class AndroidApplicationRuntime(
         withPlanErrors { CoreAgentTurnClient.start(handle, input) }
     }
 
-    internal fun startAccountStream(input: ByteArray): Long = rwLock.read {
+    internal fun startModelStream(input: ByteArray): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         withPlanErrors { AgentCoreNative.nativeApplicationLlmStreamStart(handle, input) }
     }
