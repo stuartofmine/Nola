@@ -38,12 +38,13 @@
         };
     }
 
+    // Tasks for other computers belong to a conversation. Without one, the page about computers is meant.
+    const tasks = $derived(!!conversationId && !!host && host.total_nodes > 0);
+
     function openVerifyWorkbench() {
         open = false;
-        const target = host && host.total_nodes > 0
-            ? (conversationId
-                ? `/workspace-review?conversation=${encodeURIComponent(conversationId)}&verify=1`
-                : '/workspace-review?verify=1')
+        const target = tasks
+            ? `/workspace-review?conversation=${encodeURIComponent(conversationId ?? '')}&verify=1`
             : '/connections?section=sharing&target=worker';
         window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, { detail: target, cancelable: true }));
     }
@@ -146,7 +147,7 @@
             <div class="pop-header">
                 <strong>{t($locale, 'verifyRuntime.title')}</strong>
                 <button type="button" class="pop-link" onclick={openVerifyWorkbench}>
-                    {t($locale, host && host.total_nodes > 0 ? 'verifyRuntime.openVerifyPanel' : 'verifyRuntime.deviceSetup')}
+                    {t($locale, tasks ? 'verifyRuntime.openVerifyPanel' : 'verifyRuntime.deviceSetup')}
                 </button>
             </div>
 

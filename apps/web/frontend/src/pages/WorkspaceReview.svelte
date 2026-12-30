@@ -202,13 +202,9 @@
     {/if}
     <div class="content review-page-content" class:hosted-in-workspace={hostedInWorkspace}>
         {#if !selected}
-            {#if panel === 'verify'}
-                <section class="card"><HeterogeneousVerifyPanel /></section>
-            {:else}
-                <InformationEmpty page icon={conceptIcons.chats} title={t($locale, 'chatPage.choose')}>
-                    <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
-                </InformationEmpty>
-            {/if}
+            <InformationEmpty page icon={conceptIcons.chats} title={t($locale, 'chatPage.choose')}>
+                <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
+            </InformationEmpty>
         {:else}
             <header class="summary-bar">
                 <span class="icon-tile"><PrototypeIcon name={conceptIcons.workspace} size={17} /></span>
@@ -340,7 +336,7 @@
     .summary-path { min-width: 0; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 
     .summary-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; min-height: 44px; }
-    .summary-facts { display: grid; gap: 1px; flex: 1 1 200px; min-width: 0; }
+    .summary-facts { display: grid; gap: 1px; flex: 1 1 140px; min-width: 0; }
     .summary-facts strong { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-section); font-weight: 600; overflow-wrap: anywhere; }
     .workspace-kind-tag { flex: none; color: var(--muted); font-size: var(--text-caption); font-weight: 500; }
     .summary-facts p { display: flex; gap: 12px; min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-caption); line-height: 1.5; }

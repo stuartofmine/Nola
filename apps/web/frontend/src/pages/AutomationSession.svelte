@@ -174,7 +174,7 @@
                                 <Markdown source={msg.content} />
                             </div>
                         {:else if msg.role === 'assistant' && msg.outcome}
-                            <p class="auto-msg-outcome">{t($locale, msg.outcome.status === 'cancelled' ? 'chatPage.cancelled' : 'chatPage.failed')}</p>
+                            <p class="auto-msg-outcome">{t($locale, msg.outcome.status === 'cancelled' ? 'activity.status.cancelled' : 'activity.status.failed')}</p>
                         {/if}
                     </article>
                 {/each}

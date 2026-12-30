@@ -643,10 +643,10 @@ test('Real Chrome E2E for opening the correct remote run from the conversation i
             await cdp.evalJson(`[...document.querySelectorAll('.delegation-node')]
                 .find(item => item.textContent.includes('核对源码')).querySelector('.task-run-btn').click();true`);
             await ready(query('.run-tab.active') + '?.title.includes(' + JSON.stringify(first.run.run_id) + ')');
-            await ready(query('.run-detail-card .task-directory') + "?.textContent.includes('source-review')");
+            await ready(query('.run-detail .task-directory') + "?.textContent.includes('source-review')");
             await ready("document.activeElement.classList.contains('results-header')");
             assert.equal(await cdp.evalJson("new Set([...document.querySelectorAll('.run-title')].map(el => el.textContent)).size"), 2);
-            const cancel = '.run-meta-bar .v-btn-danger-ghost';
+            const cancel = '.run-meta-bar button.danger';
             for (const theme of ['light', 'dark']) {
                 await appearance(theme);
                 await screenshot(cdp, 'remote-run-details-' + theme);
@@ -661,7 +661,7 @@ test('Real Chrome E2E for opening the correct remote run from the conversation i
             await viewport(360, 690, true);
             const review = baseUrl + '/workspace-review?verify=1&conversation=' + conversationId + '&run=';
             await cdp.navigate(review + second.run.run_id);
-            await ready(query('.run-detail-card .task-directory') + "?.textContent.includes('docs-review')");
+            await ready(query('.run-detail .task-directory') + "?.textContent.includes('docs-review')");
             await ready(query(cancel));
             for (const theme of ['light', 'dark']) {
                 await appearance(theme);
@@ -674,7 +674,7 @@ test('Real Chrome E2E for opening the correct remote run from the conversation i
                 })()`), 'The linked task must remain fully visible in the horizontal selector');
             }
             await cdp.navigate(review + 'vr_removed');
-            await ready(query('.verify-empty[role=status] button'));
+            await ready(query('.missing-run[role=status] button'));
             assert.ok(!await cdp.evalJson(query(cancel)), 'A missing run must not expose cancellation of another run');
         } catch (cause) {
             await screenshot(cdp, 'remote-run-diagnostic');
@@ -2257,10 +2257,10 @@ test('Real Chrome E2E for assigned worker target, claim and return to the origin
         }
         await screenshot(cdp, 'worker-target-inspector');
         await click('.delegation-node .task-run-btn');
-        await ready(device('.job-card', false));
-        await ready(query('.run-meta-pills .phase-pill') + "?.textContent.includes('等待设备领取')");
-        assert.ok(!await cdp.evalJson(query('.job-card .job-status-group')));
-        assert.ok(!await cdp.evalJson(query('.job-card .device.claimed, .job-card .reuse-row button')));
+        await ready(device('.job', false));
+        await ready(query('.run-meta .phase') + "?.textContent.includes('等待设备领取')");
+        assert.ok(!await cdp.evalJson(query('.job .job-status')));
+        assert.ok(!await cdp.evalJson(query('.job .device.claimed, .job .reuse-row button')));
         assert.ok(!await cdp.evalJson(query('.nodes-launch-bar')));
         const composer = '.show-project-check';
         const draft = 'git status --short';
@@ -2277,9 +2277,9 @@ test('Real Chrome E2E for assigned worker target, claim and return to the origin
         assert.equal(receipt.claimed_by_node_id, 'review-node');
         assert.equal(receipt.exit_code, 23);
         assert.equal(receipt.status, 'failed');
-        await ready(device('.job-card', true), 12000);
+        await ready(device('.job', true), 12000);
         await ready(query('.verify-back'));
-        assert.ok(!await cdp.evalJson(query('.verify-retry, .job-card .reuse-row button')));
+        assert.ok(!await cdp.evalJson(query('.verify-retry, .job .reuse-row button')));
         for (const theme of ['light', 'dark']) {
             await appearance(theme);
             await screenshot(cdp, 'worker-claimed-' + theme);
@@ -2307,23 +2307,23 @@ test('Real Chrome E2E for assigned worker target, claim and return to the origin
         await ready(query('.delegation-node .identity-kind') + "?.textContent === '临时角色'");
         await click('.focus-spotlight .task-run-btn');
         await ready(query('.job-assignee') + '?.textContent === ' + JSON.stringify(role));
-        await ready(query('.run-detail-card .no-snapshot'));
-        await ready(query('.job-card .reuse-row') + "?.textContent.includes('更新已完成')");
+        await ready(query('.run-detail .no-snapshot'));
+        await ready(query('.job .reuse-row') + "?.textContent.includes('更新已完成')");
         await ready(query('.job-assignee') + '.getBoundingClientRect().bottom < innerHeight');
-        await ready(query('.host-state-pill') + "?.textContent.includes('主机 · 调度中')", 12000);
-        await ready(query('.run-tab.active .phase-pill') + "?.textContent.includes('等待设备领取')");
-        assert.ok(!await cdp.evalJson(query('.run-detail-card .phase-pill')));
+        await ready(query('.host-state') + "?.textContent.includes('主机 · 调度中')", 12000);
+        await ready(query('.run-tab.active .phase') + "?.textContent.includes('等待设备领取')");
+        assert.ok(!await cdp.evalJson(query('.run-detail .phase')));
         assert.ok(!await cdp.evalJson(query('.nodes-launch-bar')));
-        assert.ok(!await cdp.evalJson(query('.run-detail-card .task-directory, .run-detail-card .approval-bar, .job-card .device')));
+        assert.ok(!await cdp.evalJson(query('.run-detail .task-directory, .run-detail .approval-bar, .job .device')));
         assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= innerWidth + 1'));
         for (const theme of ['light', 'dark']) {
             await appearance(theme);
             await screenshot(cdp, 'worker-role-phone' + (theme === 'dark' ? '' : '-light'));
         }
-        await click('.run-meta-bar .v-btn-danger-ghost');
+        await click('.run-meta-bar button.danger');
         await ready(query('.confirmation-details') + '?.textContent.includes(' + JSON.stringify(role) + ')');
         await click('.confirmation button.danger');
-        await ready(query('.run-detail-card .run-meta-pills') + "?.textContent.includes('已取消')");
+        await ready(query('.run-detail .run-meta') + "?.textContent.includes('已取消')");
         assert.equal(tool('status', { run_id: assigned.run_id }).jobs[0].status, 'cancelled');
     });
 });
@@ -2340,7 +2340,7 @@ test('Real Chrome E2E for real worker clarification in open task views', { timeo
                 "After getting the answer, your final reply must be just the exact label in the answer.",
         }] });
         await click('.delegation-node .task-run-btn');
-        const job = query('.job-status-group .phase-pill');
+        const job = query('.job-status .phase');
         const task = query('.delegation-node .status-pill');
         const waiting = "?.textContent.includes('等待主 Agent 回复')";
         await ready(job);
@@ -2351,7 +2351,7 @@ test('Real Chrome E2E for real worker clarification in open task views', { timeo
             const q = report.pending_question;
             assert.ok(q?.question && report.jobs[0].waiting_for_coordinator);
             await ready(job + waiting, 12000);
-            await ready(query('.run-detail-card .coordinator-hint') + "?.textContent.includes('原对话')");
+            await ready(query('.run-detail .coordinator-hint') + "?.textContent.includes('原对话')");
             for (const theme of ['light', 'dark']) {
                 await appearance(theme);
                 await screenshot(cdp, 'worker-waiting-details-' + theme);
@@ -5929,68 +5929,63 @@ test('Real Chrome E2E for switching worker model sources between LAN and relay',
         assert.equal((await devices()).length, 0);
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
-        for (const page of ['connections', 'review']) {
-            const setup = page === 'connections';
-            const field = setup ? '.options select' : '.pair-form .model-source';
-            const invite = setup ? '[data-testid=create-worker]' : '.pair-form .v-btn-primary';
-            const mode = id => setup ? '[data-net=' + id + ']' : '.pair-mode-picker input[value=' + id + ']';
-            const hint = query(setup ? '[data-testid=relay-model-choice]' : '.pair-form .source-guidance');
-            const select = async source => {
-                await ready(query(field + ' option[value=' + source + ']:enabled'));
-                await cdp.evalJson(query(field) + '.value=' + JSON.stringify(source) + ';' +
-                    query(field) + ".dispatchEvent(new Event('change',{bubbles:true}))");
-            };
-            await viewport(390, 844, true);
-            await cdp.navigate(baseUrl + (setup ? '/connections?section=workerPairing' : '/workspace-review?verify=1'));
-            await ready(query(invite + ':enabled'));
-            if (setup) await click('.options summary');
-            await select('delegated');
-            if (setup) await click('.options summary');
-            await click(mode('relay'));
-            await ready(hint + "?.innerText.includes('中继不支持')");
-            await ready(query(field) + "?.value === 'delegated' && " + query(field) + '.offsetWidth');
-            assert.ok(await cdp.evalJson(query(field + ' option[value=delegated]') + '.disabled'));
-            assert.ok(await cdp.evalJson(query(invite) + '.disabled'));
-            assert.ok(!await cdp.evalJson(query('.pair-destination, .relay-cmd-card, .worker-code')));
-            for (const theme of ['light', 'dark']) {
-                await appearance(theme);
-                await cdp.evalJson(query(field) + ".scrollIntoView({block:'center',behavior:'instant'});true");
-                await screenshot(cdp, 'relay-model-choice-' + page + '-' + theme);
-                assert.ok(await cdp.evalJson("document.documentElement.scrollWidth <= innerWidth + 1"));
+        const field = '.options select', invite = '[data-testid=create-worker]';
+        const mode = id => '[data-net=' + id + ']';
+        const hint = query('[data-testid=relay-model-choice]');
+        const select = async source => {
+            await ready(query(field + ' option[value=' + source + ']:enabled'));
+            await cdp.evalJson(query(field) + '.value=' + JSON.stringify(source) + ';' +
+                query(field) + ".dispatchEvent(new Event('change',{bubbles:true}))");
+        };
+        await viewport(390, 844, true);
+        await cdp.navigate(baseUrl + '/connections?section=workerPairing');
+        await ready(query(invite + ':enabled'));
+        await click('.options summary');
+        await select('delegated');
+        await click('.options summary');
+        await click(mode('relay'));
+        await ready(hint + "?.innerText.includes('中继不支持')");
+        await ready(query(field) + "?.value === 'delegated' && " + query(field) + '.offsetWidth');
+        assert.ok(await cdp.evalJson(query(field + ' option[value=delegated]') + '.disabled'));
+        assert.ok(await cdp.evalJson(query(invite) + '.disabled'));
+        for (const theme of ['light', 'dark']) {
+            await appearance(theme);
+            await cdp.evalJson(query(field) + ".scrollIntoView({block:'center',behavior:'instant'});true");
+            await screenshot(cdp, 'relay-model-choice-' + theme);
+            assert.ok(await cdp.evalJson("document.documentElement.scrollWidth <= innerWidth + 1"));
+        }
+        await click(mode('lan'));
+        await ready(query(invite + ':enabled') + ' && ' + query(field) + ".value === 'delegated'");
+        await click(mode('relay'));
+        await ready(query(invite + ':disabled'));
+        assert.equal((await devices()).length, 0);
+        await select('worker');
+        await click(invite);
+        await ready(query('[data-testid=finish-worker] .warning') + "?.textContent.includes('未连接')");
+        const copy = query('[data-copy=relay-cmd]');
+        assert.ok(!await cdp.evalJson(copy));
+        assert.ok(!await cdp.evalJson("document.body.innerText.includes('--relay-stdin')"));
+        const rows = await devices();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].role, 'worker');
+        let relay;
+        try {
+            // When the local relay binary is available, restore the actual route
+            // while this page stays open. Never capture or log the issued command.
+            if (fs.existsSync(relayBin)) {
+                relay = spawn(relayBin, ['--listen', listen, '--blob-dir', path.join(tmpDir, 'blobs'),
+                    '--allowed-origins', baseUrl], { env: isolatedHostEnv(tmpDir), cwd: tmpDir, stdio: 'ignore' });
+                await waitForHttp('http://' + listen + '/healthz');
+                await ready(copy + '?.disabled === false', 30000);
+                assert.ok(!await cdp.evalJson("document.body.innerText.includes('--relay-stdin')"));
+                t.diagnostic('A live loopback relay restored the existing invitation without reissuing it.');
             }
-            await click(mode('lan'));
-            await ready(query(invite + ':enabled') + ' && ' + query(field) + ".value === 'delegated'");
-            await click(mode('relay'));
-            await ready(query(invite + ':disabled'));
+            assert.ok((await post('/api/relay/pairings/' + encodeURIComponent(rows[0].device_id) + '/revoke', {})).ok);
             assert.equal((await devices()).length, 0);
-            await select(setup ? 'worker' : 'host');
-            await click(invite);
-            const status = query(setup ? '[data-testid=finish-worker] .warning' : '[data-testid=relay-worker-status]');
-            await ready(status + "?.textContent.includes('未连接')");
-            assert.ok(!await cdp.evalJson(query('.relay-cmd-card, [data-copy=relay-cmd]')));
-            assert.ok(!await cdp.evalJson("document.body.innerText.includes('--relay-stdin')"));
-            const rows = await devices();
-            assert.equal(rows.length, 1);
-            assert.equal(rows[0].role, 'worker');
-            let relay;
-            try {
-                // When the local relay binary is available, restore the actual route
-                // while this page stays open. Never capture or log the issued command.
-                if (!setup && fs.existsSync(relayBin)) {
-                    relay = spawn(relayBin, ['--listen', listen, '--blob-dir', path.join(tmpDir, 'blobs'),
-                        '--allowed-origins', baseUrl], { env: isolatedHostEnv(tmpDir), cwd: tmpDir, stdio: 'ignore' });
-                    await waitForHttp('http://' + listen + '/healthz');
-                    await ready(query('.relay-cmd-card button:enabled'), 30000);
-                    assert.ok(!await cdp.evalJson("document.body.innerText.includes('--relay-stdin')"));
-                    t.diagnostic('A live loopback relay restored the existing invitation without reissuing it.');
-                }
-                assert.ok((await post('/api/relay/pairings/' + encodeURIComponent(rows[0].device_id) + '/revoke', {})).ok);
-                assert.equal((await devices()).length, 0);
-                if (!setup) await ready(status + "?.textContent.includes('已过期')");
-            } finally {
-                if (relay && relay.exitCode === null && !relay.signalCode) {
-                    await new Promise(resolve => { relay.once('exit', resolve); relay.kill('SIGTERM'); });
-                }
+            await ready(query(invite) + " && !document.querySelector('[data-testid=finish-worker]')");
+        } finally {
+            if (relay && relay.exitCode === null && !relay.signalCode) {
+                await new Promise(resolve => { relay.once('exit', resolve); relay.kill('SIGTERM'); });
             }
         }
     });
@@ -6000,7 +5995,10 @@ test('Real Chrome E2E for worker checks, offline recovery, and hidden-tab pollin
     await withRealNolaChrome(t, async ({ cdp, baseUrl, pageTarget }) => {
         const { click, ready, viewport, appearance, escape } = pageActions(cdp);
         await viewport(1150, 855);
-        await cdp.navigate(baseUrl + '/workspace-review?verify=1');
+        const { conversationId } = await (await fetch(baseUrl + '/api/chat/conversations', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Device checks' }),
+        })).json();
+        await cdp.navigate(baseUrl + '/workspace-review?conversation=' + conversationId + '&verify=1');
         const state = () => cdp.evalJson('(' + (() => ({
             reads: performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/verify/nodes')).length,
             hidden: document.hidden,
@@ -6015,34 +6013,26 @@ test('Real Chrome E2E for worker checks, offline recovery, and hidden-tab pollin
         const network = offline => cdp.send('Network.emulateNetworkConditions', {
             offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
         });
-        await ready("document.querySelector('.pair-form') && document.querySelector('.host-state-pill')");
+        const pair = ".verify-header-actions a[href='/connections?section=sharing&target=worker']";
+        await ready("document.querySelector('.host-state') && document.querySelector('.verify-workbench .hint')?.offsetHeight && document.querySelector(" + JSON.stringify(pair) + ")");
         await appearance('light');
         const loaded = await state();
         assert.equal(loaded.reads, 1, 'The menu and checks panel should share the first request');
         await snap('verify-desktop');
-        await click('.os-options input[value=windows]');
-        await ready("document.querySelector('.pair-destination')?.textContent.includes('Windows')");
-        await appearance('dark');
-        await snap('verify-windows-dark');
-        await click('.os-options input[value=linux]');
-        await ready("document.querySelector('.pair-destination')?.textContent.includes('Linux')");
-        await appearance('light');
-        await snap('verify-linux-light');
-        await click('.os-options input[value=macos]');
         const count = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/verify/nodes')).length";
         assert.equal(await cdp.waitFor(count, n => n > loaded.reads, 5200), loaded.reads + 1);
         await click('.nodes-trigger');
         await snap('verify-popover-light');
         await network(true);
         await click('.verify-header-actions button:last-child');
-        await ready("document.querySelector('.verify-alert') && !document.querySelector('.host-state-pill')");
+        await ready("document.querySelector('.verify-alert') && !document.querySelector('.host-state')");
         await snap('verify-lost-light');
         await appearance('dark');
         await click('.nodes-trigger');
         await snap('verify-lost-dark');
         await network(false);
         await click('.verify-header-actions button:last-child');
-        await ready("!document.querySelector('.verify-alert') && document.querySelector('.host-state-pill')");
+        await ready("!document.querySelector('.verify-alert') && document.querySelector('.host-state')");
 
         const extra = await cdp.send('Target.createTarget', { url: 'about:blank', background: false });
         await cdp.send('Target.activateTarget', { targetId: extra.targetId });
@@ -6063,20 +6053,17 @@ test('Real Chrome E2E for worker checks, offline recovery, and hidden-tab pollin
             await ready("!document.querySelector('.nodes-popover') && document.activeElement.classList.contains('nodes-trigger')");
         }
         // Exercise a real expiring invitation. Never retain its code in screenshot evidence.
-        await click('.pair-card > .pair-form .v-btn-primary');
-        await ready("document.querySelector('.worker-code') && document.querySelector('.revoke-pair')");
-        await ready("document.querySelector('.worker-pin code')?.textContent.length === 64");
-        await ready("document.querySelector('.code-clock')?.textContent.startsWith('4:')");
-        await click('.os-options input[value=windows]');
-        await ready("!document.querySelector('.worker-code') && document.querySelector('.invite-next')");
-        await click('.os-options input[value=macos]');
-        await ready("document.querySelector('.worker-code')");
-        assert.equal(await cdp.evalJson("fetch('/api/verify/tokens').then(r => r.json()).then(v => v.pairings.length)"), 1);
-        await click('.revoke-pair');
-        await ready("document.querySelector('.pair-access + .pair-note')");
-        await click('.revoke-pair');
-        await ready("!document.querySelector('.worker-code') && !document.querySelector('.revoke-pair')");
-        assert.equal(await cdp.evalJson("fetch('/api/verify/tokens').then(r => r.json()).then(v => v.pairings.length)"), 0);
+        await click(pair);
+        await click('[data-testid=create-worker]:enabled');
+        await ready("/^[0-9]{8}$/.test(document.querySelector('.credentials .digits')?.textContent)");
+        await ready("document.querySelector('.credentials .fingerprint')?.textContent.length === 64");
+        await ready("document.querySelector('[data-testid=finish-worker] .timer')?.textContent.includes('4:')");
+        const pairings = "fetch('/api/verify/tokens').then(r => r.json()).then(v => v.pairings.length)";
+        assert.equal(await cdp.evalJson(pairings), 1);
+        await click('[data-testid=finish-worker] button.danger');
+        await click('dialog[open] .actions button.danger');
+        await ready("!document.querySelector('.credentials') && document.querySelector('[data-testid=create-worker]')");
+        assert.equal(await cdp.evalJson(pairings), 0);
         await snap('verify-revoked');
     });
 });
@@ -6669,16 +6656,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         assert.equal(draft.status, 200, await draft.clone().text());
         await cdp.navigate(`${baseUrl}/workspace-review?conversation=${encodeURIComponent(activeConversationId)}&verify=1`);
         await cdp.waitFor("!!document.querySelector('.verify-retry')", Boolean, 10000);
-        assert.equal(await cdp.evalJson("!!document.querySelector('.v-btn-approve')"), false);
-        await cdp.evalJson("document.querySelector('.verify-header-actions button').click(); true");
-        await cdp.waitFor("document.querySelector('.model-source')?.value", v => v === 'host');
-        const selectSource = async source => cdp.evalJson(`(() => {
-            const select = document.querySelector('.model-source');
-            select.value = ${JSON.stringify(source)};
-            select.dispatchEvent(new Event('change', {bubbles:true}));
-            return true;
-        })()`);
-        await selectSource('delegated');
+        assert.equal(await cdp.evalJson("!!document.querySelector('.approve')"), false);
         if (process.env.NOLA_E2E_EVIDENCE_DIR) {
             const dir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
             fs.mkdirSync(dir, {recursive:true});
@@ -6690,35 +6668,36 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             }
         }
 
+        // Pair on the connections page. Use the shown address and code with a real isolated CLI. Keep the PIN off argv.
+        const pairing = pageActions(cdp);
+        await pairing.click('.verify-header-actions a.button');
+        await pairing.ready(pairing.query('[data-testid=create-worker]:enabled'));
+        const sourceField = '.options select';
+        await pairing.click('.options summary');
         for (const mode of ['delegated', 'worker', 'host']) {
-            await selectSource(mode);
-            await cdp.waitFor("!document.querySelector('.pair-output')", Boolean);
-            await cdp.evalJson("document.querySelector('.pair-form button').click(); true");
-            await cdp.waitFor(`document.querySelector('.pair-output code')?.textContent.endsWith('--model-source ${mode}')`, Boolean);
+            await pairing.ready(pairing.query(sourceField));
+            await cdp.evalJson(`(() => { const select = ${pairing.query(sourceField)}; select.value = ${JSON.stringify(mode)}; select.dispatchEvent(new Event('change', {bubbles:true})); return true; })()`);
+            await pairing.click('[data-testid=create-worker]:enabled');
+            await cdp.waitFor(`document.querySelector('[data-testid=finish-worker] .command code')?.textContent.endsWith('--model-source ${mode}')`, Boolean);
+            const invite = await cdp.evalJson(`({address: document.querySelector('.credentials code').textContent, code: document.querySelector('.credentials .digits').textContent, command: document.querySelector('[data-testid=finish-worker] .command code').textContent})`);
+            assert.ok(/^[0-9]{8}$/.test(invite.code));
+            assert.ok(!invite.command.includes(invite.code) && !invite.command.includes('nola_wrk_'));
+            if (process.platform === 'darwin' && mode === 'host') {
+                const preview = JSON.parse(execFileSync(findNolaBin(), ['worker','preview','--desktop','--stdin'], {
+                    input: JSON.stringify({address: invite.address, code: invite.code}), encoding:'utf8'
+                }));
+                assert.equal(preview.source, 'host');
+                assert.ok(/^[0-9a-f]{64}$/.test(preview.fingerprint));
+                assert.equal(await cdp.evalJson("document.querySelector('.credentials .fingerprint').textContent"), preview.fingerprint);
+                assert.ok(!JSON.stringify(preview).includes('nola_wrk_'));
+            }
+            await pairing.click('[data-testid=finish-worker] button.danger');
+            await pairing.click('dialog[open] .actions button.danger');
+            await pairing.ready('!' + pairing.query('.credentials') + ' && ' + pairing.query('[data-testid=create-worker]'));
         }
-
-        // Use the displayed address and code with a real isolated CLI. Keep the PIN off argv.
-        const invite=await cdp.evalJson(`({address:document.querySelector('.pair-address').textContent, code:document.querySelector('.worker-code').textContent})`);
-        assert.ok(/^[0-9]{8}$/.test(invite.code));
-        assert.ok(await cdp.evalJson("!document.querySelector('.pair-output code').textContent.includes(document.querySelector('.worker-code').textContent)"));
-        if (process.platform === 'darwin') {
-            const preview = JSON.parse(execFileSync(findNolaBin(), ['worker','preview','--desktop','--stdin'], {
-                input: JSON.stringify(invite), encoding:'utf8'
-            }));
-            assert.equal(preview.source, 'host');
-            assert.ok(/^[0-9a-f]{64}$/.test(preview.fingerprint));
-            assert.equal(await cdp.evalJson("document.querySelector('.worker-pin code').textContent"), preview.fingerprint);
-            assert.ok(!JSON.stringify(preview).includes('nola_wrk_'));
-        }
-        // The listener issues one active code. Switching model sources replaces,
-        // rather than accumulates, unclaimed authorizations.
-        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 1);
-        assert.equal(await cdp.evalJson("document.querySelector('.pair-output code').textContent.includes('nola_wrk_')"), false);
-        for (let click = 0; click < 2; click++) {
-            await cdp.evalJson("document.querySelector('.revoke-pair').click(); true");
-        }
-        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 0);
-        assert.equal(await cdp.evalJson("!!document.querySelector('.worker-code')"), false);
+        assert.equal((await (await fetch(baseUrl + '/api/verify/tokens')).json()).pairings.length, 0);
+        await cdp.navigate(`${baseUrl}/workspace-review?conversation=${encodeURIComponent(activeConversationId)}&verify=1`);
+        await cdp.waitFor("!!document.querySelector('.verify-retry')", Boolean, 10000);
 
         // =========================================================================
         // A real models-only worker advertises itself, then exits before dispatch.
@@ -6734,7 +6713,6 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 '--work-dir', path.join(tmpDir, 'review-worker')], {
                 env: {...isolatedHostEnv(tmpDir), NOLA_WORKER_TOKEN: token}, stdio: 'ignore',
             });
-            await cdp.evalJson("document.querySelector('.verify-header-actions button').click(); true");
             assert.ok(await cdp.waitFor("document.querySelector('.node-chip')?.textContent.includes('review-mac')", Boolean));
             await cdp.evalJson("document.querySelector('.task-types button:last-child').click(); true");
             assert.equal(await cdp.evalJson("!!document.querySelector('.node-chip')"), false);
@@ -6754,7 +6732,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 }
             }
             const check = pageActions(cdp);
-            const runNote = await cdp.evalJson("document.querySelector('.run-detail-card .launch-note').getBoundingClientRect().height");
+            const runNote = await cdp.evalJson("document.querySelector('.run-detail .launch-note').getBoundingClientRect().height");
             assert.ok(runNote > 0 && runNote < 76, 'An empty run should fit its hint without reserving a full card');
             const dispatchConfirm = 'dialog[open] .confirmation-details';
             const confirmBody = check.query(dispatchConfirm);
@@ -6785,13 +6763,13 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             assert.equal(beforeSend.runs[0].jobs.length, 0);
             await check.click('.verify-retry');
             await check.click('dialog[open] .actions button.primary');
-            assert.ok(await cdp.waitFor("!!document.querySelector('.run-meta-bar .v-btn-danger-ghost')", Boolean));
+            assert.ok(await cdp.waitFor("!!document.querySelector('.run-meta-bar button.danger')", Boolean));
             const queued = await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' + encodeURIComponent(activeConversationId))).json();
             const job = queued.runs[0].jobs[0];
             assert.equal(job.mode, 'agent_loop');
             assert.equal(job.status, 'queued');
             assert.deepEqual(job.touch_paths, ['demo.txt']);
-            const cancelJob = '.run-meta-bar .v-btn-danger-ghost';
+            const cancelJob = '.run-meta-bar button.danger';
             await check.click(cancelJob);
             await check.ready(confirmBody + '?.textContent.includes(' + JSON.stringify(queued.runs[0].run.snapshot_oid) + ')');
             await screenshot(cdp, 'dispatch-cancel-dark');
@@ -6801,7 +6779,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 encodeURIComponent(activeConversationId))).json()).runs[0].run.phase, 'VERIFYING');
             await check.click(cancelJob);
             await check.click('dialog[open] .actions button.danger');
-            assert.ok(await cdp.waitFor("!document.querySelector('.run-meta-bar .v-btn-danger-ghost')", Boolean));
+            assert.ok(await cdp.waitFor("!document.querySelector('.run-meta-bar button.danger')", Boolean));
             const stopped = await (await fetch(baseUrl + '/api/verify/runs?conversation_id=' +
                 encodeURIComponent(activeConversationId))).json();
             assert.equal(stopped.runs[0].run.phase, 'CANCELLED');

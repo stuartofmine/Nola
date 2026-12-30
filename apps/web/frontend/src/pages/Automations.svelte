@@ -354,7 +354,7 @@
     </div>
 {/snippet}
 {#snippet pageActions()}
-    <PageAction icon={conceptIcons.computers} href="/workspace-review?verify=1" data-testid="automations-open-device-tasks" label={t($locale, 'settings.connections.openDeviceTasks')} />
+    <PageAction icon={conceptIcons.computers} href="/connections?section=sharing&target=worker" data-testid="automations-open-device-tasks" label={t($locale, 'verifyRuntime.deviceSetup')} />
     {#if actions.length > 0}<PageAction primary label={t($locale, 'automation.create')} data-testid="automation-create" disabled={busy || creating} onclick={() => openEditor()} />{/if}
 {/snippet}
 <ConfirmationDialog bind:this={confirmation} />

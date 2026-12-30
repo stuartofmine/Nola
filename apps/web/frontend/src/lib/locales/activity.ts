@@ -31,7 +31,6 @@ const entries: Record<string, Translations> = {
     "activity.tab.background": ["后台与定时", "Background & Scheduled", "Hintergrund & Zeitplan", "Fondo y programadas", "Arrière-plan et planifié", "バックグラウンド・定時", "Фон и расписание", "背景與排程", "백그라운드 및 예약"],
     "activity.section.attention": ["待我处理", "Needs Your Attention", "Erfordert deine Aktion", "Requiere tu atención", "Action requise", "対応が必要", "Требует вашего участия", "待我處理", "확인 필요"],
     "activity.section.running": ["正在进行", "Running Now", "Läuft gerade", "En curso", "En cours", "実行中", "Выполняется", "正在進行", "진행 중"],
-    "activity.section.outcomes": ["最近产出", "Recent Outcomes", "Aktuelle Ergebnisse", "Resultados recientes", "Résultats récents", "最近の成果", "Недавние результаты", "最近產出", "최근 결과"],
     "activity.section.briefings": ["例行汇报", "Routine Briefings", "Regelmäßige Berichte", "Informes periódicos", "Bilans réguliers", "定期レポート", "Регулярные сводки", "例行彙報", "정기 브리핑"],
     "activity.briefings.manageRules": ["管理规则", "Manage rules", "Regeln verwalten", "Gestionar reglas", "Gérer les règles", "ルール管理", "Правила", "管理規則", "규칙 관리"],
     "activity.briefings.tag.digest": ["早报", "Digest", "Digest", "Resumen", "Digest", "ダイジェスト", "Сводка", "早報", "브리핑"],

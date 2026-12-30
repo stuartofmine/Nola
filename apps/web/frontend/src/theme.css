@@ -357,7 +357,7 @@ dialog:not([open]):not(:has(> *)), dialog:not([open]):not(:has(> *))::backdrop {
     .page-transition-shell:has(.connection-subnav, .mobile-sections) { animation: none; }
     .mobile-sections + .management-content { animation: connectionPaneIn var(--motion-base) ease-out; }
     /* Connections and provider tabs share a measured, sliding underline. */
-    .with-mobile-navigation .connection-subnav:is(.tabs, .segments) {
+    .with-mobile-navigation .connection-subnav.tabs {
         position: relative; display: grid;
         grid-template-columns: repeat(var(--section-count), minmax(0, 1fr));
     }

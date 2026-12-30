@@ -345,7 +345,7 @@
                 {/if}
                 {#if setupError}<div role="alert">{setupError}</div>{/if}
                 <div class="form-actions">
-                    <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale, hasEditable ? 'shell.cancel' : 'shell.close')}</button>
+                    <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale, hasEditable ? 'shell.cancel' : 'credential.close')}</button>
                     {#if hasEditable}
                         <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
                     {/if}
