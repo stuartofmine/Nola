@@ -118,8 +118,8 @@ pub fn effective_conversation_permission_profile(store: &Store, conversation_id:
 /// Persist an "Always allow" (`allow_always`) rule into KV `"permission_rules"`:
 /// - For sandbox escalation (`require_escalated` / sandbox-failure escalation):
 ///   - Under `PermissionProfile::Cautious`: strictly refused (never persisted).
-///   - Under `WorkspaceAuto` / `AllowAll`: persists a clean workspace-scoped
-///     `sandbox_escalate:<canonical_workspace>` rule (still subject to sensitive/dangerous guards).
+///   - Under `WorkspaceAuto` / `AllowAll`: persists what the button says, commands of this kind in this
+///     workspace, else this one command (still subject to sensitive/dangerous guards).
 /// - For non-escalation `bash`/`pty_exec`: persists a safe non-chaining `bash_prefix:<prefix>` rule
 ///   when `suggest_command_prefix` returns `Some`, or a short single-line `exact:` rule (<= 240
 ///   chars) — never polluting `permission_rules` with multi-line/kilobyte scripts.
@@ -148,7 +148,7 @@ pub fn persist_always_allow_rule_with_context(
         { return; }
         if is_sandbox_escalation {
             if profile == nola_types::PermissionProfile::Cautious { return; }
-            ("bash".to_string(), nola_engine::sandbox_escalate_resource_pattern(workspace))
+            ("bash".to_string(), nola_engine::sandbox_escalate_command_pattern(cmd, workspace))
         } else if let Some(prefix) = nola_engine::policy::suggest_command_prefix(cmd) {
             ("bash".to_string(), format!("bash_prefix:{prefix}"))
         } else if !cmd.contains('\n') && !cmd.contains('\r') && cmd.chars().count() <= 240 {

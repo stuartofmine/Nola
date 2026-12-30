@@ -870,6 +870,7 @@ where
                 &live_ws,
                 tool_name,
                 args,
+                reason,
             );
         }
         on_resolved(&req_id, tool_name, decision, timed_out_or_cancelled);

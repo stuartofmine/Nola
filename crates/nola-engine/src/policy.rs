@@ -345,6 +345,58 @@ fn git_subcommand_index(args: &[String]) -> usize {
     i
 }
 
+/// `script` without the text of its heredocs, which is data: `cat > setup.sh <<EOF` writes a file and runs nothing.
+/// `None` when there is none, or when some of it may run after all.
+fn without_heredocs(script: &str) -> Option<String> {
+    const RUNS_ITS_INPUT: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "ssh", "sudo", "su", "doas", "eval", "source", "xargs", "parallel", "at", "batch", "done"];
+    if !script.contains("<<") || script.contains("((") { return None; }
+    let mut out = String::with_capacity(script.len());
+    let mut open: Vec<(String, bool)> = Vec::new();
+    let (mut rest, mut quote, mut removed) = (script, None::<char>, false);
+    while let Some(c) = rest.chars().next() {
+        let word_starts = out.chars().next_back().is_none_or(|before| before.is_whitespace() || matches!(before, ';' | '&' | '|' | '('));
+        if quote.is_none() && c == '#' && word_starts {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else if c == '\\' && quote != Some('\'') {
+            let taken = rest.chars().take(2).map(char::len_utf8).sum();
+            out.push_str(&rest[..taken]);
+            rest = &rest[taken..];
+        } else if quote.is_none() && rest.starts_with("<<<") {
+            out.push_str("<<<");
+            rest = &rest[3..];
+        } else if quote.is_none() && rest.starts_with("<<") {
+            let tabs = rest[2..].starts_with('-');
+            let word = rest[2 + usize::from(tabs)..].trim_start_matches([' ', '\t']);
+            let (end, fixed, after) = match word.chars().next()? {
+                mark @ ('\'' | '"') => { let (end, after) = word[1..].split_once(mark)?; (end, true, after) }
+                _ => { let len = word.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(word.len()); (&word[..len], false, &word[len..]) }
+            };
+            if end.is_empty() || !(after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '>' | ')'))) { return None; }
+            // The shell fills in what an open text names, and may run something for it.
+            open.push((end.to_owned(), fixed));
+            rest = after;
+        } else if quote.is_none() && c == '\n' && !open.is_empty() {
+            rest = &rest[1..];
+            for (end, fixed) in open.drain(..) {
+                loop {
+                    let (line, after) = rest.split_once('\n').map_or((rest, None), |(line, after)| (line, Some(after)));
+                    rest = after.unwrap_or_default();
+                    if line.trim_start_matches('\t') == end { break; }
+                    if after.is_none() || (!fixed && (line.contains("$(") || line.contains('`'))) { return None; }
+                }
+            }
+            removed = true;
+            out.push('\n');
+        } else {
+            if quote == Some(c) { quote = None; } else if quote.is_none() && matches!(c, '\'' | '"') { quote = Some(c); }
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let runs = out.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).any(|word| RUNS_ITS_INPUT.contains(&word));
+    (removed && !runs).then_some(out)
+}
+
 fn inspect_shell_script<T>(
     script: &str,
     depth: usize,
@@ -354,6 +406,8 @@ fn inspect_shell_script<T>(
     if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
         return on_depth_exceeded();
     }
+    let commands = without_heredocs(script);
+    let script = commands.as_deref().unwrap_or(script);
     for sub in ShellLexer::extract_command_substitutions(script) {
         if let Some(hit) = inspect_shell_script(&sub, depth + 1, on_depth_exceeded, inspect_argv) {
             return Some(hit);
@@ -496,27 +550,156 @@ fn git_args_dangerous_reason(args: &[String]) -> Option<&'static str> {
     }
 }
 
-/// Returns true when a shell command invokes `git push` (with or without `--force`), so
-/// `workspace_auto` treats shell `git push` consistently with the `git` tool's `push` guard.
-pub fn bash_command_invokes_git_push(cmd: &str) -> bool {
-    shell_script_invokes_git_push(cmd, 0)
+/// What a command does beyond the workspace by its nature, as far as its text says. A script can hide it.
+/// This is a reason to ask and no wall. The wall is the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandReach {
+    /// Something leaves this computer. Holds the words that do it, such as `git push`.
+    Sends(String),
+    /// A service of this computer does the work, outside the sandbox.
+    Service,
 }
 
-fn shell_script_invokes_git_push(script: &str, depth: usize) -> bool {
-    inspect_shell_script(script, depth, || None, &|t, d| argv_invokes_git_push(t, d).then_some(())).is_some()
+/// Programs that hand their work to a service of this computer, or take the rights of somebody else.
+const SERVICE_CLIENTS: &[&str] = &[
+    "sudo", "su", "doas", "pkexec", "docker", "docker-compose", "podman", "nerdctl", "systemctl", "systemd-run",
+    "service", "launchctl", "crontab", "at", "batch", "osascript", "open", "xdg-open",
+];
+
+/// Programs that carry something out of this computer, and the words that make them do it. No words: always.
+const SENDERS: &[(&str, &[&str])] = &[
+    ("ssh", &[]), ("sftp", &[]), ("ftp", &[]), ("telnet", &[]), ("mail", &[]), ("sendmail", &[]),
+    ("git", &["push", "send-email"]),
+    ("npm", &["publish", "unpublish", "deprecate"]), ("pnpm", &["publish"]), ("yarn", &["publish"]), ("bun", &["publish"]),
+    ("cargo", &["publish", "yank"]), ("gem", &["push", "yank"]), ("twine", &["upload"]), ("poetry", &["publish"]),
+    ("uv", &["publish"]), ("hatch", &["publish"]), ("flit", &["publish"]), ("mvn", &["deploy"]), ("vsce", &["publish"]),
+    ("kubectl", &["apply", "create", "delete", "replace", "patch", "scale", "edit", "exec", "cp", "rollout", "run"]),
+    ("helm", &["install", "upgrade", "uninstall", "rollback", "push"]),
+    ("terraform", &["apply", "destroy"]), ("tofu", &["apply", "destroy"]), ("pulumi", &["up", "destroy"]),
+    ("aws", &["cp", "sync", "mv", "rm", "deploy", "publish"]), ("gsutil", &["cp", "mv", "rm", "rsync"]), ("gcloud", &["deploy"]),
+    ("rclone", &["copy", "sync", "move"]), ("vercel", &["deploy"]), ("netlify", &["deploy"]), ("wrangler", &["deploy", "publish"]),
+    ("fly", &["deploy"]), ("flyctl", &["deploy"]), ("firebase", &["deploy"]),
+];
+
+pub fn command_reach(cmd: &str) -> Option<CommandReach> {
+    // What leaves cannot be taken back, so it is named first.
+    find_program(cmd, 0, &|program, args| sends_out(program, args).map(CommandReach::Sends))
+        .or_else(|| find_program(cmd, 0, &|program, _| SERVICE_CLIENTS.contains(&program).then_some(CommandReach::Service)))
 }
 
-fn argv_invokes_git_push(tokens: &[String], depth: usize) -> bool {
-    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH { return false; }
-    let idx = skip_leading_shell_keywords(tokens);
-    let Some((raw_cmd, args)) = tokens.get(idx..).and_then(|s| s.split_first()) else { return false };
-    match raw_cmd.rsplit('/').next().unwrap_or(raw_cmd) {
-        "git" => args.get(git_subcommand_index(args)).map(String::as_str) == Some("push"),
-        "sudo" => argv_invokes_git_push(skip_sudo_flags(args), depth + 1),
-        "env" => argv_invokes_git_push(skip_env_flags(args), depth + 1),
-        "bash" | "sh" | "zsh" => extract_shell_c_script(args).is_some_and(|inner| shell_script_invokes_git_push(inner, depth + 1)),
-        _ => false,
+fn sends_something(cmd: &str) -> bool { matches!(command_reach(cmd), Some(CommandReach::Sends(_))) }
+
+/// Shows every program that `script` starts to `found`, also in `sh -c`, in substitutions and behind wrappers.
+fn find_program<T>(script: &str, depth: usize, found: &impl Fn(&str, &[String]) -> Option<T>) -> Option<T> {
+    inspect_shell_script(script, depth, || None, &|tokens, depth| {
+        let mut words = &tokens[skip_leading_shell_keywords(tokens)..];
+        loop {
+            let (program, args) = words.split_first()?;
+            let program = program.rsplit('/').next().unwrap_or(program);
+            if let Some(hit) = found(program, args) { return Some(hit); }
+            words = match program {
+                "sudo" | "doas" => skip_sudo_flags(args),
+                "env" => skip_env_flags(args),
+                "nohup" | "time" | "command" | "exec" | "bunx" | "uvx" => skip_flags(args, &[]),
+                "npx" => skip_flags(args, &["-p", "--package"]),
+                "nice" => skip_flags(args, &["-n"]),
+                "xargs" => skip_flags(args, &["-I", "-n", "-P", "-L", "-d", "-s", "-E", "-a"]),
+                "timeout" => skip_flags(args, &["-k", "-s"]).get(1..)?,
+                "bash" | "sh" | "zsh" => return extract_shell_c_script(args).and_then(|inner| boxed_find(inner, depth + 1, found)),
+                _ => return None,
+            };
+        }
+    })
+}
+
+/// `find_program` for a script inside a script. The type of `found` stays the same at every depth.
+fn boxed_find<T>(script: &str, depth: usize, found: &dyn Fn(&str, &[String]) -> Option<T>) -> Option<T> {
+    find_program(script, depth, &|program: &str, args: &[String]| found(program, args))
+}
+
+fn skip_flags<'a>(args: &'a [String], with_value: &[&str]) -> &'a [String] {
+    let mut i = 0;
+    while let Some(arg) = args.get(i).filter(|arg| arg.starts_with('-')) { i += if with_value.contains(&arg.as_str()) { 2 } else { 1 }; }
+    &args[i.min(args.len())..]
+}
+
+/// The words that say what is sent, if `program` sends something with these arguments.
+fn sends_out(program: &str, args: &[String]) -> Option<String> {
+    let rehearses = args.iter().any(|arg| arg == "--dry-run" || arg.starts_with("--dry-run=") && !arg.ends_with("=none"));
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|arg| !arg.starts_with('-')).collect();
+    let flagged = |letters: &str| args.iter().any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(|c| letters.contains(c)));
+    match program {
+        "git" => {
+            let action = args.get(git_subcommand_index(args))?;
+            (matches!(action.as_str(), "push" | "send-email") && !rehearses && !(action == "push" && flagged("n"))).then(|| format!("git {action}"))
+        }
+        "curl" | "wget" => (uploads(program, args) && !stays_here(&words)).then(|| program.to_owned()),
+        "nc" | "ncat" | "netcat" => (!flagged("lz") && !stays_here(&words)).then(|| program.to_owned()),
+        "scp" | "rsync" => {
+            let target = words.last()?;
+            let far = target.starts_with("rsync://") || target.split_once(':').is_some_and(|(host, _)| host.len() > 1 && !host.contains('/'));
+            far.then(|| program.to_owned())
+        }
+        "gh" | "glab" => {
+            let (noun, verb) = (*words.first()?, words.get(1).copied().unwrap_or_default());
+            let sends = match noun {
+                "api" => uploads(program, args),
+                "auth" | "config" | "alias" | "extension" | "completion" | "search" | "browse" | "status" | "help" | "version" => false,
+                _ => !matches!(verb, "" | "list" | "ls" | "view" | "show" | "status" | "diff" | "checks" | "checkout" | "clone" | "download" | "watch" | "verify"),
+            };
+            sends.then(|| [program, noun, verb].join(" ").trim_end().to_owned())
+        }
+        _ => {
+            let (_, actions) = SENDERS.iter().find(|(name, _)| *name == program)?;
+            if actions.is_empty() { return Some(program.to_owned()); }
+            if rehearses { return None; }
+            // `yarn npm publish`, `cargo +nightly publish`, `aws s3 cp`: the action is one of the first words.
+            words.iter().take(3).find(|word| actions.contains(word)).map(|action| format!("{program} {action}"))
+        }
     }
+}
+
+/// Whether a request carries more than a question: a body, a file or a method that changes something.
+fn uploads(program: &str, args: &[String]) -> bool {
+    let changes = |method: &str| !matches!(method.trim_matches(['=', '"', '\'']).to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS" | "");
+    let names = |arg: &str, long: &[&str]| long.iter().any(|name| has_flag_or_eq(arg, name));
+    if program == "curl" && args.iter().any(|arg| arg == "-G" || arg == "--get") { return false; }
+    args.iter().enumerate().any(|(at, arg)| {
+        let next = args.get(at + 1).map_or("", String::as_str);
+        if names(arg, &["--request", "--method"]) { return changes(arg.split_once('=').map_or(next, |(_, method)| method)); }
+        match program {
+            "wget" => names(arg, &["--post-data", "--post-file", "--body-data", "--body-file"]),
+            "curl" if arg.starts_with("--") => names(arg, &["--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--form", "--form-string", "--upload-file"]),
+            "curl" => {
+                // Short options can stand together: `-sXPOST`, `-fsSLd @file`. One that takes a value ends the row.
+                let Some(row) = arg.strip_prefix('-') else { return false };
+                let Some(end) = row.find(|c| "dFTXAbcCDeEhHKmoPQrtuUwxyYz".contains(c)) else { return false };
+                match row.as_bytes()[end] {
+                    b'd' | b'F' | b'T' => true,
+                    b'X' => changes(if row.len() > end + 1 { &row[end + 1..] } else { next }),
+                    _ => false,
+                }
+            }
+            _ => match arg.as_str() {
+                "-X" => changes(next),
+                _ if arg.starts_with("-X") => changes(&arg[2..]),
+                _ => names(arg, &["-f", "-F", "--field", "--raw-field", "--input"]),
+            },
+        }
+    })
+}
+
+/// Whether the places in `words` are this computer.
+fn stays_here(words: &[&str]) -> bool {
+    let is_here = |word: &str| {
+        let place = word.split_once("://").map_or(word, |(_, rest)| rest);
+        let place = place.split(['/', '?', '#']).next().unwrap_or_default();
+        let place = place.rsplit('@').next().unwrap_or_default();
+        let host = place.strip_prefix('[').and_then(|rest| rest.split(']').next()).unwrap_or_else(|| place.split(':').next().unwrap_or_default());
+        host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "0.0.0.0" || (host.starts_with("127.") && host.split('.').count() == 4)
+    };
+    let far = words.iter().any(|word| word.split_once("://").is_some_and(|(kind, _)| kind.chars().all(|c| c.is_ascii_alphanumeric())) && !is_here(word));
+    !far && words.iter().any(|word| is_here(word))
 }
 
 /// Returns true when an approval request is specifically for running a shell/PTY command outside
@@ -527,6 +710,8 @@ pub fn is_sandbox_escalation_approval(tool_name: &str, args: &Value, reason: &st
     if !matches!(tool_lc.as_str(), "bash" | "pty_exec") {
         return false;
     }
+    // What is allowed there is the sending, also when the command asked for both.
+    if arg_str(args, "command").is_some_and(sends_something) { return false; }
     if arg_bool(args, "require_escalated") || arg_bool(args, "escalate") {
         return true;
     }
@@ -553,6 +738,20 @@ pub fn approval_review_args(tool_name: &str, args: &Value, reason: &str) -> (Val
 /// Canonical resource pattern for a workspace-scoped permanent sandbox escalation grant.
 pub fn sandbox_escalate_resource_pattern(workspace_root: &Path) -> String {
     format!("sandbox_escalate:{}", canonical_ws_string(workspace_root))
+}
+
+/// What a person allows when they let `cmd` leave the sandbox for longer: commands of its kind, else just this one.
+pub fn sandbox_escalate_command_pattern(cmd: &str, workspace_root: &Path) -> String {
+    let kind = suggest_command_prefix(cmd).map_or_else(|| cmd.trim().to_owned(), |prefix| format!("bash_prefix:{prefix}"));
+    format!("{}::{kind}", sandbox_escalate_resource_pattern(workspace_root))
+}
+
+fn sandbox_escalation_covers(pattern: &str, cmd: &str, workspace_root: &Path) -> bool {
+    let Some(kind) = pattern.strip_prefix(&sandbox_escalate_resource_pattern(workspace_root)) else { return false };
+    // Earlier versions saved the whole workspace.
+    if kind.is_empty() { return true; }
+    let Some(kind) = kind.strip_prefix("::") else { return false };
+    kind.strip_prefix("bash_prefix:").map_or_else(|| kind == cmd.trim(), |prefix| bash_prefix_matches(prefix, cmd))
 }
 
 /// Extract a safe, non-chaining command prefix suitable for a persistent `bash_prefix:` allow rule
@@ -630,13 +829,9 @@ pub fn suggest_command_prefix(command: &str) -> Option<String> {
         if !is_safe_ident(subcmd) || DESTRUCTIVE_SUBCMDS.contains(&sub_lc.as_str()) {
             return None;
         }
-        if bin == "git"
-            && sub_lc == "push"
-            && tokens[2..].iter().any(|a| {
-                a == "--force" || has_flag_or_eq(a, "--force-with-lease") || has_short_flag(a, 'f')
-            })
-        {
-            return None;
+        // The kind of a push is where it goes, and `gh pr` covers reading as well as merging.
+        if (bin == "git" && sub_lc == "push") || bin == "gh" {
+            return tokens.get(2).filter(|word| is_safe_ident(word)).map(|word| format!("{bin} {subcmd} {word}"));
         }
         return Some(format!("{bin} {subcmd}"));
     }
@@ -2477,6 +2672,7 @@ pub fn persist_session_target_approval(
     workspace: &Path,
     tool: &str,
     args: &Value,
+    reason: &str,
 ) -> Result<(), StoreError> {
     if matches!(tool, "bash" | "pty_exec")
         && args["command"].as_str().is_some_and(|cmd| {
@@ -2499,8 +2695,14 @@ pub fn persist_session_target_approval(
         );
         persist_permission_grant(store, &grant)
     };
+    let shell_cmd = arg_str(args, "command").filter(|_| matches!(tool, "bash" | "pty_exec"));
+    let escalates = is_sandbox_escalation_approval(tool, args, reason);
     if tool == "set_workspace" {
         persist_one("*".to_string())?;
+    } else if let Some(cmd) = shell_cmd.filter(|_| escalates) {
+        persist_one(sandbox_escalate_command_pattern(cmd, workspace))?;
+    } else if let Some(prefix) = shell_cmd.filter(|cmd| sends_something(cmd)).and_then(suggest_command_prefix) {
+        persist_one(format!("bash_prefix:{prefix}"))?;
     } else if let Some(resource) = primary_resource_pattern(tool, args, workspace) {
         persist_one(resource)?;
     } else {
@@ -2723,12 +2925,6 @@ impl EffectivePolicy {
         }
     }
 
-    /// Returns true when the current profile & User/CliOverride rules permanently allow
-    /// non-sensitive, non-dangerous shell commands to run outside the workspace OS sandbox.
-    ///
-    /// Security invariant: `PermissionProfile::Cautious` NEVER allows permanent sandbox
-    /// escalation; only `WorkspaceAuto` (with an explicit User/CliOverride `sandbox_escalate:`
-    /// rule for this workspace) and `AllowAll` may permanently escalate.
     /// Returns true when `workspace_auto` allows a read-only remote git command
     /// (e.g. `git fetch` / `git ls-remote`) to run outside the network-blocked OS sandbox.
     pub fn allows_readonly_remote_git_escalation(&self, args: &Value, workspace_root: &Path) -> bool {
@@ -2741,68 +2937,19 @@ impl EffectivePolicy {
         is_readonly_remote_git_command(cmd, workspace_root)
     }
 
-    /// Returns true when the current profile & rules allow a non-sensitive, non-dangerous
-    /// in-workspace shell command to run outside the workspace OS sandbox without prompting.
-    ///
-    /// Security invariant:
-    /// - `Cautious` NEVER auto-escalates.
-    /// - Commands targeting paths outside `workspace_root` (detected by `shell_command_leaves_folder`)
-    ///   NEVER auto-escalate unless the user explicitly granted `sandbox_escalate:<ws>`.
-    /// - Explicit `User`/`CliOverride` `Deny`/`Ask` rules or `domain_policies.shell = "ask"` are respected.
-    pub fn allows_in_workspace_sandbox_escalation(&self, args: &Value, workspace_root: &Path) -> bool {
+    /// Whether the person already allowed this command to leave the sandbox, for its kind or for the whole workspace.
+    /// `Cautious` asks every time.
+    pub fn allows_sandbox_escalation(&self, args: &Value, workspace_root: &Path) -> bool {
         match self.profile {
             PermissionProfile::AllowAll => true,
             PermissionProfile::Cautious => false,
             PermissionProfile::WorkspaceAuto => {
-                let target_pat = sandbox_escalate_resource_pattern(workspace_root);
-                let mut explicit: Option<&PermissionRule> = None;
-                for rule in &self.rules {
-                    if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride)
-                        || !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process)
-                        || rule.resource_pattern.as_deref() != Some(target_pat.as_str())
-                    {
-                        continue;
-                    }
-                    if explicit.is_none_or(|prev| rule_beats(rule, prev)) {
-                        explicit = Some(rule);
-                    }
-                }
-                if let Some(rule) = explicit {
-                    return rule.action == PermissionAction::Allow;
-                }
-                if self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, "bash", CapabilityDomain::Process)) {
-                    return false;
-                }
-                let effective_cwd = arg_str(args, "cwd")
-                    .map(|raw| {
-                        let p = Path::new(raw);
-                        let joined = if p.is_absolute() { p.to_path_buf() } else { workspace_root.join(p) };
-                        nola_tools::canonicalize_nearest_ancestor(&joined)
-                    })
-                    .unwrap_or_else(|| workspace_root.to_path_buf());
-                if !path_within_workspace(workspace_root, &effective_cwd) {
-                    return false;
-                }
-                let leaves = args
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|cmd| shell_command_leaves_folder(cmd, &effective_cwd, workspace_root));
-                !leaves
-            }
-        }
-    }
-
-    pub fn allows_workspace_sandbox_escalation(&self, workspace_root: &Path) -> bool {
-        match self.profile {
-            PermissionProfile::AllowAll => true,
-            PermissionProfile::Cautious => false,
-            PermissionProfile::WorkspaceAuto => {
-                let target_pat = sandbox_escalate_resource_pattern(workspace_root);
+                let cmd = arg_str(args, "command").unwrap_or_default();
                 let mut matched: Option<&PermissionRule> = None;
                 for rule in &self.rules {
                     if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride)
                         || !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process)
-                        || rule.resource_pattern.as_deref() != Some(target_pat.as_str())
+                        || !rule.resource_pattern.as_deref().is_some_and(|pattern| sandbox_escalation_covers(pattern, cmd, workspace_root))
                     {
                         continue;
                     }
@@ -2837,6 +2984,17 @@ impl EffectivePolicy {
         }
 
         let raw_action_lc = arg_action_lc(args);
+        let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
+        let shell_cmd = is_shell_tool.then(|| args.get("command").and_then(Value::as_str)).flatten();
+        let reach = shell_cmd.and_then(command_reach);
+        let sends = match &reach {
+            Some(CommandReach::Sends(what)) => Some(what.as_str()),
+            _ if tool_name == "git" && raw_action_lc == "push" => Some("git push"),
+            _ => None,
+        };
+        if let Some(what) = sends.filter(|_| !self.network_allowed) {
+            return decide(PermissionAction::Deny, format!("network policy forbids outbound {what}"));
+        }
         let is_git_worktree_write = tool_name == "git" && matches!(raw_action_lc.as_str(), "worktree_create" | "worktree_remove" | "worktree_integrate");
         let is_external_backend_arg = resolve_external_backend_policy_flag(tool_name, args, store);
         if is_external_backend_arg && !self.network_allowed {
@@ -2853,8 +3011,6 @@ impl EffectivePolicy {
         let is_git_read_only = tool_name == "git" && is_read_only_action;
         let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
         let is_dry_run_preview = matches!(tool_name, "write_file" | "edit_file") && arg_bool(args, "dry_run");
-        let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
-        let shell_cmd = is_shell_tool.then(|| args.get("command").and_then(Value::as_str)).flatten();
 
         let resources = extract_resources(tool_name, args, workspace_root);
         let file_paths = extract_file_paths(tool_name, args, workspace_root);
@@ -2863,11 +3019,12 @@ impl EffectivePolicy {
         let cwd_within_workspace = arg_str(args, "cwd").is_none_or(|cwd| is_within_ws(workspace_root, cwd));
         let is_pty_exec_action = tool_name == "bash"
             || (tool_name == "pty_exec" && arg_str(args, "action").unwrap_or("exec").eq_ignore_ascii_case("exec"));
-        let require_escalated = is_shell_tool && (arg_bool(args, "require_escalated") || arg_bool(args, "escalate"));
+        let asks_to_escalate = is_shell_tool && (arg_bool(args, "require_escalated") || arg_bool(args, "escalate"));
         let dangerous_shell_reason = shell_cmd.and_then(dangerous_shell_command_reason);
         let is_readonly_safe_shell = is_pty_exec_action
-            && !require_escalated && sensitive_reason.is_none() && dangerous_shell_reason.is_none() && cwd_within_workspace
+            && !asks_to_escalate && sensitive_reason.is_none() && dangerous_shell_reason.is_none() && cwd_within_workspace
             && shell_cmd.is_some_and(|cmd| is_readonly_safe_shell_command(cmd, workspace_root));
+        let require_escalated = asks_to_escalate || (reach.is_some() && !is_readonly_safe_shell);
 
         let is_builtin_safe_tool = matches!(
             tool_name,
@@ -3050,15 +3207,12 @@ impl EffectivePolicy {
             if let Some(reason) = dangerous_shell_reason {
                 return decide(PermissionAction::Ask, format!("dangerous shell command ({reason}) requires approval"));
             }
+            if let Some(what) = sends {
+                return decide(PermissionAction::Ask, format!("outbound external send via '{what}' requires confirmation"));
+            }
             if require_escalated {
-                if cwd_within_workspace && self.allows_workspace_sandbox_escalation(workspace_root) {
+                if cwd_within_workspace && self.allows_sandbox_escalation(args, workspace_root) {
                     return decide(PermissionAction::Allow, "matched User rule for 'sandbox_escalate'".into());
-                }
-                if cwd_within_workspace && self.allows_in_workspace_sandbox_escalation(args, workspace_root) {
-                    if !self.network_allowed && shell_cmd.is_some_and(bash_command_invokes_git_push) {
-                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
-                    }
-                    return decide(PermissionAction::Allow, "workspace_auto profile allows non-sensitive in-workspace sandbox escalation".into());
                 }
                 if self.profile == PermissionProfile::WorkspaceAuto
                     && self.network_allowed
@@ -3107,7 +3261,13 @@ impl EffectivePolicy {
                 if tool_name == "computer" {
                     return decide(PermissionAction::Ask, "workspace_auto profile requires approval for desktop control via computer".into());
                 }
-                if is_shell_tool && !cwd_within_workspace {
+                // Without a sandbox on this computer, what the command says is all there is to go by.
+                let leaves = || shell_cmd.is_some_and(|cmd| {
+                    let cwd = arg_str(args, "cwd").map_or_else(|| workspace_root.to_path_buf(), |cwd| workspace_root.join(cwd));
+                    !nola_tools::sandbox::os_sandbox_would_apply(nola_tools::SandboxMode::Auto, self.profile)
+                        && shell_command_leaves_folder(cmd, &cwd, workspace_root)
+                });
+                if is_shell_tool && (!cwd_within_workspace || leaves()) {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for {tool_name} outside workspace"));
                 }
                 if domain == CapabilityDomain::Mcp || tool_name.starts_with("mcp__") || tool_name.starts_with("mcp_") {
@@ -3150,16 +3310,10 @@ impl EffectivePolicy {
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows non-destructive local management via {tool_name}"));
                 }
                 if is_shell_tool {
-                    if !self.network_allowed && shell_cmd.is_some_and(bash_command_invokes_git_push) {
-                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
-                    }
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows sandboxed shell execution via {tool_name}"));
                 }
                 if tool_name == "git" {
                     let action = arg_action_lc(args);
-                    if action == "push" && !self.network_allowed {
-                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
-                    }
                     if arg_bool(args, "force")
                         || arg_bool(args, "hard")
                         || arg_bool(args, "delete")

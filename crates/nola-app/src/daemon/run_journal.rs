@@ -510,7 +510,7 @@ fn resolve_tool_permission(store: &Store, run: &mut Value, envelope: &Value) -> 
         let ws = store.get_session(&conv_id).ok().flatten().map(|s| std::path::PathBuf::from(&s.workspace_root))
             .filter(|p| p.is_dir()).unwrap_or_else(|| std::path::PathBuf::from("."));
         crate::web_api::persist_always_allow_rule(store, &ws, name, &pending["arguments"]);
-        let _ = nola_engine::policy::persist_session_target_approval(store, &conv_id, &ws, name, &pending["arguments"]);
+        let _ = nola_engine::policy::persist_session_target_approval(store, &conv_id, &ws, name, &pending["arguments"], pending["rationale"].as_str().unwrap_or_default());
     }
     let is_session = matches!(decision_lc.as_deref(), Some("allow_conversation" | "allow_session" | "allow_always"));
     Ok(is_session.then(|| (format!("{name}:{}", pending["resource"].as_str().unwrap_or_default()), resolution["grant"].clone())))

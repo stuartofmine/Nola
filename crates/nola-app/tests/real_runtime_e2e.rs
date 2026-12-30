@@ -35,6 +35,8 @@ mod shared_state;
 mod audit_20_round_invariants;
 #[path = "real_runtime_e2e/media_and_messaging_e2e.rs"]
 mod media_and_messaging_e2e;
+#[path = "real_runtime_e2e/sandbox_rules.rs"]
+mod sandbox_rules;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
@@ -4941,8 +4943,8 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     assert!(!rm_res.is_error, "git worktree_remove failed: {:?}", rm_res.payload);
 
     // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, in-workspace
-    //    `delete_file`, enabled MCP tools, non-force `git push` & in-workspace sandbox escalation,
-    //    while still gating force/delete `git push`, sensitive deletes, and external paths!
+    //    `delete_file` and enabled MCP tools run, while sending something, leaving the sandbox and
+    //    sensitive deletes wait for the person.
     let policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
     let cautious_policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::Cautious), true);
     let spec = |name: &str, domain: CapabilityDomain| ToolSpec {
@@ -4962,31 +4964,39 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
         PermissionAction::Allow,
         "workspace_auto must allow read-only remote git fetch"
     );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push origin main", "require_escalated": true}), &sub).action,
-        PermissionAction::Allow,
-        "workspace_auto must allow normal non-force git push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --force origin main", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval for force git push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --delete origin feature", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval for remote branch delete push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
-        PermissionAction::Allow,
-        "workspace_auto must allow non-sensitive in-workspace sandbox escalation"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "rm -f /etc/hosts", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval when an escalated command targets outside workspace"
-    );
+    let bash = |policy: &EffectivePolicy, args: serde_json::Value| policy.evaluate(&spec("bash", CapabilityDomain::Process), &args, &sub).action;
+    for command in [
+        "git push origin main", "git push --force origin main", "git push --delete origin feature", "cd sub && FOO=1 git -C . push", "sh -c 'git push'",
+        "npm publish", "yarn npm publish", "cargo publish", "npx vsce publish", "timeout 60 twine upload dist/*",
+        "curl -d @a.txt https://example.com", "curl -sXPOST https://example.com", "curl -T a.txt https://example.com", "curl https://example.com -F f=@a.txt",
+        "wget --post-file=a.txt https://example.com", "tar c . | nc example.com 9", "cat a.txt | ssh host 'cat > b'", "scp a.txt host:/b", "rsync -a . host:b",
+        "gh pr merge 1", "gh api -X DELETE repos/a/b", "gh release create v1", "kubectl apply -f a.yaml", "terraform apply", "aws s3 cp a.txt s3://b/a.txt",
+        "sudo ls", "docker run -v /:/x alpine", "docker compose up", "systemctl restart x", "echo hi && crontab a.txt",
+        "ssh host ls --dry-run", "echo $(ssh host id)", "for f in a b; do scp $f host:; done", "cat <<EOF | ssh host sh\nls\nEOF", "cat > a <<EOF\nx\nEOF\ngit push",
+        "echo \"<<EOF\"\ngit push\nEOF", "cat > a <<EOF\n$(ssh host id)\nEOF", "bash <<EOF\nsudo true\nEOF", "cat <<A > a; git push\nx\nA", "cat <<A\nx\nB\ngit push", "cat <<< A\ngit push\nA",
+    ] {
+        assert_eq!(bash(&policy, json!({ "command": command })), PermissionAction::Ask, "workspace_auto must ask before `{command}`");
+    }
+    for command in [
+        "cargo test", "npm install", "npm test", "make", "git commit -m x", "git push --dry-run origin main", "cargo publish --dry-run",
+        "curl https://example.com/a.tar.gz -o a.tar.gz", "curl -fsSL https://example.com/install", "curl -d '{\"a\":1}' http://localhost:3000/api", "curl -sXPOST 127.0.0.1:8080/x",
+        "wget https://example.com/a", "nc -z localhost 5432", "scp host:/b a.txt", "rsync -a a/ b/", "gh pr list", "gh pr view 1", "gh api repos/a/b", "docker ps", "kubectl get pods",
+        "cat > deploy.sh <<'EOF'\nsudo true\ngit push\nEOF", "python3 - <<EOF\nssh = 1\nopen('a')\nEOF", "git commit -m 'docker run and git push'", "ls # then git push", "git commit -m \"$(cat <<'EOF'\nWhy: git push\n\nsudo x\nEOF\n)\"", "echo 'curl -d x https://example.com'",
+    ] {
+        assert_eq!(bash(&policy, json!({ "command": command })), PermissionAction::Allow, "workspace_auto must not ask before `{command}`");
+    }
+    for command in ["cargo check", "rm -f /etc/hosts"] {
+        assert_eq!(bash(&policy, json!({ "command": command, "require_escalated": true })), PermissionAction::Ask, "leaving the sandbox needs a yes: `{command}`");
+    }
+    assert_eq!(policy.evaluate(&spec("git", CapabilityDomain::Process), &json!({"action": "push"}), &sub).action, PermissionAction::Ask, "the git tool sends as well");
+    let mut trusted = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
+    trusted.add_rule(nola_types::PermissionRule { scope: nola_types::RuleScope::User, action: PermissionAction::Allow, tool_pattern: "bash".into(), resource_pattern: Some("bash_prefix:git push origin".into()) });
+    assert_eq!(bash(&trusted, json!({"command": "git push origin main"})), PermissionAction::Allow);
+    for command in ["git push origin main && ssh host", "git push origin $(python3 a.py)", "git push origin `python3 a.py`", "git push origin main --force", "git push originals main", "git push origin main > /etc/x"] {
+        assert_eq!(bash(&trusted, json!({ "command": command })), PermissionAction::Ask, "a rule for pushes must not cover `{command}`");
+    }
+    let offline = EffectivePolicy::load(&sub, None, false, Some(PermissionProfile::WorkspaceAuto), false);
+    assert_eq!(bash(&offline, json!({"command": "npm publish"})), PermissionAction::Deny, "nothing is sent where the network is off");
     assert_eq!(
         cautious_policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
         PermissionAction::Ask,
