@@ -9,6 +9,7 @@
 //!   command history, EN/ZH-Hans i18n, and full 35+ slash command parity.
 
 use crate::reply_order::{reply_pieces, ReplyPiece};
+use crate::turn_context::ChatAgent;
 use crate::json_args::JsonValueExt;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -197,6 +198,7 @@ struct InteractiveTerminalGuard {
 
 impl InteractiveTerminalGuard {
     fn enter_with_mouse(mouse_capture: bool) -> io::Result<Self> {
+        let _ = theme::has_light_background();
         let _panic_hook = ScopedTerminalPanicHook::install();
         enable_raw_mode()?;
         // Construct guard immediately after enable_raw_mode() so any partial-init failure
@@ -235,7 +237,11 @@ struct RawModeGuard { active: bool }
 
 impl RawModeGuard {
     fn enter() -> Option<Self> {
-        (io::stdin().is_terminal() && enable_raw_mode().is_ok()).then_some(Self { active: true })
+        if !io::stdin().is_terminal() {
+            return None;
+        }
+        let _ = theme::has_light_background();
+        enable_raw_mode().is_ok().then_some(Self { active: true })
     }
 }
 
@@ -267,8 +273,10 @@ fn parse_user_input(raw: &str) -> ParsedInput {
     if trimmed.starts_with('/') {
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
-        let arg = parts.next().unwrap_or("").trim().to_string();
-        return ParsedInput::Slash { cmd, arg };
+        if cmd.len() > 1 && !cmd[1..].contains('/') {
+            let arg = parts.next().unwrap_or("").trim().to_string();
+            return ParsedInput::Slash { cmd, arg };
+        }
     }
     ParsedInput::LiteralPrompt(trimmed.to_string())
 }
@@ -406,8 +414,21 @@ impl ComposerState {
         self.cursor = if self.cursor == line_end { self.buffer.len() } else { line_end };
     }
 
-    fn line_byte_at_char_col(line: &str, col_chars: usize) -> usize {
-        line.char_indices().nth(col_chars).map_or(line.len(), |(off, _)| off)
+    fn line_byte_at_display_col(line: &str, target_col: usize) -> usize {
+        let mut col = 0usize;
+        let mut byte_off = 0usize;
+        while byte_off < line.len() {
+            let (cluster_len, cw) = next_grapheme_cluster_width(&line[byte_off..]);
+            if cluster_len == 0 {
+                break;
+            }
+            if col + cw > target_col {
+                break;
+            }
+            col += cw;
+            byte_off += cluster_len;
+        }
+        byte_off
     }
 
     fn prev_word_boundary(&self) -> usize {
@@ -419,21 +440,79 @@ impl ComposerState {
         }
     }
 
-    fn move_up(&mut self) -> bool {
-        let Some(cur_nl) = self.buffer[..self.cursor].rfind('\n') else { return false; };
-        let col_chars = self.buffer[cur_nl + 1..self.cursor].chars().count();
-        let prev_start = self.buffer[..cur_nl].rfind('\n').map_or(0, |i| i + 1);
-        self.cursor = prev_start + Self::line_byte_at_char_col(&self.buffer[prev_start..cur_nl], col_chars);
+    fn visual_row_spans(&self, wrap_width: usize) -> (Vec<(usize, usize)>, usize, usize) {
+        let width = wrap_width.max(8);
+        let clamped_cursor = self.cursor.min(self.buffer.len());
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut cur_row = 0usize;
+        let mut cur_col = 0usize;
+        let mut placed = false;
+        let mut logical_start = 0usize;
+
+        for logical in self.buffer.split('\n') {
+            let logical_end = logical_start + logical.len();
+            let mut seg_start = logical_start;
+            let mut seg_w = 0usize;
+            let mut off = 0usize;
+            while off < logical.len() {
+                let abs_idx = logical_start + off;
+                if !placed && abs_idx == clamped_cursor {
+                    cur_row = spans.len();
+                    cur_col = seg_w;
+                    placed = true;
+                }
+                let (clen, cw) = next_grapheme_cluster_width(&logical[off..]);
+                if clen == 0 {
+                    break;
+                }
+                if seg_w + cw > width && seg_w > 0 {
+                    spans.push((seg_start, abs_idx));
+                    seg_start = abs_idx;
+                    seg_w = 0;
+                    if placed && cur_row + 1 == spans.len() && abs_idx == clamped_cursor {
+                        cur_row = spans.len();
+                        cur_col = 0;
+                    }
+                }
+                seg_w += cw;
+                off += clen;
+            }
+            if !placed && clamped_cursor == logical_end {
+                cur_row = spans.len();
+                cur_col = seg_w.min(width);
+                placed = true;
+            }
+            spans.push((seg_start, logical_end));
+            logical_start = logical_end.saturating_add(1);
+        }
+        if spans.is_empty() {
+            spans.push((0, 0));
+        }
+        if !placed {
+            cur_row = spans.len() - 1;
+            let (s, e) = spans[cur_row];
+            cur_col = str_display_width(&self.buffer[s..e]).min(width);
+        }
+        (spans, cur_row, cur_col)
+    }
+
+    fn move_up_with_width(&mut self, wrap_width: usize) -> bool {
+        let (spans, cur_row, cur_col) = self.visual_row_spans(wrap_width);
+        if cur_row == 0 {
+            return false;
+        }
+        let (prev_start, prev_end) = spans[cur_row - 1];
+        self.cursor = prev_start + Self::line_byte_at_display_col(&self.buffer[prev_start..prev_end], cur_col);
         true
     }
 
-    fn move_down(&mut self) -> bool {
-        let Some(next_nl_rel) = self.buffer[self.cursor..].find('\n') else { return false; };
-        let cur_start = self.buffer[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
-        let col_chars = self.buffer[cur_start..self.cursor].chars().count();
-        let next_start = self.cursor + next_nl_rel + 1;
-        let next_end = self.buffer[next_start..].find('\n').map_or(self.buffer.len(), |r| next_start + r);
-        self.cursor = next_start + Self::line_byte_at_char_col(&self.buffer[next_start..next_end], col_chars);
+    fn move_down_with_width(&mut self, wrap_width: usize) -> bool {
+        let (spans, cur_row, cur_col) = self.visual_row_spans(wrap_width);
+        if cur_row + 1 >= spans.len() {
+            return false;
+        }
+        let (next_start, next_end) = spans[cur_row + 1];
+        self.cursor = next_start + Self::line_byte_at_display_col(&self.buffer[next_start..next_end], cur_col);
         true
     }
 
@@ -598,14 +677,17 @@ fn layout_multiline_composer(buffer: &str, cursor: usize, avail: usize, max_visi
 
     for logical in buffer.split('\n') {
         let logical_end = logical_start + logical.len();
-        let (mut cur_line, mut cur_w) = (String::new(), 0usize);
-        for (rel_idx, ch) in logical.char_indices() {
+        let (mut cur_line, mut cur_w, mut rel_idx) = (String::new(), 0usize, 0usize);
+        while rel_idx < logical.len() {
             let abs_idx = logical_start + rel_idx;
             if !placed && abs_idx == clamped_cursor {
                 (abs_row, abs_col, placed) = (all_lines.len(), cur_w, true);
             }
-            if ch == '\r' { continue; }
-            let cw = char_display_width(ch);
+            let (clen, cw) = next_grapheme_cluster_width(&logical[rel_idx..]);
+            if clen == 0 { break; }
+            let cluster = &logical[rel_idx..rel_idx + clen];
+            rel_idx += clen;
+            if cluster == "\r" { continue; }
             if cur_w + cw > width && cur_w > 0 {
                 all_lines.push(std::mem::take(&mut cur_line));
                 cur_w = 0;
@@ -613,7 +695,7 @@ fn layout_multiline_composer(buffer: &str, cursor: usize, avail: usize, max_visi
                     (abs_row, abs_col) = (all_lines.len(), 0);
                 }
             }
-            if ch == '\t' { cur_line.push_str("    "); } else { cur_line.push(ch); }
+            if cluster == "\t" { cur_line.push_str("    "); } else { cur_line.push_str(cluster); }
             cur_w += cw;
         }
         if !placed && clamped_cursor == logical_end {
@@ -698,6 +780,77 @@ fn char_display_width(c: char) -> usize {
     if c == '\t' { 4 } else { unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) }
 }
 
+fn is_emoji_modifier_or_variation(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}')
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+/// Returns `(byte_len, terminal_display_columns)` for the next grapheme cluster at the start of `s`,
+/// coalescing ZWJ sequences (`👨‍👩‍👧‍👦`), skin-tone modifiers (`👍🏽`), variation selectors (`❤️`),
+/// regional indicator flag pairs (`🇺🇸`), and zero-width combining marks so cursor columns and box
+/// borders never drift on multi-codepoint emoji or accented text.
+fn next_grapheme_cluster_width(s: &str) -> (usize, usize) {
+    let mut iter = s.char_indices().peekable();
+    let Some((_, first)) = iter.next() else { return (0, 0) };
+    if first == '\r' {
+        return (first.len_utf8(), 0);
+    }
+    if first == '\t' {
+        return (first.len_utf8(), 4);
+    }
+    let mut end = first.len_utf8();
+    let mut width = char_display_width(first);
+    let mut upgraded_emoji = false;
+
+    if is_regional_indicator(first) {
+        if let Some(&(next_off, next_ch)) = iter.peek() {
+            if is_regional_indicator(next_ch) {
+                end = next_off + next_ch.len_utf8();
+                return (end, 2);
+            }
+        }
+    }
+
+    while let Some(&(next_off, next_ch)) = iter.peek() {
+        if next_ch == '\u{200D}' {
+            iter.next();
+            end = next_off + next_ch.len_utf8();
+            upgraded_emoji = true;
+            if let Some(&(after_off, after_ch)) = iter.peek() {
+                if after_ch != '\x1b' && after_ch != '\n' && after_ch != '\r' {
+                    iter.next();
+                    end = after_off + after_ch.len_utf8();
+                    width = width.max(char_display_width(after_ch)).max(2);
+                }
+            }
+            continue;
+        }
+        if is_emoji_modifier_or_variation(next_ch) {
+            iter.next();
+            end = next_off + next_ch.len_utf8();
+            if next_ch != '\u{FE0E}' {
+                upgraded_emoji = true;
+            }
+            continue;
+        }
+        if next_ch != '\x1b' && next_ch != '\n' && next_ch != '\r' && next_ch != '\t'
+            && unicode_width::UnicodeWidthChar::width(next_ch) == Some(0)
+        {
+            iter.next();
+            end = next_off + next_ch.len_utf8();
+            continue;
+        }
+        break;
+    }
+    if upgraded_emoji && width > 0 {
+        width = width.max(2);
+    }
+    (end, width)
+}
+
 /// Consume an ANSI CSI escape sequence (`\x1b[...`) after `\x1b` has already been popped.
 fn consume_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     let mut seq = String::from("\x1b[");
@@ -709,11 +862,30 @@ fn consume_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     seq
 }
 
+fn csi_byte_len_at(s: &str) -> Option<usize> {
+    if !s.starts_with("\x1b[") {
+        return None;
+    }
+    for (off, ch) in s[2..].char_indices() {
+        if ('@'..='~').contains(&ch) {
+            return Some(2 + off + ch.len_utf8());
+        }
+    }
+    Some(s.len())
+}
+
 pub(crate) fn str_display_width(s: &str) -> usize {
-    let (mut w, mut chars) = (0usize, s.chars().peekable());
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') { let _ = consume_csi(&mut chars); continue; }
-        w += char_display_width(c);
+    let mut w = 0usize;
+    let mut idx = 0usize;
+    while idx < s.len() {
+        if let Some(csi_len) = csi_byte_len_at(&s[idx..]) {
+            idx += csi_len;
+            continue;
+        }
+        let (clen, cw) = next_grapheme_cluster_width(&s[idx..]);
+        if clen == 0 { break; }
+        w += cw;
+        idx += clen;
     }
     w
 }
@@ -722,18 +894,20 @@ pub(crate) fn str_display_width(s: &str) -> usize {
 fn truncate_to_width(s: &str, max_width: usize) -> String {
     if max_width == 0 { return String::new(); }
     let clean = sanitize_display_text(s);
-    let (mut out, mut w, mut has_sgr, mut chars) = (String::new(), 0usize, false, clean.chars().peekable());
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            let seq = consume_csi(&mut chars);
+    let (mut out, mut w, mut has_sgr, mut idx) = (String::new(), 0usize, false, 0usize);
+    while idx < clean.len() {
+        if let Some(csi_len) = csi_byte_len_at(&clean[idx..]) {
+            let seq = &clean[idx..idx + csi_len];
             if seq == "\x1b[0m" { has_sgr = false; } else if seq.ends_with('m') { has_sgr = true; }
-            out.push_str(&seq);
+            out.push_str(seq);
+            idx += csi_len;
             continue;
         }
-        let cw = char_display_width(c);
-        if w + cw > max_width { break; }
-        out.push(c);
+        let (clen, cw) = next_grapheme_cluster_width(&clean[idx..]);
+        if clen == 0 || w + cw > max_width { break; }
+        out.push_str(&clean[idx..idx + clen]);
         w += cw;
+        idx += clen;
     }
     if has_sgr && !out.ends_with("\x1b[0m") { out.push_str("\x1b[0m"); }
     out
@@ -748,7 +922,7 @@ fn render_box_border(
             let fill = total_w.saturating_sub(5 + str_display_width(&clipped));
             format!("{border_sgr}{left}─ {label_sgr}{clipped}\x1b[0m{border_sgr} {}{right}\x1b[0m", "─".repeat(fill))
         }
-        None => format!("{border_sgr}{left}{}{right}\x1b[0m", "─".repeat(total_w - 2)),
+        None => format!("{border_sgr}{left}{}{right}\x1b[0m", "─".repeat(total_w.saturating_sub(2))),
     }
 }
 
@@ -786,24 +960,27 @@ fn render_user_tinted_lines(body: &str, width: usize) -> Vec<String> {
 fn wrap_ansi_hard(line: &str, max_width: usize) -> Vec<String> {
     let (width, clean) = (max_width.max(8), sanitize_display_text(line));
     if str_display_width(&clean) <= width { return vec![clean.into_owned()]; }
-    let (mut result, mut current, mut cur_width, mut active_sgr) = (Vec::new(), String::new(), 0usize, String::new());
-    let mut chars = clean.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            let seq = consume_csi(&mut chars);
-            if seq == "\x1b[0m" { active_sgr.clear(); } else if seq.ends_with('m') { active_sgr.push_str(&seq); }
-            current.push_str(&seq);
+    let (mut result, mut current, mut cur_width, mut active_sgr, mut idx) =
+        (Vec::new(), String::new(), 0usize, String::new(), 0usize);
+    while idx < clean.len() {
+        if let Some(csi_len) = csi_byte_len_at(&clean[idx..]) {
+            let seq = &clean[idx..idx + csi_len];
+            if seq == "\x1b[0m" { active_sgr.clear(); } else if seq.ends_with('m') { active_sgr.push_str(seq); }
+            current.push_str(seq);
+            idx += csi_len;
             continue;
         }
-        let cw = char_display_width(c);
+        let (clen, cw) = next_grapheme_cluster_width(&clean[idx..]);
+        if clen == 0 { break; }
         if cur_width + cw > width && cur_width > 0 {
             if !active_sgr.is_empty() { current.push_str("\x1b[0m"); }
             result.push(std::mem::take(&mut current));
             if !active_sgr.is_empty() { current.push_str(&active_sgr); }
             cur_width = 0;
         }
-        current.push(c);
+        current.push_str(&clean[idx..idx + clen]);
         cur_width += cw;
+        idx += clen;
     }
     if !current.is_empty() || result.is_empty() {
         if !active_sgr.is_empty() && !current.ends_with("\x1b[0m") { current.push_str("\x1b[0m"); }
@@ -1147,6 +1324,7 @@ struct SideQuestionModal {
     copied: bool,
     scroll: usize,
     input: ComposerState,
+    cancel: Arc<AtomicBool>,
 }
 
 impl SideQuestionModal {
@@ -1160,10 +1338,11 @@ impl SideQuestionModal {
             copied: false,
             scroll: 0,
             input: ComposerState::default(),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    fn asking(ticket: String, question: String) -> Self {
+    fn asking(ticket: String, question: String, cancel: Arc<AtomicBool>) -> Self {
         Self {
             ticket: Some(ticket),
             question,
@@ -1173,7 +1352,12 @@ impl SideQuestionModal {
             copied: false,
             scroll: 0,
             input: ComposerState::default(),
+            cancel,
         }
+    }
+
+    fn abort_in_flight(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
     }
 
     fn can_promote(&self) -> bool {
@@ -1190,6 +1374,9 @@ enum ActiveModal {
     },
     AskUser {
         id: String, question: String, options: Vec<String>, input: ComposerState,
+        cursor_opt: usize,
+        selected_opts: BTreeSet<usize>,
+        scroll: usize,
         reply: mpsc::Sender<Option<String>>,
     },
     Picker(PickerState),
@@ -1219,6 +1406,7 @@ struct TranscriptEntry {
     kind: TranscriptKind,
     title: String,
     body: String,
+    attribution: Option<nola_types::ReplyAttribution>,
 }
 
 #[derive(Debug, Clone)]
@@ -1300,6 +1488,8 @@ struct TuiApp {
     cfg: AppliedConfig,
     fallback_routes: Arc<Mutex<Option<nola_engine::FallbackResolver>>>,
     live_route: Option<ModelRouteConfig>,
+    /// The external agent that this chat works with.
+    agent: Option<ChatAgent>,
     last_step_usage: Arc<Mutex<Option<TokenUsage>>>,
     caller: Arc<dyn ModelCaller>,
     planning: Arc<PlanningState>,
@@ -1398,7 +1588,28 @@ struct TuiApp {
 
 impl TuiApp {
     fn model_label(&self) -> &str {
+        if let Some(agent) = &self.agent { return agent.model.as_deref().unwrap_or(&agent.id); }
         self.live_route.as_ref().map_or("—", |route| route.model.as_str())
+    }
+
+    fn current_reply_attribution(&self, model_override: Option<&str>) -> Option<nola_types::ReplyAttribution> {
+        let model = model_override
+            .filter(|s| !s.is_empty() && *s != "—")
+            .or_else(|| {
+                let lbl = self.model_label();
+                (lbl != "—").then_some(lbl)
+            });
+        let attr = nola_types::ReplyAttribution::resolve(
+            self.active_expert.as_ref().map(|e| e.id.as_str()),
+            self.active_expert.as_ref().map(|e| e.name.as_str()),
+            self.agent.as_ref().map(|agent| agent.id.as_str()),
+            model,
+        );
+        (attr.kind != nola_types::ReplyAttributionKind::Nola).then_some(attr)
+    }
+
+    fn model_unavailable_notice(&self) -> &'static str {
+        self.locale.model_error_or_onboarding(!self.cfg.llm.connections.is_empty())
     }
 
     fn refresh_route_config(&mut self) {
@@ -1421,7 +1632,7 @@ impl TuiApp {
 
     fn route_for_send(&mut self) -> Option<ModelRouteConfig> {
         if self.live_route.is_some() { self.refresh_route_config(); }
-        if self.live_route.is_none() { self.route_error(self.locale.unavailable_model()); }
+        if self.live_route.is_none() { self.route_error(self.model_unavailable_notice()); }
         self.live_route.clone()
     }
 
@@ -1534,12 +1745,36 @@ impl TuiApp {
         }
     }
 
-    fn push_entry(&mut self, kind: TranscriptKind, title: impl Into<String>, body: impl Into<String>) {
-        let entry = TranscriptEntry { kind, title: title.into(), body: body.into() };
-        if !self.interactive { print_entry_line_mode(&entry, self.locale); }
+    fn append_transcript_entry(&mut self, entry: TranscriptEntry, emit_line_mode: bool) {
+        if !self.interactive && emit_line_mode {
+            print_entry_line_mode(&entry, self.locale);
+        }
         self.transcript.push(entry);
         self.entry_render_cache.push(None);
-        if self.auto_follow { self.scroll_offset = 0; }
+        if self.auto_follow {
+            self.scroll_offset = 0;
+        }
+    }
+
+    fn push_entry(&mut self, kind: TranscriptKind, title: impl Into<String>, body: impl Into<String>) {
+        self.append_transcript_entry(
+            TranscriptEntry { kind, title: title.into(), body: body.into(), attribution: None },
+            true,
+        );
+    }
+
+    fn push_attributed_entry(
+        &mut self,
+        kind: TranscriptKind,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        attribution: Option<nola_types::ReplyAttribution>,
+        emit_line_mode: bool,
+    ) {
+        self.append_transcript_entry(
+            TranscriptEntry { kind, title: title.into(), body: body.into(), attribution },
+            emit_line_mode,
+        );
     }
 
     fn clear_transcript(&mut self) {
@@ -1778,7 +2013,7 @@ impl TuiApp {
         }
         let restored = reconstruct_session_transcript(&self.store, sid, self.model_label(), &events, self.locale);
         let shown = restored.len();
-        for entry in restored { self.push_entry(entry.kind, entry.title, entry.body); }
+        for entry in restored { self.append_transcript_entry(entry, true); }
         if shown > 0 {
             self.push_system(format!("{} ({shown})", self.locale.t("Loaded recent messages", "已加载最近消息")));
         }
@@ -1797,7 +2032,8 @@ impl TuiApp {
             match modal {
                 ActiveModal::Approval { reply, .. } => { let _ = reply.send(ApprovalChoice::Deny); }
                 ActiveModal::AskUser { reply, .. } => { let _ = reply.send(None); }
-                ActiveModal::Picker(_) | ActiveModal::SideQuestion(_) => {}
+                ActiveModal::SideQuestion(m) => m.abort_in_flight(),
+                ActiveModal::Picker(_) => {}
             }
         }
     }
@@ -1852,7 +2088,7 @@ impl TuiApp {
                     if out.len() + s.len() > MAX_PASTE_BYTES { break; }
                     out.push_str(s);
                 } else {
-                    let mapped = if single_line && ch == '\n' { ' ' } else { ch };
+                    let mapped = if single_line && (ch == '\n' || ch == '\t') { ' ' } else { ch };
                     if (mapped == '\n' && !single_line) || !mapped.is_control() {
                         if out.len() + mapped.len_utf8() > MAX_PASTE_BYTES { break; }
                         out.push(mapped);
@@ -1874,6 +2110,17 @@ impl TuiApp {
         let control = crate::runtime_state::load_conversation_control_state(&self.store, id);
         self.composer.clear();
         self.composer.insert_str(&control.draft_text);
+        if let Some(ref eff) = control.reasoning_effort {
+            if let Some(ref mut route) = self.live_route {
+                route.reasoning_effort = Some(eff.clone());
+            }
+        }
+        self.active_expert = control
+            .draft_experts
+            .first()
+            .and_then(|v| v.str_non_empty(&["id", "agent_id", "name"]).or_else(|| v.as_str()))
+            .and_then(|target| self.resolve_expert(target).ok().flatten())
+            .map(|p| ActiveExpert { id: p.id, name: p.name, role: p.role });
     }
 
     fn save_composer_draft(&mut self, id: &str, text: &str) {
@@ -1882,10 +2129,46 @@ impl TuiApp {
         ) { self.push_error(error); }
     }
 
+    fn persist_reasoning_effort_control(&mut self, effort: Option<&str>) {
+        if self.first_turn && !self.running { return; }
+        let _ = crate::runtime_state::patch_control_ack(
+            &self.store,
+            &crate::shared_conversation_runtime(),
+            &self.session_id,
+            &json!({"reasoning_effort": effort}),
+        );
+    }
+
+    fn persist_draft_expert_control(&mut self) {
+        if self.first_turn && !self.running { return; }
+        let drafts = match &self.active_expert {
+            Some(exp) => json!([{"id": exp.id, "name": exp.name, "role": exp.role}]),
+            None => json!([]),
+        };
+        let _ = crate::runtime_state::patch_control_ack(
+            &self.store,
+            &crate::shared_conversation_runtime(),
+            &self.session_id,
+            &json!({"draft_experts": drafts}),
+        );
+    }
+
+    fn load_chat_agent(&mut self) { self.agent = ChatAgent::of(&self.store, &self.session_id); }
+
     fn switch_session_draft(&mut self, next: &str) {
         if next == self.session_id { return; }
         self.authorized_queue_head = None;
         self.cancel_message_edit();
+        let outgoing_text = if self.composer.buffer.starts_with('/') && !self.composer.buffer.starts_with("//") {
+            ""
+        } else {
+            self.composer.buffer.as_str()
+        };
+        if !self.first_turn || self.running {
+            let prev_id = self.session_id.clone();
+            let saved = outgoing_text.to_owned();
+            self.save_composer_draft(&prev_id, &saved);
+        }
         let next_draft = self.session_drafts.remove(next).unwrap_or_default();
         let previous = SessionDraft {
             attachments: std::mem::replace(&mut self.pending_attachments, next_draft.attachments),
@@ -1927,8 +2210,9 @@ impl TuiApp {
             self.registry = workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning, &self.session_id);
             self.engine = Arc::new(crate::turn_context::conversation_engine(self.store.clone(), self.registry.clone(), self.caller.clone()));
             (self.git_root, self.git_branch) = (detect_git_root(&target), detect_git_branch(&target));
+            let prev_interactive = self.ctx.interactive_user_input;
             self.ctx = ToolContext::new(target);
-            self.ctx.interactive_user_input = true;
+            self.ctx.interactive_user_input = prev_interactive;
             self.ctx.network_allowed = self.network_allowed;
             self.ctx.permission_profile = self.permission_profile;
             self.ctx.sandbox_mode = SandboxMode::from_env();
@@ -1936,8 +2220,10 @@ impl TuiApp {
         self.switch_session_draft(&sess.id);
         self.clear_session_modals();
         self.clear_transcript();
-        self.load_composer_draft(&sess.id);
         self.session_id = sess.id.clone();
+        self.load_chat_agent();
+        self.load_composer_draft(&sess.id);
+        self.configure_parent();
         self.session_title = Some(sess.title.clone()).filter(|t| !t.trim().is_empty());
         self.ctx.session_id = self.session_id.clone();
         self.first_turn = false;
@@ -1961,7 +2247,9 @@ impl TuiApp {
         let short_id: String = self.session_id.chars().take(8).collect();
         self.push_system(format!("{} {} ({})", self.locale.t("Resumed session", "已恢复会话"), short_id, sess.title));
         self.load_session_preview(&sess.id);
-        if self.live_route.is_none() { self.push_system(format!("/model · {}", self.locale.unavailable_model())); }
+        if self.live_route.is_none() && self.agent.is_none() {
+            self.push_system(format!("/model · {}", self.model_unavailable_notice()));
+        }
         Ok(())
     }
 
@@ -2084,8 +2372,13 @@ impl TuiApp {
             return;
         }
         match self.store.get_session(arg) {
-            Ok(Some(sess)) => self.resume_session(&sess),
-            Ok(None) => match self.store.list_sessions(200) {
+            Ok(Some(sess)) => {
+                if !self.store.is_user_conversation_session(&sess.id).unwrap_or(true) {
+                    return self.route_error(self.locale.format_session_not_found(arg));
+                }
+                self.resume_session(&sess);
+            }
+            Ok(None) => match self.store.list_root_sessions(500) {
                 Ok(list) => {
                     let matches: Vec<Session> = list.into_iter().filter(|s| s.id.starts_with(arg)).collect();
                     match matches.len() {
@@ -2160,7 +2453,10 @@ impl TuiApp {
     fn flush_streaming_reasoning(&mut self) {
         if !self.streaming_reasoning.is_empty() {
             let body = std::mem::take(&mut self.streaming_reasoning);
-            self.transcript.push(TranscriptEntry { kind: TranscriptKind::Reasoning, title: "reasoning".into(), body });
+            self.append_transcript_entry(
+                TranscriptEntry { kind: TranscriptKind::Reasoning, title: "reasoning".into(), body, attribution: None },
+                false,
+            );
         }
     }
 
@@ -2172,17 +2468,16 @@ impl TuiApp {
         if let Err(error) = crate::continuity::authorize(&self.store, &self.session_id) {
             return self.push_error(self.locale.continuity_error(error));
         }
-        let Some(route) = self.route_for_send() else { return };
-        // Respect external-agent session isolation: never silently fall back to Nola's chat model
-        // when a resumed conversation is pinned to an external execution backend.
-        let session_backend = self.store.get_kv(&format!("conv_meta:{}", self.session_id)).ok().flatten()
-            .and_then(|v| v.str_non_empty(&["executionBackend", "execution_backend"]).map(str::to_owned));
-        if crate::execution_backends::is_external_backend(session_backend.as_deref()) {
-            let b = session_backend.unwrap_or_default();
-            return self.push_error(format!(
-                "This conversation is pinned to external backend '{b}', which cannot fall back to the built-in Nola model in TUI."
-            ));
-        }
+        // Another client can have chosen another agent for this chat.
+        self.load_chat_agent();
+        let agent = self.agent.clone();
+        let route = if let Some(agent) = &agent {
+            let effort = self.live_route.as_ref().and_then(|r| r.reasoning_effort.clone());
+            crate::turn_context::external_backend_route(agent.id.clone(), agent.model.clone().unwrap_or_default(), effort)
+        } else {
+            let Some(r) = self.route_for_send() else { return };
+            r
+        };
         self.sync_workspace_from_store();
         let turn_policy = match crate::turn_context::resolve_session_turn_policy(
             &self.store, &self.cfg, &self.session_id, None, Some(self.permission_profile), None,
@@ -2190,6 +2485,11 @@ impl TuiApp {
             Ok(policy) => policy,
             Err(error) => { self.push_error(error.to_string()); return; }
         };
+        if agent.is_some() {
+            if let Err(err) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
+                return self.push_error(err);
+            }
+        }
         if turn_policy.effective_permission_profile != self.permission_profile {
             self.sync_permission_profile(turn_policy.effective_permission_profile, false);
         }
@@ -2236,7 +2536,7 @@ impl TuiApp {
                     let mut history = self.read_tail_events(&self.session_id, 400).unwrap_or_default();
                     history.retain(|event| event.seq < from);
                     for entry in reconstruct_session_transcript(&self.store, &self.session_id, self.model_label(), &history, self.locale) {
-                        self.push_entry(entry.kind, entry.title, entry.body);
+                        self.append_transcript_entry(entry, true);
                     }
                 }
                 Ok(false) => {
@@ -2266,10 +2566,19 @@ impl TuiApp {
 
         let mut input = crate::turn_attachments::TurnAttachments::default();
         let (mut media_attachments, mut attached_labels) = (Vec::new(), Vec::new());
+        if agent.is_some() {
+            // An external agent opens pictures from a file.
+            let pictures: Vec<Value> = all_attachments.iter().filter_map(|att| match &att.kind {
+                AttachmentKind::Image(m) => Some(json!({"name": m.filename, "mime_type": m.mime_type, "data_base64": m.bytes_base64})),
+                AttachmentKind::Document { .. } => None,
+            }).collect();
+            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true);
+            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, false, true);
+        }
         for att in all_attachments {
             attached_labels.push(att.display_name.clone());
             match att.kind {
-                AttachmentKind::Image(m) => media_attachments.push(m),
+                AttachmentKind::Image(m) => if agent.is_none() { media_attachments.push(m) },
                 AttachmentKind::Document { filename, text } => input.add_document(&filename, text),
             }
         }
@@ -2312,10 +2621,10 @@ impl TuiApp {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(selected)));
         }
         frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(
-            &self.store, &self.session_id, self.caller.discloses_externally(&route),
+            &self.store, &self.session_id, agent.is_some() || self.caller.discloses_externally(&route),
         ));
-        let approval_cb = self.build_approval_callback();
-        self.subagents.set_approval_callback(Some(Arc::clone(&approval_cb)));
+        let approval_cb = self.ctx.interactive_user_input.then(|| self.build_approval_callback());
+        self.subagents.set_approval_callback(approval_cb.clone());
 
         let mut effective_turn_policy = self.base_policy.clone();
         effective_turn_policy.network_allowed = turn_policy.network_allowed;
@@ -2327,10 +2636,13 @@ impl TuiApp {
             resume: !self.first_turn,
             route,
             frozen_system_blocks: frozen_blocks,
-            host_capabilities: HostCapabilities { interactive_user_input: true, network_allowed: turn_policy.network_allowed },
+            host_capabilities: HostCapabilities {
+                interactive_user_input: self.ctx.interactive_user_input,
+                network_allowed: turn_policy.network_allowed,
+            },
             policy: effective_turn_policy,
             hooks,
-            approval: Some(approval_cb),
+            approval: approval_cb,
             max_steps: self.cfg.max_iterations.unwrap_or(0),
             force_tool_set: ForceToolSet::Auto,
             stream: true,
@@ -2342,21 +2654,33 @@ impl TuiApp {
 
         self.ctx.locale = self.locale.code();
         let mut ctx = self.ctx.clone();
-        let final_prompt = input.render(&raw_prompt, self.registry.get("read_file").map(|_| &mut ctx));
+        let final_prompt = input.render(&raw_prompt, (agent.is_none() && self.registry.get("read_file").is_some()).then_some(&mut ctx));
         let rt_conv_id = self.session_id.clone();
         rt.begin_turn(&rt_conv_id, nola_types::new_id(), run_cfg.route.model.clone(), Arc::clone(&self.cancel));
+
+        let expert = self.active_expert.as_ref().map(|e| (e.id.clone(), e.name.clone()));
+        let questions = self.planning.user_input_callback_for_session(&rt_conv_id).filter(|_| self.ctx.interactive_user_input);
 
         if self.interactive {
             let engine = Arc::clone(&self.engine);
             let (pin_new_model, locale) = (self.pin_new_model, self.locale);
             let tx = self.worker_tx.clone();
+            let (store, workspace) = (self.store.clone(), self.workspace.clone());
             thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let (tx_ev, rt_ev, conv_ev) = (tx.clone(), Arc::clone(&rt), rt_conv_id.clone());
-                    let res = engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, move |ev| {
+                    let on_event = move |ev: AgentEvent| {
                         rt_ev.apply_event(&conv_ev, &ev);
                         let _ = tx_ev.send(WorkerMsg::AgentEvent(ev));
-                    });
+                    };
+                    let res = if let Some(agent) = &agent {
+                        let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
+                        crate::turn_context::run_agent_turn_in_terminal(
+                            &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, None, run_cfg, questions, expert, false, on_event,
+                        )
+                    } else {
+                        engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, on_event)
+                    };
                     finalize_runtime_turn(&rt, &rt_conv_id, res, locale)
                 }));
                 let (result, tools) = outcome.unwrap_or_else(|p| {
@@ -2375,8 +2699,9 @@ impl TuiApp {
         } else {
             let verbose = self.verbose_tools;
             let mut printer = reply_printer::ReplyPrinter::new();
+            let shown_live = printer.shows_reply();
             let mut rows = (!verbose).then(|| reply_printer::ToolRows::new(self.locale, &self.workspace)).flatten();
-            let res = self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, |ev| {
+            let on_line_ev = |ev: AgentEvent| {
                 rt.apply_event(&rt_conv_id, &ev);
                 match ev {
                     AgentEvent::ReasoningDelta { delta } if verbose => {
@@ -2411,15 +2736,27 @@ impl TuiApp {
                     }
                     _ => {}
                 }
-            });
+            };
+            let res = if let Some(agent) = &agent {
+                let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
+                crate::turn_context::run_agent_turn_in_terminal(
+                    &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, None, run_cfg, questions, expert, false, on_line_ev,
+                )
+            } else {
+                self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, on_line_ev)
+            };
             drop((printer, rows));
             let (result, tools) = finalize_runtime_turn(&rt, &rt_conv_id, res, self.locale);
             drop(slot);
-            self.finish_turn(result, tools);
+            self.finish_turn_inner(result, tools, shown_live);
         }
     }
 
     fn finish_turn(&mut self, result: Result<AgentRunResult, String>, tools: Vec<ToolCallRecord>) {
+        self.finish_turn_inner(result, tools, true);
+    }
+
+    fn finish_turn_inner(&mut self, result: Result<AgentRunResult, String>, tools: Vec<ToolCallRecord>, shown_live: bool) {
         self.running = false;
         let started = self.turn_started_at.take();
         // An interrupted worker may miss a finish event. Only Core can tell
@@ -2458,7 +2795,8 @@ impl TuiApp {
                 };
                 if !final_body.is_empty() {
                     let model = self.model_label().to_owned();
-                    self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: model, body: final_body });
+                    let attr = self.current_reply_attribution(Some(&model));
+                    self.push_attributed_entry(TranscriptKind::Assistant, model, final_body, attr, !shown_live);
                 } else if res.final_text.is_empty() && !res.cancelled && res.stop_reason.is_none() {
                     self.push_system(self.locale.t(
                         "Turn ended without a final reply (a tool call was blocked or declined).",
@@ -2478,7 +2816,7 @@ impl TuiApp {
                 if let Some(reason) = res.stop_reason.as_deref().filter(|_| !res.cancelled) {
                     self.push_system(incomplete_turn_notice(reason, Some(self.locale.code())));
                 }
-                if !self.interactive {
+                if !self.interactive && shown_live {
                     println!();
                     if let Some(route) = &self.live_route { print_context_usage_footer(route, &step_usage, self.locale); }
                     println!();
@@ -2487,7 +2825,8 @@ impl TuiApp {
             Err(e) => {
                 if !streamed_text.trim().is_empty() {
                     let model = self.model_label().to_owned();
-                    self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: model, body: streamed_text });
+                    let attr = self.current_reply_attribution(Some(&model));
+                    self.push_attributed_entry(TranscriptKind::Assistant, model, streamed_text, attr, !shown_live);
                 }
                 let _ = self.store.append_event(
                     &self.session_id,
@@ -2537,6 +2876,9 @@ impl TuiApp {
                                     modal.error = None;
                                     modal.answer = answer;
                                 }
+                                Err(err) if err == "cancelled" => {
+                                    modal.error = None;
+                                }
                                 Err(err) => {
                                     modal.error = Some(err);
                                 }
@@ -2562,7 +2904,9 @@ impl TuiApp {
                         self.flush_streaming_reasoning();
                         if !self.streaming_text.is_empty() {
                             let body = self.take_streaming_text();
-                            self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: self.model_label().to_owned(), body });
+                            let model = self.model_label().to_owned();
+                            let attr = self.current_reply_attribution(Some(&model));
+                            self.push_attributed_entry(TranscriptKind::Assistant, model, body, attr, false);
                         }
                         self.active_tools.push(ActiveToolCall {
                             call_id,
@@ -2572,10 +2916,15 @@ impl TuiApp {
                         });
                         // Parallel calls finish independently. Allocate in start
                         // order and update this exact row when the result arrives.
-                        self.transcript.push(TranscriptEntry {
-                            kind: TranscriptKind::RunningTool { started: Instant::now() },
-                            body: summarize_tool_args(&name, &arguments), title: name,
-                        });
+                        self.append_transcript_entry(
+                            TranscriptEntry {
+                                kind: TranscriptKind::RunningTool { started: Instant::now() },
+                                body: summarize_tool_args(&name, &arguments),
+                                title: name,
+                                attribution: None,
+                            },
+                            false,
+                        );
                     }
                     AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
                         let status = Some(if is_error { ToolCallStatus::Failed } else { ToolCallStatus::Completed });
@@ -2616,7 +2965,13 @@ impl TuiApp {
                 }
                 WorkerMsg::UserQuestion { session_id, id, question, options, reply } => {
                     if session_id != self.session_id { let _ = reply.send(None); }
-                    else { self.notify_user(&question); self.open_or_queue_modal(ActiveModal::AskUser { id, question, options, input: ComposerState::default(), reply }); }
+                    else {
+                        self.notify_user(&question);
+                        self.open_or_queue_modal(ActiveModal::AskUser {
+                            id, question, options, input: ComposerState::default(),
+                            cursor_opt: 0, selected_opts: BTreeSet::new(), scroll: 0, reply,
+                        });
+                    }
                 }
                 WorkerMsg::TurnFinished { result, tools } => self.finish_turn(result, tools),
                 WorkerMsg::ShellFinished { command, output, ok } => self.finish_user_shell(command, output, ok),
@@ -2792,6 +3147,7 @@ impl TuiApp {
             }
             "/new" => {
                 self.load_session_route(None);
+                self.agent = None;
                 self.pin_new_model = false;
                 self.clear_session_modals();
                 let next = new_id();
@@ -2811,7 +3167,9 @@ impl TuiApp {
                 self.clear_transcript();
                 self.refresh_cached_runtime_state();
                 self.push_system(format!("{} {}", self.locale.t("Started new session (cleared session grants):", "已开启新会话（已清空会话授权）："), self.session_id));
-                if self.live_route.is_none() { self.push_system(format!("/model · {}", self.locale.unavailable_model())); }
+                if self.live_route.is_none() && self.agent.is_none() {
+                    self.push_system(format!("/model · {}", self.model_unavailable_notice()));
+                }
             }
             "/resume" => self.cmd_resume(rest),
             "/now" => { self.send_queued_now(rest.trim()); }
@@ -2873,7 +3231,9 @@ impl TuiApp {
     fn collect_model_picker_items(&mut self) -> Vec<PickerItem> {
         self.refresh_route_config();
         let (mut items, mut seen) = (Vec::new(), BTreeSet::new());
-        let current = self.live_route.as_ref();
+        let (chosen, chosen_model) = self.agent.as_ref().map(|agent| (agent.id.as_str(), agent.model.as_deref())).unzip();
+        let chosen_model = chosen_model.flatten();
+        let current = self.live_route.as_ref().filter(|_| chosen.is_none());
         for conn in &self.cfg.llm.connections {
             for m in &conn.models {
                 if seen.insert((conn.id.clone(), m.id.clone())) {
@@ -2883,12 +3243,41 @@ impl TuiApp {
                 }
             }
         }
-        let Some(route) = current else { return items };
-        if !route.model.is_empty() && seen.insert((route.connection_id.clone(), route.model.clone())) {
-            let value = if route.connection_id.is_empty() { route.model.clone() } else { format!("{}:{}", route.connection_id, route.model) };
-            items.insert(0, PickerItem::new(value.clone(), value, format!("{} · ctx={}k", route.endpoint, route.context_window / 1000), true));
+        if let Some(route) = current {
+            if !route.model.is_empty() && seen.insert((route.connection_id.clone(), route.model.clone())) {
+                let value = if route.connection_id.is_empty() { route.model.clone() } else { format!("{}:{}", route.connection_id, route.model) };
+                items.insert(0, PickerItem::new(value.clone(), value, format!("{} · ctx={}k", route.endpoint, route.context_window / 1000), true));
+            }
+        }
+        crate::execution_backends::hydrate_external_provider_env_policies(&self.store);
+        let external = self.locale.pick([
+            "external agent", "外部代理", "外部代理", "外部エージェント", "외부 에이전트", "externer Agent", "agente externo", "agent externe", "внешний агент",
+        ]);
+        for backend in crate::execution_backends::inventory_with_usage(false, false) {
+            let Some(bid) = backend.get("id").and_then(Value::as_str) else { continue };
+            if bid == "nola" || backend.get("available").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let display = backend.get("display_name").and_then(Value::as_str).unwrap_or(bid);
+            let default_m = backend.get("default_model_id").and_then(Value::as_str).unwrap_or("");
+            let models = backend.get("models").and_then(Value::as_array);
+            let listed: Vec<&str> = models.into_iter().flatten().take(12)
+                .filter_map(|m| m.get("id").and_then(Value::as_str).or_else(|| m.as_str()).filter(|id| !id.is_empty())).collect();
+            // Without a default that we know, the agent can still decide for itself.
+            if default_m.is_empty() {
+                items.push(PickerItem::new(format!("ext:{bid}"), display.to_string(), external, chosen == Some(bid) && chosen_model.is_none()));
+            }
+            for id in listed {
+                let current = chosen == Some(bid) && chosen_model.unwrap_or(default_m) == id;
+                items.push(PickerItem::new(format!("ext:{bid}:{id}"), format!("{display} · {id}"), external, current));
+            }
         }
         items
+    }
+
+    fn choose_agent(&mut self, agent: Option<ChatAgent>) {
+        ChatAgent::choose(&self.store, &self.session_id, agent.as_ref());
+        self.agent = agent;
     }
 
     fn cmd_model(&mut self, arg: &str) {
@@ -2899,17 +3288,60 @@ impl TuiApp {
                 self.open_picker(PickerKind::Model, self.locale.t("Select Model", "选择模型"), items);
                 return;
             }
-            let mut lines = vec![self.live_route.as_ref().map_or_else(|| self.locale.unavailable_model().to_owned(), |route| format!(
-                "Active model: {}:{} ({}, ctx={}k, thinking={})",
-                route.connection_id, route.model, route.protocol.as_str(),
-                route.context_window / 1000, route.reasoning_effort.as_deref().unwrap_or("automatic")
-            ))];
+            let active_hdr = if let Some(agent) = &self.agent {
+                self.locale.fmt([
+                    "Active external agent: {0} ({1})", "当前外部代理：{0}（{1}）", "目前外部代理：{0}（{1}）", "現在の外部エージェント：{0}（{1}）", "현재 외부 에이전트: {0} ({1})",
+                    "Aktiver externer Agent: {0} ({1})", "Agente externo activo: {0} ({1})", "Agent externe actif : {0} ({1})", "Текущий внешний агент: {0} ({1})",
+                ], &[("{0}", crate::execution_backends::agent_name(&agent.id)), ("{1}", agent.model.as_deref().unwrap_or(self.locale.own_default()))])
+            } else {
+                self.live_route.as_ref().map_or_else(|| self.model_unavailable_notice().to_owned(), |route| format!(
+                    "Active model: {}:{} ({}, ctx={}k, thinking={})",
+                    route.connection_id, route.model, route.protocol.as_str(),
+                    route.context_window / 1000, route.reasoning_effort.as_deref().unwrap_or("automatic")
+                ))
+            };
+            let mut lines = vec![active_hdr];
             lines.extend(items.iter().map(|it| format!("  {} {}  ({})", if it.is_current { "*" } else { " " }, it.label, it.detail)));
             return self.push_system(lines.join("\n"));
         }
 
         let mut arg_parts = trimmed_arg.split_whitespace();
         let arg = arg_parts.next().unwrap_or(trimmed_arg);
+        if let Some(ext_spec) = arg.strip_prefix("ext:").or_else(|| {
+            crate::execution_backends::is_external_backend(Some(arg)).then_some(arg)
+        }) {
+            let (raw_bid, ext_mid) = match ext_spec.split_once(':') {
+                Some((b, m)) => (b.trim(), Some(m.trim()).filter(|s| !s.is_empty())),
+                None => (ext_spec.trim(), None),
+            };
+            if !crate::execution_backends::is_external_backend(Some(raw_bid)) {
+                return self.route_error(self.model_unavailable_notice());
+            }
+            let Some(bid) = nola_types::canonical_execution_backend_id(raw_bid).map(str::to_owned) else {
+                return self.route_error(self.model_unavailable_notice());
+            };
+            crate::execution_backends::hydrate_external_provider_env_policies(&self.store);
+            if crate::execution_backends::resolve_backend_binary(&bid).is_none() {
+                let disp = nola_types::display_execution_backend_name(&bid);
+                return self.route_error(self.locale.fmt([
+                    "{0} is not installed on this computer, or Nola cannot find it.", "这台电脑没有安装 {0}，或者 Nola 找不到它。", "這台電腦沒有安裝 {0}，或者 Nola 找不到它。",
+                    "{0} はこのコンピューターにインストールされていないか、Nola が見つけられません。", "이 컴퓨터에 {0}이(가) 설치되어 있지 않거나 Nola가 찾을 수 없습니다.",
+                    "{0} ist auf diesem Computer nicht installiert, oder Nola findet es nicht.", "{0} no está instalado en este ordenador o Nola no lo encuentra.",
+                    "{0} n'est pas installé sur cet ordinateur, ou Nola ne le trouve pas.", "{0} не установлен на этом компьютере, или Nola не может его найти.",
+                ], &[("{0}", &disp)]));
+            }
+            let chosen_m = ext_mid.map(ToString::to_string).or_else(|| crate::execution_backends::turn_model(&bid, None));
+            self.choose_agent(Some(ChatAgent { id: bid.clone(), model: chosen_m.clone() }));
+            let eff = arg_parts.next().and_then(crate::slash_commands::checked_effort).flatten()
+                .or_else(|| self.live_route.as_ref().and_then(|r| r.reasoning_effort.clone()));
+            if let Some(ref mut r) = self.live_route {
+                r.reasoning_effort.clone_from(&eff);
+            }
+            self.persist_reasoning_effort_control(eff.as_deref());
+            let disp = nola_types::display_execution_backend_name(&bid);
+            let m_lbl = chosen_m.as_deref().unwrap_or(self.locale.own_default());
+            return self.push_system(self.locale.format_switched_model(&disp, m_lbl, eff.as_deref(), self.running));
+        }
         if arg.eq_ignore_ascii_case("stop") {
             match crate::model_control::local::stop_local_models_everywhere(&self.store, arg_parts.next()) {
                 Ok(res) => {
@@ -2949,7 +3381,7 @@ impl TuiApp {
                 match crate::config::explicit_model(&self.store, &self.cfg, arg) {
                     Ok(Some((id, name))) => self.cfg.selected_route(Some(&id), Some(&name)).ok(),
                     Ok(None) => None,
-                    Err(_) => return self.route_error(self.locale.unavailable_model()),
+                    Err(_) => return self.route_error(self.model_unavailable_notice()),
                 }
             }
         };
@@ -2977,26 +3409,25 @@ impl TuiApp {
             let Ok(mut next) = resolved else {
                 // A committed reset can reveal an unavailable inherited Bot or default.
                 self.live_route = None;
-                return self.push_system(format!("/model · {}", self.locale.unavailable_model()));
+                return self.push_system(format!("/model · {}", self.model_unavailable_notice()));
             };
             if next.reasoning_effort.is_none() { next.reasoning_effort = current.and_then(|r| r.reasoning_effort.clone()); }
             next
         } else {
             // An uncatalogued name requires a valid, already selected connection.
             let Some(mut route) = current.filter(|r| !arg.contains(':') && arg != r.model).cloned() else {
-                return self.route_error(self.locale.unavailable_model());
+                return self.route_error(self.model_unavailable_notice());
             };
             route.model = arg.to_owned();
             route
         };
+        self.choose_agent(None);
         if let Some(ref eff) = inline_effort {
-            match eff.as_str() {
-                "none" | "off" => route.reasoning_effort = Some("none".into()),
-                "low" | "medium" | "high" => route.reasoning_effort = Some(eff.clone()),
-                "auto" | "automatic" | "default" => route.reasoning_effort = None,
-                _ => {}
+            if let Some(parsed_eff) = crate::slash_commands::checked_effort(eff) {
+                route.reasoning_effort = parsed_eff;
             }
         }
+        let eff_to_persist = route.reasoning_effort.clone();
         let msg = if matched {
             self.locale.format_switched_model(&route.connection_id, &route.model, route.reasoning_effort.as_deref(), self.running)
         } else {
@@ -3011,6 +3442,9 @@ impl TuiApp {
         crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
         if self.first_turn { self.pin_new_model = !inherit; }
         self.update_route(route);
+        if inline_effort.is_some() {
+            self.persist_reasoning_effort_control(eff_to_persist.as_deref());
+        }
         self.push_system(msg);
     }
 
@@ -3057,13 +3491,14 @@ impl TuiApp {
     }
 
     fn cycle_reasoning_effort(&mut self, forward: bool) {
-        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
+        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.model_unavailable_notice()); };
         let levels = effort_levels();
         let current = route.reasoning_effort.as_deref().unwrap_or("auto");
         let cur_idx = levels.iter().position(|level| *level == current).unwrap_or(0);
         let Some(next) = crate::slash_commands::checked_effort(levels[cycle_index(cur_idx, levels.len(), forward)]) else { return };
-        route.reasoning_effort = next;
+        route.reasoning_effort = next.clone();
         self.update_route(route);
+        self.persist_reasoning_effort_control(next.as_deref());
     }
 
     fn open_thinking_picker(&mut self, for_model: Option<&str>) {
@@ -3086,7 +3521,7 @@ impl TuiApp {
     }
 
     fn cmd_thinking(&mut self, arg: &str) {
-        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
+        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.model_unavailable_notice()); };
         if arg.is_empty() {
             if self.interactive { self.open_thinking_picker(None); return; }
             let current = self.locale.effort_label(route.reasoning_effort.as_deref());
@@ -3096,6 +3531,7 @@ impl TuiApp {
         route.reasoning_effort = effort;
         let eff_opt = route.reasoning_effort.clone();
         self.update_route(route);
+        self.persist_reasoning_effort_control(eff_opt.as_deref());
         self.push_system(self.locale.format_switched_thinking(eff_opt.as_deref(), self.running));
     }
 
@@ -3839,12 +4275,14 @@ impl TuiApp {
         }
         if arg.eq_ignore_ascii_case("clear") || arg.eq_ignore_ascii_case("none") {
             self.active_expert = None;
+            self.persist_draft_expert_control();
             return self.push_system(self.locale.t("Cleared active expert role (back to default assistant).", "已清除专家角色，恢复默认主助手。"));
         }
         match self.resolve_expert(arg) {
             Ok(Some(p)) => {
                 self.push_system(format!("{} @{} ({})", self.locale.t("Selected expert", "已选择专家"), p.name, p.role));
                 self.active_expert = Some(ActiveExpert { id: p.id, name: p.name, role: p.role });
+                self.persist_draft_expert_control();
             }
             Err(error) => self.push_error(error),
             Ok(None) => self.push_error(self.locale.fmt(
@@ -3953,26 +4391,51 @@ impl TuiApp {
         self.push_system(overview);
     }
 
-    fn spawn_side_question_request(&self, ticket: String, question: String) {
-        let (store, session, lang) = (self.store.clone(), self.session_id.clone(), self.locale);
+    fn spawn_side_question_request(&self, ticket: String, question: String, cancel: Arc<AtomicBool>) {
+        let (store, session, lang, fallback_route) = (
+            self.store.clone(),
+            self.session_id.clone(),
+            self.locale,
+            self.live_route.clone(),
+        );
         let tx = self.worker_tx.clone();
         thread::spawn(move || {
-            let result = crate::continuity::side_question(&store, &session, &question, Some(lang.code()))
-                .map_err(|error| lang.continuity_error(error));
+            let result = crate::continuity::side_question_with_cancel(
+                &store,
+                &session,
+                &question,
+                Some(lang.code()),
+                Some(cancel),
+                fallback_route.as_ref(),
+            )
+            .map_err(|error| {
+                if error.0 == "cancelled" {
+                    "cancelled".to_string()
+                } else {
+                    lang.continuity_error(error)
+                }
+            });
             let _ = tx.send(WorkerMsg::SideReply { ticket, result });
         });
     }
 
     fn cmd_side_question(&mut self, rest: &str) {
-        if self.route_for_send().is_none() { return; }
+        let Some(fallback_route) = self.route_for_send() else { return; };
         let trimmed = rest.trim();
         if !self.interactive {
             if trimmed.is_empty() {
                 self.push_usage("/btw");
                 return;
             }
-            let out = crate::continuity::side_question(&self.store, &self.session_id, trimmed, Some(self.locale.code()))
-                .unwrap_or_else(|error| self.locale.continuity_error(error));
+            let out = crate::continuity::side_question_with_cancel(
+                &self.store,
+                &self.session_id,
+                trimmed,
+                Some(self.locale.code()),
+                None,
+                Some(&fallback_route),
+            )
+            .unwrap_or_else(|error| self.locale.continuity_error(error));
             println!("{}", sanitize_display_text(&out));
             return;
         }
@@ -3981,8 +4444,13 @@ impl TuiApp {
             return;
         }
         let ticket = nola_types::new_id();
-        self.active_modal = Some(ActiveModal::SideQuestion(SideQuestionModal::asking(ticket.clone(), trimmed.to_owned())));
-        self.spawn_side_question_request(ticket, trimmed.to_owned());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_modal = Some(ActiveModal::SideQuestion(SideQuestionModal::asking(
+            ticket.clone(),
+            trimmed.to_owned(),
+            Arc::clone(&cancel),
+        )));
+        self.spawn_side_question_request(ticket, trimmed.to_owned(), cancel);
     }
 
     fn cmd_export(&mut self, rest: &str) {
@@ -4174,11 +4642,20 @@ impl TuiApp {
         let end = (scroll + max_visible).min(total);
         let box_w = modal_box_width(cols);
         let inner_w = box_w.saturating_sub(4);
-        let cmd_col_w = if inner_w < 54 { 12usize } else { 15usize };
+        let cmd_col_w = if inner_w < 54 { 14usize } else { 18usize };
+        let typed_lower = self.composer.buffer.to_ascii_lowercase();
         let mut rows: Vec<String> = candidates[scroll..end].iter().enumerate().map(|(offset, cmd)| {
-            let pad = cmd_col_w.saturating_sub(cmd.name.len()).max(1);
-            let clipped = truncate_with_ellipsis(self.locale.pick(cmd.text), inner_w.saturating_sub(2 + cmd.name.len() + pad));
-            let label = format!("{}{}", cmd.name, " ".repeat(pad));
+            let alias_tag = (!cmd.name.starts_with(&typed_lower))
+                .then(|| cmd.aliases.iter().find(|a| a.starts_with(&typed_lower)).copied())
+                .flatten();
+            let raw_name = match alias_tag {
+                Some(alias) => format!("{} ({alias})", cmd.name),
+                None => cmd.name.to_string(),
+            };
+            let name_w = str_display_width(&raw_name);
+            let pad = cmd_col_w.saturating_sub(name_w).max(1);
+            let clipped = truncate_with_ellipsis(self.locale.pick(cmd.text), inner_w.saturating_sub(2 + name_w + pad));
+            let label = format!("{raw_name}{}", " ".repeat(pad));
             render_selectable_row(scroll + offset == selected, "\x1b[48;5;237m", "\x1b[36m› ", "  ", &label, &clipped, "\x1b[38;5;250m", "\x1b[2m", inner_w)
         }).collect();
         if total > max_visible { rows.push(format!("\x1b[2m  … {}-{end} / {total}\x1b[0m", scroll + 1)); }
@@ -4204,6 +4681,12 @@ impl TuiApp {
             lines.push(format!("   \x1b[38;5;215m{}\x1b[0m \x1b[38;5;245m{}\x1b[0m",
                 self.locale.t("git root", "仓库根"), abbreviate_path_with_ellipsis(root, content_w.saturating_sub(20).max(16))));
         }
+        if self.live_route.is_none() && self.agent.is_none() && self.cfg.llm.connections.is_empty() {
+            lines.push(String::new());
+            for guide_line in self.locale.first_run_model_setup_guide().lines() {
+                lines.push(format!("   \x1b[38;5;215m│\x1b[0m \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(guide_line, content_w.saturating_sub(4))));
+            }
+        }
         lines.push(String::new());
         lines.extend(self.locale.format_welcome_shortcuts(content_w >= 54));
         lines
@@ -4216,7 +4699,18 @@ impl TuiApp {
         match entry.kind {
             TranscriptKind::User => { out.extend(render_user_tinted_lines(&safe_body, width)); out.push(String::new()); }
             TranscriptKind::Assistant => {
-                out.extend(render_markdown(&safe_body, width));
+                let uses_expert_bar = entry.attribution.as_ref().is_some_and(|attr| matches!(
+                    attr.kind,
+                    nola_types::ReplyAttributionKind::Expert | nola_types::ReplyAttributionKind::ExpertViaExternal
+                ));
+                if uses_expert_bar {
+                    let inner_w = width.saturating_sub(3).max(12);
+                    for md_line in render_markdown(&safe_body, inner_w) {
+                        out.push(format!("\x1b[38;5;141m▎ \x1b[0m{md_line}"));
+                    }
+                } else {
+                    out.extend(render_markdown(&safe_body, width));
+                }
                 out.push(String::new());
             }
             TranscriptKind::Reasoning if verbose_tools => {
@@ -4291,8 +4785,36 @@ impl TuiApp {
         let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
         let groups: Vec<_> = self.visible_transcript_groups().collect();
         // A turn names its author once, in front of the first thing it shows.
-        let author = |model: &str| vec![truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;245m{}\x1b[0m", strip_untrusted_terminal_escapes(model)), width)];
+        let author = |model: &str, attr: Option<&nola_types::ReplyAttribution>| -> Vec<String> {
+            let safe_m = strip_untrusted_terminal_escapes(model);
+            let line = match attr.map(|a| (a.kind, a)) {
+                Some((nola_types::ReplyAttributionKind::ExternalAgent, a)) => {
+                    let bname = a.backend_name.as_deref().or(a.backend_id.as_deref()).unwrap_or("External Agent");
+                    let safe_b = strip_untrusted_terminal_escapes(bname);
+                    if safe_m.is_empty() || safe_m.eq_ignore_ascii_case(&safe_b) {
+                        format!("\x1b[1mNola\x1b[0m \x1b[38;5;78m● {safe_b}\x1b[0m")
+                    } else {
+                        format!("\x1b[1mNola\x1b[0m \x1b[38;5;78m● {safe_b}\x1b[0m  \x1b[38;5;245m{safe_m}\x1b[0m")
+                    }
+                }
+                Some((nola_types::ReplyAttributionKind::Expert, a)) => {
+                    let ename = a.expert_name.as_deref().or(a.expert_id.as_deref()).unwrap_or("expert");
+                    let safe_e = strip_untrusted_terminal_escapes(ename.trim_start_matches('@'));
+                    format!("\x1b[1mNola\x1b[0m \x1b[38;5;141m● @{safe_e}\x1b[0m  \x1b[38;5;245m{safe_m}\x1b[0m")
+                }
+                Some((nola_types::ReplyAttributionKind::ExpertViaExternal, a)) => {
+                    let ename = a.expert_name.as_deref().or(a.expert_id.as_deref()).unwrap_or("expert");
+                    let bname = a.backend_name.as_deref().or(a.backend_id.as_deref()).unwrap_or("External Agent");
+                    let safe_e = strip_untrusted_terminal_escapes(ename.trim_start_matches('@'));
+                    let safe_b = strip_untrusted_terminal_escapes(bname);
+                    format!("\x1b[1mNola\x1b[0m \x1b[38;5;141m● @{safe_e}\x1b[0m \x1b[38;5;78m· {safe_b}\x1b[0m  \x1b[38;5;245m{safe_m}\x1b[0m")
+                }
+                _ => format!("\x1b[1mnola\x1b[0m  \x1b[38;5;245m{safe_m}\x1b[0m"),
+            };
+            vec![truncate_to_width(&line, width)]
+        };
         let route_model = self.model_label().to_owned();
+        let live_attr = self.current_reply_attribution(Some(&route_model));
         let mut named = false;
         for (idx, count) in groups {
             let entry = &self.transcript[idx];
@@ -4301,9 +4823,11 @@ impl TuiApp {
                 TranscriptKind::System | TranscriptKind::Error => {}
                 _ => {
                     if !named {
-                        let model = self.transcript[idx..].iter().take_while(|e| !matches!(e.kind, TranscriptKind::User))
-                            .find(|e| matches!(e.kind, TranscriptKind::Assistant)).map_or(route_model.as_str(), |e| e.title.as_str());
-                        view.push(author(model));
+                        let asst = self.transcript[idx..].iter().take_while(|e| !matches!(e.kind, TranscriptKind::User))
+                            .find(|e| matches!(e.kind, TranscriptKind::Assistant));
+                        let model = asst.map_or(route_model.as_str(), |e| e.title.as_str());
+                        let attr = asst.and_then(|e| e.attribution.as_ref()).or(live_attr.as_ref());
+                        view.push(author(model, attr));
                         named = true;
                     } else if matches!(entry.kind, TranscriptKind::Assistant) { view.gap(); }
                 }
@@ -4329,7 +4853,7 @@ impl TuiApp {
                 locale.pick(["Thinking...", "思考中...", "思考中...", "思考中...", "생각 중...", "Denkt nach...", "Pensando...", "Réflexion...", "Думает..."]))]);
         }
         if !self.streaming_reasoning.is_empty() {
-            if !named { view.push(author(&route_model)); named = true; }
+            if !named { view.push(author(&route_model, live_attr.as_ref())); named = true; }
             let safe_r = strip_untrusted_terminal_escapes(&self.streaming_reasoning);
             if verbose {
                 view.push(wrap_beside("\x1b[38;5;240m  │ ", "\x1b[38;5;246m", &safe_r, width));
@@ -4339,10 +4863,24 @@ impl TuiApp {
             }
         }
         if self.stream_shown > 0 {
-            if named { view.gap(); } else { view.push(author(&route_model)); }
+            if named { view.gap(); } else { view.push(author(&route_model, live_attr.as_ref())); }
             let shown = strip_untrusted_terminal_escapes(&self.streaming_text[..self.stream_shown]);
-            for lines in self.live_markdown.update(&shown, width, true) { view.push(lines); }
+            let uses_expert_bar = live_attr.as_ref().is_some_and(|attr| matches!(
+                attr.kind,
+                nola_types::ReplyAttributionKind::Expert | nola_types::ReplyAttributionKind::ExpertViaExternal
+            ));
+            let md_width = if uses_expert_bar { width.saturating_sub(3).max(12) } else { width };
+            for lines in self.live_markdown.update(&shown, md_width, true) {
+                if uses_expert_bar {
+                    let barred: Vec<String> = lines.iter().map(|l| format!("\x1b[38;5;141m▎ \x1b[0m{l}")).collect();
+                    view.push(barred);
+                } else {
+                    view.push(lines);
+                }
+            }
             view.mark_live();
+            // Match `TranscriptKind::Assistant`'s trailing spacer so settling stream -> transcript causes 0 vertical jump.
+            view.push(vec![String::new()]);
         }
         view
     }
@@ -4441,7 +4979,8 @@ impl TuiApp {
             let session_badge = self.session_title.as_deref()
                 .map_or_else(|| format!(" · #{short_sid}"), |t| format!(" · #{short_sid} {}", truncate_to_width(&t.replace('\n', " "), 24)));
             let left_h = format!("  \x1b[1mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;245m{session_badge}{plan_badge}{expert_badge}\x1b[0m");
-            let right_h = if cols >= 80 { format!("\x1b[38;5;246m{} · {}\x1b[0m  ", truncate_to_width(self.model_label(), 24), self.locale.permission_label(self.permission_profile)) } else { String::new() };
+            let right_h = if cols >= 80 { format!("\x1b[38;5;246m{} · {}\x1b[0m  ", truncate_to_width(self.agent.as_ref().filter(|agent| agent.model.is_none())
+                .map_or(self.model_label(), |agent| crate::execution_backends::agent_name(&agent.id)), 24), self.locale.permission_label(self.permission_profile)) } else { String::new() };
             let rw = str_display_width(&right_h);
             let cl = truncate_to_width(&left_h, cols.saturating_sub(rw + 1));
             frame_rows.push(format!("{cl}{}{right_h}", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rw))));
@@ -4578,7 +5117,7 @@ impl TuiApp {
             } else if str_display_width(&active_comp.buffer) <= avail {
                 row.push_str(&sanitize_display_text(&active_comp.buffer));
             } else {
-                let inner_avail = avail.saturating_sub(2).max(6);
+                let inner_avail = avail.saturating_sub(2).max(1).min(avail);
                 while slice_start < active_comp.cursor && str_display_width(&active_comp.buffer[slice_start..active_comp.cursor]) > inner_avail.saturating_sub(1) {
                     let Some(ch) = active_comp.buffer[slice_start..].chars().next() else { break };
                     slice_start += ch.len_utf8();
@@ -4624,8 +5163,14 @@ impl TuiApp {
                 let cl = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
                 format!("\x1b[38;5;245m{cl}\x1b[0m{}{cache_styled}{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rsw)))
             });
+        } else if let Some(agent) = &self.agent {
+            let disp = nola_types::display_execution_backend_name(&agent.id);
+            let m_lbl = agent.model.as_deref().unwrap_or(self.locale.own_default());
+            let line = format!("  {disp} · {m_lbl} · {}", self.locale.permission_label(self.permission_profile));
+            frame_rows.push(format!("\x1b[38;5;245m{}\x1b[0m", truncate_with_ellipsis(&line, cols)));
         } else {
-            frame_rows.push(truncate_with_ellipsis(&format!("  /model · {}", self.locale.unavailable_model()), cols));
+            let notice_first = self.model_unavailable_notice().lines().next().unwrap_or("");
+            frame_rows.push(truncate_with_ellipsis(&format!("  /model · {notice_first}"), cols));
         }
 
         // Clamp every row to terminal column width so narrow panes/modals never wrap and desync row diffing.
@@ -4648,6 +5193,9 @@ impl TuiApp {
         let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
         let _ = buf.write_all(b"\x1b[?2026h");
         if has_row_changes || cursor_pos_xy.is_none() { buf.queue(Hide)?; }
+        if size_changed && !self.last_frame_rows.is_empty() {
+            buf.queue(Clear(ClearType::All))?;
+        }
         if has_row_changes {
             for (y, line) in frame_rows.iter().enumerate() {
                 if !size_changed && self.last_frame_rows.get(y).map(String::as_str) == Some(line.as_str()) { continue; }
@@ -4716,16 +5264,45 @@ impl TuiApp {
                 }
                 render_rounded_box("\x1b[38;5;215m", &title, &body, Some(&prompt), box_w)
             }
-            ActiveModal::AskUser { question, options, .. } => {
-                let mut body = wrap_modal_paragraph(question, inner_w, 6);
+            ActiveModal::AskUser { question, options, cursor_opt, selected_opts, scroll, .. } => {
+                let q_lines = wrap_modal_paragraph(question, inner_w, 64);
+                let mut all_lines = q_lines;
+                if !options.is_empty() {
+                    all_lines.push(String::new());
+                }
                 for (i, opt) in options.iter().enumerate() {
-                    let prefix = format!("  \x1b[1;35m{}.\x1b[0m ", i + 1);
+                    let is_cur = i == *cursor_opt;
+                    let check = if selected_opts.is_empty() {
+                        String::new()
+                    } else if selected_opts.contains(&i) {
+                        "[✓] ".to_string()
+                    } else {
+                        "[ ] ".to_string()
+                    };
+                    let lead = if is_cur { "› " } else { "  " };
+                    let prefix = format!("{lead}\x1b[1;35m{check}{}.\x1b[0m ", i + 1);
                     let pw = str_display_width(&prefix);
-                    for (li, l) in wrap_modal_paragraph(opt, inner_w.saturating_sub(pw).max(10), 2).into_iter().enumerate() {
-                        body.push(if li == 0 { format!("{prefix}{l}") } else { format!("{}{l}", " ".repeat(pw)) });
+                    for (li, l) in wrap_modal_paragraph(opt, inner_w.saturating_sub(pw).max(10), 4).into_iter().enumerate() {
+                        let line_txt = if li == 0 { format!("{prefix}{l}") } else { format!("{}{l}", " ".repeat(pw)) };
+                        if is_cur {
+                            let pad = inner_w.saturating_sub(str_display_width(&line_txt));
+                            all_lines.push(format!("\x1b[48;5;238m{line_txt}{}\x1b[0m", " ".repeat(pad)));
+                        } else {
+                            all_lines.push(line_txt);
+                        }
                     }
                 }
-                let hint = self.locale.t("Type option number or answer · Enter Submit · PgUp/PgDn Scroll · Esc Cancel", "输入选项编号或内容 · Enter 提交 · PgUp/PgDn 滚动 · Esc 取消");
+                let room = max_rows.saturating_sub(4).clamp(3, 16);
+                let start = (*scroll).min(all_lines.len().saturating_sub(room));
+                let end = (start + room).min(all_lines.len());
+                let mut body = all_lines[start..end].to_vec();
+                if all_lines.len() > room {
+                    body.push(format!("  \x1b[2m… {}-{end} / {} (PgUp/PgDn)\x1b[0m", start + 1, all_lines.len()));
+                }
+                let hint = self.locale.t(
+                    "Type option number or answer · Enter Submit · PgUp/PgDn Scroll · Esc Cancel",
+                    "输入选项编号或内容（↑↓/空格多选） · Enter 提交 · PgUp/PgDn 滚动 · Esc 取消",
+                );
                 render_rounded_box("\x1b[35m", self.locale.t("Agent Question", "助手提问"), &body, Some(hint), box_w)
             }
             ActiveModal::Picker(picker) => self.draw_list_picker_modal(picker, box_w, inner_w, max_rows),
@@ -4868,6 +5445,7 @@ impl TuiApp {
 
     fn handle_side_question_key(&mut self, mut modal: SideQuestionModal, key: KeyEvent) {
         if is_cancel_key(key) {
+            modal.abort_in_flight();
             self.advance_modal_queue();
             return;
         }
@@ -4952,7 +5530,9 @@ impl TuiApp {
                         None
                     };
                     if let Some(q) = next_q {
+                        modal.abort_in_flight();
                         let ticket = nola_types::new_id();
+                        let cancel = Arc::new(AtomicBool::new(false));
                         modal.ticket = Some(ticket.clone());
                         modal.question = q.clone();
                         modal.answer.clear();
@@ -4960,7 +5540,8 @@ impl TuiApp {
                         modal.asking = true;
                         modal.copied = false;
                         modal.scroll = 0;
-                        self.spawn_side_question_request(ticket, q);
+                        modal.cancel = Arc::clone(&cancel);
+                        self.spawn_side_question_request(ticket, q, cancel);
                     }
                 }
             }
@@ -4982,6 +5563,16 @@ impl TuiApp {
 
     fn handle_list_picker_key(&mut self, mut picker: PickerState, key: KeyEvent) {
         if is_cancel_key(key) { self.advance_modal_queue(); return; }
+        // Fast typing or PTY/SSH packet coalescing after `Esc` (e.g. `Esc` then `/status`)
+        // arrives from crossterm as `Alt+<char>`. Since list pickers have no `Alt+<char>`
+        // shortcuts, treat it as `Esc` closing the picker followed by typing `<char>`.
+        if key.modifiers == KeyModifiers::ALT {
+            if let KeyCode::Char(c) = key.code {
+                self.advance_modal_queue();
+                self.handle_key_event(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+                return;
+            }
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if picker.kind == PickerKind::Session && ctrl {
             match key.code {
@@ -5112,12 +5703,18 @@ impl TuiApp {
                 ActiveModal::Approval { tool_name, target_key, summary, reason, mut selected, mut scroll, reply } => {
                     let count = if reply.can_grant { 5 } else { 4 };
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                    let (cols_u16, _) = terminal::size().unwrap_or((100, 30));
+                    let rev_inner_w = modal_box_width(cols_u16 as usize).saturating_sub(6).max(8);
+                    let wrapped_review_len: usize = summary
+                        .lines()
+                        .map(|line| wrap_ansi_hard(line, rev_inner_w).len())
+                        .sum();
                     let choice = if let Some(c) = approval_shortcut_choice(key, false) {
                         Some(c)
                     } else if matches!(key.code, KeyCode::PageUp) && scroll > 0 {
                         scroll = scroll.saturating_sub(5); None
-                    } else if matches!(key.code, KeyCode::PageDown) && scroll + 5 < summary.len().div_ceil(20).max(summary.lines().count()) {
-                        scroll += 5; None
+                    } else if matches!(key.code, KeyCode::PageDown) && scroll + 1 < wrapped_review_len {
+                        scroll = (scroll + 5).min(wrapped_review_len.saturating_sub(1)); None
                     } else if self.handle_modal_scroll(key) {
                         None
                     } else if ctrl && matches!(key.code, KeyCode::Char('p' | 'P')) {
@@ -5158,7 +5755,7 @@ impl TuiApp {
                     }
                     return;
                 }
-                ActiveModal::AskUser { id, question, options, mut input, reply } => {
+                ActiveModal::AskUser { id, question, options, mut input, mut cursor_opt, mut selected_opts, mut scroll, reply } => {
                     if is_cancel_key(key) {
                         self.pending_questions.lock().unwrap().retain(|q| q.id != id);
                         let _ = reply.send(None);
@@ -5177,30 +5774,51 @@ impl TuiApp {
                         self.advance_modal_queue();
                         return;
                     }
-                    if !self.handle_modal_scroll(key) {
-                        match key.code {
-                            KeyCode::Enter => {
-                                let raw = input.submit();
-                                let trimmed = raw.trim();
-                                let answer = if trimmed.is_empty() { None }
-                                    else if let Ok(num) = trimmed.parse::<usize>() { Some(options.get(num.wrapping_sub(1)).cloned().unwrap_or_else(|| trimmed.to_string())) }
-                                    else { Some(trimmed.to_string()) };
-                                self.pending_questions.lock().unwrap().retain(|q| q.id != id);
-                                let _ = reply.send(answer);
-                                self.advance_modal_queue();
-                                return;
-                            }
-                            KeyCode::Left => input.move_left(),
-                            KeyCode::Right => input.move_right(),
-                            KeyCode::Home => input.move_home(),
-                            KeyCode::End => input.move_end(),
-                            KeyCode::Backspace => input.backspace(),
-                            KeyCode::Delete => input.delete(),
-                            KeyCode::Char(c) if is_plain_char(key) => input.insert_char(c),
-                            _ => {}
+                    match key.code {
+                        KeyCode::PageUp => { scroll = scroll.saturating_sub(6); }
+                        KeyCode::PageDown => { scroll = scroll.saturating_add(6); }
+                        KeyCode::Up if !options.is_empty() && input.buffer.is_empty() => {
+                            cursor_opt = cycle_index(cursor_opt, options.len(), false);
                         }
+                        KeyCode::Down if !options.is_empty() && input.buffer.is_empty() => {
+                            cursor_opt = cycle_index(cursor_opt, options.len(), true);
+                        }
+                        KeyCode::Char(' ') if is_plain_char(key) && !options.is_empty() && input.buffer.is_empty() => {
+                            if !selected_opts.remove(&cursor_opt) {
+                                selected_opts.insert(cursor_opt);
+                            }
+                        }
+                        KeyCode::Enter => {
+                            let raw = input.submit();
+                            let trimmed = raw.trim();
+                            let answer = if !trimmed.is_empty() {
+                                Some(resolve_typed_option_answer(trimmed, &options))
+                            } else if !selected_opts.is_empty() {
+                                let picked: Vec<String> = selected_opts
+                                    .iter()
+                                    .filter_map(|&idx| options.get(idx).cloned())
+                                    .collect();
+                                (!picked.is_empty()).then(|| picked.join(", "))
+                            } else if !options.is_empty() {
+                                options.get(cursor_opt).cloned()
+                            } else {
+                                None
+                            };
+                            self.pending_questions.lock().unwrap().retain(|q| q.id != id);
+                            let _ = reply.send(answer);
+                            self.advance_modal_queue();
+                            return;
+                        }
+                        KeyCode::Left => input.move_left(),
+                        KeyCode::Right => input.move_right(),
+                        KeyCode::Home => input.move_home(),
+                        KeyCode::End => input.move_end(),
+                        KeyCode::Backspace => input.backspace(),
+                        KeyCode::Delete => input.delete(),
+                        KeyCode::Char(c) if is_plain_char(key) => input.insert_char(c),
+                        _ => { let _ = self.handle_modal_scroll(key); }
                     }
-                    self.active_modal = Some(ActiveModal::AskUser { id, question, options, input, reply });
+                    self.active_modal = Some(ActiveModal::AskUser { id, question, options, input, cursor_opt, selected_opts, scroll, reply });
                     return;
                 }
                 ActiveModal::Picker(picker) => { self.handle_list_picker_key(picker, key); return; }
@@ -5274,6 +5892,8 @@ impl TuiApp {
             }
         }
 
+        let (cols_u16, _) = terminal::size().unwrap_or((100, 30));
+        let composer_wrap_w = (cols_u16 as usize).saturating_sub(str_display_width("  › ") + 2).max(8);
         let slash_candidates = self.slash_menu_candidates();
         let slash_menu_open = self.editing_turn.is_none() && !slash_candidates.is_empty();
         match key.code {
@@ -5306,9 +5926,9 @@ impl TuiApp {
             KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) && !slash_menu_open => self.jump_to_adjacent_turn(true),
             KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) && !slash_menu_open => self.jump_to_adjacent_turn(false),
             KeyCode::Up => if slash_menu_open { self.slash_menu_selected = cycle_index(self.slash_menu_selected, slash_candidates.len(), false); }
-                else if !self.composer.move_up() { self.load_prompt_history(); self.composer.history_up(); },
+                else if !self.composer.move_up_with_width(composer_wrap_w) { self.load_prompt_history(); self.composer.history_up(); },
             KeyCode::Down => if slash_menu_open { self.slash_menu_selected = cycle_index(self.slash_menu_selected, slash_candidates.len(), true); }
-                else if !self.composer.move_down() { self.composer.history_down(); },
+                else if !self.composer.move_down_with_width(composer_wrap_w) { self.composer.history_down(); },
             KeyCode::Backspace => { self.composer.backspace(); self.reset_slash_menu(); }
             KeyCode::Delete => { self.composer.delete(); self.reset_slash_menu(); }
             KeyCode::Tab => if slash_menu_open {
@@ -5387,8 +6007,13 @@ fn finished_tool_body(
     locale: TuiLocale, workspace: &Path, name: &str, target: &str, summary: &str, status: Option<ToolCallStatus>, diff_badge: Option<&str>,
 ) -> String {
     let failed = status == Some(ToolCallStatus::Failed);
-    let workspace = format!("{}{}", workspace.display(), std::path::MAIN_SEPARATOR);
-    let display = locale.tool_summary(name, summary).replace(&workspace, "");
+    let mut display = locale.tool_summary(name, summary).into_owned();
+    if let Ok(canon) = std::fs::canonicalize(workspace) {
+        let canon_prefix = format!("{}{}", canon.display(), std::path::MAIN_SEPARATOR);
+        display = display.replace(&canon_prefix, "");
+    }
+    let workspace_prefix = format!("{}{}", workspace.display(), std::path::MAIN_SEPARATOR);
+    display = display.replace(&workspace_prefix, "");
     let display = if failed { display.as_str() } else { display.lines().next().unwrap_or("") };
     let target = if display.contains(target) { "" } else { target };
     let diff = diff_badge.filter(|_| status == Some(ToolCallStatus::Completed)).map(|badge| format!("  {badge}")).unwrap_or_default();
@@ -5537,6 +6162,19 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let git_root = detect_git_root(workspace);
     let (session_id, first_turn, resumed_session) = if let Some(sid) = launch.session_id.clone() {
         let sess = store.get_session(&sid).map_err(|e| e.to_string())?;
+        if sess.is_some() && !store.is_user_conversation_session(&sid).unwrap_or(true) {
+            return Err(locale.pick([
+                "That session belongs to an automation or internal task and cannot be opened in TUI chat.",
+                "该会话属于自动化执行或内部子任务，不能在终端对话界面中直接打开。",
+                "該對話屬於自動化執行或內部子任務，無法在終端對話介面中直接開啟。",
+                "このセッションは自動化または内部タスク用のため、TUI チャットでは開けません。",
+                "이 세션은 자동화 또는 내부 작업용이므로 TUI 대화에서 열 수 없습니다.",
+                "Diese Sitzung gehört zu einer Automation oder internen Aufgabe und kann hier nicht geöffnet werden.",
+                "Esta sesión pertenece a una automatización o tarea interna y no puede abrirse aquí.",
+                "Cette session appartient à une automatisation ou tâche interne et ne peut pas être ouverte ici.",
+                "Эта сессия принадлежит автоматизации или внутренней задаче и не может быть открыта здесь.",
+            ]).into());
+        }
         let exists = sess.is_some();
         (sid, !exists, sess)
     } else if launch.resume {
@@ -5573,6 +6211,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     });
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let line_interactive_tty = !interactive && io::stdin().is_terminal() && io::stderr().is_terminal();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMsg>();
     // The TUI may outlive a connection edit. Don't retry using a startup
     // snapshot after a fallback has been disabled or removed.
@@ -5630,29 +6269,51 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>> = Arc::new(Mutex::new(Vec::new()));
     let active_turn_session_id = Arc::new(Mutex::new(String::new()));
     let planning = Arc::new(PlanningState::default());
-    {
+    if interactive || line_interactive_tty {
         let (tx_q, pq, turn_sid, cancel_q) = (
             worker_tx.clone(),
             Arc::clone(&pending_questions),
             Arc::clone(&active_turn_session_id),
             Arc::clone(&cancel),
         );
+        let hub_q = crate::shared_conversation_runtime().interactions();
         planning.set_user_input_callback(Some(Arc::new(move |question, options| {
             if cancel_q.load(Ordering::Acquire) {
                 return None;
             }
+            let current_sid = turn_sid.lock().map(|g| g.clone()).unwrap_or_default();
             let qid = new_id();
-            pq.lock().unwrap_or_else(|e| e.into_inner()).push(PendingQuestionRecord { id: qid.clone(), question: question.to_string(), options: options.to_vec() });
+            let hub_rx = hub_q.register_question_for_run(
+                qid.clone(),
+                current_sid.clone(),
+                None,
+                question.to_string(),
+                options.to_vec(),
+                Some(now_ms() + 300_000),
+            );
+            pq.lock().unwrap_or_else(|e| e.into_inner()).push(PendingQuestionRecord {
+                id: qid.clone(),
+                question: question.to_string(),
+                options: options.to_vec(),
+            });
             let ans = if interactive {
                 let (reply_tx, reply_rx) = mpsc::channel();
-                let current_sid = turn_sid.lock().map(|g| g.clone()).unwrap_or_default();
-                if tx_q.send(WorkerMsg::UserQuestion { session_id: current_sid, id: qid.clone(), question: question.to_string(), options: options.to_vec(), reply: reply_tx }).is_err() {
+                if tx_q.send(WorkerMsg::UserQuestion {
+                    session_id: current_sid.clone(),
+                    id: qid.clone(),
+                    question: question.to_string(),
+                    options: options.to_vec(),
+                    reply: reply_tx,
+                }).is_err() {
                     None
                 } else {
                     let deadline = Instant::now() + Duration::from_secs(300);
                     loop {
                         if cancel_q.load(Ordering::Acquire) || Instant::now() >= deadline {
                             break None;
+                        }
+                        if let Ok(hub_ans) = hub_rx.try_recv() {
+                            break hub_ans;
                         }
                         match reply_rx.recv_timeout(Duration::from_millis(80)) {
                             Ok(val) => break val,
@@ -5661,7 +6322,10 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
                         }
                     }
                 }
-            } else { prompt_question_line_mode(question, options) };
+            } else {
+                prompt_question_line_mode_cancellable(question, options, &cancel_q)
+            };
+            hub_q.remove_interaction(&current_sid, &qid);
             pq.lock().unwrap_or_else(|e| e.into_inner()).retain(|q| q.id != qid);
             ans
         })));
@@ -5670,7 +6334,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let engine = Arc::new(crate::turn_context::conversation_engine(store.clone(), Arc::clone(&registry), Arc::clone(&caller)));
 
     let mut ctx = ToolContext::new(workspace);
-    ctx.interactive_user_input = true;
+    ctx.interactive_user_input = interactive || line_interactive_tty;
     ctx.network_allowed = network_allowed;
     ctx.permission_profile = permission_profile;
     ctx.sandbox_mode = SandboxMode::from_env();
@@ -5695,7 +6359,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let initial_experts_count = suite.list_records::<ExpertPeer>("expert_peer").map_or(0, |v| v.len());
     let mut app = TuiApp {
         store, suite, workspace: workspace.to_path_buf(), git_root, git_branch, db_path: launch.db_path, cfg,
-        live_route, fallback_routes, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
+        live_route, agent: None, fallback_routes, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
         registry, engine, subagents, ctx, permission_profile, base_policy, network_allowed, workspace_trusted,
         session_id: session_id.clone(), session_title: resumed_session.as_ref().map(|s| s.title.clone()).filter(|t| !t.trim().is_empty()),
         active_turn_session_id, first_turn, pin_new_model: model.is_some(), cancel,
@@ -5713,10 +6377,11 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         last_ctrl_c_while_running: None, editing_turn: None, interactive, mouse_capture_enabled: true,
         pending_mouse_capture: None, terminate_signal,
     };
+    app.load_chat_agent();
     app.configure_parent();
     app.refresh_dispatched_quietly();
     if app.dispatched.active_count() == 0 { app.sidebar_visible = default_sidebar_visible; }
-    app.subagents.set_approval_callback(Some(app.build_approval_callback()));
+    app.subagents.set_approval_callback(app.ctx.interactive_user_input.then(|| app.build_approval_callback()));
 
     if !first_turn {
         if let Some(sess) = resumed_session {
@@ -5735,7 +6400,9 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
             locale.t("Nola v2 Interactive TUI", "Nola v2 交互式终端"), app.model_label(), permission_profile.as_canonical_str(), workspace.display()
         ));
     }
-    if first_turn && app.live_route.is_none() { app.push_system(format!("/model · {}", locale.unavailable_model())); }
+    if first_turn && app.live_route.is_none() && app.agent.is_none() {
+        app.push_system(format!("/model · {}", app.model_unavailable_notice()));
+    }
     let loop_res = if interactive { run_interactive_loop(&mut app) } else { run_line_fallback_loop(&mut app) };
     app.shutdown();
     loop_res?;
@@ -5749,7 +6416,8 @@ const HANDOFF_REFRESH: Duration = Duration::from_millis(500);
 // discard keys and bracketed paste events until Core returns this chat.
 fn wait_for_handoff_return(app: &mut TuiApp, message: &str) -> Result<bool, String> {
     app.authorized_queue_head = None;
-    if matches!(app.active_modal, Some(ActiveModal::SideQuestion(_))) {
+    if let Some(ActiveModal::SideQuestion(ref m)) = app.active_modal {
+        m.abort_in_flight();
         app.active_modal = None;
     }
     app.last_frame_rows.clear();
@@ -5879,6 +6547,8 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                             match app.active_modal {
                                 Some(ActiveModal::Picker(ref mut p)) => p.move_by(-1),
                                 Some(ActiveModal::SideQuestion(ref mut m)) => { m.scroll = m.scroll.saturating_sub(3); }
+                                Some(ActiveModal::Approval { ref mut scroll, .. }) => { *scroll = scroll.saturating_sub(3); }
+                                Some(ActiveModal::AskUser { ref mut scroll, .. }) => { *scroll = scroll.saturating_sub(3); }
                                 _ => app.scroll_transcript_up(3),
                             }
                             dirty = true; immediate_redraw = true;
@@ -5887,6 +6557,11 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                             match app.active_modal {
                                 Some(ActiveModal::Picker(ref mut p)) => p.move_by(1),
                                 Some(ActiveModal::SideQuestion(ref mut m)) => { m.scroll = m.scroll.saturating_add(3); }
+                                Some(ActiveModal::Approval { ref mut scroll, ref summary, .. }) => {
+                                    let max_s = summary.lines().count().saturating_sub(1);
+                                    *scroll = scroll.saturating_add(3).min(max_s);
+                                }
+                                Some(ActiveModal::AskUser { ref mut scroll, .. }) => { *scroll = scroll.saturating_add(3); }
                                 _ => app.scroll_transcript_down(3),
                             }
                             dirty = true; immediate_redraw = true;
@@ -6028,7 +6703,74 @@ fn print_line_mode_card(edge: &str, title: &str, body: &[String]) {
     }
 }
 
-pub(crate) fn prompt_question_line_mode(question: &str, options: &[String]) -> Option<String> {
+fn resolve_typed_option_answer(trimmed: &str, options: &[String]) -> String {
+    if options.is_empty() {
+        return trimmed.to_string();
+    }
+    if trimmed.contains(',') {
+        let mut chosen = Vec::new();
+        let mut all_valid = true;
+        for part in trimmed.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match part.parse::<usize>() {
+                Ok(num) if num >= 1 && num <= options.len() => chosen.push(options[num - 1].clone()),
+                _ => {
+                    all_valid = false;
+                    break;
+                }
+            }
+        }
+        if all_valid && !chosen.is_empty() {
+            return chosen.join(", ");
+        }
+    }
+    if let Ok(num) = trimmed.parse::<usize>() {
+        if num >= 1 {
+            if let Some(opt) = options.get(num - 1) {
+                return opt.clone();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn read_stdin_line_cancellable(cancel: &AtomicBool, timeout: Duration) -> Option<String> {
+    if !io::stdin().is_terminal() || cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let deadline = Instant::now() + timeout;
+        let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        loop {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return None;
+            }
+            let rc = unsafe { libc::poll(&mut pfd, 1, 80) };
+            if rc > 0 { break; }
+            if rc < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue; }
+                return None;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = timeout;
+    let mut ans = String::new();
+    match io::stdin().read_line(&mut ans) {
+        Ok(0) | Err(_) => None,
+        Ok(_) if cancel.load(Ordering::Acquire) => None,
+        Ok(_) => Some(ans),
+    }
+}
+
+pub(crate) fn prompt_question_line_mode_cancellable(
+    question: &str,
+    options: &[String],
+    cancel: &AtomicBool,
+) -> Option<String> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() || cancel.load(Ordering::Acquire) {
+        return None;
+    }
     let locale = TuiLocale::detect();
     let mut body: Vec<String> = strip_untrusted_terminal_escapes(question).lines().map(str::to_owned).collect();
     if !options.is_empty() { body.push(String::new()); }
@@ -6036,12 +6778,13 @@ pub(crate) fn prompt_question_line_mode(question: &str, options: &[String]) -> O
     print_line_mode_card("\x1b[35m", locale.t("Agent Question", "助手提问"), &body);
     eprint!("  › ");
     let _ = io::stderr().flush();
-    let mut ans = String::new();
-    io::stdin().read_line(&mut ans).ok()?;
+    let ans = read_stdin_line_cancellable(cancel, Duration::from_secs(300))?;
     let t = ans.trim();
-    if t.is_empty() { None }
-    else if let Ok(num) = t.parse::<usize>() { Some(options.get(num.wrapping_sub(1)).cloned().unwrap_or_else(|| t.to_string())) }
-    else { Some(t.to_string()) }
+    if t.is_empty() {
+        None
+    } else {
+        Some(resolve_typed_option_answer(t, options))
+    }
 }
 
 fn prompt_approval_line_mode(
@@ -6101,8 +6844,9 @@ fn prompt_approval_line_mode(
         eprintln!("{}", labels.iter().find(|row| row.0 == choice).map_or("", |row| row.2));
         return choice;
     }
-    let mut ans = String::new();
-    if io::stdin().read_line(&mut ans).is_err() { return ApprovalChoice::Deny; }
+    let Some(ans) = read_stdin_line_cancellable(cancel, Duration::from_secs(300)) else {
+        return ApprovalChoice::Deny;
+    };
     match ans.trim().to_ascii_lowercase().as_str() {
         "1" | "y" | "yes" => ApprovalChoice::AllowOnce,
         "2" | "a" | "session" => ApprovalChoice::AllowForTargetInSession,
@@ -6164,6 +6908,9 @@ fn terminal_approval_callback(
             }
             if stored_permission_profile(&store, &session_id).ok().flatten() == Some(PermissionProfile::AllowAll) {
                 return reply.send(ApprovalChoice::AllowOnce);
+            }
+            if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+                return reply.send(ApprovalChoice::Deny);
             }
             let choice = prompt_approval_line_mode(tool, &target, &summary, request.reason, locale, reply.can_grant, &cancel);
             if choice == ApprovalChoice::AllowAllInSession
@@ -6490,8 +7237,8 @@ fn reconstruct_session_transcript(
     store: &Store, sid: &str, model_label: &str, tail_events: &[nola_types::SessionEvent], locale: TuiLocale,
 ) -> Vec<TranscriptEntry> {
     const MAX_RESTORED_ENTRIES: usize = 120;
-    let push_entry = |entries: &mut Vec<TranscriptEntry>, kind, title: &str, body: String| {
-        entries.push(TranscriptEntry { kind, title: title.to_string(), body });
+    let push_entry = |entries: &mut Vec<TranscriptEntry>, kind, title: &str, body: String, attribution: Option<nola_types::ReplyAttribution>| {
+        entries.push(TranscriptEntry { kind, title: title.to_string(), body, attribution });
     };
     let mut entries = Vec::new();
     let state_history = store.get_kv(&format!("session_state:{sid}")).ok().flatten()
@@ -6502,12 +7249,15 @@ fn reconstruct_session_transcript(
     // the very same conversation. Use the shared projection for mixed runs.
     let has_native_steps = state_history.iter().any(|msg| matches!(msg,
         HistoryMessage::Tool { .. } | HistoryMessage::Assistant { reasoning: Some(_), .. }));
-    let use_projection = state_history.is_empty() || tail_events.iter().any(|ev| {
-        matches!(ev.kind.as_str(), "chat_assistant" | "assistant_message")
-            && ev.payload.arr_any(&["toolCalls", "tool_calls"]).is_some_and(|tools| !tools.is_empty())
-            && (!has_native_steps || crate::execution_backends::is_external_backend(
-                ev.payload.str_non_empty(&["execution_backend", "executionBackend"])))
-    });
+    let use_projection = state_history.is_empty()
+        || ChatAgent::of(store, sid).is_some()
+        || tail_events.iter().any(|ev| {
+            matches!(ev.kind.as_str(), "chat_assistant" | "assistant_message")
+                && (ev.payload.get("reply_attribution").is_some()
+                    || (ev.payload.arr_any(&["toolCalls", "tool_calls"]).is_some_and(|tools| !tools.is_empty())
+                        && (!has_native_steps || crate::execution_backends::is_external_backend(
+                            ev.payload.str_non_empty(&["execution_backend", "executionBackend"])))))
+        });
     if !use_projection {
         // The model needs a cancellation result for every requested call, even
         // for serial siblings that never started. Only show cancellations that
@@ -6533,11 +7283,11 @@ fn reconstruct_session_transcript(
                 HistoryMessage::User { content, media } => {
                     let body = if !content.trim().is_empty() { clip_restore_body(content) }
                         else if !media.is_empty() { format!("[{} attachment(s)]", media.len()) } else { continue };
-                    push_entry(&mut entries, TranscriptKind::User, "you", body);
+                    push_entry(&mut entries, TranscriptKind::User, "you", body, None);
                 }
                 HistoryMessage::Assistant { content, reasoning, tool_calls, .. } => {
                     if let Some(r) = reasoning.as_deref().filter(|s| !s.trim().is_empty()) {
-                        push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(r));
+                        push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(r), None);
                     }
                     for tc in tool_calls {
                         arg_previews.insert(tc.call_id.clone(), (
@@ -6545,7 +7295,9 @@ fn reconstruct_session_transcript(
                             Some(clip_restore_body(&PrivacyRedactor::redact_text(&tc.arguments.to_string()))),
                         ));
                     }
-                    if !content.trim().is_empty() { push_entry(&mut entries, TranscriptKind::Assistant, model_label, clip_restore_body(content)); }
+                    if !content.trim().is_empty() {
+                        push_entry(&mut entries, TranscriptKind::Assistant, model_label, clip_restore_body(content), None);
+                    }
                 }
                 HistoryMessage::Tool { call_id, tool_name, payload, is_error, .. } => {
                     let (arg_preview, arguments) = arg_previews.remove(call_id).unwrap_or_default();
@@ -6556,7 +7308,7 @@ fn reconstruct_session_transcript(
                         truncate_with_ellipsis(payload.ui_summary(), 800)
                     } else { summarize_restored_tool_payload(payload, tool_name, locale) };
                     let body = format_tool_result_body(&arg_preview, &summary, *is_error, "");
-                    push_entry(&mut entries, TranscriptKind::Tool { status, cancelled, arguments }, tool_name, body);
+                    push_entry(&mut entries, TranscriptKind::Tool { status, cancelled, arguments }, tool_name, body, None);
                 }
             }
         }
@@ -6566,13 +7318,13 @@ fn reconstruct_session_transcript(
             .and_then(|ev| ev.payload["error"].as_str().or_else(|| ev.payload["message"].as_str()))
             .map(str::trim).filter(|s| !s.is_empty())
         {
-            push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(err));
+            push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(err), None);
         }
         if let Some(reason) = tail_events.iter().rev()
             .find(|ev| matches!(ev.kind.as_str(), "chat_user" | "user_message" | "turn_completed" | "chat_assistant"))
             .and_then(|ev| ev.payload["stop_reason"].as_str())
         {
-            push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into());
+            push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into(), None);
         }
     } else {
         // Reuse the same turn merging, stable call order and cancellation
@@ -6584,21 +7336,29 @@ fn reconstruct_session_transcript(
             if row["seq"].as_i64().is_some_and(|seq| seq > end) { continue; }
             let text = row["content"].as_str().unwrap_or_default();
             if row["role"] == "user" {
-                if !text.trim().is_empty() { push_entry(&mut entries, TranscriptKind::User, "you", clip_restore_body(text)); }
+                if !text.trim().is_empty() { push_entry(&mut entries, TranscriptKind::User, "you", clip_restore_body(text), None); }
                 continue;
             }
             if row["role"] != "assistant" { continue; }
             let error = row.str_non_empty(&["error"]);
             let said = if error == Some(text) { "" } else { text };
             let calls = row["toolCalls"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let model = row.str_or(&["model_id", "model"], model_label);
+            let attribution = row.val_any(&["reply_attribution", "replyAttribution"])
+                .and_then(|v| serde_json::from_value::<nola_types::ReplyAttribution>(v.clone()).ok())
+                .or_else(|| Some(nola_types::ReplyAttribution::resolve(
+                    row.str_non_empty(&["expert_id", "expertId"]), row.str_non_empty(&["expert_name", "expertName"]),
+                    row.str_non_empty(&["execution_backend", "executionBackend"]), Some(model),
+                )))
+                .filter(|by| by.kind != nola_types::ReplyAttributionKind::Nola);
             for piece in reply_pieces(row.str_or(&["reasoning"], ""), said, calls) {
                 let tool = match piece {
                     ReplyPiece::Reasoning(_, words) => {
-                        push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(words.trim()));
+                        push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(words.trim()), None);
                         continue;
                     }
                     ReplyPiece::Text(_, words) => {
-                        push_entry(&mut entries, TranscriptKind::Assistant, row.str_or(&["model_id"], model_label), clip_restore_body(words.trim()));
+                        push_entry(&mut entries, TranscriptKind::Assistant, model, clip_restore_body(words.trim()), attribution.clone());
                         continue;
                     }
                     ReplyPiece::Tool(call) => call,
@@ -6607,7 +7367,7 @@ fn reconstruct_session_transcript(
                 let args = &tool["arguments"];
                 if name == "context.compacted" {
                     if let (Some(before), Some(after)) = (args["tokens_before"].as_u64(), args["tokens_after"].as_u64()) {
-                        push_entry(&mut entries, TranscriptKind::System, "", locale.format_compacted_context(before as usize, after as usize));
+                        push_entry(&mut entries, TranscriptKind::System, "", locale.format_compacted_context(before as usize, after as usize), None);
                     }
                     continue;
                 }
@@ -6626,14 +7386,14 @@ fn reconstruct_session_transcript(
                 let shown = if status == Some(ToolCallStatus::Completed) { summary.lines().find(|line| !line.trim().is_empty()).unwrap_or("") } else { &summary };
                 let display = truncate_with_ellipsis(&PrivacyRedactor::redact_text(shown), 800);
                 let body = format_tool_result_body(&summarize_tool_args(name, args), &display, status == Some(ToolCallStatus::Failed), "");
-                push_entry(&mut entries, TranscriptKind::Tool { status, cancelled, arguments }, name, body);
+                push_entry(&mut entries, TranscriptKind::Tool { status, cancelled, arguments }, name, body, None);
             }
             if row["status"] == "cancelled" {
-                push_entry(&mut entries, TranscriptKind::System, "", locale.t("Turn cancelled.", "当前轮次已中断。").into());
+                push_entry(&mut entries, TranscriptKind::System, "", locale.t("Turn cancelled.", "当前轮次已中断。").into(), None);
             } else if let Some(detail) = error {
-                push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(detail));
+                push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(detail), None);
             } else if let Some(reason) = row.str_non_empty(&["stop_reason"]) {
-                push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into());
+                push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into(), None);
             }
         }
     }

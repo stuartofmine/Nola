@@ -1566,7 +1566,6 @@ private class MeasuredMarkdownTextView(
     private val graphemes by lazy(LazyThreadSafetyMode.NONE) {
         android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
     }
-    private var appendAfter = 0L
     private val visibleBounds = android.graphics.Rect()
 
     private fun clearAppends() {
@@ -1585,8 +1584,7 @@ private class MeasuredMarkdownTextView(
     private fun fadeVisibleAppend(rendered: android.text.Spanned): android.text.Spanned {
         val old = text
         val now = android.os.SystemClock.uptimeMillis()
-        if (old.isEmpty()) appendAfter = now + NolaReplyMotion.appendMs
-        if (now < appendAfter || rendered.length <= old.length || !visibleTail() || !rendered.startsWith(old)) {
+        if (rendered.length <= old.length || (old.isNotEmpty() && !visibleTail()) || !rendered.startsWith(old)) {
             clearAppends()
             return rendered
         }
@@ -2041,10 +2039,14 @@ fun SmoothStreamingMarkdownRenderer(
 ) {
     val hasStreamed = remember { isStreaming || revealOnFirstComposition }
     val latestText by rememberUpdatedState(text)
-    var displayedText by remember { mutableStateOf(text) }
+    var displayedText by remember {
+        mutableStateOf(
+            if ((isStreaming || revealOnFirstComposition) && text.length in 1..192) "" else text
+        )
+    }
 
     // False until the rest of a complete reply has run out.
-    var settled by remember { mutableStateOf(!isStreaming) }
+    var settled by remember { mutableStateOf(!isStreaming && displayedText == text) }
 
     // Bursts from the network appear at a steady pace. Core sets it for every client.
     LaunchedEffect(isStreaming) {

@@ -28,14 +28,14 @@
     import { genericLinkLabels } from '../lib/corePresentationPolicy';
     import { locale, t } from '../lib/i18n';
     import { StreamingMarkdownCache, highlightCode, inlineText, isInlineReferenceLink, renderMathExpression, serializeTableToMarkdown } from '../lib/markdown';
-    import { STREAMING_TEXT_SELECTION, captureTextSelection, hasTextSelection } from '../lib/streamingText';
+    import { STREAMING_TEXT_SELECTION, TEXT_REVEAL_MS, captureTextSelection, hasTextSelection } from '../lib/streamingText';
     import { pushToast } from '../lib/toast';
     import StreamingText from './StreamingText.svelte';
 
     import { replyMotion } from '../lib/replyMotion';
 
-    let { source, streaming = false, initialText = '', prose = false, entering = false }: {
-        source: string; prose?: boolean; streaming?: boolean; initialText?: string; entering?: boolean;
+    let { source, streaming = false, initialText = '', prose = false }: {
+        source: string; prose?: boolean; streaming?: boolean; initialText?: string;
     } = $props();
     let MermaidDiagramView = $state<MermaidDiagramComponent | null>(cachedMermaid), SvgDiagramView = $state<SvgDiagramComponent | null>(cachedSvg);
     let wrapOverrides = $state<Record<string, boolean>>({}), container: HTMLDivElement, selectionQueued = false;
@@ -76,13 +76,13 @@
     $effect.pre(() => { source; if (streaming || wasStreaming) preserveSelection(); wasStreaming = streaming; });
 
     const cache = new StreamingMarkdownCache();
-    // The incoming paragraph already fades as one layer. Tokens received
-    // during that handoff should never get a second opacity multiplier.
-    const enterUntil = untrack(() => entering && streaming ? performance.now() + replyMotion.handoffMs : 0);
     const initialSnapshot = untrack(() => (streaming && initialText ? cache.update(initialText, true) : null));
     let previousStableLen = initialSnapshot ? initialSnapshot.stableTextLength : 0, previousTail = initialSnapshot ? initialSnapshot.tailText : '', previousPrefixResets = cache.prefixResets;
+    let previousStableBlockCount = initialSnapshot ? initialSnapshot.stableBlocks.length : 0;
     let visiblePrefix = $state(previousStableLen + previousTail.length), prevStreaming = untrack(() => streaming), lastNonStreamingSource = untrack(() => source);
     let settling = $state(false), settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let settlingBlockKeys = $state<Record<string, true>>({});
+    const blockSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const snapshot = $derived(cache.update(source, streaming));
 
     let scannedStableCount = 0;
@@ -105,22 +105,49 @@
         if (streaming) {
             clearTimeout(settleTimer); settleTimer = undefined; settling = false; prevStreaming = true; lastNonStreamingSource = currentSource;
             const nextStableLen = snapshot.stableTextLength, nextTail = snapshot.tailText, nextTotalLen = nextStableLen + nextTail.length, prevTotalLen = previousStableLen + previousTail.length, resets = cache.prefixResets;
-            visiblePrefix = resets === previousPrefixResets && (!enterUntil || performance.now() >= enterUntil)
+            const nextStableCount = snapshot.stableBlocks.length;
+            if (resets !== previousPrefixResets || nextStableCount < previousStableBlockCount) {
+                previousStableBlockCount = nextStableCount;
+            } else if (nextStableCount > previousStableBlockCount) {
+                // Keep StreamingText mounted for TEXT_REVEAL_MS after a heading,
+                // paragraph, or list seals into stableBlocks so its water-wave
+                // finishes fading instead of snapping to 100% opacity mid-wave.
+                const nextKeys = { ...settlingBlockKeys };
+                for (let idx = previousStableBlockCount; idx < nextStableCount; idx++) {
+                    const promoted = snapshot.stableBlocks[idx];
+                    const key = snapshot.blockIdOf(promoted) ?? `b:${idx}`;
+                    nextKeys[key] = true;
+                    const existing = blockSettleTimers.get(key);
+                    if (existing) clearTimeout(existing);
+                    blockSettleTimers.set(key, setTimeout(() => {
+                        blockSettleTimers.delete(key);
+                        if (settlingBlockKeys[key]) {
+                            const updated = { ...settlingBlockKeys };
+                            delete updated[key];
+                            settlingBlockKeys = updated;
+                        }
+                    }, TEXT_REVEAL_MS + 40));
+                }
+                settlingBlockKeys = nextKeys;
+                previousStableBlockCount = nextStableCount;
+            }
+            visiblePrefix = resets === previousPrefixResets
                 ? (nextStableLen === previousStableLen && nextTail.startsWith(previousTail) ? prevTotalLen : nextStableLen > previousStableLen ? Math.min(prevTotalLen, nextTotalLen) : nextTotalLen)
                 : nextTotalLen;
             previousStableLen = nextStableLen; previousTail = nextTail; previousPrefixResets = resets; return;
         }
         if (prevStreaming) {
             prevStreaming = false; lastNonStreamingSource = currentSource;
+            previousStableBlockCount = 0;
             if (previousStableLen + previousTail.length > 0) {
                 settling = true; clearTimeout(settleTimer);
-                settleTimer = setTimeout(() => { settleTimer = undefined; settling = false; previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }, replyMotion.handoffMs);
+                settleTimer = setTimeout(() => { settleTimer = undefined; settling = false; previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }, Math.max(replyMotion.handoffMs, TEXT_REVEAL_MS + 20));
                 return;
             }
         }
         if (settling && currentSource !== lastNonStreamingSource) { clearTimeout(settleTimer); settleTimer = undefined; settling = false; }
         lastNonStreamingSource = currentSource;
-        if (!settling) { previousStableLen = 0; previousTail = ''; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }
+        if (!settling) { previousStableLen = 0; previousTail = ''; previousStableBlockCount = 0; previousPrefixResets = cache.prefixResets; visiblePrefix = 0; }
     });
     const prefix = (node: object, length: number) => Math.max(0, Math.min(length, visiblePrefix - snapshot.offsetOf(node)));
     const blockKey = (node: MarkdownBlock, scope: string, index: number) => snapshot.blockIdOf(node) ?? `${scope}:${index}`;
@@ -128,7 +155,13 @@
 
     let copyNotice = $state(''), copiedBlockKey = $state<string | null>(null), copyGeneration = 0, copyTimer: ReturnType<typeof setTimeout> | undefined;
     $effect.pre(() => { source; if (!untrack(() => streaming)) { copyGeneration++; clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null; } });
-    onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); clearTimeout(settleTimer); });
+    onDestroy(() => {
+        copyGeneration++;
+        clearTimeout(copyTimer);
+        clearTimeout(settleTimer);
+        for (const timer of blockSettleTimers.values()) clearTimeout(timer);
+        blockSettleTimers.clear();
+    });
 
     type TableBlock = Extract<MarkdownBlock, { kind: 'table' }>;
     // Set a reading width in em from the immutable header. Incoming rows
@@ -187,22 +220,22 @@
     </table>
 {/snippet}
 
-{#snippet inlines(nodes: InlineNode[], live: boolean)}
+{#snippet inlines(nodes: InlineNode[], live: boolean, activeStream = streaming)}
     {#each nodes as node}
-        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
-        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
+        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={activeStream} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
+        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={activeStream} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
         {:else if node.kind === 'math'}<span class="math-inline">{@html renderMathExpression(node.text)}</span>
-        {:else if node.kind === 'strong'}<strong>{@render inlines(node.children, live)}</strong>
-        {:else if node.kind === 'em'}<em>{@render inlines(node.children, live)}</em>
-        {:else if node.kind === 'del'}<del>{@render inlines(node.children, live)}</del>
+        {:else if node.kind === 'strong'}<strong>{@render inlines(node.children, live, activeStream)}</strong>
+        {:else if node.kind === 'em'}<em>{@render inlines(node.children, live, activeStream)}</em>
+        {:else if node.kind === 'del'}<del>{@render inlines(node.children, live, activeStream)}</del>
         {:else if node.kind === 'br'}<br />
         {:else if node.kind === 'link'}
             {#if node.href}
                 {@const rawLabel = inlineText(node.children)}
                 {@const host = genericLinkLabels.includes(rawLabel.trim().toLowerCase()) ? new URL(node.href).host : ''}
                 {@const compactBare = !host ? compactBareUrlLabel(rawLabel, node.href) : null}
-                <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{#if compactBare}{compactBare}{:else}{@render inlines(node.children, live)}{#if host}{' '}(<bdi>{host}</bdi>){/if}{/if}</a>
-            {:else}{@render inlines(node.children, live)}{/if}
+                <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{#if compactBare}{compactBare}{:else}{@render inlines(node.children, live, activeStream)}{#if host}{' '}(<bdi>{host}</bdi>){/if}{/if}</a>
+            {:else}{@render inlines(node.children, live, activeStream)}{/if}
         {:else if node.kind === 'image'}
             {#if node.href}<a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer" aria-label={t($locale, 'shell.markdown.image', { label: node.text || t($locale, 'shell.markdown.view_image') })}><img class="markdown-image" src={node.href} alt={node.text || t($locale, 'shell.markdown.view_image')} loading="lazy" /></a>{:else}{node.text}{/if}
         {/if}
@@ -213,10 +246,12 @@
     {#each nodes as node, blockIndex (blockKey(node, scope, blockIndex))}
         {@const bKey = blockKey(node, scope, blockIndex)}
         {@const isTail = blockIndex >= stableCount}
+        {@const isSettlingPromoted = Boolean(settlingBlockKeys[bKey])}
         {@const blockLive = live && streaming && isTail}
-        {@const inlineLive = (live || settling) && isTail}
-        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive)}</p>
-        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive)}</svelte:element>
+        {@const inlineLive = (live || settling) && (isTail || isSettlingPromoted)}
+        {@const inlineStreaming = streaming && isTail}
+        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive, inlineStreaming)}</p>
+        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)} data-live={inlineLive ? '' : undefined}>{@render inlines(node.children, inlineLive, inlineStreaming)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
         {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, inlineLive, `${bKey}.q`, inlineLive ? 0 : node.children.length)}</blockquote>
         {:else if node.kind === 'code'}
@@ -325,7 +360,7 @@
     .markdown :global(.math-frac-num) { display: block; padding: 0 .24em .1em; border-bottom: 1px solid currentColor; width: 100%; } .markdown :global(.math-frac-den) { display: block; padding: .1em .24em 0; width: 100%; }
     .markdown :global(.math-sqrt) { display: inline-flex; align-items: baseline; } .markdown :global(.math-sqrt-sign) { font-size: 1.08em; margin-right: .04em; } .markdown :global(.math-sqrt-body) { border-top: 1px solid currentColor; padding: .05em .18em 0; } .markdown :global(.math-root) { font-size: .68em; margin-right: -.15em; }
     .markdown :global(.math-text), .markdown :global(.math-op) { font-family: inherit; font-style: normal; } .markdown :global(.math-bf) { font-weight: 700; } .markdown :global(.math-it) { font-style: italic; } .markdown :global(.math-bb) { font-weight: 600; letter-spacing: .04em; } .markdown :global(.math-cal) { font-style: italic; font-family: Georgia, serif; }
-    .markdown :global(a.inline-reference) { display: inline-flex; align-items: center; min-height: 26px; padding: 2px 8px; margin: 0 2px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 12%, transparent); color: var(--muted); font-size: .84rem; font-weight: 400; line-height: 1.3; text-decoration: none; vertical-align: baseline; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .markdown :global(a.inline-reference) { display: inline-flex; align-items: center; min-height: 0; padding: 1px 7px; margin: 0 2px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 12%, transparent); color: var(--muted); font-size: .82em; font-weight: 400; line-height: 1.35; text-decoration: none; vertical-align: baseline; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .markdown :global(a.inline-reference:hover), .markdown :global(a.inline-reference:focus-visible) { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--content); text-decoration: none; }
     .markdown :global(a.inline-reference strong) { font-weight: 400; }
     .table-card { margin: 1.1em 0; border: 1px solid var(--hairline); border-radius: var(--panel-radius); overflow: hidden; contain: layout style paint; background: var(--surface); box-shadow: var(--surface-shadow); }

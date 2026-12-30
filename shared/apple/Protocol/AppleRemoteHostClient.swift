@@ -145,7 +145,8 @@ actor AppleHostReadGate {
     nonisolated static func offlineCode(_ error: Error) -> URLError.Code? {
         guard let code = (error as? URLError)?.code else { return nil }
         switch code {
-        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet:
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+             .timedOut, .networkConnectionLost:
             return code
         default:
             return nil
@@ -722,12 +723,16 @@ nonisolated enum AppleRemoteHostAPI {
 
     static func fetchExecutionBackendsUsage<Backend: Decodable>(endpoint: AppleRemoteHostEndpoint, backendID: String? = nil, refresh: Bool = false, timeout: TimeInterval = 25) async throws -> [Backend] {
         let url = AppleRemoteHostRuntimeURL.executionBackendsUsage(base: endpoint.url(path: "execution-backends/usage", useMobilePrefix: false), backendID: backendID, refresh: refresh)
-        return try await AppleRemoteHostHTTP.sendDecodable(ExecutionBackendsUsageResponse<Backend>.self, endpoint: endpoint, url: url, timeout: timeout).backends
+        return try await AppleHostReadGate.read(from: url, retry: refresh, automatic: !refresh) {
+            try await AppleRemoteHostHTTP.sendDecodable(ExecutionBackendsUsageResponse<Backend>.self, endpoint: endpoint, url: url, timeout: timeout).backends
+        }
     }
 
     static func fetchConversationRuntimeSnapshot(endpoint: AppleRemoteHostEndpoint, conversationID: String, timeout: TimeInterval = 20) async throws -> AppleConversationRuntimeSnapshot {
         guard let url = AppleRemoteHostRuntimeURL.conversationEndpoint(base: endpoint.url(path: "chat/conversations", useMobilePrefix: false), conversationID: conversationID, endpoint: "runtime-snapshot") else { throw AppleRemoteHostClientError.invalidURL }
-        return try await AppleRemoteHostHTTP.sendDecodable(AppleConversationRuntimeSnapshot.self, endpoint: endpoint, url: url, timeout: timeout)
+        return try await AppleHostReadGate.read(from: url) {
+            try await AppleRemoteHostHTTP.sendDecodable(AppleConversationRuntimeSnapshot.self, endpoint: endpoint, url: url, timeout: timeout)
+        }
     }
 
     static func patchConversationControlState(endpoint: AppleRemoteHostEndpoint, conversationID: String, patch: AppleConversationControlPatch, timeout: TimeInterval = 20) async throws -> AppleConversationRuntimeSnapshot {
@@ -753,10 +758,13 @@ nonisolated enum AppleRemoteHostAPI {
             conversationID: owner, endpoint: "configuration"
         ) else { return "" }
         do {
-            let header = try await AppleRemoteHostHTTP.sendDecodable(
-                ConversationHeader.self, endpoint: client,
-                url: url.appending(queryItems: [URLQueryItem(name: "header_only", value: "true")]), timeout: 12
-            )
+            let headerUrl = url.appending(queryItems: [URLQueryItem(name: "header_only", value: "true")])
+            let header = try await AppleHostReadGate.read(from: headerUrl) {
+                try await AppleRemoteHostHTTP.sendDecodable(
+                    ConversationHeader.self, endpoint: client,
+                    url: headerUrl, timeout: 12
+                )
+            }
             guard sameOwner(header.conversationId, owner) else { throw AppleRemoteHostClientError.invalidEnvelope }
             return header.workspace_root ?? ""
         } catch AppleRemoteHostClientError.http(404, _) {
@@ -798,7 +806,10 @@ nonisolated enum AppleRemoteHostAPI {
     }
 
     static func fetchSettingsObject(endpoint: AppleRemoteHostEndpoint, modelsOnly: Bool = false, view: String? = nil, timeout: TimeInterval = 20) async throws -> [String: Any] {
-        try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: AppleRemoteHostURL.hostSettingsURL(baseURL: endpoint.baseURL, useMobilePrefix: endpoint.useMobilePrefix, modelsOnly: modelsOnly, view: view), timeout: timeout, mobileCryptoHeader: false)
+        let url = AppleRemoteHostURL.hostSettingsURL(baseURL: endpoint.baseURL, useMobilePrefix: endpoint.useMobilePrefix, modelsOnly: modelsOnly, view: view)
+        return try await AppleHostReadGate.read(from: url) {
+            try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: url, timeout: timeout, mobileCryptoHeader: false)
+        }
     }
 
     private static func v2Post(endpoint: AppleRemoteHostEndpoint, path: String, jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil) async throws -> Data {
@@ -822,8 +833,11 @@ nonisolated enum AppleRemoteHostAPI {
         return data
     }
     static func v2ListUiSurfacesRaw(endpoint: AppleRemoteHostEndpoint, conversationID: String) async throws -> [[String: Any]] {
-        let req = try AppleRemoteHostHTTP.makeRequest(url: endpoint.url(path: "chat/conversations/\(conversationID)/ui-surfaces"), method: "GET", token: endpoint.token, clientName: endpoint.clientName, mobileCryptoHeader: false, clearAuthorizationHeader: endpoint.clientName == "nola-ios")
-        let (data, _) = try await AppleRemoteHostHTTP.send(req, session: endpoint.session, token: endpoint.token)
+        let url = endpoint.url(path: "chat/conversations/\(conversationID)/ui-surfaces")
+        let req = try AppleRemoteHostHTTP.makeRequest(url: url, method: "GET", token: endpoint.token, clientName: endpoint.clientName, mobileCryptoHeader: false, clearAuthorizationHeader: endpoint.clientName == "nola-ios")
+        let (data, _) = try await AppleHostReadGate.read(from: url) {
+            try await AppleRemoteHostHTTP.send(req, session: endpoint.session, token: endpoint.token)
+        }
         guard let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         let root = (raw["type"] as? String == "encrypted" && !endpoint.token.isEmpty) ? try AppleMobileBridgeCrypto.decryptJSON(raw, token: endpoint.token) : raw
         return ((root["surfaces"] as? [Any]) ?? (root["result"] as? [Any]) ?? []).compactMap { guard let d = $0 as? [String: Any], (d["phase"] as? String)?.lowercased() != "deleted" else { return nil }; return d }

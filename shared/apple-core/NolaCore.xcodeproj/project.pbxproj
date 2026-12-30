@@ -14,11 +14,22 @@
 				C0000000000000000000000E /* Build Runtime Products */,
 			);
 			dependencies = (
+				C00000000000000000000051 /* PBXTargetDependency */,
 			);
 			name = NolaRuntime;
 			productName = NolaRuntime;
 		};
 /* End PBXAggregateTarget section */
+
+/* Begin PBXContainerItemProxy section */
+		C00000000000000000000050 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C0000000000000000000000C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C00000000000000000000010;
+			remoteInfo = NolaCore;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXBuildFile section */
 		C00000000000000000000001 /* NolaCore.c in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* NolaCore.c */; };
@@ -222,6 +233,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C00000000000000000000051 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C00000000000000000000010 /* NolaCore */;
+			targetProxy = C00000000000000000000050 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		C00000000000000000000030 /* Debug */ = {

@@ -413,22 +413,131 @@ fn callback_url(target: &str) -> Result<BTreeMap<String, String>> {
     }
     Ok(fields)
 }
-fn callback_page(request: tiny_http::Request, status: u16, message: &'static str) {
-    use std::io::Write;
+pub(crate) fn sanitize_loopback_return_url(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() || raw.len() > 512 { return None; }
+    let parsed = Url::parse(raw).ok()?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    {
+        return None;
+    }
+    Some(parsed.into())
+}
 
-    // This listener belongs to one attempt. tiny_http filters Connection
-    // headers on Response. Close the browser's HTTP connection explicitly
-    // so a subsequent callback cannot be sent to an abandoned request queue.
+fn html_escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn render_oauth_callback_html(
+    ok: bool,
+    return_url: Option<&str>,
+    deep_link: Option<&str>,
+) -> (String, String) {
+    let nonce = nola_types::new_id().replace('-', "");
+    let safe_return = sanitize_loopback_return_url(return_url);
+    let action_href = safe_return
+        .as_deref()
+        .or(deep_link)
+        .unwrap_or("nola-account://chatgpt-complete");
+    let ret_json = serde_json::to_string(&safe_return).unwrap_or_else(|_| "null".into());
+    let deep_json = serde_json::to_string(&deep_link).unwrap_or_else(|_| "null".into());
+    let ok_lit = if ok { "true" } else { "false" };
+    let badge_color = if ok { "#198754" } else { "#c94a38" };
+    let badge_icon = if ok { "✓" } else { "!" };
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nola</title><style>
+:root{{color-scheme:light dark;--bg:#f6f7f9;--card:#ffffff;--fg:#171a1f;--sub:#586170;--edge:#e1e5ec;--btn:#171a1f;--btn-fg:#ffffff}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#0f1114;--card:#181b20;--fg:#f2f4f8;--sub:#a6b0bf;--edge:#2d323b;--btn:#f2f4f8;--btn-fg:#111317}}}}
+*{{box-sizing:border-box}}body{{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}}
+main{{width:min(100%,420px);padding:28px 26px;background:var(--card);border:1px solid var(--edge);border-radius:20px;box-shadow:0 12px 36px rgba(0,0,0,.08);text-align:center}}
+.badge{{width:44px;height:44px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;background:{badge_color};color:#fff;font-weight:700;font-size:20px}}
+h1{{margin:0 0 8px;font-size:20px;font-weight:650;letter-spacing:-.01em}}p{{margin:0 0 20px;color:var(--sub);font-size:14px}}
+a.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 20px;border-radius:11px;background:var(--btn);color:var(--btn-fg);text-decoration:none;font-weight:600;font-size:14px}}
+</style></head><body><main><div class="badge" aria-hidden="true">{badge_icon}</div><h1 id="t">ChatGPT sign-in finished</h1><p id="d">Returning to Nola automatically. If Nola does not come to the front, click below.</p><a id="b" class="btn" href="{action}">Return to Nola</a></main><script nonce="{nonce}">
+(function(){{
+  var ok={ok_lit},ret={ret_json},deep={deep_json};
+  var copy={{
+    "zh-Hans":ok?["ChatGPT 登录已完成","正在自动切回 Nola；若窗口未自动弹出，请点击下方按钮或直接关闭此页。","返回 Nola"]:["ChatGPT 授权未完成","请返回 Nola 查看详情或重新发起登录。","返回 Nola"],
+    "zh-Hant":ok?["ChatGPT 登入已完成","正在自動返回 Nola；若視窗未自動彈出，請點擊下方按鈕或關閉此頁。","返回 Nola"]:["ChatGPT 授權未完成","請返回 Nola 查看詳情或重新發起登入。","返回 Nola"],
+    "ja":ok?["ChatGPT ログイン完了","自動的に Nola に戻ります。切り替わらない場合は下のボタンを押してください。","Nola に戻る"]:["ChatGPT 認証が未完了です","Nola に戻って詳細を確認してください。","Nola に戻る"],
+    "ko":ok?["ChatGPT 로그인 완료","자동으로 Nola로 돌아갑니다. 전환되지 않으면 아래 버튼을 누르세요.","Nola로 돌아가기"]:["ChatGPT 인증 미완료","Nola로 돌아가 다시 시도해 주세요.","Nola로 돌아가기"],
+    "de":ok?["ChatGPT-Anmeldung abgeschlossen","Rückkehr zu Nola erfolgt automatisch. Falls nicht, unten klicken.","Zurück zu Nola"]:["ChatGPT-Anmeldung nicht abgeschlossen","Bitte kehren Sie zu Nola zurück und versuchen Sie es erneut.","Zurück zu Nola"],
+    "es":ok?["Inicio de sesión en ChatGPT completado","Volviendo a Nola automáticamente. Si no cambia, pulsa abajo.","Volver a Nola"]:["Autorización de ChatGPT incompleta","Vuelve a Nola para revisar o reintentar.","Volver a Nola"],
+    "fr":ok?["Connexion ChatGPT terminée","Retour automatique vers Nola. Sinon, cliquez ci-dessous.","Retourner à Nola"]:["Autorisation ChatGPT incomplète","Revenez dans Nola pour réessayer.","Retourner à Nola"],
+    "ru":ok?["Вход в ChatGPT завершён","Автоматический возврат в Nola. Если окно не открылось, нажмите ниже.","Вернуться в Nola"]:["Авторизация ChatGPT не завершена","Вернитесь в Nola и попробуйте снова.","Вернуться в Nola"],
+    "en":ok?["ChatGPT sign-in complete","Returning to Nola automatically. If Nola does not open, click below.","Return to Nola"]:["ChatGPT sign-in incomplete","Return to Nola to review or try again.","Return to Nola"]
+  }};
+  var lang=(navigator.language||"en").toLowerCase();
+  var key=lang.indexOf("zh")===0?(/hant|tw|hk|mo/.test(lang)?"zh-Hant":"zh-Hans"):(copy[lang.split("-")[0]]?lang.split("-")[0]:"en");
+  var c=copy[key]||copy.en;
+  document.documentElement.lang=key;
+  document.getElementById("t").textContent=c[0];
+  document.getElementById("d").textContent=c[1];
+  var btn=document.getElementById("b");
+  btn.textContent=c[2];
+  btn.addEventListener("click",function(ev){{
+    try{{if(window.opener&&!window.opener.closed){{window.opener.focus();window.close();ev.preventDefault();return;}}}}catch(_){{}}
+    if(!ret&&!deep){{window.close();}}
+  }});
+  try{{if(window.opener&&!window.opener.closed){{window.opener.postMessage({{type:"nola:chatgpt-oauth-complete",ok:ok}},"*");window.opener.focus();}}}}catch(_){{}}
+  if(deep&&!ret){{
+    try{{var f=document.createElement("iframe");f.style.display="none";f.src=deep;document.body.appendChild(f);}}catch(_){{}}
+  }}
+  setTimeout(function(){{
+    try{{window.close();}}catch(_){{}}
+    if(ret){{setTimeout(function(){{if(!document.hidden){{window.location.replace(ret);}}}},220);}}
+  }},120);
+}})();
+</script></body></html>"#,
+        badge_color = badge_color,
+        badge_icon = badge_icon,
+        action = html_escape_text(action_href),
+        nonce = nonce,
+        ok_lit = ok_lit,
+        ret_json = ret_json,
+        deep_json = deep_json,
+    );
+    (nonce, html)
+}
+
+fn callback_html_page(
+    request: tiny_http::Request,
+    status: u16,
+    ok: bool,
+    return_url: Option<&str>,
+    deep_link: Option<&str>,
+) {
+    use std::io::Write;
     let head = request.method() == &Method::Head;
+    let (nonce, html) = render_oauth_callback_html(ok, return_url, deep_link);
     let mut writer = request.into_writer();
-    let _ = write!(writer, "HTTP/1.1 {status} {}\r\n\
+    let _ = write!(
+        writer,
+        "HTTP/1.1 {status} {}\r\n\
         Connection: close\r\n\
-        Content-Type: text/plain; charset=utf-8\r\n\
+        Content-Type: text/html; charset=utf-8\r\n\
         Content-Length: {}\r\n\
         Cache-Control: no-store\r\n\
         Referrer-Policy: no-referrer\r\n\
-        Content-Security-Policy: default-src 'none'\r\n\r\n{}",
-        StatusCode(status).default_reason_phrase(), message.len(), if head { "" } else { message });
+        Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; frame-src nola-account:\r\n\r\n{}",
+        StatusCode(status).default_reason_phrase(),
+        html.len(),
+        if head { "" } else { html.as_str() }
+    );
     let _ = writer.flush();
 }
 fn callback_client(params: &BTreeMap<String, String>, issued: &str) -> Result<String> {
@@ -449,6 +558,7 @@ struct Flow {
     redirect: String,
     client: String,
     subject: String,
+    return_url: Option<String>,
 }
 fn still_pending(path: &PathBuf, id: &str) -> bool {
     ATTEMPT.lock().is_ok_and(|a| a.as_ref().is_some_and(|a| &a.vault_path == path && a.id == id && a.pending))
@@ -496,18 +606,19 @@ fn listen(server: Server, store: Store, path: PathBuf, flow: Flow) {
             Ok(Some(req)) => req, Ok(None) => continue, Err(_) => break,
         };
         let Ok(params) = callback_url(request.url()) else {
-            callback_page(request, 404, "Not found.");
+            callback_html_page(request, 404, false, flow.return_url.as_deref(), None);
             continue;
         };
         if request.method() != &Method::Get || params.get("state") != Some(&flow.state) {
-            callback_page(request, 400, "This sign-in attempt did not match.");
+            callback_html_page(request, 400, false, flow.return_url.as_deref(), None);
             continue;
         }
-        // No script, credentials or application data are returned to this listener.
-        callback_page(request, 200, "Return to Nola to check the result of your ChatGPT sign-in.");
-        drop(server);
         let result = exchange(&store, &path, &flow, &params);
+        let ok = result.is_ok();
         finish(&path, &flow.id, result);
+        let deep_link = flow.return_url.is_none().then_some("nola-account://chatgpt-complete");
+        callback_html_page(request, 200, ok, flow.return_url.as_deref(), deep_link);
+        drop(server);
         return;
     }
     finish(&path, &flow.id, Err("authorization_expired"));
@@ -527,7 +638,7 @@ fn callback_server() -> Result<Server> {
     }
 }
 
-fn start(store: &Store) -> Result<Value> {
+fn start(store: &Store, body: &Value) -> Result<Value> {
     let _session = SESSION.lock().map_err(|_| "session_unavailable")?;
     let _account = account_lock(store)?;
     // SESSION serializes sign-in actions. Release ATTEMPT while binding so a
@@ -538,10 +649,14 @@ fn start(store: &Store) -> Result<Value> {
     let account = read_if_present(store)?;
     let srv = callback_server()?;
     let port = srv.server_addr().to_ip().ok_or("callback_unavailable")?.port();
+    let return_url = sanitize_loopback_return_url(
+        body.get("returnUrl").or_else(|| body.get("return_url")).and_then(Value::as_str),
+    );
     let flow = Flow { id: random()?, state: random()?, nonce: random()?, verifier: random()?,
         redirect: format!("http://localhost:{port}/auth/callback"),
         client: OAUTH_CLIENT_ID.to_owned(),
         subject: account.subject,
+        return_url,
     };
     let mut url = Url::parse(AUTHORIZE).map_err(|_| "authorization_unavailable")?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
@@ -661,7 +776,7 @@ fn sign_out(store: &Store) -> Result<Value> {
 pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) {
     let result = match action {
         "status" => status(store),
-        "start" => start(store),
+        "start" => start(store, body),
         "cancel" => body["attemptId"].as_str().ok_or("invalid_callback").and_then(|id| cancel(store,id)),
         "disconnect" => sign_out(store),
         "refresh-models" => (|| {
@@ -726,16 +841,90 @@ pub(crate) fn profile_facts(store: &Store, id: &str, source: &str) -> Option<Val
     }))
 }
 
+pub(crate) fn active_default_plan_profile_id(
+    store: &Store,
+    cfg: &crate::config::AppliedConfig,
+) -> Option<String> {
+    let catalog = plan_catalog(store)?;
+    let match_slug = |candidate: &str| -> Option<String> {
+        let trimmed = candidate.trim();
+        let slug = trimmed
+            .strip_prefix(&catalog.source)
+            .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix(':')))
+            .unwrap_or(trimmed);
+        catalog
+            .models
+            .iter()
+            .find(|m| m.slug == slug || profile_id(&catalog.source, &m.slug) == trimmed)
+            .map(|m| profile_id(&catalog.source, &m.slug))
+    };
+    if let Ok(crate::product_settings::ChatDefaultModelSelection::Profile(pid)) =
+        crate::product_settings::chat_default_model(store)
+    {
+        return if is_plan_reference(&pid) { match_slug(&pid) } else { None };
+    }
+    let def = cfg.llm.default_model.as_ref()?;
+    if !is_plan_reference(def.connection.trim()) && !is_plan_reference(def.model.trim()) {
+        return None;
+    }
+    if def.connection.trim() == catalog.source || is_plan_reference(def.model.trim()) {
+        match_slug(&def.model)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn add_profiles(store: &Store, payload: &mut Value) {
     let Some(profiles) = payload["profiles"].as_array_mut() else { return; };
     let Some(catalog) = plan_catalog(store) else { return; };
+    let cfg = crate::config::load_active_config(store);
+    let selected_plan_id = active_default_plan_profile_id(store, &cfg);
+    if selected_plan_id.is_some() {
+        for existing in profiles.iter_mut() {
+            if let Some(obj) = existing.as_object_mut() {
+                obj.insert("selected".into(), json!(false));
+            }
+        }
+    }
     for (index, model) in catalog.models.iter().enumerate() {
+        let pid = profile_id(&catalog.source, &model.slug);
+        let is_selected = selected_plan_id.as_deref() == Some(pid.as_str());
+        let ctx = crate::model_catalog::resolve_model_context_window(
+            None,
+            catalog.endpoint,
+            &model.slug,
+            false,
+        );
         profiles.push(json!({
-            "id": profile_id(&catalog.source, &model.slug), "provider":"chatgpt-plan", "connectionId":catalog.source,
-            "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
-            "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
-            "endpoint":{"id":catalog.source,"name":"ChatGPT","baseURL":catalog.endpoint,
-                        "wireProtocol":catalog.protocol,"enabled":true,"order":999}
+            "id": pid,
+            "provider": "chatgpt-plan",
+            "connectionId": catalog.source,
+            "displayName": model.display_name,
+            "modelName": model.slug,
+            "revision": 0,
+            "enabled": true,
+            "selected": is_selected,
+            "priority": if is_selected { 100 } else { 50 },
+            "order": index,
+            "reasoning": true,
+            "capabilities": ["chat", "vision", "tools", "reasoning"],
+            "executionCapabilities": {
+                "toolCalls": true,
+                "imageInput": true,
+                "reasoning": true,
+                "samplingParameters": false
+            },
+            "parameters": {
+                "maxContextLength": ctx
+            },
+            "endpoint": {
+                "id": catalog.source,
+                "name": "ChatGPT",
+                "baseURL": catalog.endpoint,
+                "wireProtocol": catalog.protocol,
+                "enabled": true,
+                "order": 999
+            }
         }));
     }
 }

@@ -7,8 +7,16 @@ ROOT="${NOLA_REPOSITORY_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 PROFILE="${NOLA_BUILD_PROFILE:-release}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 RUST_TARGET="${NOLA_RUST_TARGET:-}"
+DEFAULTED_DARWIN_TARGET=0
+if [[ -z "$RUST_TARGET" && "$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+  case "$(uname -m 2>/dev/null || /usr/bin/uname -m)" in
+    arm64|aarch64) RUST_TARGET="aarch64-apple-darwin"; DEFAULTED_DARWIN_TARGET=1 ;;
+    x86_64) RUST_TARGET="x86_64-apple-darwin"; DEFAULTED_DARWIN_TARGET=1 ;;
+  esac
+fi
 
 nola_rust_build_cache_init "${CARGO:-cargo}" "$PROFILE"
+nola_apple_darwin_env_init "$RUST_TARGET" "$PROFILE"
 case "$PROFILE" in
   dev) OUTPUT_PROFILE=debug ;;
   *) OUTPUT_PROFILE="$PROFILE" ;;
@@ -38,6 +46,13 @@ CARGO_TARGET_DIR="$CARGO_TARGET_DIR" nola_cargo "${CARGO_ARGS[@]}"
 
 if [[ "$OUTPUT_DIR" != "$ARTIFACT_DIR" ]]; then
   install -m 755 "$ARTIFACT_DIR/nola" "$OUTPUT_DIR/nola"
+elif [[ "$DEFAULTED_DARWIN_TARGET" == "1" ]]; then
+  HOST_PROFILE_DIR="$CARGO_TARGET_DIR/$OUTPUT_PROFILE"
+  mkdir -p "$HOST_PROFILE_DIR"
+  TMP_ALIAS="$HOST_PROFILE_DIR/.nola.alias.$$"
+  cp -c "$ARTIFACT_DIR/nola" "$TMP_ALIAS" 2>/dev/null || cp "$ARTIFACT_DIR/nola" "$TMP_ALIAS"
+  chmod 755 "$TMP_ALIAS"
+  mv -f "$TMP_ALIAS" "$HOST_PROFILE_DIR/nola"
 fi
 
 [[ -f "$OUTPUT_DIR/nola" ]] || { echo "error: incomplete Nola runtime: $OUTPUT_DIR/nola" >&2; exit 3; }

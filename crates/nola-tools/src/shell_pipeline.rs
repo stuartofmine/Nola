@@ -5,7 +5,6 @@
 //! and deterministic `validation_snapshot`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -169,11 +168,9 @@ fn kill_shell_group(child: &mut Child) { kill_process_group(child, SHELL_KILL_GR
 
 fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option<Vec<u8>> {
     if !path_within_workspace(workspace_root, path) { return None; }
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_ARTIFACT_READ_BYTES {
-        return None;
-    }
-    fs::read(path).ok()
+    crate::file_pipeline::read_regular_file_bounded(path, MAX_ARTIFACT_READ_BYTES)
+        .ok()
+        .map(|(_, bytes)| bytes)
 }
 
 fn looks_like_interactive_prompt(chunk: &[u8]) -> Option<String> {

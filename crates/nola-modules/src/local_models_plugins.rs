@@ -1366,8 +1366,9 @@ impl ModelDownloadManager {
         persist_download_state(&self.tasks, store, &initial_state);
 
         let (store_bg, mut state_bg, dest_key_bg) = (store.clone(), initial_state.clone(), dest_key.clone());
+        let dl_short: String = download_id.chars().take(8).collect();
         let spawn_res = std::thread::Builder::new()
-            .name(format!("nola-model-dl-{}", &download_id[..download_id.len().min(8)]))
+            .name(format!("nola-model-dl-{dl_short}"))
             .spawn(move || {
                 let outcome: Result<(), String> = (|| {
                     const MAX_REDIRECTS: usize = 5;
@@ -2021,8 +2022,9 @@ impl ManagedEngineSetupManager {
         if let Ok(mut cf) = self.cancel_flag.lock() { *cf = Some(Arc::clone(&cancel_flag)); }
 
         let (task_id_bg, canonical_bg, variant_bg) = (task_id.clone(), canonical.clone(), requested_variant);
+        let task_short: String = task_id.chars().take(8).collect();
         let spawn_res = std::thread::Builder::new()
-            .name(format!("nola-engine-setup-{}", &task_id[..task_id.len().min(8)]))
+            .name(format!("nola-engine-setup-{task_short}"))
             .spawn(move || {
                 let is_cancelled = || cancel_flag.load(Ordering::Relaxed);
                 if canonical_bg == "llama.cpp" {
@@ -4554,7 +4556,7 @@ impl ToolHandler for PluginManageTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["register", "install", "test", "reconcile", "list", "catalog", "pages", "delete"] },
+                    "action": { "type": "string", "enum": ["register", "install", "test", "reconcile", "list", "catalog", "pages", "providers", "delete"] },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
                     "version": { "type": "string" },
@@ -4657,6 +4659,10 @@ impl ToolHandler for PluginManageTool {
             "pages" => {
                 let pages = list_plugin_pages(&self.suite.store, &self.suite.workspace_root);
                 ok_json(json!({"count": pages.len(), "pages": pages}), format!("Discovered {} interactive plugin page(s)", pages.len()))
+            }
+            "providers" => {
+                let providers = list_plugin_model_providers(&self.suite.store, &self.suite.workspace_root);
+                ok_json(json!({"count": providers.len(), "providers": providers}), format!("Discovered {} plugin model provider(s)", providers.len()))
             }
             "delete" => match a.req_str("id") {
                 Err(e) => e,

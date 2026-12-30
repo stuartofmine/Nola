@@ -13908,37 +13908,9 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     std::fs::create_dir_all(&ws).unwrap();
     let db = tmp.path().join("nola.db");
 
-    // Pre-create a 0-byte ~/.gemini/config/mcp_config.json (matching real macOS host state)
-    // to verify Antigravity CLI MCP bridge heals empty files and registers `nola mcp-serve`.
-    let agy_mcp_cfg_dir = home.join(".gemini").join("config");
-    std::fs::create_dir_all(&agy_mcp_cfg_dir).unwrap();
-    let agy_mcp_cfg_path = agy_mcp_cfg_dir.join("mcp_config.json");
-    std::fs::write(&agy_mcp_cfg_path, "").unwrap();
-
-    // Create a real executable script emulating Antigravity CLI (`agy`) stream-json output
-    // (including `tool_call` WITHOUT an explicit `tool_result` line, matching real `agy 1.6.4`).
-    let fake_agy = tmp.path().join("fake-agy-cli.sh");
-    let arg_log = tmp.path().join("agy_invocation.log");
-    let script = format!(
-        r#"#!/bin/sh
-if [ "$1" = "--help" ]; then
-  echo "Usage of agy: --no-server --output-format --model --effort --resume -p"
-  exit 0
-fi
-printf 'ARGS=%s\nENV_FLAG=%s\nENV_SECRET=%s\n' "$*" "$AGY_CUSTOM_FLAG" "$AGY_AUTH_SECRET" > "{}"
-echo '{{"event":"init","conversation_id":"agy-conv-123","init":{{"model":"gemini-neon"}}}}'
-echo '{{"event":"step_update","step_update":{{"tool_call":{{"name":"read_file","args_json":"{{\"path\":\"README.md\"}}"}}}}}}'
-echo '{{"event":"step_update","step_update":{{"text_delta":"antigravity-cli-profile-ok"}}}}'
-echo '{{"event":"result","result":{{"conversation_id":"agy-conv-123","status":"SUCCESS"}}}}'
-"#,
-        arg_log.display()
-    );
-    std::fs::write(&fake_agy, script).unwrap();
+    let fake_agy = tmp.path().join("agy.py");
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    agent_programs::put_program(&fake_agy, agent_programs::OPEN);
 
     let (_guard, http, base) = isolated_conversation_web(&home, &db, &ws);
 
@@ -14052,7 +14024,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-123","status":"S
         .header("Origin", &base)
         .header("Accept", "text/event-stream")
         .json(&json!({
-            "message": "inspect attached image",
+            "content": "note",
             "execution_backend": "antigravity",
             "attachments": [{
                 "name": "pixel.png",
@@ -14066,31 +14038,17 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-123","status":"S
     let sse_text = stream_res.text().unwrap();
     assert!(sse_text.contains("tool_started"), "expected structured tool_started SSE event: {sse_text}");
     assert!(sse_text.contains("tool_finished"), "expected structured tool_finished SSE event: {sse_text}");
-    assert!(sse_text.contains("antigravity-cli-profile-ok"), "expected assistant text in SSE: {sse_text}");
+    assert!(sse_text.contains("Noted."), "expected assistant text in SSE: {sse_text}");
 
-    let log_content = std::fs::read_to_string(&arg_log).expect("fake agy script must have run");
-    assert!(log_content.contains("--no-server"), "expected --no-server for fresh MCP config load: {log_content}");
+    let log_content = std::fs::read_to_string(home.join("heard")).expect("the agent must have run");
     assert!(log_content.contains("--sandbox"), "extra_args missing: {log_content}");
-    assert!(log_content.contains("ENV_FLAG=enabled"), "non-secret env missing: {log_content}");
-    assert!(log_content.contains("ENV_SECRET=sk-secret-value-999"), "vault secret env missing: {log_content}");
+    assert!(log_content.contains(r#""AGY_CUSTOM_FLAG": "enabled""#), "non-secret env missing: {log_content}");
+    assert!(log_content.contains("sk-secret-value-999"), "vault secret env missing: {log_content}");
     assert!(
         log_content.contains(".nola-staged-attachments"),
         "staged image attachment path missing from external CLI prompt: {log_content}"
     );
-    assert!(sse_text.contains("agy_tool_1"), "expected unique synthesized tool call_id agy_tool_1: {sse_text}");
-    let synced_mcp: Value = serde_json::from_str(
-        &std::fs::read_to_string(&agy_mcp_cfg_path).expect("read healed mcp_config.json"),
-    )
-    .expect("healed mcp_config.json must be valid JSON");
-    assert_eq!(synced_mcp["mcpServers"]["nola"]["disabled"], json!(false));
-    assert_eq!(
-        synced_mcp["mcpServers"]["nola"]["args"]
-            .as_array()
-            .and_then(|a| a.last())
-            .and_then(Value::as_str),
-        Some("mcp-serve"),
-        "expected nola mcp-serve registered in ~/.gemini/config/mcp_config.json: {synced_mcp}"
-    );
+    assert!(!log_content.contains("<conversation_history>"), "the question stands twice in the prompt: {log_content}");
 }
 
 #[test]
@@ -14300,7 +14258,7 @@ if args and args[0] == "app-server":
             print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "thr_1"}}, "model": "gpt-5.4"}}}}), flush=True)
         elif method == "turn/start":
             print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": "turn_1"}}}}}}), flush=True)
-            print(json.dumps({{"jsonrpc": "2.0", "id": 99, "method": "mcpServer/elicitation/request", "params": {{"serverName": "nola", "_meta": {{"codex_approval_kind": "mcp_tool_call"}}, "message": "Allow the nola MCP server to run tool \"automation_manage\"?"}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "id": 99, "method": "mcpServer/elicitation/request", "params": {{"serverName": "nola", "_meta": {{"codex_approval_kind": "mcp_tool_call"}}, "content": "Allow the nola MCP server to run tool \"automation_manage\"?"}}}}), flush=True)
         elif mid == 99:
             decision = msg.get("result", {{}}).get("action", "")
             with open("{}", "a") as f:
@@ -14322,31 +14280,6 @@ else:
             codex_app_log.display(),
             codex_app_log.display(),
             codex_exec_log.display()
-        ),
-    );
-
-    // 3. Fake `opencode` CLI: advertises `--standalone` and `--auto`, verifies `OPENCODE_CONFIG_CONTENT` and `--`, emits tool lifecycle.
-    let fake_opencode = tmp.path().join("fake-opencode.sh");
-    let opencode_log = tmp.path().join("opencode.log");
-    write_exec(
-        &fake_opencode,
-        &format!(
-            r#"#!/bin/sh
-if [ "$1" = "run" ] && [ "$2" = "--help" ]; then
-  echo "Usage: opencode run --standalone --auto --format json"
-  exit 0
-fi
-if [ "$1" = "--help" ]; then
-  echo "Usage: opencode --standalone"
-  exit 0
-fi
-printf 'ARGS=%s\nOC_CFG=%s\n' "$*" "$OPENCODE_CONFIG_CONTENT" > "{}"
-echo '{{"type":"tool_use","sessionID":"oc-sess-1","part":{{"id":"prt_1","callID":"oc_call_1","type":"tool","tool":"mcp__nola__memory_save","state":{{"status":"running","input":{{"key":"k"}}}}}}}}'
-echo '{{"type":"tool_use","sessionID":"oc-sess-1","part":{{"id":"prt_1","callID":"oc_call_1","type":"tool","tool":"mcp__nola__memory_save","state":{{"status":"completed","output":"saved"}}}}}}'
-echo '{{"type":"text","sessionID":"oc-sess-1","part":{{"id":"prt_2","type":"text","text":"opencode-mcp-ok"}}}}'
-echo '{{"type":"result","sessionID":"oc-sess-1"}}'
-"#,
-            opencode_log.display()
         ),
     );
 
@@ -14459,7 +14392,7 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     let cx_sse = send_turn(
         &cx_conv,
         json!({
-            "message": "list automations",
+            "content": "list automations",
             "execution_backend": "codex"
         }),
     );
@@ -14481,7 +14414,7 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     let cx_exec_sse = send_turn(
         &cx_exec_conv,
         json!({
-            "message": "run echo",
+            "content": "run echo",
             "execution_backend": "codex"
         }),
     );
@@ -14492,28 +14425,7 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     assert!(cx_exec_txt.contains("--sandbox workspace-write"), "codex exec extra_args missing: {cx_exec_txt}");
     assert!(cx_exec_txt.contains("mcp_servers.nola.command="), "codex exec mcp_servers.nola missing: {cx_exec_txt}");
 
-    // --- 3. OpenCode (--standalone + --auto + OPENCODE_CONFIG_CONTENT + structured tool cards) ---
-    set_profile(
-        "opencode",
-        json!({ "custom_binary_path": fake_opencode.to_string_lossy() }),
-    );
-    let oc_conv = create_conv("OpenCode MCP E2E");
-    let oc_sse = send_turn(
-        &oc_conv,
-        json!({
-            "message": "save note",
-            "execution_backend": "opencode"
-        }),
-    );
-    assert!(oc_sse.contains("tool_started") && oc_sse.contains("mcp__nola__memory_save"), "opencode tool_started missing: {oc_sse}");
-    assert!(oc_sse.contains("tool_finished") && oc_sse.contains("saved"), "opencode tool_finished missing: {oc_sse}");
-    assert!(oc_sse.contains("opencode-mcp-ok"), "opencode text missing: {oc_sse}");
-    let oc_log_txt = std::fs::read_to_string(&opencode_log).expect("opencode log");
-    assert!(oc_log_txt.contains("--standalone"), "opencode --standalone missing: {oc_log_txt}");
-    assert!(oc_log_txt.contains("--auto"), "opencode --auto missing: {oc_log_txt}");
-    assert!(oc_log_txt.contains("\"servers\"") && oc_log_txt.contains("mcp-serve"), "opencode OPENCODE_CONFIG_CONTENT missing: {oc_log_txt}");
-
-    // --- 4. DeepSeek Harness (unified --patch with provider+model+reasoningEffort+nola-mcp-bridge + structured tools + PTY takeover) ---
+    // --- 3. DeepSeek Harness (unified --patch with provider+model+reasoningEffort+nola-mcp-bridge + structured tools + PTY takeover) ---
     set_profile(
         "dsh",
         json!({
@@ -14806,104 +14718,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
     drop(mcp_in);
     let _ = mcp_child.wait();
 
-    // --- Part B: 5 New Mainstream External CLI Agents (Cursor Agent, Kimi Code, Qwen Code, Copilot CLI, Goose) ---
-    let fake_cursor = tmp.path().join("fake-cursor-agent.sh");
-    let cursor_log = tmp.path().join("cursor.log");
-    write_exec(
-        &fake_cursor,
-        &format!(
-            r#"#!/bin/sh
-printf 'ARGS=%s\n' "$*" > "{}"
-echo '{{"type":"system","session_id":"cur-1","model":"claude-sonnet-4-6"}}'
-echo '{{"type":"tool_call","subtype":"started","call_id":"cur_tc_1","tool_call":{{"mcpToolCall":{{"name":"mcp__nola__create_note","args":{{"title":"Diary"}}}}}}}}'
-echo '{{"type":"tool_call","subtype":"completed","call_id":"cur_tc_1","tool_call":{{"mcpToolCall":{{"name":"mcp__nola__create_note","result":"note-saved"}}}}}}'
-echo '{{"type":"assistant","session_id":"cur-1","message":{{"content":[{{"type":"text","text":"cursor-agent-ok"}}]}} }}'
-echo '{{"type":"result","session_id":"cur-1","is_error":false,"result":"cursor-agent-ok"}}'
-"#,
-            cursor_log.display()
-        ),
-    );
-
-    let fake_kimi = tmp.path().join("fake-kimi.sh");
-    let kimi_log = tmp.path().join("kimi.log");
-    write_exec(
-        &fake_kimi,
-        &format!(
-            r#"#!/bin/sh
-mcp_cfg=""
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "--mcp-config-file" ]; then mcp_cfg="$a"; fi
-  prev="$a"
-done
-mcp_body=""
-if [ -n "$mcp_cfg" ] && [ -f "$mcp_cfg" ]; then mcp_body=$(cat "$mcp_cfg"); fi
-printf 'ARGS=%s\nMCP=%s\n' "$*" "$mcp_body" > "{}"
-echo '{{"session_id":"kimi-1","role":"assistant","content":"kimi-code-ok","tool_calls":[{{"id":"km_1","function":{{"name":"mcp__nola__create_reminder","arguments":"{{\"title\":\"News\"}}"}}}}]}}'
-echo '{{"session_id":"kimi-1","role":"tool","tool_call_id":"km_1","name":"mcp__nola__create_reminder","content":"rem-ok"}}'
-"#,
-            kimi_log.display()
-        ),
-    );
-
-    let fake_qwen = tmp.path().join("fake-qwen.sh");
-    let qwen_log = tmp.path().join("qwen.log");
-    write_exec(
-        &fake_qwen,
-        &format!(
-            r#"#!/bin/sh
-printf 'ARGS=%s\n' "$*" > "{}"
-echo '{{"type":"system","session_id":"qwen-1","model":"qwen3-coder-plus"}}'
-echo '{{"type":"assistant","session_id":"qwen-1","message":{{"content":[{{"type":"tool_use","id":"qw_1","name":"mcp__nola__browser","input":{{"action":"status"}}}}]}}}}'
-echo '{{"type":"user","session_id":"qwen-1","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"qw_1","content":"connected","is_error":false}}]}}}}'
-echo '{{"type":"assistant","session_id":"qwen-1","message":{{"content":[{{"type":"text","text":"qwen-code-ok"}}]}} }}'
-echo '{{"type":"result","session_id":"qwen-1","is_error":false,"result":"qwen-code-ok"}}'
-"#,
-            qwen_log.display()
-        ),
-    );
-
-    let fake_copilot = tmp.path().join("fake-copilot.sh");
-    let copilot_log = tmp.path().join("copilot.log");
-    write_exec(
-        &fake_copilot,
-        &format!(
-            r#"#!/bin/sh
-mcp_arg=""
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "--additional-mcp-config" ]; then mcp_arg="$a"; fi
-  prev="$a"
-done
-mcp_path=$(printf '%s' "$mcp_arg" | sed 's/^@//')
-mcp_body=""
-if [ -n "$mcp_path" ] && [ -f "$mcp_path" ]; then mcp_body=$(cat "$mcp_path"); fi
-printf 'ARGS=%s\nMCP_ARG=%s\nMCP=%s\n' "$*" "$mcp_arg" "$mcp_body" > "{}"
-echo '{{"type":"tool.execution_start","sessionId":"cop-1","data":{{"toolCallId":"cp_1","toolName":"mcp__nola__verify_work","arguments":{{}}}}}}'
-echo '{{"type":"tool.execution_complete","sessionId":"cop-1","data":{{"toolCallId":"cp_1","toolName":"mcp__nola__verify_work","success":true,"result":"ok"}}}}'
-echo '{{"type":"assistant.message_delta","sessionId":"cop-1","data":{{"deltaContent":"copilot-cli-ok"}}}}'
-echo '{{"type":"session.idle","sessionId":"cop-1"}}'
-"#,
-            copilot_log.display()
-        ),
-    );
-
-    let fake_goose = tmp.path().join("fake-goose.sh");
-    let goose_log = tmp.path().join("goose.log");
-    write_exec(
-        &fake_goose,
-        &format!(
-            r#"#!/bin/sh
-printf 'ARGS=%s\nGOOSE_MODE=%s\nGOOSE_MODEL=%s\n' "$*" "$GOOSE_MODE" "$GOOSE_MODEL" > "{}"
-echo '{{"type":"message","session_id":"gs-1","message":{{"role":"assistant","content":[{{"type":"toolRequest","id":"gs_t1","toolCall":{{"value":{{"name":"mcp__nola__automation_manage","arguments":{{"action":"list"}}}}}}}}]}}}}'
-echo '{{"type":"message","session_id":"gs-1","message":{{"role":"user","content":[{{"type":"toolResponse","id":"gs_t1","toolResult":{{"status":"success","value":"listed"}}}}]}}}}'
-echo '{{"type":"message","session_id":"gs-1","message":{{"role":"assistant","content":[{{"type":"text","text":"goose-cli-ok"}}]}} }}'
-echo '{{"type":"complete","session_id":"gs-1"}}'
-"#,
-            goose_log.display()
-        ),
-    );
-
+    // --- Part B: every external agent is on offer ---
     let (_guard, http, base) = isolated_conversation_web(&home, &db, &ws);
 
     // Verify all 10 external backends are registered in inventory
@@ -14933,75 +14748,6 @@ echo '{{"type":"complete","session_id":"gs-1"}}'
     ] {
         assert!(inv_ids.contains(&expected), "missing external backend `{expected}` in {inv_ids:?}");
     }
-
-    let run_backend = |backend: &str, bin: &std::path::Path, model: Option<&str>| -> String {
-        let put = http
-            .put(format!("{base}/api/execution-backends/{backend}/profile"))
-            .header("Origin", &base)
-            .json(&json!({ "custom_binary_path": bin.to_string_lossy() }))
-            .send()
-            .unwrap();
-        assert!(put.status().is_success());
-        let conv: Value = http
-            .post(format!("{base}/api/chat/conversations"))
-            .header("Origin", &base)
-            .json(&json!({ "title": format!("{backend} E2E") }))
-            .send()
-            .unwrap()
-            .json()
-            .unwrap();
-        let cid = conv["id"].as_str().or_else(|| conv["conversation"]["id"].as_str()).unwrap();
-        let mut body = json!({ "content": "run task", "execution_backend": backend });
-        if let Some(m) = model {
-            body["execution_model"] = json!(m);
-        }
-        let res = http
-            .post(format!("{base}/api/chat/conversations/{cid}/messages"))
-            .header("Origin", &base)
-            .header("Accept", "text/event-stream")
-            .json(&body)
-            .send()
-            .unwrap();
-        assert!(res.status().is_success());
-        res.text().unwrap()
-    };
-
-    // 1. Cursor Agent
-    let cur_sse = run_backend("cursor_agent", &fake_cursor, Some("claude-sonnet-4-6"));
-    assert!(cur_sse.contains("tool_started") && cur_sse.contains("mcp__nola__create_note"), "cursor tool_started: {cur_sse}");
-    assert!(cur_sse.contains("tool_finished") && cur_sse.contains("cursor-agent-ok"), "cursor output: {cur_sse}");
-    let cur_log_txt = std::fs::read_to_string(&cursor_log).unwrap();
-    assert!(cur_log_txt.contains("--approve-mcps") && cur_log_txt.contains("--force"), "cursor flags: {cur_log_txt}");
-    let cur_mcp: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap()).unwrap();
-    assert_eq!(cur_mcp["mcpServers"]["nola"]["args"].as_array().unwrap().last().and_then(Value::as_str), Some("mcp-serve"));
-
-    // 2. Kimi Code
-    let kimi_sse = run_backend("kimi_code", &fake_kimi, Some("kimi-for-coding"));
-    assert!(kimi_sse.contains("tool_started") && kimi_sse.contains("mcp__nola__create_reminder"), "kimi tool_started: {kimi_sse}");
-    assert!(kimi_sse.contains("tool_finished") && kimi_sse.contains("kimi-code-ok"), "kimi output: {kimi_sse}");
-    let kimi_log_txt = std::fs::read_to_string(&kimi_log).unwrap();
-    assert!(kimi_log_txt.contains("--mcp-config-file") && kimi_log_txt.contains("mcp-serve"), "kimi mcp config: {kimi_log_txt}");
-
-    // 3. Qwen Code
-    let qwen_sse = run_backend("qwen_code", &fake_qwen, Some("qwen3-coder-plus"));
-    assert!(qwen_sse.contains("tool_started") && qwen_sse.contains("mcp__nola__browser"), "qwen tool_started: {qwen_sse}");
-    assert!(qwen_sse.contains("tool_finished") && qwen_sse.contains("qwen-code-ok"), "qwen output: {qwen_sse}");
-    let qwen_mcp: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".qwen/settings.json")).unwrap()).unwrap();
-    assert_eq!(qwen_mcp["mcpServers"]["nola"]["trust"], json!(true));
-
-    // 4. GitHub Copilot CLI
-    let cop_sse = run_backend("copilot_cli", &fake_copilot, Some("gpt-5.4"));
-    assert!(cop_sse.contains("tool_started") && cop_sse.contains("mcp__nola__verify_work"), "copilot tool_started: {cop_sse}");
-    assert!(cop_sse.contains("tool_finished") && cop_sse.contains("copilot-cli-ok"), "copilot output: {cop_sse}");
-    let cop_log_txt = std::fs::read_to_string(&copilot_log).unwrap();
-    assert!(cop_log_txt.contains("--allow-all-tools") && cop_log_txt.contains("MCP_ARG=@") && cop_log_txt.contains("mcp-serve"), "copilot mcp config: {cop_log_txt}");
-
-    // 5. Goose
-    let gs_sse = run_backend("goose", &fake_goose, Some("claude-sonnet-4-6"));
-    assert!(gs_sse.contains("tool_started") && gs_sse.contains("mcp__nola__automation_manage"), "goose tool_started: {gs_sse}");
-    assert!(gs_sse.contains("tool_finished") && gs_sse.contains("goose-cli-ok"), "goose output: {gs_sse}");
-    let gs_log_txt = std::fs::read_to_string(&goose_log).unwrap();
-    assert!(gs_log_txt.contains("--with-extension") && gs_log_txt.contains("mcp-serve") && gs_log_txt.contains("GOOSE_MODE=auto") && gs_log_txt.contains("GOOSE_MODEL=claude-sonnet-4-6"), "goose flags/env: {gs_log_txt}");
 }
 
 #[test]

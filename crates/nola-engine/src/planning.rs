@@ -621,7 +621,8 @@ impl ToolHandler for RequestUserInputTool {
                     "type": "object",
                     "properties": {
                         "question": { "type": "string" },
-                        "options": { "type": "array", "items": { "type": "string" } }
+                        "options": { "type": "array", "items": { "type": "string" } },
+                        "multi_select": { "type": "boolean" }
                     },
                     "required": ["question"]
                 }),
@@ -634,7 +635,12 @@ impl ToolHandler for RequestUserInputTool {
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let mut options = extract_option_strings(&args);
-        let question = if let Some(q) =
+        let multi_select = args
+            .get("multi_select")
+            .or_else(|| args.get("is_multi_select"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut question = if let Some(q) =
             first_non_empty_str(&args, &["question", "prompt", "message", "title", "text"])
         {
             q.to_string()
@@ -662,15 +668,30 @@ impl ToolHandler for RequestUserInputTool {
                 }
                 extracted[0].0.clone()
             } else {
+                let non_empty_opt_sets: Vec<&Vec<String>> =
+                    extracted.iter().map(|(_, opts)| opts).filter(|opts| !opts.is_empty()).collect();
+                if options.is_empty() && non_empty_opt_sets.len() == 1 {
+                    options = non_empty_opt_sets[0].clone();
+                }
                 extracted
                     .into_iter()
-                    .map(|(q, _)| q)
+                    .enumerate()
+                    .map(|(idx, (q, sub_opts))| {
+                        if sub_opts.is_empty() || !options.is_empty() {
+                            format!("{}. {q}", idx + 1)
+                        } else {
+                            format!("{}. {q} ({})", idx + 1, sub_opts.join(" / "))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("\n")
             }
         } else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'question'", None);
         };
+        if multi_select && !options.is_empty() && !question.contains("[multi-select]") {
+            question.push_str(" (select one or more)");
+        }
         let cb = self.state.user_input_callback_for_session(&ctx.session_id);
         match cb.and_then(|f| f(&question, &options)) {
             Some(answer) => ToolExecutionResult::ok_structured(

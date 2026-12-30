@@ -127,6 +127,20 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
         openChatWindowAction = action
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        openChatWindowAction?()
+        for url in urls {
+            if url.scheme?.lowercased() == "nola-account" {
+                NotificationCenter.default.post(
+                    name: Notification.Name("nola.mac.accountUrlCallback"),
+                    object: nil,
+                    userInfo: ["url": url]
+                )
+            }
+        }
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         Self.shared = self
         AppleAppearancePreference.applyToApplication()

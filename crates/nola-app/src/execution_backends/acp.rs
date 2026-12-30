@@ -457,6 +457,7 @@ fn converse(
     };
     match answer["stopReason"].as_str().unwrap_or_default() {
         "cancelled" => run.cancelled = true,
+        "end_turn" | "" if run.final_text.trim().is_empty() && !turn.did_something => return Err(no_reply(name, &error_excerpt(&program.errors.finish()))),
         "end_turn" | "" => {}
         reason if run.final_text.trim().is_empty() => return Err(format!("{name} ended its turn without a reply ({})", reason.replace('_', " "))),
         _ => {}
@@ -683,6 +684,7 @@ struct Turn<'a> {
     /// What its model service last answered instead of a reply.
     status: Option<u16>,
     broke_off: bool,
+    did_something: bool,
     held: Option<String>,
     /// Steps that were not allowed, and why, since the agent last said something.
     refused: Vec<String>,
@@ -696,7 +698,7 @@ impl<'a> Turn<'a> {
     fn new(agent: ExternalAgentId, cancel: &'a AtomicBool, permissions: &'a AgentPermissions, nola_tools: bool) -> Self {
         Self {
             agent, cancel, permissions, nola_tools, steps: HashMap::new(), order: Vec::new(), channels: Default::default(),
-            retries: 0, status: None, broke_off: false, held: None, refused: Vec::new(), usage: Default::default(),
+            retries: 0, status: None, broke_off: false, did_something: false, held: None, refused: Vec::new(), usage: Default::default(),
         }
     }
 
@@ -752,6 +754,7 @@ impl<'a> Turn<'a> {
             if own.wrote { words.insert_str(0, "\n\n"); }
         }
         (own.wrote, own.paragraph) = (true, false);
+        self.did_something = true;
         self.refused.clear();
         (self.retries, self.status) = (0, None);
         emit(if channel == 0 { ExternalAgentStreamEvent::TextDelta(words) } else { ExternalAgentStreamEvent::ReasoningDelta(words) });
@@ -851,7 +854,7 @@ impl<'a> Turn<'a> {
         step.started = true;
         let (name, arguments) = step.call();
         for channel in &mut self.channels { (channel.before_step, channel.paragraph) = (channel.wrote, true); }
-        (self.retries, self.status) = (0, None);
+        (self.retries, self.status, self.did_something) = (0, None, true);
         emit(ExternalAgentStreamEvent::ToolStarted { call_id: id.to_owned(), name, arguments });
     }
 

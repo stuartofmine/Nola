@@ -1,6 +1,8 @@
 import { api } from './api';
 import { coreComposerCommands, coreComposerLocales, coreComposerCopy } from './coreComposerCatalog';
 
+export type MidRunScope = 'never' | 'alone' | 'always';
+
 export interface CoreSlashCommandSpec {
     name: string;
     aliases?: string[];
@@ -8,6 +10,7 @@ export interface CoreSlashCommandSpec {
     description: string;
     accepts_argument: boolean;
     allow_mid_run: boolean;
+    mid_run_scope?: MidRunScope;
     requires_conversation?: boolean;
     category: string;
     arguments?: string[];
@@ -21,6 +24,7 @@ export interface SlashCommandItem {
     description?: string;
     acceptsArgument: boolean;
     allowMidRun: boolean;
+    midRunScope: MidRunScope;
     requiresActiveConversation: boolean;
     category?: string;
 }
@@ -76,14 +80,38 @@ export function splitComposerCommand(text: string): {name: string; argument: str
     return { name, argument: firstSpace < 0 ? '' : text.slice(firstSpace).trim() };
 }
 
+/** Whether Core allows this slash command invocation while a reply is currently streaming. */
+export function allowsMidRun(item: SlashCommandItem, argument = ''): boolean {
+    if (item.midRunScope === 'always') return true;
+    if (item.midRunScope === 'alone') {
+        const trimmed = argument.trim().toLowerCase();
+        return trimmed === '' || trimmed === 'list';
+    }
+    return false;
+}
+
+/** Returns the matched alias (e.g. `"/clear"`) when `query` matched an alias rather than `item.command`. */
+export function matchedSlashAlias(item: SlashCommandItem, query: string): string | null {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return null;
+    const typed = `/${normalized}`;
+    if (item.command.startsWith(typed)) return null;
+    return item.aliases.find(alias => alias.startsWith(typed)) ?? null;
+}
+
 export function mapCoreSlashCommand(spec: CoreSlashCommandSpec): SlashCommandItem {
+    const bundled = coreComposerCommands.find(c => c.command === spec.name);
+    const midRunScope: MidRunScope = spec.mid_run_scope
+        ?? bundled?.midRunScope
+        ?? (spec.allow_mid_run ? 'always' : 'never');
     return {
         command: spec.name,
         aliases: spec.aliases ?? [],
         usage: spec.usage || spec.name,
         description: spec.description,
         acceptsArgument: Boolean(spec.accepts_argument),
-        allowMidRun: Boolean(spec.allow_mid_run),
+        allowMidRun: midRunScope !== 'never',
+        midRunScope,
         requiresActiveConversation: spec.requires_conversation ?? activeCommands.has(spec.name),
         category: spec.category,
     };

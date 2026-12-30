@@ -12,6 +12,9 @@ enum MacConnectionsSection: String, CaseIterable, Identifiable, Hashable, Sendab
     case remoteHost
     case workerPairing
 
+    /// Primary top-level tabs rendered in the Connections sub-navigation bar (clean 2-mode mental model).
+    static let primarySections: [MacConnectionsSection] = [.sharing, .remoteHost]
+
     var id: String { rawValue }
 
     static func parse(_ raw: String?) -> MacConnectionsSection {

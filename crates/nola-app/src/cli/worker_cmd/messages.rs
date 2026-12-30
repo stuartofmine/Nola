@@ -88,9 +88,25 @@ pub(in crate::cli) fn print_help(locale: TuiLocale) {
     ]));
 }
 
-fn locale() -> TuiLocale {
-    static LOCALE: std::sync::OnceLock<TuiLocale> = std::sync::OnceLock::new();
-    *LOCALE.get_or_init(TuiLocale::detect)
+static LOCALE_OVERRIDE: std::sync::RwLock<Option<TuiLocale>> = std::sync::RwLock::new(None);
+
+pub(super) fn set_locale_override(explicit: Option<&str>) {
+    let parsed = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("system") && !s.eq_ignore_ascii_case("auto"))
+        .map(TuiLocale::from_lang_str);
+    if let Ok(mut guard) = LOCALE_OVERRIDE.write() {
+        *guard = parsed;
+    }
+}
+
+pub(super) fn locale() -> TuiLocale {
+    if let Ok(guard) = LOCALE_OVERRIDE.read() {
+        if let Some(loc) = *guard {
+            return loc;
+        }
+    }
+    TuiLocale::detect()
 }
 
 pub(super) fn options() -> &'static str {

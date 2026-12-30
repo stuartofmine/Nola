@@ -344,6 +344,7 @@ async function withRealNolaChrome(t, run, { openAI = false, deepSeek = false } =
             '--disable-gpu',
             '--no-first-run',
             '--no-default-browser-check',
+            '--lang=en-US',
             `--user-data-dir=${chromeProfile}`,
             `--remote-debugging-port=${cdpPort}`,
             'about:blank',
@@ -364,6 +365,8 @@ async function withRealNolaChrome(t, run, { openAI = false, deepSeek = false } =
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        const { userAgent } = await cdp.send('Browser.getVersion');
+        await cdp.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: 'en-US,en' });
 
         await run({ cdp, baseUrl, pageTarget, tmpDir, wsDir });
         // =========================================================================
@@ -1219,13 +1222,17 @@ test('Real Chrome E2E for system and manual chat colors and a stable composer', 
         const top = await composerTop();
         await click('.sidebar-list button.conversation');
         await ready(query('.message.assistant') + "?.textContent.includes('连接流程')");
+        const toggleTheme = async () => {
+            await click('.search-keys');
+            await click('.command-palette[open] [data-command="appearance"]');
+        };
         await check('dark', 'system');
         await system('light');
         await check('light', 'system');
-        await click('.sidebar-tools .appearance-toggle');
+        await toggleTheme();
         await check('dark', 'dark');
         await system('dark');
-        await click('.sidebar-tools .appearance-toggle');
+        await toggleTheme();
         await cdp.reload();
         await check('light', 'light');
         assert.ok(Math.abs(await composerTop() - top) <= 1, 'The first message and theme changes must not move the composer');
@@ -5149,10 +5156,11 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         assert.equal(after.docs.memory_md, '最新记录 + ' + draft);
         assert.equal(after.docs.agents_md, before.docs.agents_md);
         // The route owner wins even if an outdated form carries a different ID.
-        assert.equal(await put('', { id: 'unrelated', name: '验收伙伴', enabled: false }), 200);
-        assert.equal((await read()).bot.enabled, false);
+        // Begin a draft first so live change-feed refreshes preserve unsaved edits.
         await tab(1);
         await fill(name, '另一台设备的草稿');
+        assert.equal(await put('', { id: 'unrelated', name: '验收伙伴', enabled: false }), 200);
+        assert.equal((await read()).bot.enabled, false);
         await click('.bot-form-actions button[type="submit"]');
         await ready("document.querySelector('.bot-error')?.textContent?.includes('Bot 设置已更改')");
         assert.equal(await cdp.evalJson(query(name) + '.value'), '另一台设备的草稿');
@@ -5864,7 +5872,7 @@ test('Real Chrome E2E for connection directions and navigation in nine phone loc
                 throw new Error(language + ' connection state ' + JSON.stringify(stage), { cause: error });
             }
             await appearance(['de', 'ja', 'zh-Hant', 'fr'].includes(language) ? 'dark' : 'light');
-            for (const role of ['sharing', 'remoteHost', 'workerPairing']) {
+            for (const role of ['sharing', 'workerPairing', 'remoteHost']) {
                 await click('[data-section=' + role + ']');
                 await ready("document.querySelector('[data-section=" + role + "][aria-pressed=true]') && document.querySelector('.connections-page .flow h2')");
                 const geometry = await cdp.evalJson('(' + (() => {
@@ -6406,7 +6414,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         // Interactive Popover 1: RuntimePickerPopover in Light mode and Dark mode.
         for (const mode of ['light', 'dark']) {
-            if (mode === 'dark') await pageActions(cdp).click('.sidebar-tools .appearance-toggle');
+            await pageActions(cdp).appearance(mode);
             await cdp.waitFor("document.documentElement.dataset.appearance", v => v === mode, 3000);
             const clickedRuntime = await cdp.evalJson(`(() => {
                 const trigger = document.querySelector('.runtime-pill-trigger');
@@ -6422,7 +6430,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             await cdp.waitFor(`!document.querySelector('.runtime-popover')`, (v) => v === true, 3000);
         }
         // Restore light mode for subsequent checks.
-        await pageActions(cdp).click('.sidebar-tools .appearance-toggle');
+        await pageActions(cdp).appearance('light');
         await cdp.waitFor("document.documentElement.dataset.appearance", v => v === 'light', 3000);
 
         // Interactive Popover 2: @Expert picker popup.
@@ -7869,6 +7877,7 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
             '--disable-gpu',
             '--no-first-run',
             '--no-default-browser-check',
+            '--lang=en-US',
             `--user-data-dir=${chromeProfile}`,
             `--remote-debugging-port=${cdpPort}`,
             'about:blank',
@@ -8018,6 +8027,8 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        const { userAgent } = await cdp.send('Browser.getVersion');
+        await cdp.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: 'en-US,en' });
         await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 1440,
             height: 960,
@@ -9129,6 +9140,7 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
             '--disable-gpu',
             '--no-first-run',
             '--no-default-browser-check',
+            '--lang=en-US',
             `--user-data-dir=${chromeProfile}`,
             `--remote-debugging-port=${cdpPort}`,
             'about:blank',
@@ -9167,6 +9179,8 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        const { userAgent } = await cdp.send('Browser.getVersion');
+        await cdp.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: 'en-US,en' });
         await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 1280,
             height: 1500,
@@ -9455,6 +9469,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             '--disable-gpu',
             '--no-first-run',
             '--no-default-browser-check',
+            '--lang=en-US',
             `--user-data-dir=${chromeProfile}`,
             `--remote-debugging-port=${cdpPort}`,
             'about:blank',
@@ -9546,6 +9561,8 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        const { userAgent } = await cdp.send('Browser.getVersion');
+        await cdp.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: 'en-US,en' });
         await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 1440,
             height: 960,

@@ -933,6 +933,9 @@ impl ToolHandler for PtyExecTool {
                         .unwrap_or(DEFAULT_ROWS as u64)
                         .clamp(5, 120) as u16;
                     let yield_ms = args.get("yield_ms").and_then(|v| v.as_u64()).unwrap_or(500);
+                    if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return ToolExecutionResult::err_structured("cancelled", "pty_exec cancelled", None);
+                    }
                     let owner_session_id = owner.map(str::to_owned);
                     match unix_pty::PtySession::spawn_command(
                         command,
@@ -954,6 +957,19 @@ impl ToolHandler for PtyExecTool {
                                 ctx.pty.reserved_slots.fetch_sub(1, Ordering::SeqCst);
                             }
                             session.wait_yield(yield_ms, ctx.cancel.as_deref());
+                            if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                let removed = ctx.pty.sessions.lock().unwrap().remove(&id);
+                                if let Some(s) = removed {
+                                    s.close();
+                                } else {
+                                    session.close();
+                                }
+                                return ToolExecutionResult::err_structured(
+                                    "cancelled",
+                                    "pty_exec cancelled during execution",
+                                    None,
+                                );
+                            }
                             let screen = session.screen_text();
                             let log_slice = session.read_log(offset, max_bytes);
                             let running = session.is_running();

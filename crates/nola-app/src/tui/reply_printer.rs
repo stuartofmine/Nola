@@ -96,6 +96,9 @@ impl ReplyPrinter {
     }
 
     fn draw(&mut self, live: bool) {
+        if self.size.is_some() {
+            self.size = Some(terminal_size());
+        }
         let Some((columns, rows)) = self.size else { return };
         self.drawn = Instant::now();
         let text = strip_untrusted_terminal_escapes(&self.text);

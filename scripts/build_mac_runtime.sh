@@ -34,7 +34,7 @@ fi
 nola_rust_build_cache_init "$CARGO_BIN" "$BUILD_PROFILE"
 OUTPUT_PROFILE="$BUILD_PROFILE"
 [[ "$OUTPUT_PROFILE" == "dev" ]] && OUTPUT_PROFILE="debug"
-HOST_ARCH="${ARCHS:-$(uname -m)}"
+HOST_ARCH="${ARCHS:-$(uname -m 2>/dev/null || /usr/bin/uname -m)}"
 HOST_ARCH="${HOST_ARCH%% *}"
 case "$HOST_ARCH" in
   arm64|aarch64) RUST_TARGET="${NOLA_RUST_TARGET:-aarch64-apple-darwin}" ;;
@@ -46,9 +46,7 @@ NOLA_ARTIFACT="${CARGO_TARGET_DIR}/${RUST_TARGET}/${OUTPUT_PROFILE}/nola"
 mkdir -p "$CARGO_TARGET_DIR"
 
 {
-  if [[ "$BUILD_PROFILE" == "release" ]]; then
-    export CARGO_INCREMENTAL=0
-  fi
+  nola_apple_darwin_env_init "$RUST_TARGET" "$BUILD_PROFILE"
   CARGO_ARGS=(
     build
     --locked

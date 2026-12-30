@@ -19,10 +19,10 @@ export function shortcutLabel(key: string): string {
     return isApple ? `⌘${key}` : `Ctrl+${key}`;
 }
 
-/** Command on an Apple keyboard, Control on others, and no other modifier. */
+/** Command or Control (matching `aria-keyshortcuts="Control+K Meta+K"`), with no extra modifier. */
 export function isShortcut(event: KeyboardEvent, key: string): boolean {
     return !event.repeat && !event.isComposing && !event.shiftKey && !event.altKey
-        && (isApple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
+        && (event.metaKey !== event.ctrlKey)
         && event.key.toLowerCase() === key.toLowerCase();
 }
 

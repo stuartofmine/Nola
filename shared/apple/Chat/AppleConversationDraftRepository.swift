@@ -7,7 +7,17 @@ import Darwin
 // MARK: - Shared Draft Storage Primitives
 
 nonisolated enum AppleDraftStorage {
-    static let queue = DispatchQueue(label: "nola.conversation-drafts", qos: .utility)
+    private static let queueKey = DispatchSpecificKey<UInt8>()
+    static let queue: DispatchQueue = {
+        let q = DispatchQueue(label: "nola.conversation-drafts", qos: .utility)
+        q.setSpecific(key: queueKey, value: 1)
+        return q
+    }()
+    static func drainPendingWrites() {
+        if DispatchQueue.getSpecific(key: queueKey) == nil {
+            queue.sync {}
+        }
+    }
     static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -368,6 +378,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     private func fencePendingSave(for owner: ConversationComposerDraftStore.Owner? = nil) {
         if let owner { coalescer.fence(key: owner) } else { coalescer.fenceAll() }
+        AppleDraftStorage.drainPendingWrites()
     }
     func stageSubmission(owner: ConversationComposerDraftStore.Owner, conversationID: UUID, userMessageID: UUID,
                          configurationRevision: Int64?, draft: ConversationComposerDraftStore.Draft) throws -> ConversationDraftSubmissionTicket {

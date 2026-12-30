@@ -161,6 +161,15 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         let hosting = NSHostingView(rootView: wrapped)
         hosting.frame = NSRect(origin: .zero, size: size)
+        func stopThreadedAnimations(in root: NSView) {
+            if let indicator = root as? NSProgressIndicator {
+                indicator.usesThreadedAnimation = false
+                indicator.stopAnimation(nil)
+            }
+            for subview in root.subviews {
+                stopThreadedAnimations(in: subview)
+            }
+        }
         let window = NSWindow(
             contentRect: hosting.frame,
             styleMask: [.titled, .closable, .resizable],
@@ -168,16 +177,22 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             defer: false
         )
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         window.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         window.contentView = hosting
         defer {
+            stopThreadedAnimations(in: hosting)
+            hosting.rootView = AnyView(EmptyView())
+            hosting.layoutSubtreeIfNeeded()
             window.contentView = nil
+            window.orderOut(nil)
             window.close()
         }
         window.orderBack(nil)
         try await Task.sleep(for: .milliseconds(150))
         window.displayIfNeeded()
         hosting.layoutSubtreeIfNeeded()
+        stopThreadedAnimations(in: hosting)
         try await interact?(hosting)
         hosting.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(hosting.bounds.width, 0, "\(label): rendered width must be > 0")

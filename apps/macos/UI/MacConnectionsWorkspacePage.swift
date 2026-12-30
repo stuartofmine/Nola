@@ -188,14 +188,17 @@ final class MacConnectionSharing {
                   let url = URL(string: "https://account.nola.top/#mac=" + link.proof) else {
                 throw URLError(.badServerResponse)
             }
+            let expectedNonce = String(parts[2])
             do {
                 let result = try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
+                NSApplication.shared.activate(ignoringOtherApps: true)
                 if result.host == "cancel" { return }
-                guard result.host == "linked", result.path == "/" + String(parts[2]), status?.room_id == room else {
+                guard result.host == "linked", result.path == "/" + expectedNonce, status?.room_id == room else {
                     throw URLError(.badServerResponse)
                 }
                 noticeKey = "connections.share.accountLinked"
             } catch ASWebAuthenticationSessionError.canceledLogin {
+                NSApplication.shared.activate(ignoringOtherApps: true)
                 return
             }
         }
@@ -669,6 +672,7 @@ struct MacConnectionsWorkspacePage: View {
     private enum ShareTargetKind: String, CaseIterable, Identifiable {
         case mobile
         case client
+        case worker
         var id: String { rawValue }
     }
 
@@ -681,6 +685,7 @@ struct MacConnectionsWorkspacePage: View {
     private enum RemoteConnectMode: String, CaseIterable, Identifiable {
         case quick
         case manual
+        case asWorker
         var id: String { rawValue }
     }
 
@@ -750,18 +755,22 @@ struct MacConnectionsWorkspacePage: View {
     ) {
         self.managedServer = managedServer ?? .shared
         let receiving = initialRemoteModeRaw == "asWorker"
-        let section: MacConnectionsSection = preferWorker || receiving ? .workerPairing : requestedSection
+        let wantsWorkerShare = !receiving && (preferWorker || requestedSection == .workerPairing)
+        let normalizedSection: MacConnectionsSection = receiving ? .remoteHost : (requestedSection == .workerPairing ? .sharing : requestedSection)
         _receivingWorkerTasks = State(initialValue: receiving)
+        _shareTarget = State(initialValue: wantsWorkerShare ? .worker : .mobile)
         _sharing = State(initialValue: initialSharing)
-        self.requestedSection = section
+        self.requestedSection = requestedSection
         self.sectionRequestRevision = sectionRequestRevision
         self.initialShowsLanDiscovery = initialShowsLanDiscovery
         self.onOpenHostChats = onOpenHostChats
         self.onSectionChanged = onSectionChanged
-        _activeSection = State(initialValue: section)
+        _activeSection = State(initialValue: normalizedSection)
         _advancedShareExpanded = State(initialValue: initialAdvancedShareExpanded)
         _cliGuideExpanded = State(initialValue: initialCliGuideExpanded)
-        if let raw = initialRemoteModeRaw, let mode = RemoteConnectMode(rawValue: raw) {
+        if receiving {
+            _remoteMode = State(initialValue: .asWorker)
+        } else if let raw = initialRemoteModeRaw, let mode = RemoteConnectMode(rawValue: raw) {
             _remoteMode = State(initialValue: mode)
         }
         let controller = MacHostConnectionController(configurationStore: hostConfigurationStore)
@@ -791,14 +800,10 @@ struct MacConnectionsWorkspacePage: View {
                 VStack(alignment: .leading, spacing: 18) {
                     directionHeader
                     switch activeSection {
-                    case .sharing:
+                    case .sharing, .workerPairing:
                         sharingSection
                     case .remoteHost:
                         remoteHostSection
-                    case .workerPairing:
-                        workerDirectionPicker
-                        if receivingWorkerTasks { asWorkerCard }
-                        else { sharingSection }
                     }
                 }
                 .frame(maxWidth: 920, alignment: .leading)
@@ -812,9 +817,14 @@ struct MacConnectionsWorkspacePage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacDesignColor.canvas)
         .onChange(of: sectionRequestRevision) { _, _ in
-            activeSection = requestedSection
-            if requestedSection == .workerPairing { receivingWorkerTasks = false }
-            if requestedSection == .sharing { shareTarget = .mobile }
+            if requestedSection == .workerPairing {
+                activeSection = .sharing
+                shareTarget = .worker
+                receivingWorkerTasks = false
+            } else {
+                activeSection = requestedSection
+                if requestedSection == .sharing { shareTarget = .mobile }
+            }
         }
         .onChange(of: activeSection) { _, section in
             onSectionChanged?(section)
@@ -925,12 +935,17 @@ struct MacConnectionsWorkspacePage: View {
 
     /// Always point from the device sending instructions to the device running the task.
     private var directionHeader: some View {
-        let receiving = activeSection == .workerPairing && receivingWorkerTasks
-        let phone = activeSection == .sharing && shareTarget == .mobile
-        let inbound = activeSection == .sharing || receiving
+        let receiving = activeSection == .remoteHost && remoteMode == .asWorker
+        let forWorkerShare = activeSection != .remoteHost && shareTarget == .worker
+        let phone = activeSection != .remoteHost && shareTarget == .mobile
+        let inbound = (activeSection != .remoteHost && !forWorkerShare) || receiving
         let thisMac = relayLabel("connections.nav.thisMac")
         let other = relayLabel(phone ? "connections.share.kind.mobileTitle" : "connections.share.kind.clientTitle")
-        let guide = receiving ? relayLabel("connections.remote.asWorkerGuide") : activeSection.guide(locale: locale)
+        let guide: String = {
+            if receiving { return relayLabel("connections.remote.asWorkerGuide") }
+            if forWorkerShare { return MacConnectionsSection.workerPairing.guide(locale: locale) }
+            return activeSection.guide(locale: locale)
+        }()
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 13) {
                 Label(inbound ? other : thisMac, systemImage: phone ? "iphone" : "desktopcomputer")
@@ -950,8 +965,8 @@ struct MacConnectionsWorkspacePage: View {
     private var stickySubNavBar: some View {
         HStack {
             HStack(spacing: 4) {
-                ForEach(MacConnectionsSection.allCases) { section in
-                    let isSelected = activeSection == section
+                ForEach(MacConnectionsSection.primarySections) { section in
+                    let isSelected = (activeSection == .remoteHost ? .remoteHost : .sharing) == section
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                             activeSection = section
@@ -1052,7 +1067,7 @@ struct MacConnectionsWorkspacePage: View {
                         .task(id: sharing.waiting) {
                             // Bind the reader to the visible host, including the first render after startup.
                             while !Task.isCancelled {
-                                let includeWorker = activeSection == .workerPairing || sharing.worker.invitation != nil
+                                let includeWorker = shareTarget == .worker || sharing.worker.invitation != nil
                                 await sharing.refresh(includeWorker: includeWorker)
                                 let initializing = (!sharing.readFailed && sharing.status == nil)
                                     || (includeWorker && !sharing.worker.readFailed && !sharing.worker.loaded)
@@ -1214,7 +1229,7 @@ struct MacConnectionsWorkspacePage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-        let forWorker = activeSection == .workerPairing
+        let forWorker = shareTarget == .worker
         if sharing.noticeKey == "connections.share.addressChanged" {
             Label(relayLabel("connections.share.addressChanged"), systemImage: "arrow.triangle.2.circlepath")
                 .font(bodyFont)
@@ -1241,27 +1256,33 @@ struct MacConnectionsWorkspacePage: View {
                 .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
 
-        if forWorker {
+        HStack(spacing: 12) {
+            shareChoiceCard(
+                kind: .mobile, icon: "iphone",
+                title: relayLabel("connections.share.kind.mobileTitle"),
+                desc: relayLabel("connections.share.kind.mobileDesc")
+            )
+            shareChoiceCard(
+                kind: .client, icon: "laptopcomputer",
+                title: relayLabel("connections.share.kind.clientTitle"),
+                desc: relayLabel(info.canConnectDirectly ? "connections.share.kind.clientDesc" : "connections.share.mobile.lanTitle")
+            )
+            shareChoiceCard(
+                kind: .worker, icon: "cpu",
+                title: relayLabel("connections.share.kind.workerTitle"),
+                desc: relayLabel("connections.share.kind.workerDesc")
+            )
+            .accessibilityIdentifier("connections.share.kind.worker")
+        }
+
+        switch shareTarget {
+        case .mobile:
+            mobileStepCard(sharing)
+        case .client:
+            if info.canConnectDirectly { clientStepCard(info: info) }
+            else { localOnlyGuide }
+        case .worker:
             workerStepCard(sharing)
-        } else {
-            HStack(spacing: 12) {
-                shareChoiceCard(
-                    kind: .mobile, icon: "iphone",
-                    title: relayLabel("connections.share.kind.mobileTitle"),
-                    desc: relayLabel("connections.share.kind.mobileDesc")
-                )
-                shareChoiceCard(
-                    kind: .client, icon: "laptopcomputer",
-                    title: relayLabel("connections.share.kind.clientTitle"),
-                    desc: relayLabel(info.canConnectDirectly ? "connections.share.kind.clientDesc" : "connections.share.mobile.lanTitle")
-                )
-            }
-            switch shareTarget {
-            case .mobile: mobileStepCard(sharing)
-            case .client:
-                if info.canConnectDirectly { clientStepCard(info: info) }
-                else { localOnlyGuide }
-            }
         }
 
         // A worker token allows task execution only. It is not a client login.
@@ -2016,6 +2037,10 @@ struct MacConnectionsWorkspacePage: View {
                         modePill(selected: remoteMode == .manual, icon: "keyboard", label: relayLabel("connections.remote.modeManual")) {
                             remoteMode = .manual
                         }
+                        modePill(selected: remoteMode == .asWorker, icon: "cpu", label: relayLabel("connections.remote.modeAsWorker")) {
+                            remoteMode = .asWorker
+                        }
+                        .accessibilityIdentifier("connections.remote.asWorker")
                     }
                     .padding(4)
                     .background(
@@ -2030,6 +2055,8 @@ struct MacConnectionsWorkspacePage: View {
                     quickConnectCards
                 case .manual:
                     manualConnectCard
+                case .asWorker:
+                    asWorkerCard
                 }
             }
         }

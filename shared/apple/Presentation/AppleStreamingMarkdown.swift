@@ -486,6 +486,9 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         }
     }
 
+    /// Compares bytes: an accent or a skin tone that arrives later joins the last character on the screen.
+    private func continues(_ content: String) -> Bool { content.utf8.starts(with: displayedText.utf8) }
+
     /// Shows the next part of the waiting text. Returns false if it is too early for any.
     private func reveal(elapsed: TimeInterval, at now: Date) -> Bool {
         let content = authoritativeContent
@@ -503,10 +506,10 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
     func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
         if !next.isStreaming {
-            let continues = snapshot.isStreaming && !displayedText.isEmpty && next.content.hasPrefix(displayedText)
+            let goesOn = snapshot.isStreaming && !displayedText.isEmpty && continues(next.content)
             authoritativeContent = next.content
             authoritativeStreaming = false
-            if continues && hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
+            if goesOn && hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
             return
         }
 
@@ -519,7 +522,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             return
         }
 
-        if !next.content.hasPrefix(displayedText) || next.content.utf8.count < displayedText.utf8.count {
+        if !continues(next.content) {
             // A retry starts again from the beginning.
             displayedText = ""
             paceCarry = 0
@@ -551,15 +554,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             return
         }
         let rawDelta = lastTickDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
-        // On iOS, commit SwiftUI streaming snapshots at ~30Hz (~33ms) so ProMotion 120Hz
-        // displays don't execute 120 full SwiftUI/TextKit layout passes per second while the
-        // native CADisplayLink ink fade still glides at full 60/120Hz inside UITextView.
-        #if os(iOS)
-        let minCommitInterval: TimeInterval = 0.032
-        #else
-        let minCommitInterval: TimeInterval = 0.001
-        #endif
-        guard rawDelta >= minCommitInterval else { return }
+        guard rawDelta >= 0.001 else { return }
         lastTickDate = now
         guard reveal(elapsed: rawDelta, at: now) else { return }
         if authoritativeStreaming || hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
@@ -576,7 +571,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
 nonisolated enum AppleStreamingRevealTiming {
     static let duration: TimeInterval = 0.20
-    static let completionDuration: TimeInterval = 0.08
+    static let completionDuration: TimeInterval = 0.16
     #if os(iOS)
     static let maximumAnimatedCharacters = 96
     static let glyphsPerDraw = 4

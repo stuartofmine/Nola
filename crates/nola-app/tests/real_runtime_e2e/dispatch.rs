@@ -69,7 +69,7 @@ impl Host {
         let items: Vec<Value> = items.as_array().unwrap().iter().map(|item| {
             let mut item = item.clone();
             item["title"] = item["id"].clone();
-            item["backend"] = json!("claude_code");
+            if item["backend"].is_null() { item["backend"] = json!("claude_code"); }
             item
         }).collect();
         let (status, made) = self.post("runs", json!({"title": "E2E", "workspace_root": root, "merge_policy": policy, "items": items}));
@@ -546,24 +546,15 @@ fn real_dispatch_outlives_the_program_that_started_it() {
     assert!(slow["status"] == "cancelled" && text(&slow["error"]).contains("was closed"), "{slow:#}");
 }
 
-/// The agent is too busy to describe itself at first, and leaves a service
-/// running that keeps its output open.
+/// Looking at an agent that is slow, and that leaves a service running which keeps
+/// its output open, holds nothing up. Its work goes on in the conversation it began.
 #[cfg(unix)]
 #[test]
-fn real_busy_agent_is_asked_again_and_its_service_holds_nothing_up() {
+fn real_agent_of_the_open_protocol_works_for_a_run_and_its_service_holds_nothing_up() {
     let host = Host::start();
-    let (agent, asked, service) = (host.home.join("opencode.sh"), host.home.join("asked"), host.home.join("service.pid"));
-    std::fs::write(&agent, format!(r#"#!/bin/sh
-case "$*" in
-  --version) sleep 60 & echo $! > "{service}"; echo "opencode 1.2.3"; exit ;;
-  *--help) echo "$*" >> "{asked}"; [ "$(wc -l < "{asked}")" -gt 2 ] || sleep 60; echo "Usage: --standalone --auto"; exit ;;
-  models*) echo "demo/one"; exit ;;
-esac
-echo "ARGS $*" >> "{log}"
-echo '{{"type":"text","sessionID":"s1","part":{{"id":"p1","type":"text","text":"done"}}}}'
-echo '{{"type":"result","sessionID":"s1"}}'
-"#, service = service.display(), asked = asked.display(), log = host.log.display())).unwrap();
-    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (agent, real, service) = (host.home.join("opencode.sh"), host.home.join("opencode.py"), host.home.join("service.pid"));
+    super::agent_programs::put_program(&real, super::agent_programs::OPEN);
+    super::agent_programs::put_program(&agent, &format!("#!/bin/sh\nif [ \"$1\" = --version ]; then sleep 60 & echo $! > '{}'; fi\nexec '{}' \"$@\"\n", service.display(), real.display()));
     assert!(host.http.put(format!("{}/api/execution-backends/opencode/profile", host.base)).header("Origin", &host.base)
         .json(&json!({"custom_binary_path": agent})).send().unwrap().status().is_success());
 
@@ -575,14 +566,18 @@ echo '{{"type":"result","sessionID":"s1"}}'
     assert!(listed.to_string().contains("1.2.3"), "{listed:#}");
     assert!(took < Duration::from_secs(15), "listing agents waited for a service: {took:?}");
 
-    for title in ["first", "second"] {
-        let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": host.repo, "merge_policy": "cautious",
-            "items": [{"id": title, "title": title, "backend": "opencode", "prompt": "Read it.", "workspace_mode": "inherit"}]}));
-        assert_eq!(status, 200, "{made}");
-        let done = host.finished(text(&made["run"]["id"]));
-        assert_eq!(done["run"]["status"], "completed", "{done:#}");
-    }
-    let log = std::fs::read_to_string(&host.log).unwrap();
-    let last = log.lines().last().unwrap();
-    assert!(last.contains("--auto") && last.contains("--standalone"), "one missed answer decided every later run: {log}");
+    // A task has nobody to ask. What is refused does not end it, and the rest of the work is done.
+    let (run, _) = host.dispatch(&host.repo, "cautious", json!([
+        {"id": "write", "backend": "opencode", "model": "demo/two", "prompt": "inside"},
+        {"id": "leave", "backend": "opencode", "prompt": "outside", "workspace_mode": "inherit"}]));
+    let done = host.finished(&run);
+    let (write, leave) = (item(&done, "write"), item(&done, "leave"));
+    assert!(write["status"] == "ready_to_merge" && write["steps"] == 1, "{done:#}");
+    assert!(leave["status"] == "completed" && leave.to_string().contains("I go another way."), "{done:#}");
+    // More work for the same agent goes to the same conversation.
+    let (status, _) = host.post(&format!("work/{}/followup", text(&leave["id"])), json!({"prompt": "choices"}));
+    assert_eq!(status, 200);
+    host.finished(&run);
+    let heard = std::fs::read_to_string(host.home.join("heard")).unwrap();
+    assert!(heard.contains("session/resume") && heard.contains("demo/two"), "{heard}");
 }

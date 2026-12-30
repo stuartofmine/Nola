@@ -157,7 +157,7 @@ pub(super) fn dispatch_projection_snapshot(
     let sessions = if scope_type == "root_conversations" {
         store.list_root_directory(200)
     } else {
-        store.conversation_page(200, 0, false, false)
+        store.conversation_page(200, 0, true, false)
     }
     .storage_err()?;
     let conversations: Vec<Value> = crate::web_api::sessions_to_conversation_json(store, &sessions);

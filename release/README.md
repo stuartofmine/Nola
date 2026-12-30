@@ -23,9 +23,26 @@ cargo metadata --locked --no-deps --format-version 1 >/dev/null
 
 Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/releases/windows-release.yml` 同步至公开仓库的 `.github/workflows/windows-release.yml`，其他公开工作流照常保留。发布 Release 或手动指定标签时，Windows 仅构建并上传 x64 CPU 桌面安装包（`Nola-windows-x86_64-V-setup.exe`），暂不发布 Windows CLI 压缩包。CUDA 版仍可在本地手动构建。
 
-### 2. 准备制品
+### 2. 单通预构建与准备制品（每个目标架构仅编译一次 Core）
 
-将以下最终文件放入同一个 `PACKAGES` 目录。在对应系统或架构上验收安装、启动以及 CLI 的 `--version`。签名前检查应用版本和构建号，避免把旧二进制按新版本重命名。
+默认使用统一预构建入口 `scripts/releases/stage_release.sh`（或直接运行 `scripts/releases/finalize_release.sh "$VERSION"` 自动调用预构建）：
+
+```sh
+./scripts/releases/stage_release.sh "$VERSION"
+# 或一键完成预构建、公开源码同步、并行签名公证与 GitHub Release 发布：
+./scripts/releases/finalize_release.sh "$VERSION" [--replace] [--no-stage]
+```
+
+单通构建保证每个目标平台的 Rust Core（`nola-app`）仅编译一次，不产生跨阶段失效或无用产物链接：
+
+- **Web 静态前端**：`apps/web/frontend` 仅构建并经 `package_cli.py` 校验一次，供全部 macOS / Linux CLI 归档复用。
+- **macOS (`aarch64-apple-darwin` / `x86_64-apple-darwin`)**：通过共享缓存包装器 `nola_cargo` 与统一 `MACOSX_DEPLOYMENT_TARGET=15.0`、`CARGO_INCREMENTAL=0` 单通执行 `--bin nola --lib`，产出的 `nola` 与 `libnola_app.a` 同时供独立 CLI 公证包和后续 `xcodebuild archive`（`NolaCore` + `NolaRuntime` 串行复用，`0` 个 Rust crate 重编）直接命中 `Fresh`。两套 macOS CLI 公证请求并行提交至 Apple Notary。
+- **Android (`arm64-v8a`)**：固定 `NOLA_ANDROID_ABIS=arm64-v8a` 且 `build_android_core.sh` 全配置仅产出 `staticlib`（`cargo rustc --lib --crate-type=staticlib`），跳过未使用的 `x86_64` 模拟器架构及 `rlib`/`cdylib`（`libnola_app.so`）Thin-LTO 链接。
+- **iOS (`iphoneos` / `iphonesimulator`)**：`build_apple_core.sh` 全配置仅产出 `staticlib`，跳过未使用的 `libnola_app.dylib` 链接。
+- **Linux (`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`)**：经 `cargo zigbuild` 仅构建 `--bin nola`，不重复构建库目标或前端静态资源。
+- **Windows (`windows-release.yml`)**：GitHub Actions 同时缓存根 workspace `target`、`apps/windows/src-tauri/target` 与 `srt-win` 沙盒辅助程序产物。
+
+最终 `build/releases/$VERSION/packages` 目录包含以下制品；签名前自动核对应用版本和构建号，避免把旧二进制按新版本重命名。
 
 | 文件（V 表示版本） | 构建和验收 |
 | --- | --- |

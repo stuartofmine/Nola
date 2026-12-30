@@ -168,7 +168,7 @@ export function createAdaptiveStreamPacer(
             return;
         }
         // Phones lay out new text about 30 times a second. The fade still runs on every frame.
-        if (coarse && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
+        if (coarse && !ending && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
         const dt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
         lastTick = now;
 
@@ -243,7 +243,7 @@ export function createAdaptiveStreamPacer(
 /** Presentation-only ink reveal. */
 export const TEXT_REVEAL_MS = 200;
 export const TEXT_COMPLETION_MS = replyMotion.leaveMs;
-export const MAX_REVEAL_PIECES = 32;
+export const MAX_REVEAL_PIECES = 48;
 const GRAPHEMES_PER_PIECE = 4;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;

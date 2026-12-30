@@ -1434,6 +1434,26 @@ pub fn apply_audited_worker_patch(
         SpawnGatekeeper::validate_batch(&checks, &cluster).map_err(|e| ("spawn_gate_rejected", e))?;
         Some((checks, cluster))
     } else { None };
+    for rel in &touched {
+        let mut cursor = sandbox.clone();
+        for comp in std::path::Path::new(rel).components() {
+            cursor.push(comp);
+            if let Ok(meta) = std::fs::symlink_metadata(&cursor) {
+                if meta.file_type().is_symlink() {
+                    return Err((
+                        "patch_audit_rejected",
+                        format!("patch target '{rel}' traverses symlink '{}'", cursor.display()),
+                    ));
+                }
+            }
+        }
+        if !nola_tools::path_within_workspace(&sandbox, &cursor) {
+            return Err((
+                "patch_audit_rejected",
+                format!("patch target '{rel}' escapes sandbox root"),
+            ));
+        }
+    }
     let patch_arg = patch_path.to_string_lossy().to_string();
     run_git(&sandbox, &["apply", "--check", &patch_arg])
         .map_err(|e| ("git_apply_failed", e))?;

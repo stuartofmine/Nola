@@ -92,7 +92,8 @@ def composer_bindings():
            "/** `usage` is what may follow the name, per language. It is empty when nothing may. */",
            "export const coreComposerCommands: readonly {",
            "    command: string; aliases: readonly string[]; usage: readonly string[]; category: string;",
-           "    allowMidRun: boolean; requiresActiveConversation: boolean; descriptions: readonly string[];",
+           "    allowMidRun: boolean; midRunScope: 'never' | 'alone' | 'always';",
+           "    requiresActiveConversation: boolean; descriptions: readonly string[];",
            "}[] = ["]
     metadata = []
     for row in slash_commands():
@@ -109,7 +110,8 @@ def composer_bindings():
                       f"ComposerCommandExtent.{row['opens_screen']}, listOf({text[1:-1]})),")
         slashed = json.dumps(["/" + alias for alias in row["aliases"]])
         web.append(f'    {{ command: "/{name}", aliases: {slashed}, usage: {usage}, category: "{row["group"]}", '
-                   f'allowMidRun: {str(row["during_reply"] != "never").lower()}, requiresActiveConversation: {needs}, descriptions: {text} }},')
+                   f'allowMidRun: {str(row["during_reply"] != "never").lower()}, midRunScope: "{row["during_reply"]}", '
+                   f'requiresActiveConversation: {needs}, descriptions: {text} }},')
     swift += ["", "    var id: String { rawValue }",
               "    /// `usage` is what may follow the name, per language. It is empty when nothing may.",
               "    var metadata: (aliases: [String], usage: [String], duringReply: ComposerCommandExtent, requiresConversation: Bool,",

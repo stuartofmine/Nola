@@ -285,9 +285,46 @@ fn is_quota_exhausted(status: u16, body: &str) -> bool {
     status == 429 && ["insufficient_quota", "billing_hard_limit_reached"].iter().any(|code| body.contains(code))
 }
 
+/// Parse an RFC 9110 IMF-fixdate (`Wed, 21 Oct 2015 07:28:00 GMT`) into Unix epoch milliseconds.
+fn parse_imf_fixdate_ms(raw: &str) -> Option<u64> {
+    let body = raw.trim().split_once(',')?.1.trim();
+    let mut parts = body.split_whitespace();
+    let day: u64 = parts.next()?.parse().ok()?;
+    let month: u64 = match parts.next()? {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut hms = parts.next()?.split(':');
+    let hour: u64 = hms.next()?.parse().ok()?;
+    let min: u64 = hms.next()?.parse().ok()?;
+    let sec: u64 = hms.next()?.parse().ok()?;
+    if parts.next()? != "GMT" || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 || year < 1970 {
+        return None;
+    }
+    // Howard Hinnant civil-from-days inverse (days since 1970-01-01).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 { return None; }
+    let total_secs = (days as u64).checked_mul(86_400)?.checked_add(hour * 3600 + min * 60 + sec.min(59))?;
+    total_secs.checked_mul(1000)
+}
+
 /// How long the provider asks to wait, from its headers or the text of a rate limit.
 fn requested_delay_ms(headers: &reqwest::header::HeaderMap, body: &str) -> Option<u64> {
     let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<f64>().ok();
+    let http_date = || {
+        let raw = headers.get("retry-after")?.to_str().ok()?;
+        let target_ms = parse_imf_fixdate_ms(raw)?;
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+        Some(target_ms.saturating_sub(now_ms) as f64)
+    };
     let spoken = || {
         let lower = body.to_ascii_lowercase();
         let rest = lower.split_once("try again in ")?.1;
@@ -296,8 +333,12 @@ fn requested_delay_ms(headers: &reqwest::header::HeaderMap, body: &str) -> Optio
         let unit = rest[digits..].trim_start();
         if unit.starts_with("ms") || unit.starts_with("milli") { Some(value) } else if unit.starts_with('s') { Some(value * 1000.0) } else { None }
     };
-    number("retry-after-ms").or_else(|| number("retry-after").map(|s| s * 1000.0)).or_else(spoken)
-        .filter(|ms| ms.is_finite() && *ms >= 0.0).map(|ms| (ms as u64).min(MAX_REQUESTED_DELAY_MS))
+    number("retry-after-ms")
+        .or_else(|| number("retry-after").map(|s| s * 1000.0))
+        .or_else(http_date)
+        .or_else(spoken)
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .map(|ms| (ms as u64).min(MAX_REQUESTED_DELAY_MS))
 }
 
 fn should_try_fallback(err: &LlmError) -> bool {

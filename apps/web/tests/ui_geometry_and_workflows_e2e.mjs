@@ -1666,8 +1666,14 @@ async function run() {
         // ==================================================================
         // Suite 6: Dark & Light Theme Contrast + Narrow Viewport (720x800)
         // ==================================================================
-        const themeToggleBtn = page.locator('.sidebar-tools .appearance-toggle');
-        await themeToggleBtn.waitFor({ state: 'visible' });
+        const setPageAppearance = async (mode) => {
+            await page.evaluate((m) => {
+                localStorage.setItem('nola.appearance', m);
+                document.documentElement.dataset.appearance = m;
+                window.dispatchEvent(new StorageEvent('storage', { key: 'nola.appearance', newValue: m }));
+            }, mode);
+            await page.waitForTimeout(150);
+        };
 
         const measureTheme = async () =>
             page.evaluate(() => {
@@ -1683,16 +1689,7 @@ async function run() {
             });
 
         // Toggle explicitly to dark and light so both themes are guaranteed verified & screenshotted
-        let themeA = await measureTheme();
-        await themeToggleBtn.click();
-        await page.waitForTimeout(150);
-        let themeB = await measureTheme();
-
-        const darkTheme = themeB.appearance === 'dark' ? themeB : themeA;
-        if (themeB.appearance !== 'dark') {
-            await themeToggleBtn.click();
-            await page.waitForTimeout(150);
-        }
+        await setPageAppearance('dark');
         const darkMeasured = await measureTheme();
         assert.equal(darkMeasured.appearance, 'dark', `Expected dark appearance, got ${JSON.stringify(darkMeasured)}`);
         const darkBg = parseRgb(darkMeasured.bg);
@@ -1704,8 +1701,7 @@ async function run() {
         await assertNoHorizontalOverflow(page, 'suite6-dark-theme');
         await snap(page, 'web-rewrite-06a-dark-theme.png');
 
-        await themeToggleBtn.click();
-        await page.waitForTimeout(150);
+        await setPageAppearance('light');
         const lightMeasured = await measureTheme();
         assert.equal(lightMeasured.appearance, 'light', `Expected light appearance, got ${JSON.stringify(lightMeasured)}`);
         const lightBg = parseRgb(lightMeasured.bg);
@@ -1943,7 +1939,7 @@ async function run() {
         assert.ok(!JSON.stringify(firstPayload).includes('附件正文'));
         const historyButton = page.locator('.messages-list > button.toolbar-btn');
         const transcript = page.locator('.transcript');
-        await page.getByText('文档问题 164', { exact: true }).waitFor();
+        await transcript.getByText('文档问题 164', { exact: true }).waitFor();
         assert.equal(await page.locator('.messages-list .message').count(), 80);
         // Reaching the top loads earlier messages by itself. Hold that read to
         // record where the reader is, then release it.
@@ -1984,7 +1980,7 @@ async function run() {
 
         for (const appearance of ['light', 'dark']) {
             await page.setViewportSize({ width: 1280, height: 800 });
-            if ((await measureTheme()).appearance !== appearance) await themeToggleBtn.click();
+            if ((await measureTheme()).appearance !== appearance) await setPageAppearance(appearance);
             for (const width of [1280, 390]) {
                 await page.setViewportSize({ width, height: 844 });
                 await transcript.evaluate(el => { el.scrollTop = 0; });
@@ -2041,7 +2037,7 @@ async function run() {
             }
             if (pass === 1) {
                 await otherRow.locator('button.conversation').click();
-                await page.getByText('文档问题 164', { exact: true }).waitFor();
+                await transcript.getByText('文档问题 164', { exact: true }).waitFor();
             }
         }
 

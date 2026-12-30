@@ -31,18 +31,22 @@
     const canShareAddress = hostOrigin && !isLoopbackHostname(hostOrigin.hostname) &&
         !['0.0.0.0', '[::]'].includes(hostOrigin.hostname);
     type Section = 'sharing' | 'remoteHost' | 'workerPairing';
-    // Preserve direct links from task views and older desktop builds.
+    // Preserve direct links from task views and older desktop builds while presenting
+    // a clean 2-tab mental model (`sharing` vs `remoteHost`).
     const section = $derived.by((): Section => {
         const requested = url.searchParams.get('section');
-        if (requested === 'workerPairing' || requested === 'remoteHost' && desktop && url.searchParams.get('mode') === 'asWorker'
-            || requested !== 'remoteHost' && url.searchParams.get('target') === 'worker') return 'workerPairing';
+        if (desktop && url.searchParams.get('mode') === 'asWorker' && (requested === 'workerPairing' || requested === 'remoteHost')) {
+            return 'remoteHost';
+        }
+        if (requested === 'workerPairing' || requested !== 'remoteHost' && url.searchParams.get('target') === 'worker') return 'workerPairing';
         if (requested === 'remoteHost' || viaRelay || session && !session.authenticated ||
             !requested && phone && session && !session.localTrust) return 'remoteHost';
         return 'sharing';
     });
+    const topSection = $derived<'sharing' | 'remoteHost'>(section === 'remoteHost' ? 'remoteHost' : 'sharing');
     const worker = $derived(section === 'workerPairing');
-    const asWorker = $derived(worker && desktop && url.searchParams.get('mode') === 'asWorker');
-    const sharing = $derived(!asWorker && section !== 'remoteHost');
+    const asWorker = $derived(topSection === 'remoteHost' && desktop && url.searchParams.get('mode') === 'asWorker');
+    const sharing = $derived(topSection === 'sharing');
     let hostAddress = $state('');
     let checkAddress = $state(false);
     let blockedAddress = $state('');
@@ -83,8 +87,9 @@
     const directions = [
         {key: 'sharing', label: 'shareHost', short: 'mobileShort', icon: 'in'},
         {key: 'remoteHost', label: 'remoteHost', short: 'remoteShort', icon: 'out'},
-        {key: 'workerPairing', label: 'workerPairing', short: 'workerShort', icon: 'tasks'},
     ] as const;
+    let pendingAccountNonce = $state('');
+    let accountLinked = $state(false);
     const platforms: WorkerOS[] = ['windows', 'macos', 'linux'];
     const hostCommand = 'nola server --host 0.0.0.0 --port 5001';
     let confirmation = $state<ConfirmationHandle>();
@@ -99,9 +104,9 @@
     async function select(key: Section, receive = false) {
         const changed = section !== key || asWorker !== receive;
         const next = new URL(url);
-        next.searchParams.set('section', key);
+        next.searchParams.set('section', receive ? 'remoteHost' : key);
         next.searchParams.delete('target');
-        if (key === 'workerPairing' && receive) next.searchParams.set('mode', 'asWorker');
+        if (receive) next.searchParams.set('mode', 'asWorker');
         else next.searchParams.delete('mode');
         copied = copyError = '';
         page.replace(next);
@@ -337,18 +342,63 @@
         return () => clearTimeout(timer);
     });
 
+    function handleAccountCallback(event: Event) {
+        const raw = (event as CustomEvent<string>).detail ?? '';
+        if (!raw.startsWith('nola-account://')) return;
+        if (raw.startsWith('nola-account://linked/')) {
+            const nonce = raw.slice('nola-account://linked/'.length).split(/[?#]/)[0];
+            if (!pendingAccountNonce || nonce === pendingAccountNonce) {
+                accountLinked = true;
+                pendingAccountNonce = '';
+                notice = 'settings.connections.share.accountLinked';
+                void poll?.refresh(true);
+            }
+        } else if (raw.startsWith('nola-account://cancel/')) {
+            pendingAccountNonce = '';
+        }
+    }
+
+    $effect(() => {
+        if (typeof window === 'undefined') return;
+        window.addEventListener('nola:account-callback', handleAccountCallback);
+        if (url.searchParams.get('account_linked') === '1') {
+            accountLinked = true;
+            notice = 'settings.connections.share.accountLinked';
+            const cleaned = new URL(url);
+            cleaned.searchParams.delete('account_linked');
+            page.replace(cleaned);
+        }
+        return () => window.removeEventListener('nola:account-callback', handleAccountCallback);
+    });
+
     function linkAccount() {
         if (!status || busy || !manageable || !page.active()) return;
         const room = status.room_id;
-        const popup = window.open('about:blank', '_blank');
-        if (popup) popup.opener = null;
+        // On Web, open a script-owned popup WITHOUT severing `popup.opener = null` so
+        // `window.close()` on `account.nola.top` succeeds; on Windows Tauri, launch `#mac=`
+        // in the system browser so `nola-account://linked/<nonce>` wakes & focuses Nola.
+        const popup = desktop ? null : window.open('about:blank', 'nola_account_link', 'popup=yes,width=500,height=740');
         void change('account', async () => {
             try {
                 const {proof} = await api<{proof: string}>('/api/relay/account-link', {method: 'POST', body: '{}', cache: 'no-store'});
                 if (!proof.startsWith(room + '.') || !alive || room !== status?.room_id) throw new Error();
-                const target = 'https://account.nola.top/#' + (popup ? 'web' : 'tab') + '=' + encodeURIComponent(proof);
-                if (popup) popup.location.replace(target);
-                else window.location.assign(target);
+                const parts = proof.split('.');
+                pendingAccountNonce = parts[2] ?? '';
+                const mode = desktop ? 'mac' : (popup ? 'web' : 'tab');
+                const ret = !desktop ? '?ret=' + encodeURIComponent(window.location.origin + '/connections?account_linked=1') : '';
+                const target = 'https://account.nola.top/' + ret + '#' + mode + '=' + encodeURIComponent(proof);
+                if (popup) {
+                    popup.location.replace(target);
+                    const watch = setInterval(() => {
+                        if (!alive) { clearInterval(watch); return; }
+                        if (popup.closed) {
+                            clearInterval(watch);
+                            void poll?.refresh(true);
+                        }
+                    }, 600);
+                } else {
+                    window.location.assign(target);
+                }
             } catch (error) {
                 popup?.close();
                 throw error;
@@ -774,11 +824,15 @@
                     <button type="button" onclick={() => configure({reset_relays: true})}>{t($locale, 'settings.relay.resetServers')}</button>
                 {/if}
             </fieldset>
-            {#if section === 'sharing' && manageable && !relayFailed && !custom && relay.relays.every(officialRelay)
+            {#if topSection === 'sharing' && manageable && !relayFailed && !custom && relay.relays.every(officialRelay)
                 && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
-                <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
-                    {t($locale, 'settings.connections.share.linkAccount')}
-                </button>
+                {#if accountLinked}
+                    <p role="status" class="success">{t($locale, 'settings.connections.share.accountLinked')}</p>
+                {:else}
+                    <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
+                        {t($locale, 'settings.connections.share.linkAccount')}
+                    </button>
+                {/if}
             {/if}
             <div class="row room">
                 <span>{t($locale, 'settings.relay.roomId')}</span>
@@ -826,6 +880,24 @@
 {/snippet}
 
 {#snippet sharePanel()}
+    <div class="share-role-grid" role="group" aria-label={t($locale, 'settings.connections.share.step1Title')}>
+        <button type="button" class="share-role-card" data-target="mobile" aria-pressed={!worker}
+            onclick={() => select('sharing')}>
+            <span class="role-card-head">
+                {@render directionIcon('phone')}
+                <strong>{t($locale, 'settings.connections.nav.webSender')}</strong>
+            </span>
+            <span class="role-card-desc">{t($locale, 'settings.connections.share.kind.mobileDesc')}</span>
+        </button>
+        <button type="button" class="share-role-card" data-section="workerPairing" data-target="worker" aria-pressed={worker}
+            onclick={() => select('workerPairing')}>
+            <span class="role-card-head">
+                {@render directionIcon('tasks')}
+                <strong>{t($locale, 'settings.connections.share.kind.workerTitle')}</strong>
+            </span>
+            <span class="role-card-desc">{t($locale, 'settings.connections.share.kind.workerDesc')}</span>
+        </button>
+    </div>
     {#if notice === 'settings.connections.share.addressChanged'}
         <p class="warning" data-testid="address-changed" role="status">{t($locale, notice)}</p>
     {/if}
@@ -949,14 +1021,13 @@
 <div class="connections-page" class:standalone={!page.key} bind:this={root}>
     {#if manageable || !session && !viaRelay}
         <nav bind:offsetHeight={navHeight} aria-label={t($locale, 'settings.connections.tabTitle')}>
-            <div class="tabs segments" class:connection-subnav={phone} use:slideTabs={section}
-                style:--active-section={directions.findIndex(item => item.key === section)}
+            <div class="tabs segments" class:connection-subnav={phone} use:slideTabs={topSection}
+                style:--active-section={directions.findIndex(item => item.key === topSection)}
                 style:--section-count={directions.length}>
                 {#each directions as item (item.key)}
                     <button type="button" data-section={item.key}
-                        data-target={item.key === 'sharing' ? 'mobile' : item.key === 'workerPairing' ? 'worker' : undefined}
-                        aria-pressed={section === item.key} aria-label={t($locale, 'settings.connections.nav.' + item.label)}
-                        onclick={() => select(item.key, item.key === 'workerPairing' && asWorker)}>
+                        aria-pressed={topSection === item.key} aria-label={t($locale, 'settings.connections.nav.' + item.label)}
+                        onclick={() => select(item.key, false)}>
                         {@render directionIcon(item.icon)}
                         <span class="label">{t($locale, 'settings.connections.nav.' + item.label)}</span>
                         <span class="compact">{t($locale, 'settings.connections.nav.' + item.short)}</span>
@@ -990,18 +1061,14 @@
             <p class="initial-load-status" role="status">{t($locale, 'shell.pageLoading')}</p>
         {:else if !manageable}
             {@render connection(session)}
-        {:else if section === 'remoteHost'}
-            {#if !session.localTrust}{@render connection(session)}{/if}
-            {@render remotePanel()}
-            {#if session.localTrust}{@render connection(session)}{/if}
-        {:else}
-            {#if worker && desktop}
-                <div class="tabs segments roles" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.workerPairing')}>
-                    <button type="button" aria-pressed={!asWorker} onclick={() => select('workerPairing')}>
+        {:else if topSection === 'remoteHost'}
+            {#if desktop}
+                <div class="tabs segments roles" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.remoteHost')}>
+                    <button type="button" aria-pressed={!asWorker} onclick={() => select('remoteHost', false)}>
                         {@render directionIcon('out')}
-                        {t($locale, 'settings.connections.share.kind.workerTitle')}
+                        {t($locale, 'settings.connections.nav.remoteHost')}
                     </button>
-                    <button type="button" aria-pressed={asWorker} onclick={() => select('workerPairing', true)}>
+                    <button type="button" aria-pressed={asWorker} onclick={() => select('remoteHost', true)}>
                         {@render directionIcon('in')}
                         {t($locale, 'settings.connections.remote.modeAsWorker')}
                     </button>
@@ -1011,13 +1078,17 @@
                 {@render direction('share.kind.clientTitle', 'nav.thisDevice', 'remote.asWorkerGuide')}
                 <DesktopWorker active={page.active()}/>
             {:else}
-                {#if worker}
-                    {@render direction('nav.thisHost', 'share.kind.clientTitle', 'guide.sendWorker')}
-                {:else}
-                    {@render direction('nav.webSender', 'nav.thisHost', 'guide.shareHost')}
-                {/if}
-                {@render sharePanel()}
+                {#if !session.localTrust}{@render connection(session)}{/if}
+                {@render remotePanel()}
+                {#if session.localTrust}{@render connection(session)}{/if}
             {/if}
+        {:else}
+            {#if worker}
+                {@render direction('nav.thisHost', 'share.kind.clientTitle', 'guide.sendWorker')}
+            {:else}
+                {@render direction('nav.webSender', 'nav.thisHost', 'guide.shareHost')}
+            {/if}
+            {@render sharePanel()}
         {/if}
     </div>
 </div>
@@ -1083,6 +1154,34 @@
     .segments svg, .flow svg { flex: none; }
     .segments.roles { align-self: flex-start; }
     .segments.roles button { flex-basis: auto; }
+    .share-role-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+    }
+    .share-role-card {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: flex-start;
+        text-align: start;
+        gap: 6px;
+        padding: 14px 16px;
+        border-radius: var(--panel-radius);
+        background: var(--group-bg);
+        border: 1.5px solid var(--hairline);
+        color: var(--content);
+        box-shadow: none;
+        cursor: pointer;
+        transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .share-role-card:hover { background: var(--row-hover); }
+    .share-role-card[aria-pressed='true'] {
+        border-color: var(--accent, var(--content));
+        background: color-mix(in srgb, var(--accent, var(--content)) 7%, var(--group-bg));
+    }
+    .role-card-head { display: inline-flex; align-items: center; gap: 8px; font-size: 0.9375rem; }
+    .role-card-desc { font-size: 0.84375rem; color: var(--content-muted); line-height: 1.45; }
     .flow { display: grid; gap: 10px; padding: 4px 0; }
     .direction-heading, .direction-heading span { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .direction-heading { gap: 16px; font-size: 1.125rem; }

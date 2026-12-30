@@ -52,7 +52,7 @@
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
-    import { bundledSlashCommands, splitComposerCommand, commandFeedback, currentCommandName, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, findSlashCommand, needsArgument, type SlashCommandItem } from '../lib/slashCommands';
+    import { allowsMidRun, bundledSlashCommands, splitComposerCommand, commandFeedback, currentCommandName, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, findSlashCommand, matchedSlashAlias, needsArgument, type SlashCommandItem } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { formatDisplayError, isEmptyAssistantMessage, settleInterruptedToolCalls, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
@@ -1138,7 +1138,7 @@
     });
     // Only redirect a new, plain Nola draft when Core has ruled out an automatic
     // route. A partial catalog alone cannot tell us whether this host can send.
-    const setupBeforeFirstSend = $derived(!active && !commandDraft && selectedExperts.length === 0
+    const setupBeforeFirstSend = $derived((!active || messages.length === 0) && !commandDraft && selectedExperts.length === 0
         && selectedExecutionBackend === 'nola' && !selectedModelId && !modelChoices.length
         && hostOnline && hostNeedsModel === true && modelCatalog === 'complete');
 
@@ -3841,7 +3841,7 @@
             pushToast(commandFeedback($locale, 'invalid'), 'error');
             return;
         }
-        if (running && !item.allowMidRun) {
+        if (running && !allowsMidRun(item, argument)) {
             pushToast(commandFeedback($locale, 'busy'), 'error');
             return;
         }
@@ -3994,7 +3994,7 @@
         }
         if (setupBeforeFirstSend && (draft.trim() || attachments.length)) {
             if (importingFiles || loading || sending) return;
-            saveDraftForKey(NEW_DRAFT_KEY, draft, attachments, selectedExperts, true);
+            saveDraftForKey(active?.conversationId ?? NEW_DRAFT_KEY, draft, attachments, selectedExperts, true);
             openManagementTab('/models');
             return;
         }
@@ -4639,20 +4639,12 @@
 <div class="chat-shell" class:sidebar-collapsed={!sidebarOpen} style:--sidebar-width="{panelLayout.sidebar}px">
     <aside id="chat-sidebar-panel" class="chat-sidebar" aria-label={t($locale, 'chatInspector.list.conversations')}>
         <div class="sidebar-top">
-            {#if sidebarOpen}
-                <button type="button" class="sidebar-brand" aria-label="Nola" onclick={() => handleSelectContentTab(conversationTabKey)}>Nola</button>
-            {/if}
-            <div class="sidebar-tools">
-                <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = !sidebarOpen)}>
-                    <PrototypeIcon name="sidebar" size={16} />
-                </button>
-                <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
-                    <PrototypeIcon name="edit" size={16} />
-                </button>
-                <button type="button" class="icon-btn appearance-toggle" title={t($locale, 'shell.toggleAppearance')} aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}>
-                    <PrototypeIcon name={$darkAppearance ? 'sun' : 'moon'} size={16} />
-                </button>
-            </div>
+            <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = !sidebarOpen)}>
+                <PrototypeIcon name="sidebar" size={16} />
+            </button>
+            <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
+                <PrototypeIcon name="edit" size={16} />
+            </button>
         </div>
 
         <DesktopPluginNavigation
@@ -4760,6 +4752,15 @@
                         <PrototypeIcon name="plus" size={18} />
                     </button>
                 {/if}
+            {:else if viewportWidth > 760 && !sidebarOpen}
+                <div class="topbar-leading-tools">
+                    <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = true)}>
+                        <PrototypeIcon name="sidebar" size={16} />
+                    </button>
+                    <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
+                        <PrototypeIcon name="edit" size={16} />
+                    </button>
+                </div>
             {/if}
             <ConversationContentTabsView
                 bind:this={contentTitle}
@@ -5134,11 +5135,12 @@
                                     <div class="slash-picker-list">
                                         {#each filteredSlashCommands as cmd, idx (cmd.command)}
                                             {@const disabled = cmd.requiresActiveConversation && !active}
+                                            {@const aliasMatch = matchedSlashAlias(cmd, slashQuery)}
                                             {@const actionHint = cmd.command === '/btw' && !writtenText
                                                 ? t($locale, 'chatConversations.slashActionOpen')
                                                 : (writtenText || needsArgument(cmd) ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
                                             <button type="button" role="option" class="slash-option" class:highlighted={idx === slashHighlightIdx} aria-selected={idx === slashHighlightIdx} {disabled} onmouseenter={() => (slashHighlightIdx = idx)} onmousedown={e => e.preventDefault()} onclick={() => void selectSlashCommand(cmd)}>
-                                                <code class="slash-command-name">{cmd.command}{#if cmd.acceptsArgument}<span class="slash-command-usage">{cmd.usage.slice(cmd.command.length)}</span>{/if}</code>
+                                                <code class="slash-command-name">{cmd.command}{#if aliasMatch}<span class="slash-command-usage"> ({aliasMatch})</span>{/if}{#if cmd.acceptsArgument}<span class="slash-command-usage">{cmd.usage.slice(cmd.command.length)}</span>{/if}</code>
                                                 <span class="slash-command-desc">{cmd.description ?? ''}</span>
                                                 {#if idx === slashHighlightIdx}
                                                     <span class="slash-key-hint" aria-hidden="true">{actionHint}</span>
@@ -5367,22 +5369,20 @@
 
 <style>
     .chat-shell { --topbar-height: 54px; display: grid; grid-template-columns: var(--sidebar-width, 260px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100dvh; min-height: 0; overflow: hidden; background: var(--canvas); color: var(--content); transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-    .chat-shell.sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
-    .chat-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; border-right: 1px solid var(--hairline); background: var(--sidebar-bg); padding: 0 10px 12px; gap: 10px; }
-    .chat-shell.sidebar-collapsed .chat-sidebar { align-items: center; padding: 12px 6px; }
+    .chat-shell.sidebar-collapsed { grid-template-columns: 0px minmax(0, 1fr); }
+    .chat-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; border-right: 1px solid var(--hairline); background: var(--sidebar-bg); padding: 0 10px 12px; gap: 10px; transition: opacity 140ms ease; }
+    .chat-shell.sidebar-collapsed .chat-sidebar { overflow: hidden; padding: 0; border-right-width: 0; opacity: 0; pointer-events: none; }
     .chat-sidebar :global(:is(button, a[href], summary)) {
         -webkit-user-select: none;
         user-select: none;
     }
     .chat-sidebar :global(:is(button:enabled, a[href], summary):not([aria-disabled="true"], [draggable="true"])) { cursor: pointer; }
-    .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
-    .sidebar-top .icon-btn { width: 30px; height: 30px; }
-    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 1.125rem; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
-    .sidebar-brand:hover { opacity: 0.84; }
-    .chat-shell.sidebar-collapsed .sidebar-top { flex-direction: column; align-items: center; justify-content: flex-start; height: auto; min-height: 0; width: 100%; margin: 0; padding: 10px 0 10px; gap: 6px; }
-    .sidebar-tools { display: flex; align-items: center; gap: 4px; }
-    .sidebar-tools .new-conversation:disabled { cursor: progress; }
-    .chat-shell.sidebar-collapsed .sidebar-tools { flex-direction: column; align-items: center; }
+    .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px; border-bottom: 1px solid var(--hairline); flex: none; }
+    .sidebar-top .icon-btn { width: 30px; height: 30px; color: var(--content); }
+    .sidebar-top .new-conversation:disabled, .topbar-leading-tools .new-conversation:disabled { cursor: progress; }
+    .topbar-leading-tools { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-right: 4px; }
+    .topbar-leading-tools .icon-btn { width: 30px; height: 30px; background: transparent; border-color: transparent; box-shadow: none; }
+    .topbar-leading-tools .icon-btn:hover { background: var(--composer-pill-hover-bg); }
     .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; contain: layout style; }
     .sidebar-body[hidden] { display: none; }
     .management-panel[hidden] { display: none; }

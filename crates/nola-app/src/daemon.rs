@@ -2740,10 +2740,16 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             };
             let mut settings = input.get("settings_json").or_else(|| args.get("settings_json")).filter(|v| !v.is_null())
                 .map(|raw| parse_json_or_val(raw).unwrap_or_else(|| raw.clone()));
-            {
-                let mut fields = settings.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
-                crate::conversation_model::Selections::default().absorb(store, &mut s, &mut fields);
-                if settings.is_some() || !fields.is_empty() { settings = Some(Value::Object(fields)); }
+            match &mut settings {
+                Some(Value::Object(fields)) => {
+                    crate::conversation_model::Selections::default().absorb(store, &mut s, fields);
+                }
+                None => {
+                    let mut fields = serde_json::Map::new();
+                    crate::conversation_model::Selections::default().absorb(store, &mut s, &mut fields);
+                    if !fields.is_empty() { settings = Some(Value::Object(fields)); }
+                }
+                Some(_) => {}
             }
             // The directory must never expose a half-configured conversation.
             // Preserve session_create's explicit upsert contract.
@@ -3455,7 +3461,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let limit = args.u64_any(&["limit"]).unwrap_or(50).clamp(1, 200) as usize;
             let targets: Vec<String> = if let Some(cid) = conv_id {
                 vec![cid.to_string()]
-            } else { store.list_sessions(50).unwrap_or_default().into_iter().map(|s| s.id).collect() };
+            } else { store.list_root_sessions(50).unwrap_or_default().into_iter().map(|s| s.id).collect() };
             let mut matches = Vec::new();
             for cid in targets {
                 let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &cid);

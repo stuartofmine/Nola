@@ -220,6 +220,14 @@ Task 的执行者与父会话模型分开。`agent_type=codex/claude_code/openco
 
 `executor.model_provider` 仅 Codex 支持；Claude/OpenCode 的非空值在 Domain 校验拒绝，OpenCode 可使用自己的 qualified model ID，不静默丢弃 provider 选择。OpenCode 的模型通过 ACP `session/set_config_option` 在新建或恢复原会话后设置，收到成功回执才发送 prompt；`opencode acp` 不接收 `--model`，不支持的模型明确失败，不回退到默认服务。`executor.model` 是 harness 自己的模型标识；它与 Nola 的 HTTP `model` profile intent 互斥。Core 在 `capture_delegated_invocation` 冻结执行者和模型。Task metadata 只投影这份 snapshot；恢复不能从当前父会话、全局选择或可变 metadata 重新选执行者。新 child 不继承父 harness session；续作只恢复原 child 已提交的 session，沿原 Task/Run/lease/封存协议，不打开旧 Run。
 
+对话与派发中的外部执行者只有三种接法：Codex 用 app-server，Claude Code 用 stream-json，DeepSeek Harness 用自己的命令行。其余七个（OpenCode、Antigravity、Cursor、Kimi Code、Qwen Code、Copilot、Goose）都走开放的 Agent Client Protocol，由 `crates/nola-app/src/execution_backends/acp.rs` 一处读取。程序的差异只在这个文件里按名字标出。
+
+- 权限：执行者先询问，由 `agent_permissions.rs` 按 Nola 的权限档位回答。被拒绝的步骤会附上原因告诉执行者，它可以换一种做法继续。
+- Nola 的工具随会话的 `mcpServers` 传入，不写进执行者自己的配置文件。早期版本写入的 `nola` 条目在下次启动时移除，用户自己的条目不动。
+- 模型、推理档位和模式取自执行者在会话中给出的选项，列表按程序版本缓存六小时。
+- 会话丢失时新开一个，并带上这个聊天的历史。连接中断后重写的内容会替换已显示的半截。没有任何输出就结束的回合按失败处理。
+- 网页、桌面、终端界面、`nola run --backend` 和派发任务都经过同一个 `run_external_agent_as_engine_turn`。聊天使用哪个执行者由 `ChatAgent` 读写。
+
 Antigravity 通过宿主机上的 `agy acp --sandbox` 通信。`agy models` 提供可选变体；指定变体时，Host 在发送任务前通过 `session/set_model` 传递完整 ID，保留用户选择的模型和推理档位。未选择时使用执行器默认值。续接时使用原生会话 ID 和握手中声明的恢复能力。没有登录、模型被拒绝、恢复失败或生成达到限额时，任务保留具体错误。协议与其他编辑器的接入方式见 [Antigravity ACP 文档](https://antigravity.google/docs/cli/acp/)。
 
 主 Agent 负责用户对话、派发任务和汇总。用户可以用 `@专家` 引入已绑定宿主执行器的持久角色，也可以要求主 Agent 临时使用内置执行器 profile。每次委派产生隶属当前主会话的子会话。实现者在分配的 worktree 提交变更，主 Agent 取得提交号和改动文件，再向审查者交付该版本。需要独立测试工作区时，以实现者的 worktree 为来源，用 `git_worktree_list` 检查其 HEAD，用 `git_worktree_create` 创建指向该提交的检出，向后续任务传入返回的 worktree 选择。变更提交后重新验证；主 Agent 汇总实际读过的提交、运行的命令和结果。可对照 [Zed 的多 Agent 工作区](https://zed.dev/docs/ai/parallel-agents)。

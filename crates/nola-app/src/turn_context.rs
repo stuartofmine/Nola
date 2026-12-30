@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nola_engine::{
-    AgentError, AgentEvent, AgentRunResult, ApprovalCallback, EffectivePolicy, InteractionHub,
+    AgentError, AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy, InteractionHub,
     UserInputCallback,
 };
 use nola_store::Store;
@@ -23,6 +23,7 @@ use nola_types::{ModelCapabilities, ModelProtocol, ModelRouteConfig, PermissionP
 use serde_json::{json, Value};
 
 use crate::config::AppliedConfig;
+use crate::json_args::JsonValueExt;
 use crate::security_policy::{
     load_explicit_domain_policies, load_security_policy, SecurityPolicySnapshot, ToolDomainDecision,
 };
@@ -403,13 +404,8 @@ fn build_external_agent_history_prompt(
         turns.push((role, content.to_string()));
     }
 
-    // Exclude the current turn's just-appended `chat_user` event if present at the tail.
-    let trimmed_prompt = prompt.trim();
-    if let Some((role, content)) = turns.last() {
-        if *role == "User" && content == trimmed_prompt {
-            turns.pop();
-        }
-    }
+    // The question of this turn is already stored. The prompt has it, perhaps with files below it.
+    if turns.last().is_some_and(|(role, content)| *role == "User" && prompt.contains(content.as_str())) { turns.pop(); }
 
     if turns.is_empty() {
         return prompt.to_string();
@@ -1073,6 +1069,81 @@ pub(crate) fn apply_reply_attribution_fields(
     }
 }
 
+/// The external agent that a chat works with, and the model chosen for it. A chat without one belongs to Nola.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChatAgent { pub id: String, pub model: Option<String> }
+
+impl ChatAgent {
+    pub(crate) fn named(id: &str, model: Option<&str>) -> Option<Self> {
+        let id = nola_types::canonical_execution_backend_id(id).filter(|id| crate::execution_backends::is_external_backend(Some(id)))?;
+        Some(Self { id: id.to_owned(), model: model.map(str::trim).filter(|m| !m.is_empty()).map(str::to_owned) })
+    }
+
+    /// What the chat itself says counts, and otherwise its Bot.
+    pub(crate) fn of(store: &Store, conv_id: &str) -> Option<Self> {
+        let meta = store.get_kv(&crate::web_api::session_meta_key(conv_id)).ok().flatten().unwrap_or_default();
+        let bot = crate::bot_conversation::conversation_bot_record(store, conv_id);
+        let explicit = meta.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]).unwrap_or(false);
+        let own = meta.str_non_empty(&["executionBackend", "execution_backend"]).filter(|_| explicit || bot.is_none());
+        let of_bot = bot.as_ref().and_then(|bot| Self::named(bot.execution_backend.as_deref()?, bot.model_override.as_deref()));
+        let Some(own) = own else { return of_bot };
+        let model = meta.str_non_empty(&["executionModel", "execution_model"]).map(str::to_owned);
+        let mut agent = Self::named(own, model.as_deref())?;
+        if agent.model.is_none() { agent.model = of_bot.filter(|bot| bot.id == agent.id).and_then(|bot| bot.model); }
+        Some(agent)
+    }
+
+    /// Notes a choice for the next turns, on this device and on the others.
+    pub(crate) fn choose(store: &Store, conv_id: &str, agent: Option<&Self>) {
+        if Self::of(store, conv_id).as_ref() == agent { return; }
+        let key = crate::web_api::session_meta_key(conv_id);
+        let mut meta = store.get_kv(&key).ok().flatten().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        for old in ["execution_backend", "execution_backend_explicit", "execution_model", "executionModel"] { meta.as_object_mut().map(|m| m.remove(old)); }
+        meta["executionBackend"] = json!(agent.map_or("nola", |agent| agent.id.as_str()));
+        meta["executionBackendExplicit"] = json!(true);
+        if let Some(model) = agent.and_then(|agent| agent.model.as_deref()) { meta["executionModel"] = json!(model); }
+        let _ = store.set_kv(&key, &meta);
+    }
+}
+
+/// Gives a turn from a terminal to an external agent and keeps the whole reply. The other hosts keep it themselves.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_agent_turn_in_terminal(
+    store: &Store, conv_id: &str, agent: &ChatAgent, prompt: &str, asked: &str, workspace: &Path,
+    external_session_id: Option<&str>, run_cfg: AgentRunConfig, questions: Option<UserInputCallback>,
+    expert: Option<(&str, &str)>, emit_turn_completed: bool, mut on_event: impl FnMut(AgentEvent),
+) -> Result<AgentRunResult, AgentError> {
+    let cancel = run_cfg.cancel;
+    let effort = crate::runtime_state::normalize_reasoning_effort(run_cfg.route.reasoning_effort.as_deref());
+    let permissions = crate::agent_permissions::AgentPermissions::new(
+        Some((store, conv_id)), workspace, run_cfg.policy, run_cfg.approval, questions, &cancel,
+    );
+    let record = nola_engine::ConversationRuntime::new();
+    record.begin_turn(conv_id, nola_types::new_id(), agent.id.clone(), Arc::clone(&cancel));
+    let run = run_external_agent_as_engine_turn(
+        store, conv_id, &agent.id, prompt, if run_cfg.auto_recall_memory { asked } else { "" }, workspace,
+        agent.model.as_deref(), effort.as_deref(), external_session_id, &permissions, &cancel, emit_turn_completed,
+        |event| { record.apply_event(conv_id, &event); on_event(event); }, |_| {},
+    );
+    let (model, reply, status) = match &run {
+        Ok((res, model)) => (model.as_deref(), record.finish_turn_ok(conv_id, &res.final_text, res.usage.clone(), res.cancelled),
+            nola_engine::runtime::turn_completion_status(res.cancelled, res.stop_reason.as_deref(), &res.final_text, false)),
+        Err(error) => (None, record.finish_turn_error(conv_id, error.to_string()), "failed"),
+    };
+    if let Some(reply) = reply.filter(|r| !r.text.trim().is_empty() || !r.reasoning.trim().is_empty() || !r.tool_calls.is_empty()) {
+        let tools: Vec<Value> = reply.tool_calls.iter().map(nola_engine::ToolCallRecord::to_legacy_web_json).collect();
+        let mut payload = json!({
+            "run_id": reply.run_id, "content": reply.text, "reasoning": reply.reasoning, "toolCalls": tools,
+            "status": status, "cancelled": reply.cancelled, "usage": reply.usage,
+        });
+        if let Some(progress) = reply.reply_progress.filter(|_| status == "completed") { payload["reply_progress"] = json!(progress); }
+        let (expert_id, expert_name) = expert.unzip();
+        apply_reply_attribution_fields(&mut payload, model.or(agent.model.as_deref()), false, Some(&agent.id), expert_id, expert_name);
+        store.append_event(conv_id, "chat_assistant", payload, nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE)?;
+    }
+    run.map(|(res, _)| res)
+}
+
 /// Classify raw external CLI failure text into an actionable `LlmError` so clients
 /// receive typed `CanonicalError` codes and `RecoveryAction`s instead of generic wire errors.
 pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
@@ -1099,6 +1170,8 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     if lower.contains("rate limit")
         || lower.contains("429")
         || lower.contains("quota exceeded")
+        || lower.contains("individual quota")
+        || lower.contains("resource_exhausted")
         || lower.contains("usage limit")
         || lower.contains("too many requests")
     {
@@ -1106,7 +1179,10 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     }
     if lower.contains("unauthorized")
         || lower.contains("not logged in")
+        || lower.contains("login required")
         || lower.contains("please login")
+        || lower.contains("sign in")
+        || lower.contains("auth login")
         || lower.contains("run `claude login`")
         || lower.contains("authentication")
         || ["invalid api key", "incorrect api key", "api key not valid"].iter().any(|words| lower.contains(words))
@@ -1117,6 +1193,7 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     }
     if lower.contains("not installed")
         || lower.contains("binary not found")
+        || lower.contains("not found on path")
         || lower.contains("command not found")
         || lower.contains("no such file or directory")
     {

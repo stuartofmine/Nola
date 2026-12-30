@@ -146,6 +146,44 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "{} stopped unexpectedly ({}).", "{} 意外退出（{}）。", "{} 意外結束（{}）。", "{} が予期せず終了しました（{}）。", "{}이(가) 예기치 않게 종료되었습니다({}).",
         "{} wurde unerwartet beendet ({}).", "{} se cerró inesperadamente ({}).", "{} s’est arrêté de façon inattendue ({}).", "{} неожиданно завершил работу ({}).",
     ]),
+    ("{}. Nola needs a newer version of {}", [
+        "{}. Nola needs a newer version of {}.", "{}。Nola 需要更新版本的 {}。", "{}。Nola 需要較新版本的 {}。", "{}。Nola には新しいバージョンの {} が必要です。", "{}. Nola에는 더 새로운 버전의 {}이(가) 필요합니다.",
+        "{}. Nola braucht eine neuere Version von {}.", "{}. Nola necesita una versión más reciente de {}.", "{}. Nola a besoin d’une version plus récente de {}.", "{}. Nola нужна более новая версия {}.",
+    ]),
+    ("{} stopped unexpectedly", [
+        "{} stopped unexpectedly.", "{} 意外退出。", "{} 意外結束。", "{} が予期せず終了しました。", "{}이(가) 예기치 않게 종료되었습니다.",
+        "{} wurde unerwartet beendet.", "{} se cerró inesperadamente.", "{} s’est arrêté de façon inattendue.", "{} неожиданно завершил работу.",
+    ]),
+    ("{} gave no reply. Check that it is signed in and that its model works", [
+        "{} gave no reply. Check that it is signed in and that its model works.", "{} 没有回复。请检查它是否已登录、所用模型是否可用。", "{} 沒有回覆。請檢查它是否已登入、所用模型是否可用。",
+        "{} から返答がありません。サインインの状態とモデルが使えるかを確認してください。", "{}이(가) 답하지 않았습니다. 로그인 상태와 모델을 사용할 수 있는지 확인하세요.",
+        "{} hat nicht geantwortet. Prüfe, ob du dort angemeldet bist und das Modell funktioniert.", "{} no respondió. Comprueba que tenga la sesión iniciada y que su modelo funcione.",
+        "{} n’a pas répondu. Vérifiez qu’il est connecté et que son modèle fonctionne.", "{} не дал ответа. Проверьте, выполнен ли в нём вход и работает ли его модель.",
+    ]),
+    ("{} gave no reply: {}", [
+        "{} gave no reply: {}", "{} 没有回复：{}", "{} 沒有回覆：{}", "{} から返答がありません：{}", "{}이(가) 답하지 않았습니다: {}",
+        "{} hat nicht geantwortet: {}", "{} no respondió: {}", "{} n’a pas répondu : {}", "{} не дал ответа: {}",
+    ]),
+    ("{} ended its turn without a reply ({})", [
+        "{} ended without a reply ({}).", "{} 没有回复就结束了（{}）。", "{} 沒有回覆就結束了（{}）。", "{} は返答せずに終了しました（{}）。", "{}이(가) 답하지 않고 끝났습니다({}).",
+        "{} hat ohne Antwort aufgehört ({}).", "{} terminó sin responder ({}).", "{} s’est arrêté sans répondre ({}).", "{} завершил работу без ответа ({}).",
+    ]),
+    ("{} does not answer", [
+        "{} does not answer.", "{} 没有响应。", "{} 沒有回應。", "{} が応答しません。", "{}이(가) 응답하지 않습니다.",
+        "{} reagiert nicht.", "{} no responde.", "{} ne répond pas.", "{} не отвечает.",
+    ]),
+    ("{} did not open a conversation", [
+        "{} could not start a conversation.", "{} 无法开始对话。", "{} 無法開始對話。", "{} が会話を開始できませんでした。", "{}이(가) 대화를 시작하지 못했습니다.",
+        "{} konnte keine Unterhaltung beginnen.", "{} no pudo iniciar una conversación.", "{} n’a pas pu démarrer de conversation.", "{} не удалось начать беседу.",
+    ]),
+    ("{} is not logged in. {}", [
+        "{} is not signed in. {}", "{} 尚未登录。{}", "{} 尚未登入。{}", "{} にサインインしていません。{}", "{}에 로그인되어 있지 않습니다. {}",
+        "Bei {} ist niemand angemeldet. {}", "{} no tiene la sesión iniciada. {}", "{} n’est pas connecté. {}", "В {} не выполнен вход. {}",
+    ]),
+    ("{} does not offer the model {}: {}", [
+        "{} does not offer the model {}: {}", "{} 不提供模型 {}：{}", "{} 不提供模型 {}：{}", "{} ではモデル {} を使えません：{}", "{}에서는 {} 모델을 사용할 수 없습니다: {}",
+        "{} bietet das Modell {} nicht an: {}", "{} no ofrece el modelo {}: {}", "{} ne propose pas le modèle {} : {}", "{} не предлагает модель {}: {}",
+    ]),
     ("Codex closed the connection before it finished", [
         "Codex stopped before it finished.", "Codex 在完成前就退出了。", "Codex 在完成前就結束了。", "Codex は完了前に終了しました。", "Codex가 작업을 마치기 전에 종료되었습니다.",
         "Codex wurde vor dem Abschluss beendet.", "Codex se cerró antes de terminar.", "Codex s’est arrêté avant d’avoir terminé.", "Codex завершил работу раньше времени.",

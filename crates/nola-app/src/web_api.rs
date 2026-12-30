@@ -1664,7 +1664,7 @@ pub(crate) fn build_conversations_list_cached_bytes(
 ) -> Result<Arc<Vec<u8>>, String> {
     let key = (store.instance_id(), is_sessions, header_only, limit);
     ConversationsCache::read(store, CONVERSATIONS_CACHE.get_or_init(ConversationsCache::empty), key, || {
-        let directory = if is_sessions { store.list_sessions(limit) } else { store.list_root_directory(limit) };
+        let directory = if is_sessions { store.list_root_sessions(limit) } else { store.list_root_directory(limit) };
         let list = directory.map_err(|e| e.to_string())?;
         let mut conversations = if header_only {
             sessions_to_header_json(store, &list)

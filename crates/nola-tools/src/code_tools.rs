@@ -59,14 +59,18 @@ fn workspace_walker(root: &Path) -> ignore::Walk {
 }
 
 fn read_regular_capped(path: &Path, max_bytes: u64, limit_label: &str) -> ToolResult<Vec<u8>> {
-    let meta = ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
-    if meta.len() > max_bytes {
-        return Err(err_res(
-            "file_too_large",
-            format!("file '{}' ({} bytes) exceeds {} byte {limit_label} limit", path.display(), meta.len(), max_bytes),
-        ));
+    match crate::file_pipeline::read_regular_file_bounded(path, max_bytes) {
+        Ok((_, bytes)) => Ok(bytes),
+        Err(crate::file_pipeline::BoundedReadError::NotRegularFile(e)) => Err(err_res("not_regular_file", e)),
+        Err(crate::file_pipeline::BoundedReadError::TooLarge(_)) => {
+            let len = fs::symlink_metadata(path).map(|m| m.len()).unwrap_or(max_bytes + 1);
+            Err(err_res(
+                "file_too_large",
+                format!("file '{}' ({len} bytes) exceeds {max_bytes} byte {limit_label} limit", path.display()),
+            ))
+        }
+        Err(crate::file_pipeline::BoundedReadError::Io(e)) => Err(err_res("read_error", format!("cannot read {}: {e}", path.display()))),
     }
-    fs::read(path).map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))
 }
 
 fn metadata_fingerprint(meta: &fs::Metadata) -> ContentVersion {
@@ -205,9 +209,8 @@ impl CheckpointManager {
         if !scope_paths.is_empty() {
             for raw in scope_paths {
                 let target = resolve_path(root, raw);
-                if !path_within_workspace(root, &target) || !target.is_file() { continue; }
-                if fs::metadata(&target).is_ok_and(|m| m.len() > MAX_CHECKPOINT_FILE_BYTES) { continue; }
-                if let Ok(bytes) = fs::read(&target) {
+                if !path_within_workspace(root, &target) { continue; }
+                if let Ok((_, bytes)) = crate::file_pipeline::read_regular_file_bounded(&target, MAX_CHECKPOINT_FILE_BYTES) {
                     files.insert(rel_slash(root, &target), bytes);
                 }
             }
@@ -215,8 +218,7 @@ impl CheckpointManager {
         }
         for dent in workspace_walker(root).flatten() {
             if !dent.file_type().is_some_and(|t| t.is_file()) { continue; }
-            if dent.metadata().is_ok_and(|m| m.len() > MAX_CHECKPOINT_FILE_BYTES) { continue; }
-            if let Ok(bytes) = fs::read(dent.path()) {
+            if let Ok((_, bytes)) = crate::file_pipeline::read_regular_file_bounded(dent.path(), MAX_CHECKPOINT_FILE_BYTES) {
                 files.insert(rel_slash(root, dent.path()), bytes);
                 if files.len() >= MAX_CHECKPOINT_FILES { break; }
             }
@@ -236,7 +238,7 @@ impl CheckpointManager {
             let full = root.join(rel);
             if !path_within_workspace(root, &full) { continue; }
             if full.is_file() {
-                if let Ok(bytes) = fs::read(&full) {
+                if let Ok((_, bytes)) = crate::file_pipeline::read_regular_file_bounded(&full, MAX_CHECKPOINT_FILE_BYTES) {
                     let sha = sha256_hex(&bytes);
                     let blob_rel = Self::store_blob(root, &id, &sha, &bytes, &mut known)?;
                     files.insert(rel.clone(), CheckpointFileEntry { sha256: sha, bytes: bytes.len(), blob_rel });

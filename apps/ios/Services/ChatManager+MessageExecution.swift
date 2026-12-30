@@ -779,7 +779,7 @@ extension ChatManager {
 
     func runCoreAgentTurn(
         sessionId: String?, input: String, conversationId: UUID?, preparedModel: IOSPreparedRunModel,
-        permissionMode: IOSPermissionMode,
+        permissionProfileOverride: String?,
         turnIdentity: IOSCanonicalAgentTurnIdentity?, userContentJSON: String?,
         attachments: [ModelInput.Attachment], contextComponents: [AgentCoreContextComponent],
         promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64,
@@ -954,7 +954,7 @@ extension ChatManager {
                 documents: attachments.filter { $0.text != nil }.map(\.corePayload), systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
                 dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, disclosesToCloud: !preparedModel.displayModel.isLocal),
-                permissionProfile: permissionMode.rawValue, localModelClient: localClient, hostExecutor: agentCoreHostExecutor,
+                permissionProfile: permissionProfileOverride, localModelClient: localClient, hostExecutor: agentCoreHostExecutor,
                 onPumpCreated: { [weak self] pump in
                     guard let self, self.activeGenerationId == owningGeneration, !Task.isCancelled else { pump.cancel(); return }
                     self.activeCoreAgentTurnPump = pump
@@ -996,20 +996,21 @@ extension ChatManager {
         expectedModel: ModelInfo? = nil,
         onConfirmedCompletion: (@MainActor () -> Void)? = nil
     ) async throws -> String {
-        let permissionMode: IOSPermissionMode
+        let permissionProfileOverride: String?
         if let conversationId, automationSpec == nil {
             let current = try conversationForDispatch(conversationId, expectedRevision: expectedConfigurationRevision)
             try expectedModel?.requireSameChatTarget(current.selectedModelInfo)
-            permissionMode = current.permissionMode
+            // Normal interactive turns let Core resolve the authoritative live conversation / Bot permission policy.
+            permissionProfileOverride = nil
         } else if conversationId == nil, let automationSpec, automationLease != nil,
                   automationSpec.permissionProfile == IOSPermissionMode.cautious.rawValue {
-            permissionMode = .cautious
+            permissionProfileOverride = IOSPermissionMode.cautious.rawValue
         } else {
             throw IOSConversationPermissionError()
         }
         let result = try await runCoreAgentTurn(
             sessionId: sessionId, input: input, conversationId: conversationId, preparedModel: preparedModel,
-            permissionMode: permissionMode,
+            permissionProfileOverride: permissionProfileOverride,
             turnIdentity: turnIdentity, userContentJSON: userContentJSON, attachments: attachments,
             contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
             goalInstruction: goalInstruction, queuedMessageID: queuedMessageID

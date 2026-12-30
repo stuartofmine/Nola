@@ -216,7 +216,7 @@ enum MacInlineMarkdownCache {
         var markdown = MacMarkdownMath.lineBreaks(source)
         switch mode {
         case .literal: break
-        case .streaming: markdown = MacMarkdownInlinePreprocessor.prepare(markdown, repairingIncompleteSyntax: true)
+        case .streaming: markdown = MacMarkdownInlinePreprocessor.prepare(MacMarkdownParser.preservingSoftBreaks(in: markdown), repairingIncompleteSyntax: true)
         case .document: markdown = MacMarkdownInlinePreprocessor.prepare(MacMarkdownParser.preservingSoftBreaks(in: markdown), repairingIncompleteSyntax: false)
         }
         markdown = AppleInlineReferenceStyle.delimitBareWebURLs(markdown)
@@ -406,15 +406,22 @@ private struct MacStreamingInlineText: View {
     let streaming: Bool
     var suppressReveal = false
     var visiblePrefixCount = 0
+    @State private var everStreamed = false
 
     var body: some View {
-        if !streaming || suppressReveal {
+        if (!streaming && !everStreamed) || suppressReveal {
             content.text(reveals: [])
         } else {
             AppleStreamingInlineText(renderedText: content.renderedText,
-                streaming: true,
+                streaming: streaming,
                 visiblePrefixCount: visiblePrefixCount) {
                 content.text(reveals: $0)
+            }
+            .onAppear {
+                if streaming && !everStreamed { everStreamed = true }
+            }
+            .onChange(of: streaming, initial: true) { _, active in
+                if active && !everStreamed { everStreamed = true }
             }
         }
     }
@@ -516,7 +523,9 @@ private struct MacStreamingMarkdownHostView: View {
     private func partitionSpacing(before current: String, after previous: String) -> CGFloat {
         let prevTrimmed = previous.trimmingCharacters(in: .whitespacesAndNewlines)
         let currTrimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prevLastLine = prevTrimmed.split(separator: "\n", omittingEmptySubsequences: true).last.map(String.init) ?? ""
+        let prevLines = prevTrimmed.split(separator: "\n", omittingEmptySubsequences: true)
+        let prevFirstLine = prevLines.first.map(String.init) ?? ""
+        let prevLastLine = prevLines.last.map(String.init) ?? ""
         let currFirstLine = currTrimmed.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
 
         func headingLevel(_ line: String) -> Int? {
@@ -541,7 +550,7 @@ private struct MacStreamingMarkdownHostView: View {
         if let level = headingLevel(currFirstLine) {
             return MacMarkdownTypography.headingTopSpacing(level)
         }
-        if isListLine(prevLastLine) && isListLine(currFirstLine) {
+        if (isListLine(prevFirstLine) || isListLine(prevLastLine)) && isListLine(currFirstLine) {
             return MacMarkdownTypography.listItemSpacing
         }
         return MacMarkdownTypography.blockSpacing
@@ -549,7 +558,8 @@ private struct MacStreamingMarkdownHostView: View {
 
     var body: some View {
         let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
-        let settling = !presentation.snapshot.isStreaming
+        let liveStreaming = presentation.snapshot.isStreaming
+        let settling = !liveStreaming
         let renderedBlocks = presentation.buffer.renderBlocks(settleTail: settling).compactMap { block -> (id: String, source: String, isMutableTail: Bool)? in
             let stabilizedSource = block.isMutableTail
                 ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
@@ -565,9 +575,9 @@ private struct MacStreamingMarkdownHostView: View {
                     source: item.source,
                     cacheable: !item.isMutableTail,
                     repairsIncompleteInlineSyntax: item.isMutableTail,
-                    animatesAppends: item.isMutableTail && animatesAppends,
-                    animatesInitialContent: hasMounted || animatesInitialContent,
-                    suppressReveal: suppressReveal || !item.isMutableTail,
+                    animatesAppends: item.isMutableTail && (animatesAppends || liveStreaming),
+                    animatesInitialContent: (hasMounted || animatesInitialContent) && (item.isMutableTail || index >= presentation.initialBlockCount),
+                    suppressReveal: suppressReveal,
                     readingFont: readingFont,
                     fontScale: fontScale
                 )

@@ -3729,13 +3729,24 @@ fn exit_words(status: std::process::ExitStatus) -> String {
 }
 
 /// The part of an agent's error output worth showing: how it starts and how it ends.
-fn error_excerpt(stderr: &str) -> String {
-    let text = stderr.trim();
+fn error_excerpt(printed: &str) -> String {
+    let text = nola_tools::shell_pipeline::strip_ansi(printed);
+    let mut text = text.trim();
+    // Python names the error last, below its way through the code.
+    if let Some((_, way)) = text.rsplit_once("Traceback (most recent call last):") {
+        let lines = way.match_indices('\n').map(|(end, _)| &way[end + 1..]);
+        if let Some(error) = lines.into_iter().find(|rest| rest.starts_with(|first: char| !first.is_whitespace())) { text = error; }
+    }
     let count = text.chars().count();
     if count <= 480 { return text.to_owned(); }
     let head: String = text.chars().take(160).collect();
     let tail: String = text.chars().skip(count - 300).collect();
     format!("{} … {}", head.trim_end(), tail.trim_start())
+}
+
+/// An empty message would not tell the person anything.
+fn no_reply(name: &str, reason: &str) -> String {
+    if reason.is_empty() { format!("{name} gave no reply. Check that it is signed in and that its model works") } else { format!("{name} gave no reply: {reason}") }
 }
 
 /// Remembers a running agent next to the database. When Nola is killed, the agent
@@ -4852,7 +4863,8 @@ pub(crate) fn session_is_gone(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     if lower.contains("message.uuid") || lower.contains("--resume-session-at") { return true; }
     let has = |parts: &[&str]| parts.iter().any(|part| lower.contains(part));
-    has(&["session", "thread"]) && has(&["not found", "invalid", "expired", "unknown", "no conversation", "no rollout", "does not exist"])
+    has(&["session", "thread", "conversation", "rollout", "resume"])
+        && has(&["not found", "notfound", "no such", "invalid", "expired", "unknown", "no conversation", "no rollout", "does not exist", "failed to load"])
 }
 
 /// The line to Claude Code. It carries the task and, while the agent works, the answers to its questions.
@@ -5073,6 +5085,7 @@ where
     let mut acc_usage = nola_types::TokenUsage::default();
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
+    let (mut did_something, mut printed) = (false, String::new());
 
     let lines = spawn_stdout_reader(stdout);
     if talks { input.send(&json!({ "type": "user", "message": { "role": "user", "content": prompt }, "parent_tool_use_id": null })); }
@@ -5122,6 +5135,9 @@ where
                 ExternalAgentStreamEvent::Usage(u) => acc_usage.accumulate(u),
                 ExternalAgentStreamEvent::FinalFallback(f) => fallback_text = Some(f.clone()),
                 ExternalAgentStreamEvent::Error(e) => stream_error = Some(e.clone()),
+                ExternalAgentStreamEvent::TextDelta(_) | ExternalAgentStreamEvent::ReasoningDelta(_)
+                | ExternalAgentStreamEvent::ToolStarted { .. } | ExternalAgentStreamEvent::ToolFinished { .. } => did_something = true,
+                ExternalAgentStreamEvent::Diagnostic(words) if printed.len() < 2_048 => printed.push_str(words),
                 _ => {}
             }
             reply.pass(ev, on_event);
@@ -5164,15 +5180,18 @@ where
         if let Some(err) = stream_error {
             return Err(err);
         }
+        // Some agents print why they do not work, such as that nobody is signed in, and then end as if all was well.
+        let reason = || Some(error_excerpt(&stderr.finish())).filter(|reason| !reason.is_empty()).unwrap_or_else(|| error_excerpt(&printed));
         // An agent that answered and then had to be told to exit did its work.
         if !status.success() && !(told_to_exit && !final_text.trim().is_empty()) {
-            let detail = error_excerpt(&stderr.finish());
+            let detail = reason();
             return Err(if detail.is_empty() {
                 format!("{} stopped unexpectedly ({})", agent_name(&normalized), exit_words(status))
             } else {
                 format!("{} failed: {detail}", agent_name(&normalized))
             });
         }
+        if final_text.trim().is_empty() && !did_something { return Err(no_reply(agent_name(&normalized), &reason())); }
     }
 
     Ok(ExternalAgentRunResult {

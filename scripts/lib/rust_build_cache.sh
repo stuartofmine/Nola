@@ -108,10 +108,10 @@ nola_rust_build_jobs_init() {
         auto)
             nola_build_cpus=2
             nola_build_memory=0
-            case "$(uname -s 2>/dev/null || :)" in
+            case "$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || :)" in
                 Darwin)
-                    nola_build_cpus=$(sysctl -n hw.logicalcpu 2>/dev/null || printf 2)
-                    nola_build_memory=$(sysctl -n hw.memsize 2>/dev/null || printf 0)
+                    nola_build_cpus=$(sysctl -n hw.logicalcpu 2>/dev/null || /usr/sbin/sysctl -n hw.logicalcpu 2>/dev/null || printf 2)
+                    nola_build_memory=$(sysctl -n hw.memsize 2>/dev/null || /usr/sbin/sysctl -n hw.memsize 2>/dev/null || printf 0)
                     ;;
                 Linux)
                     nola_build_cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf 2)
@@ -148,6 +148,22 @@ nola_heal_dangling_mbx_target_symlink() {
             esac
         fi
     done
+}
+
+# Pin macOS deployment target and release non-incremental settings so
+# standalone CLI/release Cargo invocations share 100% of Cargo + mbx
+# fingerprints with Xcode's NolaCore / NolaRuntime build phases.
+nola_apple_darwin_env_init() {
+    case "${1:-}" in
+        *-apple-darwin|"")
+            if [ "$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || :)" = Darwin ]; then
+                export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+            fi
+            ;;
+    esac
+    if [ "${2:-}" = release ]; then
+        export CARGO_INCREMENTAL=0
+    fi
 }
 
 nola_rust_build_cache_init() {

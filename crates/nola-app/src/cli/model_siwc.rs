@@ -658,17 +658,25 @@ pub(super) fn spawn_siwc_callback_listener(expected_state: String) -> Result<(u1
                             }
                         }
                     }
-                    let (status_line, body, outcome) = if let Some(e) = err {
+                    let (status_line, ok, outcome) = if let Some(e) = err {
                         let mapped = if e == "access_denied" { "native_siwc_authorization_declined".into() } else { format!("native_siwc_authorization_declined:{e}") };
-                        ("HTTP/1.1 200 OK", "<html><body><h3>Authorization declined. You may close this tab.</h3></body></html>", Err(mapped))
+                        ("HTTP/1.1 200 OK", false, Err(mapped))
                     } else if state.as_deref() != Some(expected_state.as_str()) {
-                        ("HTTP/1.1 400 Bad Request", "<html><body><h3>Invalid OAuth state.</h3></body></html>", Err("native_siwc_authorization_expired".into()))
+                        ("HTTP/1.1 400 Bad Request", false, Err("native_siwc_authorization_expired".into()))
                     } else if let Some(c) = code.filter(|s| !s.trim().is_empty()) {
-                        ("HTTP/1.1 200 OK", "<html><body><h3>Sign-in complete! You may close this tab and return to Nola.</h3></body></html>", Ok(c))
+                        ("HTTP/1.1 200 OK", true, Ok(c))
                     } else {
-                        ("HTTP/1.1 400 Bad Request", "<html><body><h3>Missing authorization code.</h3></body></html>", Err("native_siwc_authorization_expired".into()))
+                        ("HTTP/1.1 400 Bad Request", false, Err("native_siwc_authorization_expired".into()))
                     };
-                    let resp = format!("{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let (nonce, body) = crate::model_control::chatgpt_plan::render_oauth_callback_html(
+                        ok,
+                        None,
+                        Some("nola-account://chatgpt-complete"),
+                    );
+                    let resp = format!(
+                        "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; frame-src nola-account:\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
                     if let Ok(mut g) = res_clone.lock() { *g = Some(outcome); }

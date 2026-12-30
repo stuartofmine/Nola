@@ -136,14 +136,31 @@ pub(crate) fn side_question(
     raw: &str,
     language: Option<&str>,
 ) -> Result<String, Error> {
+    side_question_with_cancel(store, id, raw, language, None, None)
+}
+
+pub(crate) fn side_question_with_cancel(
+    store: &Store,
+    id: &str,
+    raw: &str,
+    language: Option<&str>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    fallback_route: Option<&nola_types::ModelRouteConfig>,
+) -> Result<String, Error> {
     let lang = locale(language);
     let question = raw.trim();
     if question.is_empty() || question.len() > 12_288 {
         return Err(invalid_input(lang));
     }
-    let row = session(store, id)?;
-    authorize(store, &row.id)?;
-    let _admission = Admission::enter(store, &row.id).map_err(|(code, _)| {
+    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        return Err(failure("invalid_argument"));
+    }
+    let row = crate::runtime_state::get_session_case_insensitive(store, id).map_err(storage)?;
+    let scope_id = row.as_ref().map_or(id, |r| r.id.as_str()).to_owned();
+    if row.is_some() {
+        authorize(store, &scope_id)?;
+    }
+    let _admission = Admission::enter(store, &scope_id).map_err(|(code, _)| {
         (
             code,
             lang.pick([
@@ -161,25 +178,49 @@ pub(crate) fn side_question(
         )
     })?;
     let meta = store
-        .get_kv(&crate::web_api::session_meta_key(&row.id))
+        .get_kv(&crate::web_api::session_meta_key(&scope_id))
         .map_err(storage)?
         .unwrap_or_default();
-    let source = row.model_connection.as_deref().unwrap_or_default();
-    let model = row.model_id.as_deref().unwrap_or_default();
-    if crate::execution_backends::is_external_backend(
-        meta.str_non_empty(&["execution_backend", "executionBackend"]),
-    ) || [source, model].iter().any(|s| {
-        *s == "local"
-            || s.starts_with("local:")
-            || *s == "chatgpt-plan"
-            || crate::model_control::chatgpt_plan::is_plan_reference(s)
-    }) {
+    let settings = store
+        .get_kv(&format!("conv_settings:{scope_id}"))
+        .map_err(storage)?
+        .and_then(|v| match v {
+            Value::String(s) => serde_json::from_str::<Value>(&s).ok(),
+            other if other.is_object() => Some(other),
+            _ => None,
+        });
+    let live_bot = crate::bot_conversation::conversation_bot_record(store, &scope_id);
+    let explicit_backend = meta.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]).unwrap_or(false);
+    let effective_backend = if live_bot.is_some() && !explicit_backend {
+        live_bot.as_ref().and_then(|b| b.execution_backend.as_deref())
+    } else {
+        meta.str_non_empty(&["execution_backend", "executionBackend"])
+            .or_else(|| live_bot.as_ref().and_then(|b| b.execution_backend.as_deref()))
+    };
+    let effective_row = row
+        .as_ref()
+        .map(|s| crate::conversation_model::effective_session(store, s, &meta, settings.as_ref()));
+    let source = effective_row.as_ref().and_then(|r| r.model_connection.as_deref()).unwrap_or_default();
+    let model = effective_row.as_ref().and_then(|r| r.model_id.as_deref()).unwrap_or_default();
+    if crate::execution_backends::is_external_backend(effective_backend)
+        || [source, model].iter().any(|s| {
+            *s == "local"
+                || s.starts_with("local:")
+                || *s == "chatgpt-plan"
+                || crate::model_control::chatgpt_plan::is_plan_reference(s)
+        })
+    {
         return Err(unavailable(lang));
     }
     let cfg = crate::config::load_active_config(store);
-    let mut route = crate::conversation_model::stored_route(store, &cfg, Some(&row))
-        .map_err(|_| unavailable(lang))?;
-    if route.connection_id.starts_with("local:") || route.connection_id == "local" {
+    let mut route = match crate::conversation_model::stored_route(store, &cfg, row.as_ref()) {
+        Ok(r) => r,
+        Err(_) => fallback_route.cloned().ok_or_else(|| unavailable(lang))?,
+    };
+    if route.connection_id.starts_with("local:")
+        || route.connection_id == "local"
+        || crate::execution_backends::is_external_backend(Some(&route.connection_id))
+    {
         return Err(unavailable(lang));
     }
     crate::config::ensure_fresh_route_credentials(store, &mut route);
@@ -192,12 +233,16 @@ pub(crate) fn side_question(
     if question.len() > available {
         return Err(invalid_input(lang));
     }
-    let background = context(
-        store,
-        &row.id,
-        lang,
-        (available - question.len()).min(24 * 1024),
-    );
+    let background = if row.is_some() {
+        context(
+            store,
+            &scope_id,
+            lang,
+            (available - question.len()).min(24 * 1024),
+        )
+    } else {
+        String::new()
+    };
     let payload = json!({"conversation_excerpt":background, "side_question":question});
     let request = StructuredModelRequest {
         frozen_system_prefix:vec![FrozenSystemBlock { id:"side-question".into(),text:concat!(
@@ -208,20 +253,27 @@ pub(crate) fn side_question(
         history:vec![HistoryMessage::User { content:payload.to_string(),media:Vec::new() }],
         ephemeral_tail_reminders:Vec::new(),max_output_tokens:output,json_schema:None,
     };
-    authorize(store, &row.id)?;
+    if row.is_some() {
+        authorize(store, &scope_id)?;
+    }
     route.max_output_tokens = Some(output);
     route.prompt_cache_key = None;
     let result = crate::config::shared_llm_client(42)
         .map_err(|_| failed(lang))?
         .with_max_retries(0)
         .with_max_timeout_retries(0)
-        .complete(&route, &request, false, &mut |_| {})
-        .map_err(|_| failed(lang))?;
+        .complete_cancellable(&route, &request, &nola_types::GenerationParams::default(), cancel, false, &mut |_| {})
+        .map_err(|err| match err {
+            nola_llm::LlmError::Cancelled => failure("cancelled"),
+            _ => failed(lang),
+        })?;
     let answer = result.content.trim();
     if answer.is_empty() || answer.len() > 128 * 1024 {
         return Err(failed(lang));
     }
-    authorize(store, &row.id)?;
+    if row.is_some() {
+        authorize(store, &scope_id)?;
+    }
     Ok(answer.to_string())
 }
 
@@ -274,8 +326,27 @@ pub(crate) fn promote_side_question(
         .map(|r| r.workspace_root.clone())
         .filter(|w| !w.trim().is_empty())
         .unwrap_or_else(|| workspace_fallback.display().to_string());
-    let model_connection = source_row.as_ref().and_then(|r| r.model_connection.clone());
-    let model_id = source_row.as_ref().and_then(|r| r.model_id.clone());
+    let source_meta = store
+        .get_kv(&crate::web_api::session_meta_key(source_id))
+        .ok()
+        .flatten();
+    let source_settings = store
+        .get_kv(&format!("conv_settings:{source_id}"))
+        .ok()
+        .flatten();
+    let source_control = crate::runtime_state::load_conversation_control_state(store, source_id);
+
+    let cfg = crate::config::load_active_config(store);
+    let fallback_route = crate::conversation_model::stored_route(store, &cfg, source_row.as_ref()).ok();
+    let model_connection = source_row
+        .as_ref()
+        .and_then(|r| r.model_connection.clone())
+        .or_else(|| fallback_route.as_ref().map(|r| r.connection_id.clone()));
+    let model_id = source_row
+        .as_ref()
+        .and_then(|r| r.model_id.clone())
+        .or_else(|| source_control.model_override.clone())
+        .or_else(|| fallback_route.as_ref().map(|r| r.model.clone()));
 
     let new_session = nola_types::Session {
         id: new_id.clone(),
@@ -288,9 +359,6 @@ pub(crate) fn promote_side_question(
     };
     let user_msg_id = nola_types::new_id();
     let assistant_msg_id = nola_types::new_id();
-    let source_meta = source_row
-        .as_ref()
-        .and_then(|r| store.get_kv(&crate::web_api::session_meta_key(&r.id)).ok().flatten());
 
     store
         .with_write_tx(|tx| {
@@ -349,6 +417,36 @@ pub(crate) fn promote_side_question(
                 }
             }
             tx.set_kv(&crate::web_api::session_meta_key(&new_id), &next_meta)?;
+            if let Some(raw_settings) = source_settings.as_ref() {
+                let parsed = match raw_settings {
+                    Value::Object(_) => Some(raw_settings.clone()),
+                    Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                    _ => None,
+                };
+                if let Some(Value::Object(mut obj)) = parsed {
+                    obj.remove("agentRoomOwner");
+                    obj.remove("botId");
+                    obj.remove("bot_id");
+                    if !obj.is_empty() {
+                        tx.set_kv(&format!("conv_settings:{new_id}"), &Value::Object(obj))?;
+                    }
+                }
+            }
+            if source_control.model_override.is_some() || source_control.reasoning_effort.is_some() {
+                tx.set_kv(
+                    &format!("session_draft:{new_id}"),
+                    &json!({
+                        "text": "",
+                        "attachments": [],
+                        "selected_experts": [],
+                        "model_override": source_control.model_override,
+                        "reasoning_effort": source_control.reasoning_effort,
+                        "active_toolset_ids": source_control.active_toolset_ids,
+                        "revision": 1,
+                        "updated_at_ms": now + 1,
+                    }),
+                )?;
+            }
             Ok(())
         })
         .map_err(storage)?;

@@ -1300,6 +1300,16 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             Ok(res) => {
                                 let artifact = runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage, res.cancelled)
                                     .ok_or_else(|| "inactive_request_owner".to_owned())?;
+                                if !artifact.text.is_empty() || !artifact.reasoning.is_empty() || !artifact.tool_calls.is_empty()
+                                    || !artifact.ui_surfaces.is_empty() || !artifact.cancelled
+                                {
+                                    let mut msg = artifact.to_canonical_meta();
+                                    msg["id"] = json!(assistant_message_id);
+                                    msg["run_id"] = json!(run_id);
+                                    msg["role"] = json!("assistant");
+                                    msg["content"] = json!(artifact.text);
+                                    turn.persist_message(msg)?;
+                                }
                                 if let Some(mut payload) = deferred_completed {
                                     payload["cancelled"] = json!(artifact.cancelled);
                                     let status = nola_engine::runtime::turn_completion_status(
@@ -1313,7 +1323,22 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 }
                                 Ok(())
                             }
-                            Err(e) => { let msg = crate::reasons::told(&e, crate::continuity::locale(req.str_any(&["locale"]))).user_message; runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
+                            Err(e) => {
+                                let msg = crate::reasons::told(&e, crate::continuity::locale(req.str_any(&["locale"]))).user_message;
+                                if let Some(artifact) = runtime.finish_turn_error(&conv_id, msg.clone()) {
+                                    if !artifact.text.is_empty() || !artifact.reasoning.is_empty()
+                                        || !artifact.tool_calls.is_empty() || !artifact.ui_surfaces.is_empty()
+                                    {
+                                        let mut partial = artifact.to_canonical_meta();
+                                        partial["id"] = json!(assistant_message_id);
+                                        partial["run_id"] = json!(run_id);
+                                        partial["role"] = json!("assistant");
+                                        partial["content"] = json!(artifact.text);
+                                        let _ = turn.persist_message(partial);
+                                    }
+                                }
+                                Err(msg)
+                            }
                         }
                     } else {
                         let model = req.str_or(&["model_id", "model"], "").to_owned();

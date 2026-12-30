@@ -29,6 +29,7 @@ fn main() {
         "set_theme",
         "set_locale",
         "open_logs_folder",
+        "focus_window",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("Build Tauri application resources");
