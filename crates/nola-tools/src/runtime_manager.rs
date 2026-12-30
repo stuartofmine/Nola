@@ -106,6 +106,47 @@ pub struct PreparedEnvironment {
     pub env_remove: Vec<String>,
 }
 
+/// Places in the person's own home that a command in the sandbox may read: who commits, where packages come
+/// from, and toolchains that look for themselves in the home. The sandbox keeps them from being written.
+const READ_FROM_HOME: &[&str] = &[
+    ".gitconfig", ".config/git", ".npmrc", ".yarnrc", ".yarnrc.yml", ".cargo/config.toml", ".pip", ".config/pip", ".config/uv",
+    ".m2/settings.xml", ".gradle/gradle.properties", ".gradle/init.gradle", ".gradle/init.d",
+    ".rustup", ".pyenv", ".rbenv", ".asdf", ".asdfrc", ".tool-versions", ".volta", ".config/mise", ".local/share/mise",
+];
+
+/// Folders that package managers fill, and their place among the shared downloads.
+const DOWNLOADS: &[(&str, &str)] = &[
+    (".cargo/registry", "cargo-registry"), (".cargo/git", "cargo-git"), (".npm", "npm"), ("go", "go"),
+    (".gradle/caches", "gradle-caches"), (".gradle/wrapper", "gradle-wrapper"), (".m2/repository", "maven"),
+    (".cache", "cache"), ("Library/Caches", "cache"),
+];
+
+/// Without these a build in the sandbox finds no toolchain, downloads everything again, and commits under a made-up name.
+/// Best effort: what is already there stays.
+fn furnish_isolated_home(root: &Path, real_home: Option<&Path>, downloads: &Path) {
+    let link = |target: &Path, name: &str| {
+        // The folders of XDG stand next to the home.
+        let place = match name.split_once('/') {
+            Some((".config", rest)) => root.join("xdg_config").join(rest),
+            Some((".local", rest)) if rest.starts_with("share/") => root.join("xdg_data").join(&rest["share/".len()..]),
+            _ => root.join("home").join(name),
+        };
+        if place.symlink_metadata().is_ok() { return; }
+        if let Some(parent) = place.parent() { let _ = fs::create_dir_all(parent); }
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(target, &place);
+        #[cfg(not(unix))]
+        let _ = (target, place);
+    };
+    for name in READ_FROM_HOME {
+        if let Some(target) = real_home.map(|home| home.join(name)).filter(|target| target.exists()) { link(&target, name); }
+    }
+    for (name, shared) in DOWNLOADS {
+        let shared = downloads.join(shared);
+        if fs::create_dir_all(&shared).is_ok() { link(&shared, name); }
+    }
+}
+
 /// Single authoritative Core Runtime Manager governing all execution environments.
 pub struct RuntimeManager;
 
@@ -129,6 +170,11 @@ impl RuntimeManager {
 
     pub fn isolated_environments_root() -> PathBuf {
         Self::runtime_root().join("environments").join("isolated")
+    }
+
+    /// Downloads of package managers. Commands in the sandbox share them, so not every conversation fetches them again.
+    pub fn shared_downloads_root() -> PathBuf {
+        Self::runtime_root().join("environments").join("downloads")
     }
 
     pub fn plugin_environments_root() -> PathBuf {
@@ -256,6 +302,16 @@ impl RuntimeManager {
             }
         }
         std::env::join_paths(&merged).ok()
+    }
+
+    /// The environment of a command that runs in the OS sandbox, and the folders it may fill beside the workspace.
+    pub fn prepare_sandboxed(scope_id: Option<&str>) -> Result<(PreparedEnvironment, Vec<PathBuf>), String> {
+        let mut prepared = Self::prepare(&RuntimeEnvironmentSpec::isolated_agent(scope_id))?;
+        let downloads = Self::shared_downloads_root();
+        let root = prepared.root_dir.clone().ok_or("the isolated environment has no folder")?;
+        furnish_isolated_home(&root, Self::real_user_home().as_deref(), &downloads);
+        prepared.env_set.insert("XDG_CACHE_HOME".into(), downloads.join("cache").to_string_lossy().into_owned());
+        Ok((prepared, vec![root, downloads]))
     }
 
     /// Prepare directories and compute exact environment variables for a given policy.

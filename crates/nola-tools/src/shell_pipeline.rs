@@ -743,13 +743,12 @@ impl ToolHandler for BashTool {
             })
             .collect();
 
-        let env_spec = if os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
-            let scope = if ctx.session_id.trim().is_empty() { None } else { Some(ctx.session_id.as_str()) };
-            RuntimeEnvironmentSpec::isolated_agent(scope)
+        let (prepared_env, writable) = if os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
+            let scope = Some(ctx.session_id.trim()).filter(|id| !id.is_empty());
+            RuntimeManager::prepare_sandboxed(scope).map_or_else(|_| (None, Vec::new()), |(env, writable)| (Some(env), writable))
         } else {
-            RuntimeEnvironmentSpec::user_environment()
+            (RuntimeManager::prepare(&RuntimeEnvironmentSpec::user_environment()).ok(), Vec::new())
         };
-        let prepared_env = RuntimeManager::prepare(&env_spec).ok();
         let mut cmd = match build_shell_command_with_env_root(
             command,
             &ctx.workspace_root,
@@ -757,7 +756,7 @@ impl ToolHandler for BashTool {
             ctx.sandbox_mode,
             ctx.permission_profile,
             ctx.network_allowed,
-            prepared_env.as_ref().and_then(|e| e.root_dir.as_deref()),
+            &writable,
         ) {
             Ok(c) => c,
             Err(e) => return ToolExecutionResult::err_structured("sandbox_error", e, None),
