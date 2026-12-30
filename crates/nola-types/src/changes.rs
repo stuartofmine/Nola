@@ -80,10 +80,9 @@ impl ChangeTopic {
             };
         };
         match key {
-            "conv_meta" | "conv_metadata" | "conversation_tombstone" | "conversation_handoff"
-            | "archive_directory_revision" => &[Conversations],
-            // Model, permission and pin edits appear both in the list and in the open conversation.
-            "conv_settings" => &[Conversations, ConversationState],
+            "conv_metadata" | "conversation_tombstone" | "conversation_handoff" | "archive_directory_revision" => &[Conversations],
+            // Model, thinking level, permission and pin edits appear both in the list and in the open conversation.
+            "conv_meta" | "conv_settings" => &[Conversations, ConversationState],
             "conv_perm" | "active_perm_policy" | "conv_grants" => &[ConversationState, Permissions],
             "conv_goal" | "goal_for_conv" => &[ConversationState, Goals],
             "conv_knowledge" | "conv_data_sources" | "ds_override" | "aux_conv_sources" | "conversation_access"

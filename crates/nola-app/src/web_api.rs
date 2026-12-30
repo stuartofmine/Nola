@@ -502,7 +502,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
         let base = routes.entry(key).or_insert_with(|| selections.budget_route(store, cfg, Some(&row), None));
         let mut route = base.as_ref().map(std::borrow::Cow::Borrowed);
         if let (Some(route), Some(settings)) = (&mut route, settings) {
-            selections.apply_limits(store, route.to_mut(), Some(settings));
+            selections.apply_overrides(store, route.to_mut(), Some(settings));
         }
         with_usage(store, s, header, history, route.as_deref(), auto_compact_percent, Some(head))
     }).collect()
@@ -1870,6 +1870,10 @@ fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Va
     if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
     if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
     if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
+    if let Some(p) = m.presence_penalty { params.insert("presencePenalty".into(), json!(p)); }
+    if let Some(p) = m.frequency_penalty { params.insert("frequencyPenalty".into(), json!(p)); }
+    if let Some(s) = m.seed { params.insert("seed".into(), json!(s)); }
+    if let Some(s) = &m.stop_sequences { params.insert("stopSequences".into(), json!(s)); }
     if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
     if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
     if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
@@ -1896,7 +1900,8 @@ pub(crate) fn project_connection_model_profile(
     let capabilities = vec!["chat".to_string()];
     let exec_caps = json!({
         "toolCalls": caps.tool_calls, "imageInput": caps.image_input, "reasoning": caps.reasoning,
-        "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto"
+        "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": caps.sampling_requires_no_reasoning,
+        "chatOutputTokenField": caps.chat_output_token_field.map_or(json!("auto"), |field| json!(field))
     });
     let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
@@ -2009,7 +2014,7 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         // The catalog entry owns limits and sampling; the saved draft keeps the rest.
         if let Some(m) = cfg.llm.connections.iter().find(|c| c.id == ep_id).and_then(|c| c.models.iter().find(|m| m.id == model_name)) {
             let mut params = p["parameters"].as_object().cloned().unwrap_or_default();
-            for key in ["maxContextLength", "compactThresholdTokens", "maxOutputTokens", "temperature", "topP", "topK"] { params.remove(key); }
+            for (key, ..) in crate::model_control::profiles::OWNED_PARAMETERS { params.remove(key); }
             params.extend(entry_parameters(m));
             p["parameters"] = Value::Object(params);
         }

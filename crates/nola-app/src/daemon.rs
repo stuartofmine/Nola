@@ -161,6 +161,8 @@ fn load_assistant_journal_parts_by_prefix(
         }).collect())
 }
 
+/// What clients show for a model without an output limit.
+pub(crate) const PRODUCT_DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
 #[cfg(unix)]
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(unix)]
@@ -2690,8 +2692,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             };
             let mut settings = input.get("settings_json").or_else(|| args.get("settings_json")).filter(|v| !v.is_null())
                 .map(|raw| parse_json_or_val(raw).unwrap_or_else(|| raw.clone()));
+            let mut level = None;
             match &mut settings {
                 Some(Value::Object(fields)) => {
+                    level = crate::conversation_model::take_level(store, fields);
+                    crate::conversation_model::SentSettings::of(store, fields).keep_differences(None, fields);
                     crate::conversation_model::Selections::default().absorb(store, &mut s, fields);
                 }
                 None => {
@@ -2715,6 +2720,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 if let Some(settings) = &settings {
                     conversation_access::initialize_settings(tx, &s.id, settings)?;
                 }
+                if let Some(level) = &level { crate::conversation_model::save_level(tx, &s.id, level)?; }
                 Ok(None)
             }).map_err(|error| match error {
                 nola_store::StoreError::Conflict(reason) => ("conflict", reason),
@@ -2829,6 +2835,16 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 None => None,
             };
+            let sent = pick_val(&[input, args], &["patch_json", "patch"]).and_then(parse_json_or_val);
+            let mut sent_models = [settings.as_ref(), sent.as_ref()].into_iter().flatten()
+                .filter_map(|from| from["modelOverrides"].as_object().cloned()).fold(serde_json::Map::new(), |mut all, rows| { all.extend(rows); all });
+            if let Some(selection) = input.get("selection").or_else(|| args.get("selection")).filter(|s| s["kind"] == "model" && s["parameters"].is_object()) {
+                if let Some(name) = selection.str_any(&["model_id", "id"]) { sent_models.insert(name.into(), selection["parameters"].clone()); }
+            }
+            let level_owner = crate::conversation_model::native_level(
+                store, &resolve_canonical_session_id(store, id), requested.as_ref().and_then(Value::as_str), &sent_models, &mut patch,
+            )?;
+            let sent_settings = crate::conversation_model::SentSettings::new(store, sent_models.keys().cloned());
             let mut update = |fields: &mut serde_json::Map<String, Value>| {
                 let mut settings_map = fields.clone();
                 if let Some(Value::Object(map)) = effective.get("settings_json").filter(|v| !v.is_null()).and_then(parse_json_or_val) {
@@ -2887,6 +2903,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 if let Some(host) = pick_str(&[input, args], &["execution_host"])
                 { settings_map.insert("executionHostRawValue".into(), json!(host)); }
+                // A tagged choice, such as a seed or its absence, is replaced as a whole.
                 // Apply patch_json / patch object recursively (RFC 7396 merge patch:
                 // nested objects merge recursively and null values remove keys while preserving
                 // an empty parent map if nested keys are cleared).
@@ -2895,7 +2912,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         for (k, v) in patch {
                             if v.is_null() {
                                 target.remove(&k);
-                            } else if let Value::Object(child_patch) = v {
+                            } else if let Value::Object(child_patch) = v.clone() {
+                                if child_patch.contains_key("kind") { target.insert(k, v); continue; }
                                 let mut child = target.get(&k).and_then(Value::as_object).cloned().unwrap_or_default();
                                 apply_sparse_patch(&mut child, child_patch);
                                 target.insert(k, Value::Object(child));
@@ -2910,6 +2928,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     if let Some(value) = fields.get(key) { settings_map.insert(key.into(), value.clone()); }
                 }
                 if keep_name == Some(false) { crate::conversation_model::drop_name(&mut settings_map); }
+                sent_settings.keep_differences(fields.get("modelOverrides"), &mut settings_map);
+                if let Some(name) = &level_owner { crate::conversation_model::forget_level(&mut settings_map, name); }
                 *fields = settings_map;
             };
             let (sess, next_cfg) = match crate::runtime_state::configure_with_settings(
@@ -4400,7 +4420,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "admit_host_output" => {
             const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-            const PRODUCT_DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
             let input = args.val_any(&["arguments", "input"]).unwrap_or(args);
             let routes = input.arr_any(&["routes"]).ok_or(("invalid_argument", "missing 'routes' array".into()))?;
             if routes.is_empty() { return Err(("invalid_argument", "routes array must not be empty".into())); }
@@ -4611,6 +4630,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         };
                         let settings = prof.get("settings_json").filter(|v| !v.is_null()).and_then(parse_json_or_val);
                         if let Some(Value::Object(mut fields)) = settings {
+                            if let Some(level) = crate::conversation_model::take_level(store, &mut fields) {
+                                store.with_write_tx(|tx| crate::conversation_model::save_level(tx, &conv_id, &level)).storage_err()?;
+                            }
+                            crate::conversation_model::SentSettings::of(store, &fields).keep_differences(None, &mut fields);
                             crate::conversation_model::Selections::default().absorb(store, &mut session, &mut fields);
                             let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(Value::Object(fields).to_string()));
                         }

@@ -350,10 +350,10 @@ pub fn is_sampling_parameter_unsupported_error(err: &LlmError) -> bool {
         _ => return false,
     };
     let lower = body.to_ascii_lowercase();
-    let mentions_param = ["temperature", "top_p", "topp", "top_k", "topk", "repetition_penalty"].iter().any(|p| lower.contains(p));
+    let mentions_param = ["temperature", "top_p", "topp", "top_k", "topk", "penalty", "seed"].iter().any(|p| lower.contains(p));
     mentions_param && [
         "unsupported", "not support", "does not support", "unknown parameter", "unrecognized",
-        "not allowed", "only the default", "cannot be specified", "cannot both be specified",
+        "not allowed", "not enabled", "only the default", "cannot be specified", "cannot both be specified",
         "must not be set", "invalid_request", "invalid value", "extra_forbidden",
     ].iter().any(|p| lower.contains(p))
 }

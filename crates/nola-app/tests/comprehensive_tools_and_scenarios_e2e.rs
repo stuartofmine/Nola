@@ -92,7 +92,7 @@ impl ModelCaller for ScriptedCaller {
 
 fn test_route(image_input: bool) -> ModelRouteConfig {
     ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "scripted".into(),
         model: "scripted-reasoner".into(),
         endpoint: "http://127.0.0.1:1/v1".into(),

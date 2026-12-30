@@ -160,7 +160,13 @@ pub(crate) fn config_connection_to_canonical_record(
             "video_generation":caps.video_generation,
             "videoGeneration":caps.video_generation,
             "reasoning_levels":caps.supported_reasoning_levels,
-            "summary_supported":caps.supports_reasoning_summary, "execution_capabilities":null,
+            "summary_supported":caps.supports_reasoning_summary, "thinking_budgets":model.thinking_budgets,
+            // Only what a person declared. Everything else is still read from the model's name.
+            "execution_capabilities":model.capabilities.as_ref().map(|said| json!({
+                "toolCalls":said.tool_calls, "imageInput":said.image_input, "reasoning":said.reasoning, "samplingParameters":said.sampling_parameters,
+                "imageGeneration":caps.image_generation, "videoGeneration":caps.video_generation,
+                "samplingRequiresNoReasoning":model.sampling_requires_no_reasoning, "chatOutputTokenField":model.chat_output_token_field,
+            })),
         })
     }).collect();
     let catalog = json!({

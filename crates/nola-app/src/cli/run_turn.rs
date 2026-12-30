@@ -32,6 +32,7 @@ pub(super) struct HostRunOverrides {
     pub(super) temperature: Option<f64>,
     pub(super) top_p: Option<f64>,
     pub(super) top_k: Option<u32>,
+    pub(super) generation: Option<nola_types::GenerationParams>,
     pub(super) max_output_tokens: Option<usize>,
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
@@ -48,6 +49,8 @@ pub(super) struct HostRunOverrides {
 }
 
 pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
+    let budget = req.get("reasoning_selection").filter(|s| s["kind"] == "budget").and_then(|s| s["tokens"].as_u64());
+    if let Some(tokens) = budget { return Some(format!("budget:{tokens}")); }
     req.str_non_empty(&["reasoning_effort", "reasoningEffort", "reasoning_tier", "reasoningTier"])
         .or_else(|| req.get("reasoning").and_then(|r| r.as_str().map(str::trim).filter(|s| !s.is_empty()).or_else(|| r.str_non_empty(&["effort", "value", "level"]))))
         .or_else(|| req.get("reasoning_selection").or_else(|| req.get("reasoningSelection")).and_then(|s| s.str_non_empty(&["effort", "value"])))
@@ -201,6 +204,10 @@ pub(super) fn handle_run_subcommand(
             temperature: req.f64_any(&["temperature"]),
             top_p: req.f64_any(&["top_p", "topP"]),
             top_k: req.u64_any(&["top_k", "topK"]).filter(|&n| n >= 1).and_then(|n| u32::try_from(n).ok()),
+            generation: match req.get("generation_options").filter(|v| v.is_object()) {
+                Some(options) => Some(crate::core_llm_bridge::generation_params(options)?),
+                None => None,
+            },
             max_output_tokens: req.u64_any(&["max_output_tokens", "maxOutputTokens"]).map(|n| n as usize),
             max_iterations: req.u64_any(&["max_iterations", "maxIterations"]).map(|n| n as usize),
             context_window_tokens: req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"]).map(|n| n as usize),
@@ -275,6 +282,8 @@ fn enrich_route_from_overrides_and_catalog(
         if let Some(v) = ov.temperature { route.temperature = Some(v); }
         if let Some(v) = ov.top_p { route.top_p = Some(v); }
         if let Some(v) = ov.top_k { route.top_k = Some(v); }
+        // The app sends the values of the conversation and leaves out what is off, so they replace the model's.
+        if let Some(v) = &ov.generation { route.generation = v.clone(); }
         if let Some(v) = ov.max_output_tokens { route.max_output_tokens = Some(v); }
         if let Some(v) = ov.context_window_tokens { route.context_window = v; }
         if let Some(v) = ov.image_input { route.capabilities.image_input = v; }

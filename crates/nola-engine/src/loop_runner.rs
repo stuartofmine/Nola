@@ -1315,7 +1315,8 @@ impl AgentEngine {
                         step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_image_fallback = true;
                     }
                     Err(error) if !retried_sampling_fallback && active_route.capabilities.sampling_parameters
-                        && (active_route.temperature.is_some() || active_route.top_p.is_some() || active_route.top_k.is_some())
+                        && (active_route.temperature.is_some() || active_route.top_p.is_some() || active_route.top_k.is_some()
+                            || !active_route.generation.is_unset())
                         && nola_llm::is_sampling_parameter_unsupported_error(&error) => {
                         active_route.capabilities.sampling_parameters = false;
                         active_route.temperature = None; active_route.top_p = None; active_route.top_k = None;
@@ -1978,6 +1979,7 @@ fn summarize_history_with(
     let slice_is_chat_text = nola_types::data_tier::is_chat_text(slice);
     summary_route.reasoning_effort = Some("none".into());
     summary_route.capabilities.reasoning = false;
+    summary_route.generation.stop.clear(); // A stop word in the history would cut the summary short.
     for concise_retry in [false, true] {
         let req = build_compaction_summary_request(slice, concise_retry, limit);
         let guard_store = store.clone();

@@ -16,6 +16,10 @@ use std::{borrow::Cow, collections::HashMap};
 const SELECTION: &str = "modelSelectionID";
 const CONFIGURED: &str = "configured:";
 const SETTLED: &str = "conversation_models_in_session";
+const LEVELS_SETTLED: &str = "conversation_levels_in_session";
+const OVERRIDES: &str = "modelOverrides";
+/// Both hold the thinking level of a chat: a level or a number of tokens, and a phone's name for one of three budgets.
+const LEVEL_FIELDS: [&str; 2] = ["reasoningPreference", "reasoningTier"];
 
 struct Profile { id: String, connection: String, model: String }
 
@@ -144,31 +148,26 @@ impl Selections {
         None
     }
 
-    /// Apply only the active profile's explicit limits. Omitted fields follow
-    /// the live catalog; settings for other models stay dormant on a switch.
-    pub(crate) fn apply_limits(&mut self, store: &Store, route: &mut ModelRouteConfig, settings: Option<&Value>) {
-        let Some(settings) = settings else { return };
+    /// Apply what this conversation sets for the active profile, wherever the message comes from.
+    /// Omitted fields follow the live catalog; settings for other models stay dormant on a switch.
+    /// True if the chat leaves thinking to the model, whatever its Bot prefers.
+    pub(crate) fn apply_overrides(&mut self, store: &Store, route: &mut ModelRouteConfig, settings: Option<&Value>) -> bool {
+        let Some(settings) = settings else { return false };
         let settings = settings_value(settings);
-        let Some(rows) = settings["modelOverrides"].as_object() else { return };
-        // Most conversations inherit both values. Avoid reading the profile
-        // catalog for rows that only contain sampling and presentation options.
-        if !rows.values().any(|row| row["maxContextLength"].is_u64() || row["maxOutputTokens"].is_u64()) {
-            return;
-        }
+        let Some(rows) = settings[OVERRIDES].as_object() else { return false };
+        if !rows.values().any(|row| row.as_object().is_some_and(|row| !row.is_empty())) { return false; }
         let key = if route.connection_id.starts_with(CONFIGURED) && route.endpoint.is_empty() {
             Cow::Borrowed(&route.connection_id)
         } else {
             let pair = (route.connection_id.clone(), route.model.clone());
-            let Some(id) = self.profiles(store, false).by_route.get(&pair) else { return };
+            let Some(id) = self.profiles(store, false).by_route.get(&pair) else { return false };
             Cow::Owned(format!("{CONFIGURED}{id}"))
         };
-        let Some(row) = rows.get(key.as_str()) else { return };
-        if let Some(window @ 512..=4_000_000) = row["maxContextLength"].as_u64() {
-            route.context_window = window as usize;
-        }
-        if let Some(output @ 64..=1_000_000) = row["maxOutputTokens"].as_u64() {
-            route.max_output_tokens = Some(output as usize);
-        }
+        let Some(row) = rows.get(key.as_str()) else { return false };
+        apply_values(route, row);
+        let left_to_model = row[LEVEL_FIELDS[0]] == "automatic";
+        if left_to_model { route.reasoning_effort = None; }
+        left_to_model
     }
 
     /// Read-only projection. The native declaration must never enter stored_route,
@@ -191,7 +190,7 @@ impl Selections {
             };
             crate::model_control::remote::native_budget(store, name)
         })?;
-        self.apply_limits(store, &mut route, settings);
+        self.apply_overrides(store, &mut route, settings);
         Some(route)
     }
 
@@ -261,13 +260,25 @@ impl Selections {
         let bot_model = fields.get("botModelOverride").and_then(Value::as_str)
             .filter(|_| !external && !fields.get("executionHostBinding").is_some_and(Value::is_object))
             .map(|saved| (self.native_id(store, saved), saved)).filter(|(id, saved)| id != saved).map(|(id, _)| id);
-        if bot_model.is_none() && fields.get(SELECTION).and_then(Value::as_str) == next.as_deref() { return settings; }
+        let shown = own_level(meta).filter(|_| !fields.get("executionHostBinding").is_some_and(Value::is_object))
+            .and_then(|level| Some((next.clone().or_else(|| self.default_name(store))?, level)))
+            .is_some_and(|(name, level)| show_level(store, &mut fields, &name, level));
+        if !shown && bot_model.is_none() && fields.get(SELECTION).and_then(Value::as_str) == next.as_deref() { return settings; }
         if let Some(id) = bot_model { fields.insert("botModelOverride".into(), json!(id)); }
         match next {
             Some(name) => { fields.insert(SELECTION.into(), json!(name)); }
             None => { fields.remove(SELECTION); }
         }
         Some(Value::Object(fields).to_string())
+    }
+
+    /// The model of a chat that names none.
+    fn default_name(&mut self, store: &Store) -> Option<String> {
+        use crate::product_settings::{chat_default_model, ChatDefaultModelSelection};
+        match chat_default_model(store).ok()? {
+            ChatDefaultModelSelection::Profile(id) => self.requested_name(store, &id),
+            _ => automatic_profile(store).map(|id| format!("{CONFIGURED}{id}")),
+        }
     }
 
     /// Before a conversation is first stored: move a native choice into the row.
@@ -285,6 +296,81 @@ impl Selections {
             settings.insert(SELECTION.into(), json!(name));
         }
     }
+}
+
+/// The level that this chat set for itself, without what its Bot prefers.
+fn own_level(meta: &Value) -> Option<&str> {
+    if bots::metadata_bot_id(meta).is_some() && meta.bool_any(&["reasoningEffortExplicit", "reasoning_effort_explicit"]) != Some(true) { return None; }
+    meta.str_non_empty(&["reasoningEffort", "reasoning_effort"])
+}
+
+/// A model with token budgets has three of them instead of levels.
+fn thinking_budgets(store: &Store, name: &str) -> Option<[u64; 3]> {
+    let row = store.get_module_record::<Value>("model", name.strip_prefix(CONFIGURED)?).ok()??;
+    let source: Value = serde_json::from_str(row["source_json"].as_str()?).ok()?;
+    if source["reasoning"]["control"] != "budget" { return None; }
+    serde_json::from_value(source["reasoning"]["budgets"].clone()).ok()
+}
+
+/// Show the chat's level under the names that the native pickers use. The Mac
+/// and the iPhone know a budget by its tokens, Android by its place among the three.
+fn show_level(store: &Store, fields: &mut Map<String, Value>, name: &str, level: &str) -> bool {
+    let budgets = thinking_budgets(store, name);
+    if budgets.is_some() && level == "none" { return false; }
+    let Some(rows) = fields.entry(OVERRIDES).or_insert_with(|| json!({})).as_object_mut() else { return false };
+    let Some(row) = rows.entry(name).or_insert_with(|| json!({})).as_object_mut() else { return false };
+    let [exact, tier] = LEVEL_FIELDS;
+    match budgets {
+        Some(budgets) => {
+            let place = match level { "minimal" | "low" => 0, "medium" => 1, _ => 2 };
+            row.insert(exact.into(), json!(budgets[place].to_string()));
+            row.insert(tier.into(), json!(["concise", "balanced", "detailed"][place]));
+        }
+        None => {
+            row.insert(exact.into(), json!(level));
+            row.remove(tier);
+        }
+    }
+    true
+}
+
+/// What a client's settings for one model say about thinking. `None`: nothing.
+/// `Some(None)`: the model decides.
+fn sent_level(store: &Store, name: &str, row: &Value) -> Option<Option<String>> {
+    LEVEL_FIELDS.iter().find(|key| row.get(**key).is_some())?;
+    let Some(raw) = LEVEL_FIELDS.iter().find_map(|key| row[*key].as_str().map(str::trim).filter(|v| !v.is_empty())) else { return Some(None) };
+    if matches!(raw, "automatic" | "auto") { return Some(None); }
+    if let Ok(tokens) = raw.parse::<u64>() {
+        let budgets = thinking_budgets(store, name)?;
+        return Some(Some(["low", "medium", "high"][budgets.iter().position(|budget| tokens <= *budget).unwrap_or(2)].to_owned()));
+    }
+    crate::runtime_state::normalize_reasoning_effort(Some(raw)).map(Some)
+}
+
+/// The level now belongs to the chat. Its settings only keep that the model decides.
+pub(crate) fn forget_level(settings: &mut Map<String, Value>, name: &str) {
+    let Some(row) = settings.get_mut(OVERRIDES).and_then(|rows| rows.get_mut(name)).and_then(Value::as_object_mut) else { return };
+    for key in LEVEL_FIELDS { row.remove(key); }
+}
+
+pub(crate) fn save_level(tx: &nola_store::StoreTx<'_>, id: &str, level: &str) -> Result<(), StoreError> {
+    let key = session_meta_key(id);
+    let mut meta = tx.get_kv(&key)?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    meta["reasoningEffort"] = json!(level);
+    meta["reasoningEffortExplicit"] = json!(true);
+    tx.set_kv(&key, &meta)
+}
+
+/// The level in the settings that a new or restored chat brings along.
+pub(crate) fn take_level(store: &Store, settings: &mut Map<String, Value>) -> Option<String> {
+    let rows = settings.get(OVERRIDES)?.as_object()?;
+    let name = match settings.get(SELECTION).and_then(Value::as_str) {
+        Some(name) => name.to_owned(),
+        None => rows.keys().next().filter(|_| rows.len() == 1)?.clone(),
+    };
+    let level = sent_level(store, &name, rows.get(&name)?)??;
+    forget_level(settings, &name);
+    Some(level)
 }
 
 fn is_native_name(value: &str) -> bool {
@@ -315,13 +401,127 @@ fn saved_selection<'a>(
     Ok((Some(effective_session(store, session, &meta, settings.as_ref())), settings))
 }
 
+/// What every native editor shows for a value that the model does not set.
+fn client_default(key: &str) -> Value {
+    match key {
+        "temperature" => json!(0.7),
+        "topP" => json!(0.9),
+        "maxContextLength" => json!(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS),
+        "maxOutputTokens" => json!(crate::daemon::PRODUCT_DEFAULT_OUTPUT_TOKENS),
+        "presencePenalty" | "frequencyPenalty" => json!(0),
+        "stopSequences" => json!(""),
+        "seed" => json!({"kind": "clear"}),
+        _ => Value::Null,
+    }
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+        _ => a == b,
+    }
+}
+
+/// The settings that clients send for models, together with what those models set themselves.
+/// Some editors send every value they show. A chat keeps only what differs: a stored
+/// copy of the model's value would hide a later change of the model.
+pub(crate) struct SentSettings { models: Vec<(String, Value)> }
+
+impl SentSettings {
+    pub(crate) fn new(store: &Store, names: impl IntoIterator<Item = String>) -> Self {
+        Self { models: names.into_iter().map(|name| {
+            let own = name.strip_prefix(CONFIGURED).and_then(|id| crate::model_control::profiles::get(store, id).ok())
+                .and_then(|row| serde_json::from_str(row["parameters_json"].as_str()?).ok()).unwrap_or(Value::Null);
+            (name, own)
+        }).collect() }
+    }
+
+    pub(crate) fn of(store: &Store, settings: &Map<String, Value>) -> Self {
+        Self::new(store, settings.get(OVERRIDES).and_then(Value::as_object).into_iter().flat_map(|rows| rows.keys().cloned()))
+    }
+
+    /// A value that the chat already held stays, even where the model has caught up with it.
+    pub(crate) fn keep_differences(&self, before: Option<&Value>, settings: &mut Map<String, Value>) {
+        let Some(rows) = settings.get_mut(OVERRIDES).and_then(Value::as_object_mut) else { return };
+        for (name, own) in &self.models {
+            let Some(row) = rows.get_mut(name).and_then(Value::as_object_mut) else { continue };
+            let held = before.map(|rows| &rows[name]);
+            row.retain(|key, value| {
+                if LEVEL_FIELDS.contains(&key.as_str()) { return true; }
+                if held.is_some_and(|held| !held[key.as_str()].is_null()) { return true; }
+                let own = match &own[key.as_str()] {
+                    Value::Null => client_default(key),
+                    seed if key == "seed" => json!({"kind": "value", "value": seed.to_string()}),
+                    set => set.clone(),
+                };
+                !value.is_null() && !same_value(value, &own)
+            });
+        }
+    }
+}
+
+/// The values that a person set for one chat, as every native client stores them.
+fn apply_values(route: &mut ModelRouteConfig, row: &Value) {
+    if let Some(window @ 512..=4_000_000) = row["maxContextLength"].as_u64() {
+        route.context_window = window as usize;
+    }
+    if let Some(output @ 64..=1_000_000) = row["maxOutputTokens"].as_u64() {
+        route.max_output_tokens = Some(output as usize);
+    }
+    // Older phones stored their editor's defaults with every chat. Those say nothing about a model that sets no value.
+    let chosen = |key: &str, set: bool| row[key].as_f64().filter(|_| set || !same_value(&row[key], &client_default(key)));
+    if let Some(value) = chosen("temperature", route.temperature.is_some()) { route.temperature = Some(value); }
+    if let Some(value) = chosen("topP", route.top_p.is_some()) { route.top_p = Some(value); }
+    if let Some(value) = row["topK"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0) { route.top_k = Some(value); }
+    // Zero, an empty text and a cleared seed turn off what the model has by default.
+    let generation = &mut route.generation;
+    if let Some(value) = row["presencePenalty"].as_f64() { generation.presence_penalty = Some(value).filter(|v| *v != 0.0); }
+    if let Some(value) = row["frequencyPenalty"].as_f64() { generation.frequency_penalty = Some(value).filter(|v| *v != 0.0); }
+    if let Some(value) = row["repetitionPenalty"].as_f64() { generation.repetition_penalty = Some(value as f32); }
+    if let Some(text) = row["stopSequences"].as_str() { generation.stop = crate::config::stop_lines(text); }
+    match row["seed"]["kind"].as_str() {
+        Some("clear") => generation.seed = None,
+        Some("value") => generation.seed = row["seed"]["value"].as_str().and_then(|v| v.parse().ok()).or(generation.seed),
+        _ => {}
+    }
+}
+
+/// The same values as a Mac sends them with a message to another computer.
+pub(crate) fn apply_intent(route: &mut ModelRouteConfig, body: &Value) {
+    let Some(sent) = body.val_any(&["model_intent", "modelIntent"]).and_then(|intent| intent.get("overrides")) else { return };
+    let options = &sent["generation_options"];
+    let mut row = json!({
+        "temperature": sent["temperature"], "topP": sent["top_p"], "maxOutputTokens": sent["max_output_tokens"], "maxContextLength": sent["max_context_tokens"],
+        "topK": options["top_k"], "presencePenalty": options["presence_penalty"], "frequencyPenalty": options["frequency_penalty"],
+        "repetitionPenalty": options["repetition_penalty"],
+    });
+    if let Some(stop) = options["stop"].as_array() {
+        row["stopSequences"] = json!(stop.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+    }
+    if let Some(seed) = options.get("seed") {
+        row["seed"] = match seed.as_i64() {
+            Some(value) => json!({"kind": "value", "value": value.to_string()}),
+            None => json!({"kind": "clear"}),
+        };
+    }
+    apply_values(route, &row);
+}
+
 pub(crate) fn stored_route(
     store: &Store, cfg: &crate::config::AppliedConfig, session: Option<&Session>,
 ) -> Result<ModelRouteConfig, String> {
     let (row, settings) = saved_selection(store, session).map_err(|e| e.to_string())?;
     let (source, model) = crate::model_control::routing::conversation_selection(row.as_deref(), &Value::Null);
     let mut route = crate::model_control::routing::chat_route(store, cfg, source, model)?;
-    Selections::default().apply_limits(store, &mut route, settings.as_ref());
+    let left_to_model = Selections::default().apply_overrides(store, &mut route, settings.as_ref());
+    if let Some(session) = session {
+        let meta = store.get_kv(&session_meta_key(&session.id)).map_err(|e| e.to_string())?.unwrap_or_default();
+        let level = own_level(&meta).map(str::to_owned).or_else(|| {
+            let bot = bots::metadata_bot_id(&meta).filter(|_| !left_to_model)?;
+            crate::runtime_state::normalize_reasoning_effort(bots::get_bot(store, bot)?.reasoning_effort.as_deref())
+        });
+        if level.is_some() { route.reasoning_effort = level; }
+    }
     Ok(route)
 }
 
@@ -372,9 +572,72 @@ pub(crate) fn native_edit(store: &Store, id: &str, requested: Option<&str>, patc
 
 pub(crate) fn drop_name(settings: &mut Map<String, Value>) { settings.remove(SELECTION); }
 
+/// A native client keeps the thinking level with its settings for one model. For
+/// Core it belongs to the chat, so that the Web, the terminal and a queued message
+/// use the same one. Returns the model whose settings brought a level.
+pub(crate) fn native_level(
+    store: &Store, id: &str, requested: Option<&str>, rows: &Map<String, Value>, patch: &mut Value,
+) -> Result<Option<String>, (&'static str, String)> {
+    if !rows.values().any(|row| LEVEL_FIELDS.iter().any(|key| row.get(*key).is_some())) { return Ok(None); }
+    let session = store.get_session(id).storage_err()?;
+    let meta = store.get_kv(&session_meta_key(id)).storage_err()?.unwrap_or(Value::Null);
+    let name = requested.map(str::to_owned).or_else(|| {
+        let settings = store.get_kv(&format!("conv_settings:{id}")).ok().flatten();
+        let settings = settings.as_ref().map(|raw| settings_value(raw).into_owned()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let mut names = Selections::default();
+        names.selection(store, session.as_ref()?, &meta, &settings, |id| bot_model(store, id)).or_else(|| names.default_name(store))
+    });
+    let Some(name) = name.or_else(|| rows.keys().next().filter(|_| rows.len() == 1).cloned()) else { return Ok(None) };
+    let Some(level) = rows.get(&name).and_then(|row| sent_level(store, &name, row)) else { return Ok(None) };
+    // Saving unrelated settings must not turn a Bot's level into the chat's own.
+    let bot = bots::metadata_bot_id(&meta).filter(|_| own_level(&meta).is_none()).and_then(|bot| bots::get_bot(store, bot));
+    let inherited = bot.and_then(|bot| crate::runtime_state::normalize_reasoning_effort(bot.reasoning_effort.as_deref()));
+    if patch.get("reasoningEffort").is_none() && (level.is_none() || level != inherited) { patch["reasoningEffort"] = json!(level); }
+    Ok(level.map(|_| name))
+}
+
+/// Earlier versions left a level that a native client chose where only that client
+/// looked, and kept copies of the model's own values that hid later changes of the model.
+fn settle_levels(store: &Store) -> Result<(), StoreError> {
+    if store.get_kv(LEVELS_SETTLED)?.is_some() { return Ok(()); }
+    let mut names = Selections::default();
+    let mut found = Vec::new();
+    let mut models = std::collections::BTreeSet::new();
+    for (key, raw) in store.list_kv_prefix("conv_settings:")? {
+        let Value::Object(settings) = settings_value(&raw).into_owned() else { continue };
+        let Some(rows) = settings.get(OVERRIDES).and_then(Value::as_object).filter(|rows| !rows.is_empty()) else { continue };
+        models.extend(rows.keys().cloned());
+        let id = key.trim_start_matches("conv_settings:");
+        let Some(session) = store.get_session(id)? else { continue };
+        let meta = store.get_kv(&session_meta_key(id))?.unwrap_or_default();
+        let name = names.selection(store, &session, &meta, &settings, |id| bot_model(store, id)).or_else(|| names.default_name(store));
+        let level = name.and_then(|name| Some((sent_level(store, &name, settings[OVERRIDES].get(&name)?)??, name)));
+        found.push((id.to_owned(), key.clone(), level));
+    }
+    let models = SentSettings::new(store, models);
+    store.with_write_tx(|tx| {
+        for (id, key, level) in &found {
+            let Some(raw) = tx.get_kv(key)? else { continue };
+            let Value::Object(mut settings) = settings_value(&raw).into_owned() else { continue };
+            models.keep_differences(None, &mut settings);
+            if let Some((_, name)) = level { forget_level(&mut settings, name); }
+            let next = json!(Value::Object(settings).to_string());
+            if next != raw { tx.set_kv(key, &next)?; }
+            let Some((level, _)) = level else { continue };
+            if own_level(&tx.get_kv(&session_meta_key(id))?.unwrap_or_default()).is_none() { save_level(tx, id, level)?; }
+        }
+        tx.set_kv(LEVELS_SETTLED, &json!(1))
+    })
+}
+
 /// Earlier versions wrote the native name into the row itself, where neither
 /// Web nor a Core run understood it. Resolve those once.
 pub(crate) fn settle(store: &Store) -> Result<(), StoreError> {
+    settle_models(store)?;
+    settle_levels(store)
+}
+
+fn settle_models(store: &Store) -> Result<(), StoreError> {
     if store.get_kv(SETTLED)?.is_some() { return Ok(()); }
     let mut names = Selections::default();
     let sessions = store.list_sessions(1_000_000)?;

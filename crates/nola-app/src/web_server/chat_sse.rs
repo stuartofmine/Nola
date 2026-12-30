@@ -524,8 +524,10 @@ fn prepare_chat_turn(
             }
         }
     };
+    let mut left_to_model = false;
     if !is_external_turn {
-        crate::conversation_model::Selections::default().apply_limits(&store, &mut route, conversation_settings.as_ref());
+        left_to_model = crate::conversation_model::Selections::default().apply_overrides(&store, &mut route, conversation_settings.as_ref());
+        crate::conversation_model::apply_intent(&mut route, &body);
         crate::config::ensure_fresh_route_credentials(&store, &mut route);
     }
     let sse_route_model = route.model.clone();
@@ -533,7 +535,7 @@ fn prepare_chat_turn(
         .map(str::trim).filter(|s| !s.is_empty())
         .or_else(|| {
             if live_bot.is_some() && !explicit_conv_effort {
-                live_bot_effort
+                live_bot_effort.filter(|_| !left_to_model)
             } else {
                 conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]).map(str::trim).filter(|s| !s.is_empty()).or(live_bot_effort)
             }

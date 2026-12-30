@@ -162,12 +162,16 @@ impl<'a> ProfileIndex<'a> {
             .or_else(|| entry.get("execution_capabilities"));
         let execution = normalize_execution_capabilities(raw, model);
         let reasoning = (execution["reasoning"] == true).then(|| {
+            let responses = matches!(protocol, "responses" | "siwc_responses");
+            if let Some(budgets) = entry.get("thinking_budgets").filter(|v| v.is_array() && !responses) {
+                return json!({"control": "budget", "budgets": budgets, "efforts": [], "responses": false});
+            }
             let mut efforts: Vec<_> = entry.arr_any(&["reasoning_levels"]).into_iter().flatten()
                 .filter_map(Value::as_str)
                 .filter(|s| matches!(*s, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
                 .collect();
             if efforts.is_empty() { efforts = vec!["none", "low", "medium", "high"]; }
-            json!({"control": "effort", "efforts": efforts, "responses": matches!(protocol, "responses" | "siwc_responses")})
+            json!({"control": "effort", "efforts": efforts, "responses": responses})
         });
         ProfileCatalog { entry, execution, reasoning }
     }
@@ -1136,7 +1140,7 @@ pub(crate) fn perform_text_generation_probe(
         prompt_cache_key: None,
         capabilities,
         headers: Default::default(),
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
     };
     let req = nola_types::StructuredModelRequest {
         frozen_system_prefix: vec![nola_types::FrozenSystemBlock { id: "probe".into(), text: "Reply with OK.".into() }],

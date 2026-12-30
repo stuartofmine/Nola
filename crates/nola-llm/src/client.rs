@@ -739,8 +739,8 @@ impl LlmClient {
                     on_delta,
                 );
             }
-            let mut built =
-                adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
+            let generation = call_params.generation.for_route(route);
+            let mut built = adapter.build_request_with_params(route, &sanitized, &generation, stream)?;
             if let Some(obj) = built.body.as_object_mut() {
                 for key in &compat_strips {
                     obj.remove(*key);

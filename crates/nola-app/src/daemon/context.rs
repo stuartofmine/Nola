@@ -1142,19 +1142,12 @@ pub(super) fn resolve_remote_model_profile(
             };
             json!({"kind": "effort", "value": efforts[idx]})
         } else if control == Some("budget") {
-            let min_t = src_reasoning
-                .and_then(|r| r.get("min_tokens"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1024);
-            let max_t = src_reasoning
-                .and_then(|r| r.get("max_tokens"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(16384);
-            let tier = requested_tier.unwrap_or("balanced");
-            let tokens = match tier {
-                "concise" | "low" => min_t,
-                "detailed" | "high" => max_t,
-                _ => (min_t + max_t) / 2,
+            let budgets = src_reasoning.and_then(|r| serde_json::from_value::<[u64; 3]>(r.get("budgets")?.clone()).ok())
+                .unwrap_or([1024, 4096, 8192]);
+            let tokens = match requested_tier.unwrap_or("balanced") {
+                "concise" | "low" => budgets[0],
+                "detailed" | "high" => budgets[2],
+                _ => budgets[1],
             };
             json!({"kind": "budget", "tokens": tokens})
         } else {

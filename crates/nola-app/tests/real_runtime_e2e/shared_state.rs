@@ -655,6 +655,255 @@ fn curious_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
     (address, seen)
 }
 
+/// Every value of the model form reaches the model: from a chat on the Web, from a catalog that an
+/// earlier version wrote, after an edit in a native app, and with the values of a run that an app hosts.
+#[test]
+fn real_every_model_setting_reaches_the_model_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    let (address, seen) = curious_model();
+    let save = |protocol: &str, thinking: Value, extra: Value| {
+        let current = app.web(Method::GET, "/api/model-profiles", Value::Null);
+        let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
+        let mut can = json!({"toolCalls": false, "samplingParameters": true, "reasoning": thinking != Value::Null});
+        for (key, value) in extra.as_object().unwrap() { can[key] = value.clone(); }
+        app.web(Method::POST, "/api/model-profiles/catalog/replace", json!({"expectedRevisions": revisions, "endpoints": [{
+            "id": "tuned", "name": "Tuned", "baseURL": address, "wireProtocol": protocol, "models": [{
+                "id": "draft", "modelName": "model-a", "capabilities": ["chat"], "executionCapabilities": can, "reasoning": thinking,
+                "parameters": {"temperature": 0.3, "topP": 0.8, "maxOutputTokens": 9000, "presencePenalty": 0.5, "frequencyPenalty": 0,
+                    "seed": 7, "stopSequences": "END\nFIN"},
+            }],
+        }]}));
+    };
+    let chat = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Tuned"}))["conversationId"].as_str().unwrap().to_owned();
+    let sent = |text: &str| {
+        seen.lock().unwrap().clear();
+        app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base)
+            .header("Accept", "text/event-stream").json(&json!({"content": text, "stream": true})).send().unwrap().text().unwrap();
+        let bodies = seen.lock().unwrap();
+        bodies.iter().find(|body| body["messages"].to_string().contains(text)).unwrap_or_else(|| panic!("{bodies:?}")).clone()
+    };
+    let full = |body: &Value| {
+        assert_eq!((&body["presence_penalty"], &body["seed"], &body["stop"]), (&json!(0.5), &json!(7), &json!(["END", "FIN"])), "{body}");
+        assert_eq!((&body["max_completion_tokens"], &body["max_tokens"]), (&json!(9000), &Value::Null), "{body}");
+        // Zero is what a provider does by itself. Some refuse a request that says it.
+        assert!(body.get("frequency_penalty").is_none(), "{body}");
+    };
+    let field = json!({"chatOutputTokenField": "max_completion_tokens"});
+    save("chat_completions", Value::Null, field.clone());
+    full(&sent("first"));
+
+    // Earlier versions kept these values where only the form saw them.
+    let mut config = app.store.get_kv("nola_v2_applied_config").unwrap().unwrap();
+    let entry = config["llm"]["connections"][0]["models"][0].as_object_mut().unwrap();
+    for key in ["presence_penalty", "frequency_penalty", "seed", "stop_sequences", "chat_output_token_field"] {
+        assert!(entry.remove(key).is_some(), "{key} in {entry:?}");
+    }
+    app.store.set_kv("nola_v2_applied_config", &config).unwrap();
+    app.store.set_kv("model_parameters_in_catalog", &json!(1)).unwrap();
+    assert!(sent("before the move").get("seed").is_none());
+    let row = app.profile("model-a");
+    full(&sent("after the move"));
+
+    // The native editor shows the same values, and its edit is the next request's.
+    let mut parameters: Value = serde_json::from_str(row["parameters_json"].as_str().unwrap()).unwrap();
+    assert_eq!((&parameters["seed"], &parameters["stopSequences"]), (&json!(7), &json!("END\nFIN")), "{row}");
+    parameters["seed"] = json!(8);
+    parameters["stopSequences"] = json!("");
+    let mut input = row.clone();
+    input["parameters_json"] = json!(parameters.to_string());
+    input.as_object_mut().unwrap().remove("parameters");
+    app.native("model", json!({"command": {"type": "upsert_profile", "input": input, "expected_revision": row["revision"]}}));
+    let shown = app.web(Method::GET, "/api/model-profiles", Value::Null)["profiles"][0]["parameters"].clone();
+    assert_eq!((&shown["seed"], &shown["stopSequences"], &shown["presencePenalty"]), (&json!(8), &Value::Null, &json!(0.5)), "{shown}");
+    let body = sent("edited elsewhere");
+    assert_eq!((&body["seed"], body.get("stop")), (&json!(8), None), "{body}");
+
+    // An app that hosts the run sends the values of the conversation. What it leaves out is off.
+    let host = |options: Value| {
+        seen.lock().unwrap().clear();
+        let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["run", "--json", "--host-request-stdin", "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+            .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut request = json!({"prompt": "hosted", "connection_id": "tuned", "model_id": "model-a"});
+        for (key, value) in options.as_object().unwrap() { request[key] = value.clone(); }
+        writeln!(process.stdin.take().unwrap(), "{request}").unwrap();
+        process.wait().unwrap();
+        let bodies = seen.lock().unwrap();
+        bodies.iter().find(|body| body["messages"].to_string().contains("hosted")).unwrap_or_else(|| panic!("{bodies:?}")).clone()
+    };
+    let body = host(json!({"generation_options": {"seed": 9, "frequency_penalty": 0.25}}));
+    assert_eq!((&body["seed"], &body["frequency_penalty"], body.get("presence_penalty")), (&json!(9), &json!(0.25), None), "{body}");
+    assert_eq!(host(json!({}))["presence_penalty"], 0.5);
+
+    // What a phone or the Mac set for this chat counts for a message sent on the Web too.
+    let profile = format!("configured:{}", row["id"].as_str().unwrap());
+    let choose = |values: Value| app.native("patch_conversation_configuration", json!({
+        "conversation_id": chat, "patch_json": json!({"modelOverrides": {(profile.clone()): values}}).to_string(),
+    }));
+    choose(json!({"temperature": 0.1, "presencePenalty": 0, "seed": {"kind": "value", "value": "21"}, "stopSequences": "DONE"}));
+    let body = sent("with the values of the chat");
+    assert_eq!((&body["temperature"], &body["top_p"], &body["seed"], &body["stop"], body.get("presence_penalty")),
+        (&json!(0.1), &json!(0.8), &json!(21), &json!(["DONE"]), None), "{body}");
+    choose(json!({"temperature": null, "presencePenalty": null, "seed": {"kind": "clear"}, "stopSequences": null}));
+    assert_eq!(app.settings(&chat)["modelOverrides"][&profile]["seed"], json!({"kind": "clear"}));
+    let body = sent("without them");
+    assert_eq!((&body["temperature"], body.get("seed"), &body["presence_penalty"]), (&json!(0.3), None, &json!(0.5)), "{body}");
+    choose(json!({"seed": null}));
+    // So do the values that a Mac sends along to another computer.
+    seen.lock().unwrap().clear();
+    app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base).json(&json!({
+        "content": "from a Mac", "stream": true, "model_intent": {"profile_id": row["id"], "tier": "balanced", "overrides": {
+            "temperature": 0.6, "max_output_tokens": 7000, "generation_options": {"seed": null, "frequency_penalty": 0.2, "stop": ["HALT"]}}},
+    })).send().unwrap().text().unwrap();
+    let body = seen.lock().unwrap().iter().find(|body| body["messages"].to_string().contains("from a Mac")).unwrap().clone();
+    assert_eq!((&body["temperature"], &body["max_completion_tokens"], body.get("seed"), &body["frequency_penalty"], &body["stop"], &body["presence_penalty"]),
+        (&json!(0.6), &json!(7000), None, &json!(0.2), &json!(["HALT"]), &json!(0.5)), "{body}");
+
+    // The model form and the test page declare the same features. What was saved last counts.
+    let row = app.web(Method::GET, "/api/model-connections", Value::Null)["connections"].as_array().unwrap().iter()
+        .find(|row| row["document"]["connection"]["id"] == "tuned").unwrap().clone();
+    app.web(Method::POST, "/api/model-connections", json!({
+        "type": "set_connection_capability_override", "connection_id": "tuned", "expected_revision": row["revision"],
+        "model_id": "model-a", "protocol": "chat_completions", "capabilities": {"toolCalls": false, "samplingParameters": false}, "updated_at_ms": 1,
+    }));
+    let can_sample = || app.web(Method::GET, "/api/model-profiles", Value::Null)["profiles"][0]["executionCapabilities"]["samplingParameters"].clone();
+    assert_eq!((can_sample(), sent("off on the test page").get("temperature")), (json!(false), None));
+    save("chat_completions", Value::Null, field);
+    assert_eq!(can_sample(), true);
+    full(&sent("on in the form"));
+
+    // Thinking levels: sampling only while it is off, and the three budgets of a model that counts tokens.
+    save("chat_completions", json!({"control": "effort", "efforts": ["none", "high"], "defaultPreference": "high"}), json!({"samplingRequiresNoReasoning": true}));
+    let body = sent("with thinking");
+    assert_eq!((&body["reasoning_effort"], body.get("temperature"), body.get("seed")), (&json!("high"), None, None), "{body}");
+    save("anthropic", json!({"control": "budget", "budgets": [1100, 2200, 3300], "defaultPreference": "balanced"}), json!({}));
+    let body = sent("with a budget");
+    assert_eq!((&body["thinking"]["budget_tokens"], &body["stop_sequences"]), (&json!(2200), &json!(["END", "FIN"])), "{body}");
+    app.web(Method::PATCH, &format!("/api/chat/conversations/{chat}/runtime-state"), json!({"reasoning_effort": "high"}));
+    assert_eq!(sent("with more thought")["thinking"]["budget_tokens"], 3300);
+    let body = host(json!({"reasoning_selection": {"kind": "budget", "tokens": 1500}}));
+    assert_eq!(body["thinking"]["budget_tokens"], 1500, "{body}");
+}
+
+/// A chat has one thinking level, whichever app chose it, and follows its model in what it did not change.
+#[test]
+fn real_a_chat_has_one_thinking_level_and_follows_its_model_e2e() {
+    let app = App::new();
+    let (address, seen) = curious_model();
+    let save = |thinking: Value, temperature: f64| {
+        let current = app.web(Method::GET, "/api/model-profiles", Value::Null);
+        let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
+        app.web(Method::POST, "/api/model-profiles/catalog/replace", json!({"expectedRevisions": revisions, "endpoints": [{
+            "id": "tuned", "name": "Tuned", "baseURL": address, "wireProtocol": if thinking["control"] == "budget" { "anthropic" } else { "chat_completions" }, "models": [{
+                "id": "draft", "modelName": "model-a", "capabilities": ["chat"], "reasoning": thinking, "parameters": {"temperature": temperature, "maxOutputTokens": 9000, "maxContextLength": 64_000},
+                "executionCapabilities": {"toolCalls": false, "samplingParameters": true, "reasoning": true},
+            }],
+        }]}));
+    };
+    let levels = json!({"control": "effort", "efforts": ["low", "medium", "high"]});
+    save(levels.clone(), 0.3);
+    let name = || format!("configured:{}", app.profile("model-a")["id"].as_str().unwrap());
+    let sent = |chat: &str, text: &str| {
+        seen.lock().unwrap().clear();
+        app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base)
+            .json(&json!({"content": text, "stream": true})).send().unwrap().text().unwrap();
+        let bodies = seen.lock().unwrap();
+        bodies.iter().find(|body| body["messages"].to_string().contains(text)).unwrap_or_else(|| panic!("{bodies:?}")).clone()
+    };
+    let native = |chat: &str, values: Value| app.native("patch_conversation_configuration", json!({
+        "conversation_id": chat, "patch_json": json!({"modelOverrides": {(name()): values}}).to_string(),
+    }));
+    let web = |chat: &str, level: Value| app.web(Method::PATCH, &format!("/api/chat/conversations/{chat}/runtime-state"), json!({"reasoning_effort": level}));
+    let on_web = |chat: &str| app.web(Method::GET, &format!("/api/chat/conversations/{chat}/runtime-state"), Value::Null)["reasoning_effort"].clone();
+    let on_native = |chat: &str| app.settings(chat)["modelOverrides"][name()].clone();
+
+    let chat = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Levels"}))["conversationId"].as_str().unwrap().to_owned();
+    native(&chat, json!({"reasoningPreference": "high", "reasoningTier": null}));
+    assert_eq!((on_web(&chat), &sent(&chat, "chosen on a phone")["reasoning_effort"]), (json!("high"), &json!("high")));
+    web(&chat, json!("low"));
+    assert_eq!((&on_native(&chat)["reasoningPreference"], &sent(&chat, "chosen on the Web")["reasoning_effort"]), (&json!("low"), &json!("low")));
+    web(&chat, Value::Null);
+    assert_eq!((&on_native(&chat)["reasoningPreference"], sent(&chat, "nobody chose").get("reasoning_effort")), (&Value::Null, None));
+
+    // Budgets have a number on the Mac, a name on Android and a level on the Web.
+    save(json!({"control": "budget", "budgets": [1100, 2200, 3300]}), 0.3);
+    let declared = || serde_json::from_str::<Value>(app.profile("model-a")["source_json"].as_str().unwrap()).unwrap();
+    let shown = declared();
+    assert_eq!((&shown["reasoning"]["control"], &shown["reasoning"]["budgets"], &shown["executionCapabilities"]["samplingParameters"], &shown["executionCapabilities"]["toolCalls"]),
+        (&json!("budget"), &json!([1100, 2200, 3300]), &json!(true), &json!(false)), "{shown}");
+    web(&chat, json!("high"));
+    let row = on_native(&chat);
+    assert_eq!((&row["reasoningPreference"], &row["reasoningTier"]), (&json!("3300"), &json!("detailed")), "{row}");
+    native(&chat, json!({"reasoningPreference": null, "reasoningTier": "concise"}));
+    assert_eq!((on_web(&chat), &on_native(&chat)["reasoningPreference"]), (json!("low"), &json!("1100")));
+    native(&chat, json!({"reasoningPreference": "2200", "reasoningTier": null}));
+    assert_eq!((on_web(&chat), &sent(&chat, "by its tokens")["thinking"]["budget_tokens"]), (json!("medium"), &json!(2200)));
+    let resolved = app.native("resolve_remote_model_profile", json!({"profile_id": name().trim_start_matches("configured:"), "request": {"reasoning_tier": "detailed"}}));
+    assert_eq!(resolved["resolved"]["runtime"]["reasoning_selection"]["tokens"], 3300, "{resolved}");
+    // What a phone declares about the model counts everywhere, not only on that phone.
+    let mut row = app.profile("model-a");
+    let mut source = declared();
+    source["executionCapabilities"]["toolCalls"] = json!(true);
+    row["source_json"] = json!(source.to_string());
+    row.as_object_mut().unwrap().remove("parameters");
+    app.native("model", json!({"command": {"type": "upsert_profile", "input": row, "expected_revision": row["revision"]}}));
+    let on_web_page = app.web(Method::GET, "/api/model-profiles", Value::Null)["profiles"][0]["executionCapabilities"].clone();
+    assert_eq!((&on_web_page["toolCalls"], &on_web_page["samplingParameters"]), (&json!(true), &json!(true)), "{on_web_page}");
+    assert!(sent(&chat, "with tools now")["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
+    save(levels, 0.3);
+    assert_eq!(declared()["executionCapabilities"]["toolCalls"], false);
+
+    // A Bot's level is the chat's until somebody chooses another, also "the model decides".
+    let bot = app.web(Method::POST, "/api/bots", json!({"name": "Thinker", "reasoning_effort": "medium"}))["bot"]["id"].as_str().unwrap().to_owned();
+    let with_bot = app.native("bot_conversation_create", json!({"bot_id": bot}))["conversation_id"].as_str().unwrap().to_owned();
+    assert_eq!(sent(&with_bot, "as the Bot does")["reasoning_effort"], "medium");
+    native(&with_bot, json!({"temperature": 0.5, "reasoningPreference": "medium"}));
+    app.web(Method::PATCH, &format!("/api/bots/{bot}"), json!({"reasoning_effort": "high"}));
+    let body = sent(&with_bot, "the Bot changed");
+    assert_eq!((&body["reasoning_effort"], &body["temperature"]), (&json!("high"), &json!(0.5)), "{body}");
+    native(&with_bot, json!({"reasoningPreference": "automatic"}));
+    assert_eq!(sent(&with_bot, "the model decides").get("reasoning_effort"), None);
+
+    // An editor that sends every value it shows changes only what differs from the model.
+    let every = |temperature: f64, output: u64| json!({
+        "temperature": temperature, "topP": 0.9, "topK": null, "maxContextLength": 64_000, "maxOutputTokens": output, "presencePenalty": 0.0, "frequencyPenalty": 0.0,
+        "repetitionPenalty": null, "stopSequences": "", "reasoningPreference": null, "reasoningTier": null, "seed": {"kind": "clear"},
+    });
+    let created = "0b7c0000-0000-4000-8000-000000000002";
+    app.native("create_conversation", json!({"id": created, "title": "From a phone", "settings_json": json!({
+        "modelSelectionID": name(), "modelOverrides": {(name()): every(0.3, 9000)}}).to_string()}));
+    native(&chat, every(0.3, 5000));
+    save(json!({"control": "effort", "efforts": ["low", "medium", "high"]}), 0.6);
+    for (id, output) in [(created, 9000), (chat.as_str(), 5000)] {
+        let body = sent(id, "after the model changed");
+        let limit = body["max_tokens"].as_u64().or_else(|| body["max_completion_tokens"].as_u64());
+        assert_eq!((&body["temperature"], body.get("top_p"), limit), (&json!(0.6), None, Some(output)), "{body}");
+    }
+
+    // Data from before: the level and all values lie where only the phone looked.
+    let old = json!({"modelOverrides": {(name()): {"temperature": 0.6, "topP": 0.9, "maxOutputTokens": 9000, "reasoningPreference": "low", "seed": {"kind": "clear"}}}});
+    app.store.set_kv(&format!("conv_settings:{created}"), &json!(old.to_string())).unwrap();
+    app.store.delete_kv("conversation_levels_in_session").unwrap();
+    // The native row did not know what the Web form declares.
+    let mut row = app.store.get_module_record::<Value>("model", name().trim_start_matches("configured:")).unwrap().unwrap();
+    let mut source = declared();
+    source["executionCapabilities"]["samplingParameters"] = json!(false);
+    source.as_object_mut().unwrap().remove("reasoning");
+    row["source_json"] = json!(source.to_string());
+    app.store.put_module_record("model", name().trim_start_matches("configured:"), &row).unwrap();
+    app.store.delete_kv("model_declarations_shared").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nola")).args(["sessions", "--db"])
+        .arg(app._root.path().canonicalize().unwrap().join("chat.db")).env("HOME", app._root.path()).current_dir(&app.suite.workspace_root).output().unwrap();
+    assert!(app.store.get_kv("conversation_levels_in_session").unwrap().is_some(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!((on_web(created), on_native(created)), (json!("low"), json!({"reasoningPreference": "low"})));
+    let shown = declared();
+    assert_eq!((&shown["executionCapabilities"]["samplingParameters"], &shown["reasoning"]["efforts"]), (&json!(true), &json!(["low", "medium", "high"])), "{shown}");
+}
+
 /// What the person lets a connection receive decides what is really sent, from the next message on.
 #[test]
 fn real_data_tier_decides_what_a_model_receives_e2e() {
@@ -872,7 +1121,7 @@ fn real_unattended_work_follows_the_settings_e2e() {
     let work = app.suite.workspace_root.clone();
     let caller = || std::sync::Arc::new(nola_app::config::http_model_caller(30).unwrap());
     let route = nola_types::ModelRouteConfig {
-        data_tier: None, connection_id: "shared".into(), endpoint: address, protocol: nola_types::ModelProtocol::OpenAiChat, model: "model-a".into(),
+        data_tier: None, generation: Default::default(), connection_id: "shared".into(), endpoint: address, protocol: nola_types::ModelProtocol::OpenAiChat, model: "model-a".into(),
         api_key: String::new(), context_window: 32_768, compact_threshold_tokens: None, max_output_tokens: None, temperature: None, top_p: None, top_k: None,
         capabilities: Default::default(), reasoning_effort: None, prompt_cache_key: None, headers: Default::default(),
     };

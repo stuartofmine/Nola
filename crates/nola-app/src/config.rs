@@ -133,10 +133,46 @@ pub struct ModelEntry {
     pub top_p: Option<f64>,
     #[serde(default, alias = "topK", skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    /// One per line, as every client edits them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_sequences: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budgets: Option<[usize; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_output_token_field: Option<nola_types::ChatTokenLimit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sampling_requires_no_reasoning: bool,
     #[serde(default)]
     pub capabilities: Option<ModelCapabilities>,
+}
+
+pub(crate) fn stop_lines(text: &str) -> Vec<String> {
+    text.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect()
+}
+
+impl ModelEntry {
+    fn sets_sampling(&self) -> bool {
+        self.temperature.is_some() || self.top_p.is_some() || self.top_k.is_some() || !self.generation().is_unset()
+    }
+
+    /// Zero is what every provider does by itself, and some refuse to be told so.
+    fn generation(&self) -> nola_types::GenerationParams {
+        nola_types::GenerationParams {
+            presence_penalty: self.presence_penalty.filter(|v| *v != 0.0),
+            frequency_penalty: self.frequency_penalty.filter(|v| *v != 0.0),
+            seed: self.seed,
+            stop: self.stop_sequences.as_deref().map(stop_lines).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
 }
 
 pub use nola_types::default_home_dir;
@@ -808,9 +844,14 @@ impl ConnectionConfig {
         caps.supported_reasoning_levels = levels;
         caps.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
             declared, &self.endpoint, id,
-            model.is_some_and(|m| m.temperature.is_some() || m.top_p.is_some() || m.top_k.is_some()),
+            model.is_some_and(ModelEntry::sets_sampling),
             allow_net,
         );
+        if let Some(model) = model {
+            caps.chat_output_token_field = model.chat_output_token_field;
+            caps.sampling_requires_no_reasoning = model.sampling_requires_no_reasoning;
+            caps.thinking_budgets = model.thinking_budgets;
+        }
         caps
     }
 
@@ -848,7 +889,7 @@ impl ConnectionConfig {
             reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
             prompt_cache_key: Some(format!("nola-v2-{}", self.id)),
             headers: self.headers.clone(),
-            data_tier: None,
+            data_tier: None, generation: entry.map(ModelEntry::generation).unwrap_or_default(),
         }
     }
 

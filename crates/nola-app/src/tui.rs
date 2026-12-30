@@ -6147,7 +6147,7 @@ fn launch_route(
     };
     if let Some(saved) = session {
         let settings = store.get_kv(&format!("conv_settings:{}", saved.id)).map_err(|e| e.to_string())?;
-        crate::conversation_model::Selections::default().apply_limits(store, &mut route, settings.as_ref());
+        crate::conversation_model::Selections::default().apply_overrides(store, &mut route, settings.as_ref());
     }
     Ok(route)
 }
