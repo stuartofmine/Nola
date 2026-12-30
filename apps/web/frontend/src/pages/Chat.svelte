@@ -34,7 +34,7 @@
     import { liveChats, onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
-    import { SvelteMap } from 'svelte/reactivity';
+    import { SvelteMap, SvelteSet } from 'svelte/reactivity';
     import { createAdaptiveStreamPacer } from '../lib/streamingText';
     import { createReplyHold } from '../lib/replyFollow';
     import { foldAway } from '../lib/foldAway';
@@ -404,7 +404,6 @@
     $effect(() => {
         if ($hostDisconnected) {
             recoveringLink = true;
-            resetAutoSend();
             workspacePickerOpen = false;
         } else if (recoveringLink) {
             recoveringLink = false;
@@ -435,9 +434,11 @@
             applyRuntimeSnapshot(snapshot);
             if (runtimeSnapshot?.revision !== snapshot.revision) return;
             syncRecoveredDraft(owner);
-            if (!streaming && !sending) {
+            // A reply that waits for its next try is picked up at once.
+            if (!sending && (!streaming || !streamController)) {
                 restorePrompts(snapshot);
-                if (isActiveConversationPhase(snapshot.phase)) void reconnectActiveTurn(owner, serial);
+                // What waits in the queue goes on only after the reply before it is checked.
+                if (streaming || hasQueueIntent() || isActiveConversationPhase(snapshot.phase)) void reconnectActiveTurn(owner, serial);
                 else await reloadActiveConversation(owner, serial);
             }
         } catch (cause) {
@@ -622,6 +623,8 @@
     const scrollBatchMs = 64;
     let scrollingUntil = 0;
     let sending = $state(false);
+    let modelSaving = $state(false);
+    let toolsetSaving = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
     // Preparing the next draft is independent of the running tool.
@@ -633,8 +636,24 @@
     const queueBusy = $derived(shielded || handoff.transferring || queueMutation || admittingItem !== null || $hostDisconnected || reconnectingHost);
     // The host owns the queue. Remember only which IDs this view was asked
     // to send, never adopt entries seen during a reload or in another tab.
-    let autoSend = { ids: new Set<string>(), steerId: '' };
-    function resetAutoSend() { autoSend = { ids: new Set(), steerId: '' }; }
+    // A lost link does not clear them: Core takes each queued message only once.
+    type QueueIntent = { ids: SvelteSet<string>; steerId: string };
+    const noQueueIntent = (): QueueIntent => ({ ids: new SvelteSet(), steerId: '' });
+    let autoSend = $state(noQueueIntent());
+    const hasQueueIntent = () => autoSend.ids.size > 0 || !!autoSend.steerId;
+    const isMeantToSend = (id: string) => autoSend.ids.has(id) || autoSend.steerId === id;
+    function resetAutoSend() { autoSend = noQueueIntent(); queueWaiting = false; }
+    // The reply before it ended well, but the page cannot send yet: the link
+    // is down, a permission is being saved or the queue is being edited.
+    let queueWaiting = $state(false);
+    const isQueueBlocked = () => queueBusy || hydratingControls || permissionBlocked || cancelling || modelSaving || toolsetSaving
+        || (!!active && surfaceCommitConversation === active.conversationId);
+    $effect(() => {
+        if (!queueWaiting || isQueueBlocked() || streaming || sending) return;
+        untrack(() => { if (active) void drainNextQueuedMessage(active.conversationId, generation); });
+    });
+    const queuePaused = $derived(!!queuedMessages[0] && !streaming && !sending && !queueBusy && !hydratingControls
+        && !isMeantToSend(queuedMessages[0].id));
     const staleQueueError = 'queued_message_stale';
     async function expectedSteerRunId(id: string, serial: number): Promise<string> {
         const tail = messages.at(-1);
@@ -744,17 +763,17 @@
     });
 
     async function drainNextQueuedMessage(convId: string, expectedGen: number) {
-        const pending = permissionChanges.get(convId)?.request;
-        if (pending) await pending.catch(() => {});
-        if (!isCurrentConversation(convId, expectedGen) || streaming || sending || queueBusy || hydratingControls || permissionBlocked) return;
+        if (!isCurrentConversation(convId, expectedGen) || streaming || sending) return;
+        queueWaiting = isQueueBlocked() && hasQueueIntent();
         const next = queuedMessages[0];
-        if (!next || (!autoSend.ids.has(next.id) && autoSend.steerId !== next.id)) return;
+        if (queueWaiting || !next || !isMeantToSend(next.id)) return;
+        const queueIntent: QueueIntent = { ids: new SvelteSet(autoSend.ids), steerId: autoSend.steerId };
         autoSend.ids.delete(next.id);
         if (autoSend.steerId === next.id) autoSend.steerId = '';
         admittingItem = next.id;
         try {
             // Retain the Core item through admission. Never borrow the live editor for queued text.
-            await sendPrompt(next.content, [], undefined, { preserveDraft: true, queueItemId: next.id });
+            await sendPrompt(next.content, [], undefined, { preserveDraft: true, queueItemId: next.id, queueIntent });
         } finally {
             if (expectedGen === generation && admittingItem === next.id) admittingItem = null;
         }
@@ -1084,7 +1103,6 @@
     let canonicalError = $state<CanonicalError | null>(null);
     let recoveringError = $state(false);
     let activeToolsetIds = $state<string[]>([]);
-    let toolsetSaving = $state(false);
     const expertSetIds = $derived([...new Set(selectedExperts.flatMap(expert =>
         Array.isArray(expert.defaults?.toolsetIds) ? expert.defaults.toolsetIds.map(String) : []))]);
     const selectedSetNames = $derived(activeToolsetIds.map(id => {
@@ -2341,7 +2359,7 @@
         const sameRun = runId && last?.runId ? last.runId === runId
             : previousUser?.role === 'user' && previousUser.seq !== undefined && messages.at(-2)?.id === previousUser.id;
         if (snap.phase !== 'idle' || !sameRun || last?.role !== 'assistant' || (last.outcome && last.outcome.status !== 'cancelled')) resetAutoSend();
-        else if (last.outcome) autoSend.ids = new Set();
+        else if (last.outcome) autoSend.ids = new SvelteSet();
         if (partial && !isEmptyAssistantMessage(partial) && (!runId || sameRun)
             && (!last || last.role !== 'assistant' || isEmptyAssistantMessage(last))) {
             applyCanonicalMessages(mergeCanonicalWithPartialAssistant(messages, previousCount, partial, true));
@@ -2354,6 +2372,7 @@
 
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
         clearTimeout(observeRetry);
+        queueWaiting = false;
         streamController?.abort();
         const controller = new AbortController();
         streamController = controller;
@@ -2423,9 +2442,9 @@
             const terminalStatus = cause instanceof ApiError && [401, 403, 404, 410].includes(cause.status);
             const nextAttempt = attempt + 1;
             if (terminalStatus || nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
-                resetAutoSend();
                 streaming = false; setStatusNotice('');
                 if (!(cause instanceof HostTransportError)) {
+                    resetAutoSend();
                     const detail = errorMessage(cause);
                     error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
                 }
@@ -2616,7 +2635,6 @@
         return choice.source === 'local' ? 'local' : (choice.endpointId || '');
     }
 
-    let modelSaving = $state(false);
     let queuedBackendSelection: { backend: string; model?: string } | null = null;
     let openingNewConversation = $state.raw<Promise<void> | null>(null);
 
@@ -3450,7 +3468,7 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { quote?: MessageQuote | null; queueItemId?: string; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
+        options: { quote?: MessageQuote | null; queueItemId?: string; queueIntent?: QueueIntent; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
         if (shielded || hydratingControls || permissionBlocked || modelSaving || (!preserveDraft && importingFiles)) return;
@@ -3467,8 +3485,10 @@
         conversationLoadController?.abort();
         conversationLoadController = null;
         sending = true;
+        queueWaiting = false;
         const serial = generation;
         let queueAck: Promise<boolean> | undefined;
+        let sendAgain = false;
         let reconnectAfterSendConvId: string | null = null;
         let completedNormally = false;
         let hostCancelled = false;
@@ -3645,10 +3665,13 @@
                                     }
                                     return !result.queued_messages.some(item => item.id === options.queueItemId);
                                 }).catch(cause => {
-                                    if (isCurrentConversation(sentConversationId, serial) && !(cause instanceof HostTransportError)) {
-                                        pushToast(errorMessage(cause), 'error');
+                                    const linkLost = cause instanceof HostTransportError;
+                                    if (isCurrentConversation(sentConversationId, serial)) {
+                                        // The host has taken this message, so only its receipt is missing.
+                                        if (linkLost) queuedMessages = queuedMessages.filter(item => item.id !== options.queueItemId);
+                                        else pushToast(errorMessage(cause), 'error');
                                     }
-                                    return false;
+                                    return linkLost;
                                 });
                             }
                             if (options.replacement && isCurrentConversation(conv.conversationId, serial)) {
@@ -3759,8 +3782,10 @@
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (cause instanceof HostTransportError) {
                         // No admission receipt. Keep the draft and reconcile with
-                        // Core on recovery, never resend an uncertain request.
-                        resetAutoSend();
+                        // Core on recovery, never resend an uncertain request. A
+                        // queued message may go again, as Core takes its ID once.
+                        sendAgain = !!options.queueIntent;
+                        autoSend = options.queueIntent ?? noQueueIntent();
                         restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                     } else if (staleQueue) {
@@ -3809,11 +3834,14 @@
         if (serial === generation && admittingItem === options.queueItemId) admittingItem = null;
         if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
             void reconnectActiveTurn(reconnectAfterSendConvId, serial);
+        } else if (sendAgain && serial === generation && active) {
+            // Without a link, its recovery checks the reply and goes on.
+            if (!$hostDisconnected) void reconnectActiveTurn(active.conversationId, serial);
         } else if (serial === generation && active?.conversationId) {
             // A deliberate interruption may release only the explicitly chosen
             // item. Failures and ordinary Stop never authorize another send.
             if (!canDrain || (!completedNormally && !hostCancelled)) resetAutoSend();
-            else if (hostCancelled) autoSend.ids = new Set();
+            else if (hostCancelled) autoSend.ids = new SvelteSet();
             if (canDrain && queuedMessages.length) await drainNextQueuedMessage(active.conversationId, serial);
         }
     }
@@ -5192,7 +5220,7 @@
                                 <!-- What a conversation shows here must not close inside the next one. -->
                                 {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
-                                    <ChatMessageQueue items={queuedMessages} {streaming} busy={queueBusy}
+                                    <ChatMessageQueue items={queuedMessages} {streaming} paused={queuePaused} busy={queueBusy}
                                         steerDisabled={permissionBlocked || hydratingControls || cancelling}
                                         onSteer={steerQueuedNow} onRemove={removeQueuedItem} />
                                 {/if}

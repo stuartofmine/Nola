@@ -4,9 +4,11 @@
     import { locale, t } from '../../lib/i18n';
     import type { V2QueuedMessageItem } from '../../lib/v2Chat';
 
-    let { items, streaming, busy, steerDisabled, onSteer, onRemove }: {
+    let { items, streaming, paused, busy, steerDisabled, onSteer, onRemove }: {
         items: V2QueuedMessageItem[];
         streaming: boolean;
+        /** No reply runs and this page sends nothing on its own: after Stop, a failed reply or a reload. */
+        paused: boolean;
         busy: boolean;
         steerDisabled: boolean;
         onSteer: (id: string) => void;
@@ -17,7 +19,14 @@
     let height = $state<number>();
     let overflow = $state(false);
     let atEnd = $state(false);
-    const title = $derived(t($locale, 'chatPage.queuedHeader', { count: items.length }));
+    // Another device may be about to send the next one, so say it only once it lasts.
+    let stands = $state(false);
+    $effect(() => {
+        if (!paused) return;
+        const timer = setTimeout(() => { stands = true; }, 1200);
+        return () => { clearTimeout(timer); stands = false; };
+    });
+    const title = $derived(t($locale, stands ? 'chatPage.queuePaused' : 'chatPage.queuedHeader', { count: items.length }));
 
     function readPosition() {
         if (list) atEnd = list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 1;

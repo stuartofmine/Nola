@@ -2961,8 +2961,6 @@ struct ChatView: View {
         .onChange(of: hostConnectionPhase) { previous, next in
             guard selectedModel?.isWebBackend == true else { return }
             if next == .unavailable {
-                queueAdvance = nil
-                autoSendIDs.removeAll()
                 deferredQueueSelection = queueSelection
             } else if next == .connected, previous == .unavailable || deferredQueueSelection == queueSelection {
                 let key = queueSelection
@@ -3058,8 +3056,6 @@ struct ChatView: View {
         guard let owner = queueOwner, owner == container.chatManager.currentConversationId,
               !queueBusy, submittingQueueID == nil else { return }
         let revision = UUID(), selection = queueSelection
-        queueAdvance = nil
-        autoSendIDs.removeAll()
         queueBusy = true
         queueRevision = revision
         let items: [AppleQueuedMessageItem]
@@ -3077,6 +3073,11 @@ struct ChatView: View {
         queueBusy = false
         queuedMessages = items
         if !keepingWarning { queueError = nil }
+        // A lost link does not change what this view was asked to send. Core
+        // takes each queued message only once, so it goes on where it stopped.
+        autoSendIDs.formIntersection(items.map(\.id))
+        guard case .item(let expected) = queueAdvance, items.first?.id == expected.id else { queueAdvance = nil; return }
+        resumeQueueIfReady()
     }
 
     // Reopening a conversation applies the snapshot in place. Only animate

@@ -3389,10 +3389,74 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             assert.deepEqual(admissions, stop ? [null] : [null, ...before.queued_messages.map(q => q.id)]);
             assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), expectedQueue);
             assert.equal(await cdp.evalJson('document.querySelectorAll(".queued-item").length'), expectedQueue.length);
-            if (expectedQueue.length) assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '立即发送');
+            if (expectedQueue.length) {
+                assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '立即发送');
+                await ready(query('.queued-tray-head') + `.textContent.includes('队列已暂停 (${expectedQueue.length})')`);
+            }
         });
     });
 }
+
+test('Real Chrome E2E for a queue that goes on after a lost connection', { timeout: 133000 }, async t => {
+    await withChatTools(t, async ({ cdp, baseUrl }) => {
+        const { viewport, query, ready, click, fill } = pageActions(cdp);
+        const id = await createToolChat(baseUrl, '断线后继续', '仅询问用户', 'request_user_input');
+        const api = baseUrl + '/api/chat/conversations/' + id;
+        const snapshot = async () => (await fetch(api + '/runtime-snapshot')).json();
+        const link = offline => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        const admissions = [];
+        cdp.ws.addEventListener('message', event => {
+            const msg = JSON.parse(String(event.data));
+            if (msg.method !== 'Fetch.requestPaused') return;
+            const item = JSON.parse(msg.params.request.postData ?? '{}').queued_message_id;
+            admissions.push(item);
+            // The second message loses its first request before the host sees it.
+            const lost = admissions.length === 2;
+            void cdp.send(lost ? 'Fetch.failRequest' : 'Fetch.continueRequest',
+                { requestId: msg.params.requestId, ...(lost ? { errorReason: 'ConnectionFailed' } : {}) });
+        });
+        await viewport(1120, 800);
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await fill('#chat-composer', '请立即且只调用一次 request_user_input 工具，问题为“报告使用哪种格式？”，选项为“Markdown”和“纯文本”。必须通过工具等待我的选择。收到答案后仅回复“已选择”。');
+        await click('.composer-send-btn');
+        await ready(query('.question-form textarea'), 47000);
+        for (const [index, text] of ['仅回复“下一题”。', '仅回复“队尾”。'].entries()) {
+            await fill('#chat-composer', text);
+            await click('.composer-queue-btn');
+            await ready('document.querySelectorAll(".queued-item").length === ' + (index + 1));
+        }
+        const before = await snapshot();
+        assert.equal(before.queued_messages.length, 2);
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/messages', requestStage: 'Request' }] });
+        await link(true);
+        await ready(query('.chat-error-strip'), 15000);
+        // Another device answers, and the reply ends while this page is away.
+        const answered = await fetch(api + '/user-input', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ request_id: before.pending_interactions[0].request_id, answer: 'Markdown' }),
+        });
+        assert.ok(answered.ok, await answered.text());
+        for (let i = 0; (await snapshot()).phase !== 'idle'; i++) {
+            assert.ok(i < 200, 'The host never finished the reply');
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), before.queued_messages.map(q => q.id));
+        await link(false);
+        await ready('!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === 3 && !' + query('.queued-item'), 48000)
+            .catch(async cause => {
+                await screenshot(cdp, 'queue-after-outage-diagnostic');
+                t.diagnostic(JSON.stringify({ admissions, host: (await snapshot()).phase }));
+                throw cause;
+            });
+        const [first, second] = before.queued_messages.map(q => q.id);
+        assert.deepEqual(admissions, [first, second, second]);
+        assert.deepEqual((await snapshot()).queued_messages, []);
+        const { messages } = await (await fetch(api + '/messages')).json();
+        assert.deepEqual(messages.filter(m => m.role === 'user').slice(1).map(m => m.content), before.queued_messages.map(q => q.content));
+    });
+});
 
 test('Real Chrome E2E for another client removing a queued message at admission', { timeout: 56000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
