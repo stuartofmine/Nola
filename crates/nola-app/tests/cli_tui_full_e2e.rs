@@ -2239,7 +2239,9 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "read-only `pwd` must NOT pop up approval modal:\n{s1}"
     );
 
-    // --- Turn 2 ---
+    // --- Turn 2: only the cautious mode asks before a command that stays in the workspace ---
+    let _ = pty.send_command("/allow cautious");
+    pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("测试失败命令和前缀授权");
     pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
@@ -2274,10 +2276,8 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "model must receive `sandbox_hint` on Operation not permitted!"
     );
 
-    // --- Turn 3: switch to cautious, then press `3` (ReturnToInput) on Approval modal ---
+    // --- Turn 3: press `3` (ReturnToInput) on Approval modal ---
     pty.wait_screen_contains("✓ 已完成 ·", t);
-    let _ = pty.send_command("/allow cautious");
-    pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("执行待拦截命令");
     pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
