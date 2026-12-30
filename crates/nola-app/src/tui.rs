@@ -1042,10 +1042,7 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 fn sniff_image_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("image/jpeg"); }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { return Some("image/gif"); }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Some("image/webp"); }
+    if let Some(mime) = nola_types::media::image_mime(bytes) { return Some(mime); }
     match Path::new(filename).extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),

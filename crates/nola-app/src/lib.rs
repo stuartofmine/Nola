@@ -20,11 +20,11 @@ pub mod daemon;
 mod execution_backends;
 pub mod external_pty;
 pub mod ffi;
-pub mod image_gen_tool;
 pub(crate) mod json_args;
 pub mod lan_discovery;
 mod live_chats;
 mod macos_productivity;
+pub mod media_generation;
 pub mod model_catalog;
 pub mod model_control;
 pub(crate) mod model_import;
@@ -47,7 +47,6 @@ mod turn_attachments;
 pub mod turn_context;
 pub(crate) mod updater_control;
 pub mod verify_runtime;
-pub mod video_gen_tool;
 pub mod web_api;
 pub mod web_server;
 pub mod worktree_fanout;
@@ -88,14 +87,9 @@ pub(crate) fn register_media_generation_tools(
     store: std::sync::Arc<nola_store::Store>,
     store_dir: Option<std::path::PathBuf>,
 ) {
-    let mut img = crate::image_gen_tool::ImageGenerationTool::new(std::sync::Arc::clone(&store));
-    let mut vid = crate::video_gen_tool::VideoGenerationTool::new(store);
-    if let Some(dir) = store_dir {
-        img = img.with_store_dir(dir.clone());
-        vid = vid.with_store_dir(dir);
+    for kind in [model_catalog::MediaKind::Image, model_catalog::MediaKind::Video] {
+        registry.register(std::sync::Arc::new(media_generation::MediaGenerationTool::new(kind, std::sync::Arc::clone(&store), store_dir.clone())));
     }
-    registry.register(std::sync::Arc::new(img));
-    registry.register(std::sync::Arc::new(vid));
 }
 
 /// Build a `SubagentToolFactory` that equips every spawned child subagent/expert with

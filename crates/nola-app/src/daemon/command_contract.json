@@ -26,6 +26,7 @@
         "execution_backends_list",
         "execution_backends_usage",
         "external_terminal_snapshot",
+        "media_model_choices",
         "model_endpoints_discover",
         "model_provider_presets",
         "get_conversation_access",

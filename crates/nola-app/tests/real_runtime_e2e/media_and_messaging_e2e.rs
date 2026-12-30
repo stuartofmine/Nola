@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Real-environment E2E tests for:
 //! 1. HTTP Range (`206 Partial Content`, `416`, `HEAD`) video streaming on real `nola` server
-//! 2. `generate_video` tool end-to-end (submit -> poll -> download -> atomic MP4 -> `ResourceEffect` + `chat.default_video_model` routing)
+//! 2. Videos and pictures from every provider: request, lost answers, download, saved file, and the models that the settings offer
 //! 3. Messaging channel native Markdown formatting & code-fence-aware chunking
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nola_tools::{ToolContext, ToolHandler};
@@ -154,113 +151,145 @@ fn real_e2e_video_artifact_http_range_streaming_and_head() {
     }
 }
 
+/// One server that speaks as every maker of videos does, and one elsewhere that keeps a finished file.
 #[test]
-fn real_e2e_video_generation_tool_submit_poll_download_and_routing() {
-    // Allow loopback media download only inside this isolated local test process.
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let db_path = tmp.path().join("videogen-e2e.db");
-    let ws_dir = tmp.path().join("workspace");
-    std::fs::create_dir_all(&ws_dir).unwrap();
-
-    // Valid minimal MP4 header + body returned by real loopback Sora-protocol HTTP server.
-    let mp4_payload: Vec<u8> = vec![
-        0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0x00, 0x00, 0x02,
-        0x00, b'i', b's', b'o', b'm', b'm', b'p', b'4', b'1', 0x00, 0x00, 0x00, 0x08, b'm', b'd',
-        b'a', b't',
-    ];
-    let payload_for_srv = mp4_payload.clone();
-    let poll_count = Arc::new(AtomicUsize::new(0));
-    let poll_count_srv = poll_count.clone();
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback video API");
-    let addr = listener.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-        // Handle 3 sequential HTTP requests: POST /v1/videos, GET /v1/videos/vid_e2e_1, GET /v1/videos/vid_e2e_1/content
-        for _ in 0..4 {
-            let Ok((mut stream, _)) = listener.accept() else { break };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
-            if first_line.starts_with("POST /v1/videos") {
-                let body = r#"{"id":"vid_e2e_1","status":"queued"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            } else if first_line.starts_with("GET /v1/videos/vid_e2e_1/content") {
-                let hdr = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload_for_srv.len()
-                );
-                let _ = stream.write_all(hdr.as_bytes());
-                let _ = stream.write_all(&payload_for_srv);
-                break;
-            } else if first_line.starts_with("GET /v1/videos/vid_e2e_1") {
-                let c = poll_count_srv.fetch_add(1, Ordering::SeqCst);
-                let body = if c == 0 {
-                    r#"{"id":"vid_e2e_1","status":"in_progress","progress":50}"#
-                } else {
-                    r#"{"id":"vid_e2e_1","status":"completed","progress":100}"#
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        }
+fn real_e2e_videos_of_every_provider_are_made_and_saved() {
+    use nola_app::{media_generation::MediaGenerationTool, model_catalog::MediaKind};
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isommp41\0\0\0\x08mdat";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    type Log = Arc<Mutex<Vec<(String, String, Value)>>>;
+    fn serve(log: Log, answer: impl Fn(&str, usize) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> + Send + 'static) -> u16 {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || for mut request in server.incoming_requests() {
+            let key = request.headers().iter().find(|h| h.field.equiv("Authorization") || h.field.equiv("x-goog-api-key")).map(|h| h.value.to_string()).unwrap_or_default();
+            let mut body = String::new();
+            let _ = request.as_reader().read_to_string(&mut body);
+            let path = request.url().to_owned();
+            let seen = { let mut log = log.lock().unwrap(); log.push((path.clone(), key, serde_json::from_str(&body).unwrap_or_default())); log.iter().filter(|(other, ..)| *other == path).count() };
+            let _ = request.respond(answer(&path, seen));
+        });
+        port
+    }
+    let json_of = |value: Value| tiny_http::Response::from_string(value.to_string());
+    let (elsewhere, provider): (Log, Log) = Default::default();
+    let storage = serve(elsewhere.clone(), |_, _| tiny_http::Response::from_data(MP4));
+    let port = serve(provider.clone(), move |path, seen| match path {
+        "/v1/videos" => json_of(json!({ "id": "one", "status": "queued" })),
+        // An answer that is lost on the way does not end a job that is paid for.
+        "/v1/videos/one" if seen == 1 => json_of(json!({ "error": { "message": "overloaded" } })).with_status_code(503),
+        "/v1/videos/one" => json_of(json!({ "id": "one", "status": if seen == 2 { "in_progress" } else { "completed" }, "seconds": "8" })),
+        "/v1/videos/one/content" => tiny_http::Response::from_string("").with_status_code(302)
+            .with_header(tiny_http::Header::from_bytes("Location", format!("http://127.0.0.1:{storage}/one.mp4")).unwrap()),
+        "/api/v3/contents/generations/tasks" => json_of(json!({ "id": "two" })),
+        "/api/v3/contents/generations/tasks/two" => json_of(json!({ "id": "two", "status": "succeeded", "content": { "video_url": format!("http://127.0.0.1:{storage}/two.mp4") }, "duration": 5 })),
+        "/api/v1/services/aigc/video-generation/video-synthesis" => json_of(json!({ "output": { "task_id": "three", "task_status": "PENDING" } })),
+        "/api/v1/tasks/three" => json_of(json!({ "output": { "task_id": "three", "task_status": "SUCCEEDED", "video_url": format!("http://127.0.0.1:{storage}/three.mp4") } })),
+        "/v1beta/interactions" => json_of(json!({ "id": "v1_four", "status": "completed", "steps": [
+            { "type": "user_input", "content": [{ "type": "text", "text": "x" }] },
+            { "type": "model_output", "content": [{ "type": "video", "mime_type": "video/mp4", "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, MP4) }] },
+        ] })),
+        "/v1/images/generations" => json_of(json!({ "data": [{ "b64_json": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG) }] })),
+        _ => json_of(json!({ "error": { "message": format!("no {path}") } })).with_status_code(404),
     });
 
-    let store = Arc::new(nola_store::Store::open(&db_path).expect("open store"));
-    let cfg = json!({
-        "llm": {
-            "default_model": { "connection": "sora_local", "model": "sora-2" },
-            "default_video_model": "sora_local:sora-2",
-            "connections": [{
-                "id": "sora_local",
-                "protocol": "responses",
-                "api_key": "sk-test-video-e2e",
-                "endpoint": format!("http://127.0.0.1:{}/v1", addr.port()),
-                "models": [{
-                    "id": "sora-2",
-                    "capabilities": { "video_generation": true }
-                }]
-            }]
-        }
+    let tmp = tempfile::tempdir().unwrap();
+    let (db_path, ws) = (tmp.path().join("media.db"), tmp.path().join("workspace"));
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("first.png"), PNG).unwrap();
+    std::fs::write(ws.join("last.png"), PNG).unwrap();
+    std::fs::write(ws.join("notes.txt"), "no picture").unwrap();
+    let store = Arc::new(nola_store::Store::open(&db_path).unwrap());
+    let connection = |id: &str, protocol: &str, path: &str, models: &[&str]| json!({
+        "id": id, "protocol": protocol, "api_key": format!("key-{id}"), "endpoint": format!("http://127.0.0.1:{port}{path}"),
+        "models": models.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>(),
     });
-    let parsed_cfg = nola_app::config::parse_applied_config_json(&cfg.to_string())
-        .expect("parse applied config");
-    nola_app::config::save_applied_config(&store, &parsed_cfg).expect("save config");
+    let save = |choice: Option<&str>| {
+        let config = json!({ "llm": {
+            "default_model": { "connection": "gateway", "model": "gpt-5" }, "default_video_model": choice,
+            "connections": [
+                connection("gateway", "responses", "/v1", &["gpt-5", "gpt-image-2", "sora-2"]),
+                connection("ark", "chat_completions", "/api/v3", &["doubao-seedance-2-0-260128"]),
+                connection("ali", "chat_completions", "/compatible-mode/v1", &["wan2.7-i2v", "wan2.6-t2v", "wan2.7-t2i"]),
+                connection("google", "gemini", "/v1beta", &["gemini-omni-1.2-flash", "imagen-4.0-generate-001"]),
+            ],
+        } });
+        nola_app::config::save_applied_config(&store, &nola_app::config::parse_applied_config_json(&config.to_string()).unwrap()).unwrap();
+    };
+    save(None);
+    let video = MediaGenerationTool::new(MediaKind::Video, store.clone(), None);
+    let ctx = ToolContext::new(ws.clone()).with_session_id("conv-media-e2e");
+    let make = |args: Value| {
+        let result = video.execute(&ctx, args);
+        assert!(!result.is_error, "{:?}", result.payload);
+        assert_eq!(result.effects.len(), 1);
+        let made = result.payload.to_model_value()["videos"][0].clone();
+        assert_eq!((std::fs::read(made["path"].as_str().unwrap()).unwrap().as_slice(), &made["mime_type"]), (MP4, &json!("video/mp4")));
+        made
+    };
+    let sent = |path: &str| provider.lock().unwrap().iter().rev().find(|(other, ..)| other == path).cloned().unwrap();
 
-    let tool = nola_app::video_gen_tool::VideoGenerationTool::new(store.clone())
-        .with_store_dir(tmp.path().to_path_buf());
-    let ctx = ToolContext::new(ws_dir.clone()).with_session_id("conv-video-e2e");
-    let result = tool.execute(
-        &ctx,
-        json!({
-            "prompt": "A serene paper boat gliding down a sunlit mountain stream",
-            "duration_seconds": 4,
-            "aspect_ratio": "16:9",
-            "output_path": "out/boat.mp4"
-        }),
-    );
-    let payload_str = format!("{:?}", result.payload);
-    assert!(!result.is_error, "generate_video returned error: {payload_str}");
-    assert!(payload_str.len() < 4096, "result must stay well below 24 KiB spill budget");
-    assert_eq!(result.effects.len(), 1);
-    assert!(result.effects[0].uri.ends_with("boat.mp4"), "unexpected effect uri: {}", result.effects[0].uri);
+    // Without a choice the first model that can is taken. The key stays with the provider.
+    let made = make(json!({ "prompt": "A paper boat", "duration_seconds": 8, "aspect_ratio": "9:16", "output_path": "out/boat" }));
+    assert!(made["path"].as_str().unwrap().ends_with("out/boat.mp4") && made["duration_seconds"] == 8.0, "{made}");
+    let (_, key, body) = sent("/v1/videos");
+    assert_eq!((key.as_str(), body), ("Bearer key-gateway", json!({ "model": "sora-2", "prompt": "A paper boat", "seconds": "8", "size": "720x1280" })));
+    assert_eq!(elsewhere.lock().unwrap().as_slice(), [("/one.mp4".to_owned(), String::new(), Value::Null)]);
 
-    let saved_file = ws_dir.join("out/boat.mp4");
-    assert!(saved_file.is_file(), "generated MP4 must exist at {saved_file:?}");
-    let saved_bytes = std::fs::read(&saved_file).expect("read saved mp4");
-    assert_eq!(saved_bytes, mp4_payload);
+    make(json!({ "prompt": "A cat", "model": "ark:doubao-seedance-2-0-260128", "duration_seconds": 5, "aspect_ratio": "16:9", "resolution": "720p", "audio": false, "reference_image_path": "first.png" }));
+    let body = sent("/api/v3/contents/generations/tasks").2;
+    assert_eq!(body.as_object().unwrap().iter().filter(|(name, _)| *name != "content").map(|(name, value)| format!("{name}={value}")).collect::<std::collections::BTreeSet<_>>(),
+        ["model=\"doubao-seedance-2-0-260128\"", "ratio=\"16:9\"", "resolution=\"720p\"", "duration=5", "generate_audio=false"].map(str::to_owned).into());
+    assert_eq!((&body["content"][0], &body["content"][1]["role"]), (&json!({ "type": "text", "text": "A cat" }), &json!("first_frame")));
 
-    let _ = handle.join();
+    make(json!({ "prompt": "A dog", "model": "wan2.7-i2v", "resolution": "1280x720", "aspect_ratio": "16:9", "reference_image_path": "first.png", "last_frame_path": "last.png" }));
+    let body = sent("/api/v1/services/aigc/video-generation/video-synthesis").2;
+    assert_eq!((body["input"]["media"].as_array().unwrap().iter().map(|part| part["type"].as_str().unwrap()).collect::<Vec<_>>(), &body["parameters"]), (vec!["first_frame", "last_frame"], &json!({ "resolution": "720P" })));
+    make(json!({ "prompt": "A dog", "model": "wan2.6-t2v", "aspect_ratio": "1:1" }));
+    assert_eq!(sent("/api/v1/services/aigc/video-generation/video-synthesis").2["parameters"], json!({ "size": "960*960" }));
+
+    make(json!({ "prompt": "A marble", "model": "google:gemini-omni-1.2-flash", "duration_seconds": 30, "resolution": "720p", "reference_image_path": "first.png" }));
+    let (_, key, body) = sent("/v1beta/interactions");
+    assert_eq!((key.as_str(), &body["response_format"]), ("key-google", &json!({ "type": "video", "duration": "15s", "resolution": "720p" })));
+    assert_eq!((&body["input"][0]["mime_type"], &body["input"][1]), (&json!("image/png"), &json!({ "type": "text", "text": "A marble" })));
+
+    let picture = MediaGenerationTool::new(MediaKind::Image, store.clone(), None).execute(&ctx, json!({ "prompt": "A cup", "n": 1 }));
+    assert_eq!((picture.is_error, &picture.payload.to_model_value()["images"][0]["mime_type"]), (false, &json!("image/png")), "{:?}", picture.payload);
+    for (args, reason) in [
+        (json!({ "prompt": "x", "model": "veo-3" }), "Connected: gateway:sora-2, ark:doubao-seedance-2-0-260128"),
+        (json!({ "prompt": "x", "reference_image_path": "../secret.png" }), "outside the workspace"),
+        (json!({ "prompt": "x", "reference_image_path": "notes.txt" }), "no PNG"),
+        (json!({ "prompt": "x", "output_path": "../out.mp4" }), "outside the workspace"),
+    ] {
+        let refused = video.execute(&ctx, args);
+        assert!(refused.is_error && refused.payload.to_model_value().to_string().contains(reason), "{reason}: {:?}", refused.payload);
+    }
+    // Somebody who stops does not wait for the provider.
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut stopped = ToolContext::new(ws.clone());
+    stopped.cancel = Some(cancel);
+    assert!(video.execute(&stopped, json!({ "prompt": "x" })).is_error);
+
+    // The settings offer the models that can, and say what happens without a choice.
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    save(Some("ark:doubao-seedance-2-0-260128"));
+    let child = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["web", "--host", "127.0.0.1", "--port", &port.to_string(), "--web-root", repo_root().join("apps/web").to_str().unwrap()])
+        .env("NOLA_DB_PATH", &db_path).env("NOLA_PROJECT_ROOT", &ws).env("NOLA_CLI_PROJECT_ROOT", &ws)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn nola web");
+    let _guard = ChildGuard(child);
+    wait_for_health(&base_url, Duration::from_secs(20));
+    let offered = || reqwest::blocking::Client::new().get(format!("{base_url}/api/models/config")).header("Accept-Language", "zh-CN").send().unwrap().json::<Value>().unwrap()["llm"]["media_models"].clone();
+    let values = |offer: &Value| offer["options"].as_array().unwrap().iter().map(|option| option["value"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let offer = offered();
+    assert_eq!(values(&offer["image"]), ["", "gateway:gpt-image-2", "ali:wan2.7-t2i", "google:imagen-4.0-generate-001"]);
+    assert_eq!(values(&offer["video"]), ["", "gateway:sora-2", "ark:doubao-seedance-2-0-260128", "ali:wan2.7-i2v", "ali:wan2.6-t2v", "google:gemini-omni-1.2-flash"]);
+    assert_eq!((&offer["image"]["selected"], &offer["video"]["selected"]), (&json!(""), &json!("ark:doubao-seedance-2-0-260128")));
+    assert_eq!(offer["image"]["options"][0]["label"], "自动（gpt-image-2 · gateway）");
+    save(Some("gone:some-model"));
+    let offer = offered();
+    assert_eq!((&offer["video"]["selected"], offer["video"]["options"].as_array().unwrap().last().unwrap()), (&json!("gone:some-model"), &json!({ "value": "gone:some-model", "label": "gone:some-model（不可用）" })));
 }
 
 #[test]

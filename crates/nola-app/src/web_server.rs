@@ -3043,6 +3043,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/models" | "/api/models/config" | "/api/model-profiles") => {
             let mut payload = crate::web_api::build_model_profiles_response_cached(&store);
             if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+            payload["llm"]["media_models"] = crate::media_generation::choices(&store, &load_active_config(&store), reader_locale(&req));
             reply(req, 200, &payload);
         }
         (Method::Get, "/api/chatgpt-plan/status")
@@ -3135,6 +3136,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 sync_web_model_profiles_cache(&store);
                 let mut payload = build_model_profiles_response(&store);
                 if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+                payload["llm"]["media_models"] = crate::media_generation::choices(&store, &load_active_config(&store), reader_locale(&req));
                 reply(req, 200, &payload);
             }
         }

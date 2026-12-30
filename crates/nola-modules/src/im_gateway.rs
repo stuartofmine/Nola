@@ -2094,47 +2094,21 @@ const MAX_OUTBOUND_VIDEO_BYTES: usize = 50 * 1024 * 1024;
 const MAX_OUTBOUND_IMAGES_PER_TURN: usize = 4;
 const MAX_OUTBOUND_VIDEOS_PER_TURN: usize = 2;
 
-fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
-fn sniff_video_mime(bytes: &[u8], path_hint: Option<&Path>) -> Option<&'static str> {
-    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        return Some("video/webm");
-    }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
-        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
-            return None;
-        }
-        if brand == b"qt  " {
-            return Some("video/quicktime");
-        }
-        return Some("video/mp4");
-    }
-    match path_hint.and_then(|p| p.extension()).and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
-        Some("mp4" | "m4v") => Some("video/mp4"),
-        Some("webm") => Some("video/webm"),
-        Some("mov") => Some("video/quicktime"),
+fn sniff_video_mime(bytes: &[u8], name: &str) -> Option<&'static str> {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+    nola_types::media::video_mime(bytes).or(match ending.as_str() {
+        "mp4" | "m4v" if bytes.get(4..8) != Some(b"ftyp") => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
         _ => None,
-    }
+    })
 }
 
 pub fn build_video_media_attachment(bytes: &[u8], filename: &str) -> Option<MediaAttachment> {
     if bytes.is_empty() || bytes.len() > MAX_INBOUND_VIDEO_BYTES {
         return None;
     }
-    let mime_type = sniff_video_mime(bytes, Some(Path::new(filename)))?.to_string();
+    let mime_type = sniff_video_mime(bytes, filename)?.to_string();
     let sha256 = hex::encode(Sha256::digest(bytes));
     Some(MediaAttachment {
         mime_type,
@@ -2153,7 +2127,7 @@ pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
     if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES {
         return None;
     }
-    let mime_type = sniff_image_mime(bytes)?.to_string();
+    let mime_type = nola_types::media::image_mime(bytes)?.to_string();
     let sha256 = hex::encode(Sha256::digest(bytes));
     Some(MediaAttachment {
         mime_type,
@@ -2185,8 +2159,8 @@ impl OutboundMedia {
         let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() > 0)?;
         let mut head = Vec::new();
         Read::by_ref(&mut file).take(64).read_to_end(&mut head).ok()?;
-        let image = sniff_image_mime(&head);
-        let mime_type = image.or_else(|| sniff_video_mime(&head, Some(&path)))?;
+        let image = nola_types::media::image_mime(&head);
+        let mime_type = image.or_else(|| sniff_video_mime(&head, &path.to_string_lossy()))?;
         let (list, most, largest) = if image.is_some() {
             (&mut self.images, MAX_OUTBOUND_IMAGES_PER_TURN, MAX_INBOUND_IMAGE_BYTES)
         } else {
@@ -2246,7 +2220,7 @@ fn collect_outbound_media(
             if out_images.iter().any(|existing| existing.sha256 == att.sha256) { continue; }
             let Ok(bytes) = BASE64.decode(att.bytes_base64.trim()) else { continue };
             if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
-            let Some(mime) = sniff_image_mime(&bytes) else { continue };
+            let Some(mime) = nola_types::media::image_mime(&bytes) else { continue };
             let ext = match mime {
                 "image/jpeg" => "jpg",
                 "image/webp" => "webp",

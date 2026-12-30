@@ -3015,6 +3015,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "projection_cursor_wait" => dispatch_projection_cursor_wait(store, args),
         "projection_event_suffix" => dispatch_projection_event_suffix(store, args),
+        "media_model_choices" => Ok(crate::media_generation::choices(store, &crate::config::load_active_config(store), crate::continuity::locale(args.str_non_empty(&["locale"])))),
         "get_product_setting" => {
             let input = args.get("input").unwrap_or(args);
             let key = pick_str(&[input, args], &["key"]).ok_or(("invalid_argument", "missing 'key'".into()))?;

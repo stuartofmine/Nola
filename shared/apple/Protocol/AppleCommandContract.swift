@@ -153,6 +153,7 @@ nonisolated enum AppleCommandContract {
         "local_run_message_admission_head",
         "mcp.get",
         "mcp.list",
+        "media_model_choices",
         "memory.get",
         "memory.list",
         "memory.query",

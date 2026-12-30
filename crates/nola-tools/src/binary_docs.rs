@@ -226,13 +226,8 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     if is_zip_magic(bytes) {
         if let Some(kind) = sniff_zip_kind(bytes) { return Some(kind); }
     }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some(BinaryFormat::Image("image/png")); }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some(BinaryFormat::Image("image/jpeg")); }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { return Some(BinaryFormat::Image("image/gif")); }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
-        if &bytes[8..12] == b"WEBP" { return Some(BinaryFormat::Image("image/webp")); }
-        if &bytes[8..12] == b"WAVE" { return Some(BinaryFormat::Audio("wav")); }
-    }
+    if let Some(kind) = nola_types::media::image_mime(bytes) { return Some(BinaryFormat::Image(kind)); }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") { return Some(BinaryFormat::Audio("wav")); }
     if bytes.starts_with(b"fLaC") { return Some(BinaryFormat::Audio("flac")); }
     if bytes.starts_with(b"OggS") { return Some(BinaryFormat::Audio("ogg")); }
     if !has_utf16_bom(bytes)
@@ -242,19 +237,13 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     {
         return Some(BinaryFormat::Audio("mp3"));
     }
-    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        return Some(BinaryFormat::Video("video/webm"));
-    }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
-        let ext_lc = ext_hint.map(str::to_ascii_lowercase);
-        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") || ext_lc.as_deref() == Some("m4a") {
-            return Some(BinaryFormat::Audio("m4a"));
-        }
-        if brand == b"qt  " || ext_lc.as_deref() == Some("mov") {
-            return Some(BinaryFormat::Video("video/quicktime"));
-        }
-        return Some(BinaryFormat::Video("video/mp4"));
+    // The brand is often a general one. The name knows better.
+    match (nola_types::media::video_mime(bytes), ext_hint.map(str::to_ascii_lowercase).as_deref()) {
+        (Some("video/mp4" | "video/quicktime"), Some("m4a")) => return Some(BinaryFormat::Audio("m4a")),
+        (Some("video/mp4"), Some("mov")) => return Some(BinaryFormat::Video("video/quicktime")),
+        (Some(kind), _) => return Some(BinaryFormat::Video(kind)),
+        (None, _) if bytes.get(4..8) == Some(b"ftyp") => return Some(BinaryFormat::Audio("m4a")),
+        _ => {}
     }
 
     // 2. Extension hint
