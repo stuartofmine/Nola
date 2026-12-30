@@ -237,7 +237,7 @@ fn real_dispatch_recovers_from_failures_and_lost_connections() {
     let host = Host::start();
     let once = host.home.join("once");
     let (run, _) = host.dispatch(&host.repo, "allow_all", json!([
-        {"id": "broken", "prompt": "$ fail the compiler is missing"},
+        {"id": "broken", "prompt": "$ echo begun > begun.txt\n$ fail the compiler is missing"},
         {"id": "next", "prompt": "$ cat fixed.txt > next.txt", "depends_on": ["broken"]},
         {"id": "last", "prompt": "$ cat next.txt > last.txt", "depends_on": ["next"]},
         {"id": "flaky", "prompt": format!("$ echo half > half.txt\n$ test -e {0} || (touch {0}; echo '{{\"type\":\"result\",\"is_error\":true,\"result\":\"API Error: 529 overloaded\"}}' > /proc/$PPID/fd/1; kill $PPID)", once.display())},
@@ -251,6 +251,10 @@ fn real_dispatch_recovers_from_failures_and_lost_connections() {
         assert_eq!(item(&done, title)["status"], status, "{title}: {done:#}");
     }
     assert!(text(&item(&done, "broken")["error"]).contains("the compiler is missing"));
+    // What it began can be looked at before it goes on or is given up.
+    assert_eq!(item(&done, "broken")["view"]["files"], "1 个文件", "{done:#}");
+    assert_eq!(names(&item(&done, "broken")["view"]["actions"]), ["diff 查看改动", "continue 继续", "discard 放弃"]);
+    assert!(text(&host.diff(&id(&done, "broken"))["diff_patch"]).contains("+begun"));
     assert_eq!(item(&done, "next")["view"]["notice"], json!({"text": "所依赖的任务未完成，已跳过。", "tone": "muted"}));
     assert!(host.told().iter().any(|entry| text(&entry["prompt"]).starts_with("The connection was interrupted")), "{:?}", host.told());
 
@@ -266,7 +270,7 @@ fn real_dispatch_recovers_from_failures_and_lost_connections() {
 #[test]
 fn real_dispatch_shows_progress_and_survives_a_stop() {
     let mut host = Host::start();
-    let busy = json!([{"id": "slow", "prompt": "$ echo hi\n$ sleep 60"}, {"id": "after", "prompt": "$ true", "depends_on": ["slow"]}]);
+    let busy = json!([{"id": "slow", "prompt": "$ echo part > part.txt\n$ sleep 60"}, {"id": "after", "prompt": "$ true", "depends_on": ["slow"]}]);
     let (run, _) = host.dispatch(&host.repo, "cautious", busy.clone());
     let live = host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
     assert_eq!((&item(&live, "slow")["status"], &item(&live, "slow")["active_tool"]), (&json!("running"), &json!("Bash")), "{live:#}");
@@ -281,7 +285,8 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     // At once, while the agent may still be shutting down.
     let (status, body) = host.post(&format!("work/{work}/followup"), json!({"prompt": "$ echo done > done.txt"}));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(item(&host.finished(&run), "slow")["status"], "ready_to_merge");
+    let done = host.finished(&run);
+    assert_eq!((&item(&done, "slow")["status"], &item(&done, "slow")["view"]["files"]), (&json!("ready_to_merge"), &json!("2 个文件")));
 
     // Closing Nola in the middle: the task says so and can go on where it was.
     let (run, _) = host.dispatch(&host.repo, "cautious", busy);
@@ -303,6 +308,7 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     (host.web, host.http, host.base) = (Some(web), http, base);
     let stopped = host.finished(&run);
     assert!(text(&item(&stopped, "slow")["error"]).contains("was closed"), "{stopped:#}");
+    host.until(&run, "what it began is not shown", |run| item(run, "slow")["view"]["files"] == "1 个文件");
     assert!(!host.repo.join(&folder).exists() && git(&host.repo, &["branch", "--list", &branch]).is_empty(), "a copy nobody knows was left behind");
     let (status, body) = host.post(&format!("work/{work}/followup"), json!({"prompt": "$ echo again > again.txt"}));
     assert_eq!(status, 200, "{body}");

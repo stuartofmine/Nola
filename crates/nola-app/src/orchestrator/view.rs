@@ -141,6 +141,14 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Der Agent wurde beendet, bevor er fertig war.", "El agente se detuvo antes de terminar.",
         "L’agent s’est arrêté avant d’avoir terminé.", "Агент остановился, не закончив работу.",
     ]),
+    ("{} stopped unexpectedly ({})", [
+        "{} stopped unexpectedly ({}).", "{} 意外退出（{}）。", "{} 意外結束（{}）。", "{} が予期せず終了しました（{}）。", "{}이(가) 예기치 않게 종료되었습니다({}).",
+        "{} wurde unerwartet beendet ({}).", "{} se cerró inesperadamente ({}).", "{} s’est arrêté de façon inattendue ({}).", "{} неожиданно завершил работу ({}).",
+    ]),
+    ("Codex closed the connection before it finished", [
+        "Codex stopped before it finished.", "Codex 在完成前就退出了。", "Codex 在完成前就結束了。", "Codex は完了前に終了しました。", "Codex가 작업을 마치기 전에 종료되었습니다.",
+        "Codex wurde vor dem Abschluss beendet.", "Codex se cerró antes de terminar.", "Codex s’est arrêté avant d’avoir terminé.", "Codex завершил работу раньше времени.",
+    ]),
     ("the model returned an empty reply", [
         "The model returned an empty reply.", "模型没有返回内容。", "模型沒有回傳內容。",
         "モデルから空の返答が返されました。", "모델이 빈 답변을 보냈습니다.",
@@ -160,6 +168,9 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Der Ordner mit diesem Ergebnis wurde gelöscht. Setze die Aufgabe fort, um sie neu zu erledigen, oder verwirf sie.", "La carpeta de este resultado se eliminó. Continúa la tarea para rehacerla o descártala.",
         "Le dossier de ce résultat a été supprimé. Continuez la tâche pour la refaire, ou abandonnez-la.", "Папка с этим результатом удалена. Продолжите задачу, чтобы сделать её заново, или отбросьте её.",
     ]),
+    ("exit code {}", ["exit code {}", "退出码 {}", "結束代碼 {}", "終了コード {}", "종료 코드 {}", "Exit-Code {}", "código de salida {}", "code de sortie {}", "код выхода {}"]),
+    ("signal {}", ["signal {}", "信号 {}", "訊號 {}", "シグナル {}", "시그널 {}", "Signal {}", "señal {}", "signal {}", "сигнал {}"]),
+    ("{} failed: {}", ["{} failed: {}", "{} 出错：{}", "{} 發生錯誤：{}", "{} でエラーが発生しました：{}", "{} 오류: {}", "{} ist fehlgeschlagen: {}", "{} falló: {}", "{} a échoué : {}", "{}: ошибка: {}"]),
 ];
 
 /// The reason in the reader's language. Text of an agent or of Git stays as it is.
@@ -335,8 +346,7 @@ fn item_view(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Value {
     let files = (item.state.files_changed > 0 && item.status != WorkItemStatus::Discarded).then(|| locale.pick([
         "{} files", "{} 个文件", "{} 個檔案", "{} ファイル", "파일 {}개", "{} Dateien", "{} archivos", "{} fichiers", "Файлов: {}",
     ]).replace("{}", &item.state.files_changed.to_string()));
-    let agent = item.expert_name.clone().unwrap_or_else(|| if item.backend == "nola" { "Nola".into() }
-        else { nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().find(|agent| agent.canonical_id == item.backend).map_or(item.backend.as_str(), |agent| agent.display_name).to_owned() });
+    let agent = item.expert_name.clone().unwrap_or_else(|| crate::execution_backends::agent_name(&item.backend).to_owned());
     json!({
         "status": label, "tone": tone, "agent": agent, "progress": progress(item, items, locale),
         "files": files, "notice": notice(item, locale), "actions": actions(item, locale),

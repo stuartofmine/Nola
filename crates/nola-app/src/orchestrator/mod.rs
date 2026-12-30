@@ -413,14 +413,16 @@ pub(crate) fn recover_interrupted_runs(store: &Store) {
     scheduler::settle_old_notifications(store);
 }
 
-/// Remove the copies of stopped items, except those with changes worth continuing.
+/// Remove the copies of stopped items, except those with changes worth continuing. Of these, record how much there is.
 fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>) {
     for mut item in items.into_iter().filter(|item| item.status == WorkItemStatus::Cancelled && item.workspace_mode == WorkspaceMode::Worktree) {
         let had_copy = item.worktree_path.is_some();
         workspace::release_if_untouched(Path::new(&run.workspace_root), &mut item);
-        if !had_copy || item.worktree_path.is_some() { continue; }
+        if !had_copy { continue; }
         let _ = update_item(store, &item.id, |stored| {
-            (stored.worktree_path, stored.branch, stored.state) = (None, None, item.state.clone());
+            // A copy that is still there can already be in use again.
+            if item.worktree_path.is_some() && stored.status != WorkItemStatus::Cancelled { return Err("changed".into()); }
+            (stored.worktree_path, stored.branch, stored.state) = (item.worktree_path.clone(), item.branch.clone(), item.state.clone());
             Ok(())
         });
     }

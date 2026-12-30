@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nola_tools::workspace_isolation::{
     acquire_isolated_workspace, create_task_worktree, git_command, git_output, release_isolated_workspace,
-    remove_task_worktree, repo_git_lock, restore_task_worktree, task_worktree_changed, worktree_diff, IsolatedWorkspace, IsolationBackend,
+    remove_task_worktree, repo_git_lock, restore_task_worktree, worktree_diff, IsolatedWorkspace, IsolationBackend,
 };
 
 use super::*;
@@ -181,24 +181,29 @@ pub(super) fn commit_result(item: &WorkItem) -> Result<(), String> {
     commit_all(Path::new(path), item).map(|_| ())
 }
 
-/// Record what a finished item changed. An item that changed nothing gives its copy back.
-pub(super) fn seal(workspace: &Path, item: &mut WorkItem) -> Result<WorkItemStatus, String> {
+/// Count what the copy of an item has changed so far, committed or not.
+pub(super) fn count_changes(workspace: &Path, item: &mut WorkItem) -> Result<(), String> {
     (item.state.files_changed, item.state.insertions, item.state.deletions) = (0, 0, 0);
-    if item.workspace_mode != WorkspaceMode::Worktree { return Ok(WorkItemStatus::Completed); }
-    let Some(path) = item.worktree_path.clone() else { return Ok(WorkItemStatus::Completed) };
-    let root = Path::new(&path);
     if let Some(copy) = sandbox_of(item, workspace) {
         item.state.files_changed = copy.collect_modified_files()?.len();
-    } else {
+    } else if let Some(path) = item.worktree_path.as_deref() {
+        let diff = worktree_diff(Path::new(path), &base_of(workspace, item))?;
+        (item.state.files_changed, item.state.insertions, item.state.deletions) = (diff.files_changed, diff.insertions, diff.deletions);
+    }
+    Ok(())
+}
+
+/// Record what a finished item changed. An item that changed nothing gives its copy back.
+pub(super) fn seal(workspace: &Path, item: &mut WorkItem) -> Result<WorkItemStatus, String> {
+    if let (Some(path), None) = (item.worktree_path.clone(), sandbox_of(item, workspace)) {
+        let root = Path::new(&path);
         // `commit_result` ran before the check. New files since then are what the check
         // left behind, such as reports. Changes to existing files are kept: a check can format code.
         if item.verify_cmd.is_some() { let _ = git_output(root, &["clean", "-fdq", "--", ":/"]); }
         // The agent can have switched branches in its checkout: its HEAD is the result.
-        let head = commit_all(root, item)?;
-        let diff = worktree_diff(root, &base_of(workspace, item))?;
-        (item.state.files_changed, item.state.insertions, item.state.deletions) = (diff.files_changed, diff.insertions, diff.deletions);
-        item.state.head_oid = Some(head);
+        item.state.head_oid = Some(commit_all(root, item)?);
     }
+    count_changes(workspace, item)?;
     if item.state.files_changed > 0 { return Ok(WorkItemStatus::ReadyToMerge); }
     release(workspace, item);
     Ok(WorkItemStatus::Completed)
@@ -230,17 +235,8 @@ pub(super) fn release(workspace: &Path, item: &mut WorkItem) {
 
 /// Give back the copy of a stopped item, unless it holds changes worth continuing.
 pub(super) fn release_if_untouched(workspace: &Path, item: &mut WorkItem) {
-    let Some(path) = item.worktree_path.as_deref() else { return remove_unrecorded(workspace, item) };
-    let untouched = match (sandbox_of(item, workspace), item.branch.as_deref()) {
-        (Some(copy), _) => copy.has_modifications().is_ok_and(|changed| !changed),
-        (None, Some(branch)) => match item.state.base_oid.as_deref() {
-            // Commits taken over from upstream are not this item's own work.
-            Some(base) => worktree_diff(Path::new(path), base).is_ok_and(|diff| diff.files_changed == 0),
-            None => !task_worktree_changed(workspace, Path::new(path), branch),
-        },
-        _ => false,
-    };
-    if untouched { release(workspace, item); }
+    if item.worktree_path.is_none() { return remove_unrecorded(workspace, item); }
+    if count_changes(workspace, item).is_ok() && item.state.files_changed == 0 { release(workspace, item); }
 }
 
 pub(super) fn diff_report(workspace: &Path, item: WorkItem) -> Result<WorkDiffReport, String> {

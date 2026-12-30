@@ -285,7 +285,11 @@ impl ExternalAgentOrchestrator {
                 item.state.attempts = 0;
                 if merging.is_some() { item.error = workspace::merge(root, &mut item).err(); }
             }
-            Outcome::Failed(error) => { item.status = WorkItemStatus::Failed; item.error = Some(error); }
+            Outcome::Failed(error) => {
+                (item.status, item.error) = (WorkItemStatus::Failed, Some(error));
+                // What it got done can be looked at before it goes on or is given up.
+                if let Err(error) = workspace::count_changes(root, &mut item) { eprintln!("nola: could not read the changes of {}: {error}", item.id); }
+            }
             Outcome::Retry { quota, reset_at, reason } => next_try(&mut item, quota, reset_at, reason),
         }
         if item.status.is_terminal_for_run() { item.finished_at_ms = Some(now_ms()); }

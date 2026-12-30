@@ -4918,6 +4918,18 @@ impl PipeText {
     }
 }
 
+/// The name people know an agent by.
+pub(crate) fn agent_name(id: &str) -> &str {
+    if id == "nola" { return "Nola"; }
+    nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().find(|agent| agent.canonical_id == id).map_or(id, |agent| agent.display_name)
+}
+
+fn exit_words(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) { return format!("signal {signal}"); }
+    status.code().map_or_else(|| status.to_string(), |code| format!("exit code {code}"))
+}
+
 /// The part of an agent's error output worth showing: how it starts and how it ends.
 fn error_excerpt(stderr: &str) -> String {
     let text = stderr.trim();
@@ -5764,9 +5776,9 @@ where
         if !turn_completed {
             let detail = error_excerpt(&stderr.finish());
             return CodexAppServerAttempt::Completed(Err(if detail.is_empty() {
-                "codex app-server exited before completing turn".to_string()
+                "Codex closed the connection before it finished".to_string()
             } else {
-                format!("codex failed: {detail}")
+                format!("Codex failed: {detail}")
             }));
         }
     }
@@ -6513,7 +6525,7 @@ where
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start {normalized} ({}): {e}", bin_path.display()))?;
+        .map_err(|e| format!("Failed to start {} ({}): {e}", agent_name(&normalized), bin_path.display()))?;
     let child_pid = child.id();
     let stdout = child
         .stdout
@@ -6631,9 +6643,9 @@ where
         if !status.success() && !(told_to_exit && !final_text.trim().is_empty()) {
             let detail = error_excerpt(&stderr.finish());
             return Err(if detail.is_empty() {
-                format!("{normalized} exited with status {status}")
+                format!("{} stopped unexpectedly ({})", agent_name(&normalized), exit_words(status))
             } else {
-                format!("{normalized} failed: {detail}")
+                format!("{} failed: {detail}", agent_name(&normalized))
             });
         }
     }
