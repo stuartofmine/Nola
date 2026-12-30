@@ -113,7 +113,7 @@ fn patterns(domain: &str) -> &'static [&'static str] {
             "merge_or_discard_work",
         ],
         "shell" => &["bash", "bash_control", "pty_*", "code_exec"],
-        "network" => &["web_fetch", "web_search", "generate_image"],
+        "network" => &["web_fetch", "web_search", "generate_image", "generate_video"],
         "mcp" => &["mcp__*", "mcp_*"],
         "browser_desktop" => &["browser", "computer"],
         _ => &[],

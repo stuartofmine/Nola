@@ -1299,9 +1299,22 @@
         </header>
         <div class="inspector-body inspector-preview-body" data-testid="inspector-inline-preview">
             {#if activePreview.kind === 'image' && activePreview.imageUrl}
+                <div class="inspector-pdf-actions">
+                    <a class="pdf-toolbar-pill" href={activePreview.imageUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
+                    <a class="pdf-toolbar-pill" href={activePreview.imageUrl} download={activePreview.title}>{t($locale, 'chatResource.downloadFile')}</a>
+                </div>
                 <div class="inspector-image-stage">
                     <img class="inspector-image-full" class:pixel-crisp={Boolean(previewImageDims && previewImageDims.width <= 64 && previewImageDims.height <= 64)} src={activePreview.imageUrl} alt={activePreview.title} onload={e => { const img = e.currentTarget as HTMLImageElement; if (img.naturalWidth > 0 && img.naturalHeight > 0) previewImageDims = { width: img.naturalWidth, height: img.naturalHeight }; }} />
                     {#if previewImageDims}<span class="image-dims-badge">{previewImageDims.width} × {previewImageDims.height} px</span>{/if}
+                </div>
+            {:else if activePreview.kind === 'video' && activePreview.videoUrl}
+                <div class="inspector-pdf-actions">
+                    <a class="pdf-toolbar-pill" href={activePreview.videoUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
+                    <a class="pdf-toolbar-pill" href={activePreview.videoUrl} download={activePreview.title}>{t($locale, 'chatResource.downloadFile')}</a>
+                </div>
+                <div class="inspector-image-stage">
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video class="inspector-image-full" src={activePreview.videoUrl} controls playsinline preload="metadata"></video>
                 </div>
             {:else if activePreview.kind === 'pdf' && activePreview.pdfUrl}
                 <div class="inspector-pdf-actions">

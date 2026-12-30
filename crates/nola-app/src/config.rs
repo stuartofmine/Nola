@@ -19,6 +19,7 @@ pub const KV_VAULT_PATH: &str = "nola_vault_path";
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 pub const PRODUCT_SETTING_SUBAGENT_ROUTING: &str = "chat.subagent_routing";
 pub const PRODUCT_SETTING_IMAGE_MODEL: &str = "chat.default_image_model";
+pub const PRODUCT_SETTING_VIDEO_MODEL: &str = "chat.default_video_model";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FallbackRouteConfig {
@@ -79,6 +80,8 @@ pub struct LlmSection {
     pub default_model: Option<DefaultModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_image_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_video_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_subagent_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,6 +596,10 @@ pub fn image_model_setting_value(llm: &LlmSection) -> Value {
     json!({ "default_image_model": llm.default_image_model })
 }
 
+pub fn video_model_setting_value(llm: &LlmSection) -> Value {
+    json!({ "default_video_model": llm.default_video_model })
+}
+
 fn overlay_optional_model_field(obj: &serde_json::Map<String, Value>, keys: &[&str], target: &mut Option<String>) {
     for key in keys {
         if let Some(val) = obj.get(*key) {
@@ -613,6 +620,15 @@ pub(crate) fn apply_image_model_value(val: &Value, llm: &mut LlmSection) {
         Value::Null => llm.default_image_model = None,
         Value::String(s) => llm.default_image_model = (!s.trim().is_empty()).then(|| s.trim().to_string()),
         Value::Object(obj) => overlay_optional_model_field(obj, &["default_image_model", "defaultImageModel", "model"], &mut llm.default_image_model),
+        _ => {}
+    }
+}
+
+pub(crate) fn apply_video_model_value(val: &Value, llm: &mut LlmSection) {
+    match val {
+        Value::Null => llm.default_video_model = None,
+        Value::String(s) => llm.default_video_model = (!s.trim().is_empty()).then(|| s.trim().to_string()),
+        Value::Object(obj) => overlay_optional_model_field(obj, &["default_video_model", "defaultVideoModel", "model"], &mut llm.default_video_model),
         _ => {}
     }
 }
@@ -643,6 +659,8 @@ fn sync_model_slot(tx: &nola_store::StoreTx<'_>, key: &str, llm: &LlmSection) ->
     let existing = tx.get_kv(&name)?;
     let val = if key == PRODUCT_SETTING_SUBAGENT_ROUTING {
         subagent_routing_setting_value(llm)
+    } else if key == PRODUCT_SETTING_VIDEO_MODEL {
+        video_model_setting_value(llm)
     } else {
         image_model_setting_value(llm)
     };
@@ -660,6 +678,10 @@ pub fn sync_subagent_routing_setting(store: &Store, llm: &LlmSection) {
 
 pub fn sync_image_model_setting(store: &Store, llm: &LlmSection) {
     let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_IMAGE_MODEL, llm));
+}
+
+pub fn sync_video_model_setting(store: &Store, llm: &LlmSection) {
+    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_VIDEO_MODEL, llm));
 }
 
 fn load_discovered_or_default_config(store: &Store) -> AppliedConfig {
@@ -697,6 +719,13 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
             apply_image_model_value(&val, &mut cfg.llm);
         } else if raw["__nola_setting"] == true && raw["deleted"] == true {
             cfg.llm.default_image_model = None;
+        }
+    }
+    if let Ok(Some(raw)) = store.get_kv(&format!("product_setting:{PRODUCT_SETTING_VIDEO_MODEL}")) {
+        if let Some(val) = extract_product_setting_value(&raw) {
+            apply_video_model_value(&val, &mut cfg.llm);
+        } else if raw["__nola_setting"] == true && raw["deleted"] == true {
+            cfg.llm.default_video_model = None;
         }
     }
     cfg.data_tiers = nola_store::data_tier::connection_tiers(store).unwrap_or_default();
@@ -865,6 +894,7 @@ pub fn redacted_llm_config(llm: &LlmSection) -> Value {
     }).collect();
     json!({
         "default_model": llm.default_model, "default_image_model": llm.default_image_model,
+        "default_video_model": llm.default_video_model,
         "default_subagent_model": llm.default_subagent_model, "fast_model": llm.fast_model,
         "strong_model": llm.strong_model, "connections": connections
     })
@@ -930,6 +960,9 @@ impl AppliedConfig {
             caps.image_input = value["imageInput"] == true;
             if let Some(img_gen) = value.get("imageGeneration").or_else(|| value.get("image_generation")).and_then(Value::as_bool) {
                 caps.image_generation = img_gen;
+            }
+            if let Some(vid_gen) = value.get("videoGeneration").or_else(|| value.get("video_generation")).and_then(Value::as_bool) {
+                caps.video_generation = vid_gen;
             }
             caps.sampling_parameters = value["samplingParameters"] == true;
             caps.reasoning = value["reasoning"] == true;
@@ -1259,7 +1292,7 @@ pub(crate) fn disabled_connections_and_models(store: &Store) -> (HashSet<String>
 }
 
 fn is_fast_tier_model_id(model_id: &str) -> bool {
-    const EXCLUDE: &[&str] = &["image", "dall-e", "imagen", "embed"];
+    const EXCLUDE: &[&str] = &["image", "dall-e", "imagen", "embed", "sora", "veo", "kling", "seedance", "wan2", "vidu", "hailuo", "runway", "cogvideo"];
     const FAST: &[&str] = &["4o-mini", "deepseek-chat", "deepseek-flash", "mini", "flash", "haiku", "nano", "small", "lite", "fast"];
     let lower = model_id.to_ascii_lowercase();
     !EXCLUDE.iter().any(|k| lower.contains(k)) && FAST.iter().any(|k| lower.contains(k))
@@ -1313,7 +1346,7 @@ fn discover_fast_tier_route(
         for (m_idx, entry) in conn.models.iter().enumerate() {
             if disabled_models.contains(&(conn.id.clone(), entry.id.clone())) || !is_fast_tier_model_id(&entry.id) { continue; }
             let route = cfg.configured_route(conn, &entry.id);
-            if route.capabilities.tool_calls && !route.capabilities.image_generation {
+            if route.capabilities.tool_calls && !route.capabilities.image_generation && !route.capabilities.video_generation {
                 let key = (rank, c_idx, m_idx);
                 if best.as_ref().is_none_or(|(bk, _)| key < *bk) { best = Some((key, route)); }
             }
@@ -1327,7 +1360,7 @@ fn discover_fast_tier_route(
         if let Ok(conn) = crate::model_control::routing::local_connection(store, cfg, Some(rid)) {
             if let Some(first) = conn.models.first() {
                 let route = cfg.configured_route(&conn, &first.id);
-                if route.capabilities.tool_calls && !route.capabilities.image_generation { return Some(route); }
+                if route.capabilities.tool_calls && !route.capabilities.image_generation && !route.capabilities.video_generation { return Some(route); }
             }
         }
     }

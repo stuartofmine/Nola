@@ -3032,6 +3032,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
                     json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
                 }
+                None if key == crate::config::PRODUCT_SETTING_VIDEO_MODEL => {
+                    let cfg = crate::config::load_active_config(store);
+                    let val = crate::config::video_model_setting_value(&cfg.llm);
+                    let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+                    json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
+                }
                 None => Value::Null,
             })
         },
@@ -5803,6 +5809,9 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
     }
     if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL && !matches!(val, Value::Null | Value::String(_) | Value::Object(_)) {
         return Err(("invalid_argument", "chat.default_image_model value must be a string, null, or JSON object".into()));
+    }
+    if key == crate::config::PRODUCT_SETTING_VIDEO_MODEL && !matches!(val, Value::Null | Value::String(_) | Value::Object(_)) {
+        return Err(("invalid_argument", "chat.default_video_model value must be a string, null, or JSON object".into()));
     }
     crate::product_settings::validate(key, &val).map_err(|msg| ("invalid_argument", msg))?;
     let ts = pick_i64(&[input, args], &["updated_at_ms"]).unwrap_or_else(now_ms);

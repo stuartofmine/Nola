@@ -29,6 +29,7 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
         return json!({
             "toolCalls": inferred.tool_calls, "imageInput": inferred.image_input,
             "imageGeneration": inferred.image_generation, "image_generation": inferred.image_generation,
+            "videoGeneration": inferred.video_generation, "video_generation": inferred.video_generation,
             "reasoning": inferred.reasoning, "samplingParameters": inferred.sampling_parameters,
             "chatOutputTokenField": "auto"
         });
@@ -36,6 +37,7 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
     let tool_calls = obj.bool_any(&["toolCalls", "tool_calls"]).unwrap_or(inferred.tool_calls);
     let image_input = obj.bool_any(&["imageInput", "image_input"]).unwrap_or(inferred.image_input);
     let image_gen = obj.bool_any(&["imageGeneration", "image_generation"]).unwrap_or(inferred.image_generation);
+    let video_gen = obj.bool_any(&["videoGeneration", "video_generation"]).unwrap_or(inferred.video_generation);
     let reasoning = obj.bool_any(&["reasoning"]).unwrap_or(inferred.reasoning);
     let sampling = obj.bool_any(&["samplingParameters", "sampling_parameters"]).unwrap_or(inferred.sampling_parameters);
     let mut out = serde_json::Map::from_iter([
@@ -43,6 +45,8 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
         ("imageInput".into(), json!(image_input)),
         ("imageGeneration".into(), json!(image_gen)),
         ("image_generation".into(), json!(image_gen)),
+        ("videoGeneration".into(), json!(video_gen)),
+        ("video_generation".into(), json!(video_gen)),
         ("reasoning".into(), json!(reasoning)),
         ("samplingParameters".into(), json!(sampling)),
     ]);
@@ -211,8 +215,21 @@ pub fn is_image_generation_model_id(model_id: &str) -> bool {
     ];
     let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
     let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    IMAGE_FAMILIES.iter().any(|k| base.contains(k))
-        || (base.starts_with("gemini-") && base.contains("image"))
+    !is_video_generation_model_id(model_id)
+        && (IMAGE_FAMILIES.iter().any(|k| base.contains(k))
+            || (base.starts_with("gemini-") && base.contains("image")))
+}
+
+/// Returns true when `model_id` matches a known video generation model family.
+pub fn is_video_generation_model_id(model_id: &str) -> bool {
+    const VIDEO_FAMILIES: &[&str] = &[
+        "sora", "veo", "kling", "seedance", "wan2", "wan-2", "wanx2", "t2v", "i2v",
+        "vidu", "hailuo", "runway", "gen-3", "gen-4", "luma", "ray-2", "pika", "cogvideo", "hunyuan-video",
+    ];
+    let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    VIDEO_FAMILIES.iter().any(|k| base.contains(k))
+        || (base.contains("video") && (base.contains("gen") || base.contains("wan") || base.contains("doubao")))
 }
 
 /// Infer default model capabilities when not explicitly declared.
@@ -253,6 +270,7 @@ pub fn infer_model_capabilities(
     ModelCapabilities {
         image_input,
         image_generation: is_image_generation_model_id(model_id),
+        video_generation: is_video_generation_model_id(model_id),
         reasoning,
         sampling_parameters: false,
         stream_reasoning: reasoning,
@@ -272,6 +290,7 @@ pub fn default_execution_capabilities_json() -> Value {
     json!({
         "toolCalls": d.tool_calls, "imageInput": d.image_input,
         "imageGeneration": d.image_generation, "image_generation": d.image_generation,
+        "videoGeneration": d.video_generation, "video_generation": d.video_generation,
         "reasoning": d.reasoning, "samplingParameters": d.sampling_parameters,
         "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto",
     })
@@ -316,19 +335,23 @@ fn build_execution_capabilities(
     tool_calls: Option<bool>,
     sampling_parameters: Option<bool>,
     image_generation: Option<bool>,
+    video_generation: Option<bool>,
 ) -> Value {
     if reasoning_supported.is_none() && reasoning_levels.is_empty() && tool_calls.is_none()
-        && sampling_parameters.is_none() && image_generation.is_none() && modalities.is_empty()
+        && sampling_parameters.is_none() && image_generation.is_none() && video_generation.is_none() && modalities.is_empty()
     {
         return Value::Null;
     }
     let image_input = modalities.is_empty() || modalities.iter().any(|m| m.eq_ignore_ascii_case("image"));
     let img_gen = image_generation.unwrap_or(false);
+    let vid_gen = video_generation.unwrap_or(false);
     json!({
         "toolCalls": tool_calls.unwrap_or(true),
         "imageInput": image_input,
         "imageGeneration": img_gen,
         "image_generation": img_gen,
+        "videoGeneration": vid_gen,
+        "video_generation": vid_gen,
         "reasoning": reasoning_supported.unwrap_or(!reasoning_levels.is_empty()),
         "samplingParameters": sampling_parameters.unwrap_or(false),
     })
@@ -346,7 +369,9 @@ pub fn parse_provider_models_catalog(raw_json: &[u8], wire_protocol: &str) -> Re
         let Some(raw_id) = entry.str_non_empty(&["id", "slug", "name"]) else { continue };
         if let Some(methods) = entry.get("supportedGenerationMethods").and_then(Value::as_array) {
             if !methods.is_empty() && !methods.iter().any(|m| m.as_str().is_some_and(|s| {
-                s.eq_ignore_ascii_case("generateContent") || s.eq_ignore_ascii_case("predict")
+                s.eq_ignore_ascii_case("generateContent")
+                    || s.eq_ignore_ascii_case("predict")
+                    || s.eq_ignore_ascii_case("predictLongRunning")
             })) {
                 continue;
             }
@@ -411,16 +436,29 @@ pub fn parse_provider_models_catalog(raw_json: &[u8], wire_protocol: &str) -> Re
                 .or_else(|| architecture.and_then(|a| a.get("output_modalities"))),
             false,
         );
-        let image_generation = output_modalities.iter().any(|m| m.eq_ignore_ascii_case("image"))
+        let video_generation = output_modalities.iter().any(|m| m.eq_ignore_ascii_case("video"))
+            || parse_bool(entry.get("video_generation")) == Some(true)
+            || parse_bool(entry.get("videoGeneration")) == Some(true)
+            || entry.get("supportedGenerationMethods").and_then(Value::as_array).is_some_and(|methods| {
+                methods.iter().any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("predictLongRunning")))
+            }) && id.to_ascii_lowercase().contains("veo")
+            || is_video_generation_model_id(id);
+        let image_generation = !video_generation && (
+            output_modalities.iter().any(|m| m.eq_ignore_ascii_case("image"))
             || parse_bool(entry.get("image_generation")) == Some(true)
             || parse_bool(entry.get("imageGeneration")) == Some(true)
-            || is_image_generation_model_id(id);
-        if output_modalities.is_empty() && image_generation {
-            output_modalities = vec!["image".into()];
+            || is_image_generation_model_id(id)
+        );
+        if output_modalities.is_empty() {
+            if video_generation {
+                output_modalities = vec!["video".into()];
+            } else if image_generation {
+                output_modalities = vec!["image".into()];
+            }
         }
         let exec_caps = build_execution_capabilities(
             &modalities, reasoning_supported, &reasoning_levels,
-            tool_calls, sampling_parameters, image_generation.then_some(true),
+            tool_calls, sampling_parameters, image_generation.then_some(true), video_generation.then_some(true),
         );
         out.push(json!({
             "model_id": id, "display_name": display_name, "protocol": wire_protocol,
@@ -497,6 +535,7 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
             merge_opt_bool(existing_caps.and_then(|c| c.get("toolCalls")).and_then(Value::as_bool), supports_tools),
             existing_caps.and_then(|c| c.get("samplingParameters")).and_then(Value::as_bool),
             existing_caps.and_then(|c| c.get("imageGeneration").or_else(|| c.get("image_generation"))).and_then(Value::as_bool),
+            existing_caps.and_then(|c| c.get("videoGeneration").or_else(|| c.get("video_generation"))).and_then(Value::as_bool),
         );
         if !new_caps.is_null() { m.insert("execution_capabilities".into(), new_caps); }
     }
@@ -969,7 +1008,7 @@ pub fn enrich_catalog_entries_from_map(
             if obj.get("execution_capabilities").is_none_or(Value::is_null) {
                 let caps = build_execution_capabilities(
                     &meta.modalities, meta.reasoning, &meta.reasoning_levels,
-                    meta.tool_calls, meta.sampling_parameters, meta.image_generation,
+                    meta.tool_calls, meta.sampling_parameters, meta.image_generation, None,
                 );
                 if !caps.is_null() { obj.insert("execution_capabilities".into(), caps); }
             }

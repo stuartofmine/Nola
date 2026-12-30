@@ -892,7 +892,7 @@ pub(super) fn handle_sse_chat_turn(
         struct SubagentParentGuard { mgr: Arc<SubagentManager>, conversation_id: String }
         impl Drop for SubagentParentGuard { fn drop(&mut self) { self.mgr.clear_parent_for(&self.conversation_id); } }
         let _subagent_parent_guard = SubagentParentGuard { mgr: subagents, conversation_id: conversation_id.clone() };
-        registry.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()))));
+        crate::register_media_generation_tools(&mut registry, Arc::new(store.clone()), None);
         nola_engine::register_cluster_tools(cluster_bus, cluster_blackboard, "", conversation_id.clone(), &mut registry);
         let planning = Arc::new(PlanningState::default());
         planning.set_user_input_callback(Some(user_input_cb));
@@ -1188,33 +1188,42 @@ pub(super) fn handle_sse_chat_turn(
     respond_sse_stream(req, rx, cancel_for_reader, resumable, public_run_id);
 }
 
-fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+pub(crate) fn media_mime_for_path(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
         "svg" => Some("image/svg+xml"),
+        "mp4" | "m4v" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
         _ => None,
     }
 }
 
-fn collect_image_effect_attachments(
+pub(crate) fn collect_image_effect_attachments(
     conv_id: &str, effects: &[nola_types::ResourceEffect], out: &mut Vec<Value>,
 ) {
     for effect in effects {
         if !matches!(effect.operation, nola_types::ResourceOperation::Create | nola_types::ResourceOperation::Edit) {
             continue;
         }
-        let Some(path) = effect.uri.strip_prefix("file://").map(Path::new) else { continue };
-        let Some(mime) = image_mime_for_path(path) else { continue };
+        let raw_path = effect.uri.strip_prefix("file://").unwrap_or(effect.uri.as_str());
+        let path = Path::new(raw_path);
+        let Some(mime) = media_mime_for_path(path) else { continue };
+        let canonical_uri = if effect.uri.starts_with("file://") {
+            effect.uri.clone()
+        } else {
+            format!("file://{raw_path}")
+        };
         let artifact_id = match &effect.transition {
             nola_types::VersionTransition::Created { after: nola_types::ContentVersion::Sha256(h) }
             | nola_types::VersionTransition::Modified { after: nola_types::ContentVersion::Sha256(h), .. }
                 if !h.trim().is_empty() => h.clone(),
             _ => new_id(),
         };
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png");
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(if mime.starts_with("video/") { "video.mp4" } else { "image.png" });
         let url = format!(
             "/api/chat/conversations/{}/artifacts/{}",
             super::paired::percent_encode_path_segment(conv_id),
@@ -1222,9 +1231,9 @@ fn collect_image_effect_attachments(
         );
         let entry = json!({
             "id": artifact_id, "name": name, "mimeType": mime,
-            "mime_type": mime, "uri": effect.uri, "url": url,
+            "mime_type": mime, "uri": canonical_uri, "url": url,
         });
-        if let Some(existing) = out.iter_mut().find(|item| item.get("uri").and_then(Value::as_str) == Some(effect.uri.as_str())) {
+        if let Some(existing) = out.iter_mut().find(|item| item.get("uri").and_then(Value::as_str) == Some(canonical_uri.as_str())) {
             *existing = entry;
         } else {
             out.push(entry);

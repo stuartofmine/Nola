@@ -3194,3 +3194,11 @@
 "Close" = "Закрыть";
 "Expand" = "Развернуть";
 "common.more" = "Ещё";
+"model.media_routing.image_model" = "Модель изображений по умолчанию";
+"model.media_routing.image_model_hint" = "Используется generate_image (напр., gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.video_model" = "Видеомодель по умолчанию";
+"model.media_routing.video_model_hint" = "Используется generate_video (напр., sora-2, veo-3, seedance, wan2.1).";
+"chat.video.fullscreen" = "На весь экран";
+"chat.video.loading" = "Загрузка видео…";
+"chat.video.load_failed" = "Не удалось загрузить видео";
+"chat.video.save_unsupported" = "Этот формат видео нельзя сохранить в «Фото»";

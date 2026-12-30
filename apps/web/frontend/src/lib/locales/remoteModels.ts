@@ -31,6 +31,7 @@ const entries: Record<string, Translations> = {
     'remote.execution.tool_calls': ['原生工具调用', 'Native tool calls', 'Native Werkzeugaufrufe', 'Llamadas nativas a herramientas', 'Appels d’outils natifs', 'ネイティブツール呼び出し', 'Нативные вызовы инструментов', '原生工具呼叫', '네이티브 도구 호출'],
     'remote.execution.image_input': ['图像输入', 'Image input', 'Bildeingabe', 'Entrada de imágenes', 'Entrée d’image', '画像入力', 'Ввод изображений', '圖片輸入', '이미지 입력'],
     'remote.execution.image_generation': ['图像生成', 'Image generation', 'Bilderzeugung', 'Generación de imágenes', 'Génération d’images', '画像生成', 'Генерация изображений', '圖片生成', '이미지 생성'],
+    'remote.execution.video_generation': ['视频生成', 'Video generation', 'Videoerzeugung', 'Generación de video', 'Génération vidéo', '動画生成', 'Генерация видео', '影片生成', '동영상 생성'],
     'remote.execution.reasoning': ['推理输出', 'Reasoning output', 'Denk-Ausgabe', 'Salida de razonamiento', 'Sortie de raisonnement', '推論出力', 'Вывод рассуждений', '推論輸出', '추론 출력'],
     'remote.execution.sampling': ['采样参数', 'Sampling parameters', 'Sampling-Parameter', 'Parámetros de muestreo', 'Paramètres d’échantillonnage', 'サンプリングパラメータ', 'Параметры сэмплирования', '取樣參數', '샘플링 매개변수'],
     'remote.execution.sampling_none_only': ['仅在显式关闭推理时采样', 'Sampling only with reasoning effort none', 'Sampling nur bei Denkaufwand „none“', 'Muestreo solo con razonamiento «none»', 'Échantillonnage uniquement avec effort « none »', '推論強度 none の場合のみサンプリング', 'Сэмплирование только при усилии рассуждения none', '僅在明確關閉推論（none）時取樣', '추론 강도가 none일 때만 샘플링'],

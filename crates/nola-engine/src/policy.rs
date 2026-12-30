@@ -2326,7 +2326,7 @@ fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
 /// Returns true when a tool call performs an outbound external send/mutation over the network.
 pub fn is_external_send(spec: &ToolSpec, args: &Value) -> bool {
     let tool_name = spec.schema.name.as_str();
-    if tool_name == "generate_image" {
+    if matches!(tool_name, "generate_image" | "generate_video") {
         return false;
     }
     if is_read_only_multi_action_tool(tool_name, args) {
@@ -2579,7 +2579,7 @@ fn rule_beats(candidate: &PermissionRule, prev: &PermissionRule) -> bool {
 }
 
 const WRITE_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "source", "destination", "target", "worktree_path"];
-const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "reference_paths", "source", "destination", "target", "cwd", "worktree_path"];
+const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "reference_paths", "reference_image_path", "last_frame_path", "source", "destination", "target", "cwd", "worktree_path"];
 
 impl EffectivePolicy {
     pub fn load(
@@ -2885,12 +2885,13 @@ impl EffectivePolicy {
         }
 
         let base_write_boundary = (domain == CapabilityDomain::FilesWrite && !is_read_only_action) || is_git_worktree_write;
-        let write_paths = if base_write_boundary || tool_name == "generate_image" {
+        let is_media_gen = matches!(tool_name, "generate_image" | "generate_video");
+        let write_paths = if base_write_boundary || is_media_gen {
             extract_write_target_paths(tool_name, args, workspace_root)
         } else {
             Vec::new()
         };
-        let requires_write_boundary = base_write_boundary || (tool_name == "generate_image" && !write_paths.is_empty());
+        let requires_write_boundary = base_write_boundary || (is_media_gen && !write_paths.is_empty());
         let protected_meta_reason = write_paths.iter().find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
 
         if tool_name == "set_workspace" {
@@ -3112,8 +3113,8 @@ impl EffectivePolicy {
                 if domain == CapabilityDomain::Mcp || tool_name.starts_with("mcp__") || tool_name.starts_with("mcp_") {
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows enabled MCP tool {tool_name}"));
                 }
-                if tool_name == "generate_image" {
-                    return decide(PermissionAction::Allow, "workspace_auto profile allows image generation via generate_image".into());
+                if matches!(tool_name, "generate_image" | "generate_video") {
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows media generation via {tool_name}"));
                 }
                 if domain == CapabilityDomain::Network {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for network tool {tool_name}"));

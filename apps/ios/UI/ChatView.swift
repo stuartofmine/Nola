@@ -389,19 +389,35 @@ struct ChatView: View {
     init(readingPositions: ChatReadingPositions? = nil,
          openingRequest: IOSOpeningHistory.Request? = nil,
          expertHistoryContinuation: IOSExpertHistoryContinuation? = nil,
-         onBack: @escaping () -> Void) {
+         onBack: (() -> Void)? = nil) {
         self.onBack = onBack
         self.readingPositions = readingPositions
         self.openingRequest = openingRequest
         self.expertHistoryContinuation = expertHistoryContinuation
+        self.handoffTarget = nil
+        self.handoffAutoAcquire = true
+    }
+
+    init(handoffTarget: IOSHostHandoffTarget,
+         autoAcquire: Bool = true,
+         readingPositions: ChatReadingPositions? = nil,
+         onBack: (() -> Void)? = nil) {
+        self.onBack = onBack
+        self.readingPositions = readingPositions
+        self.openingRequest = nil
+        self.expertHistoryContinuation = nil
+        self.handoffTarget = handoffTarget
+        self.handoffAutoAcquire = autoAcquire
     }
 
     var readingPositions: ChatReadingPositions? = nil
     private let openingRequest: IOSOpeningHistory.Request?
     var expertHistoryContinuation: IOSExpertHistoryContinuation? = nil
+    private let handoffTarget: IOSHostHandoffTarget?
+    private let handoffAutoAcquire: Bool
     // Reading dismiss here repeatedly invalidates the entire destination during
     // a compact navigation transition on iOS 26. Let the path owner pop it.
-    private let onBack: () -> Void
+    private let onBack: (() -> Void)?
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.locale) private var conversationLocale
     @State private var conversationActions = IOSConversationActions()
@@ -1418,7 +1434,7 @@ struct ChatView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
-            .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
             .task(id: "\(selectedModel?.id ?? ""):\(container.chatManager.currentConversationId?.uuidString ?? String(describing: composerDrafts.selected))") {
                 refreshComposerReasoning()
@@ -1628,33 +1644,43 @@ struct ChatView: View {
         }
     }
 
+    @ViewBuilder
     var body: some View {
-        chatWithSheets
-            .alert(
-                activeAlert?.title ?? "",
-                isPresented: Binding(
-                    get: { activeAlert != nil },
-                    set: { if !$0 { activeAlert = nil } }
-                ),
-                presenting: activeAlert,
-                actions: chatAlertActions,
-                message: chatAlertMessage
+        if let handoffTarget {
+            IOSHostHandoffSurface(
+                target: handoffTarget,
+                autoAcquire: handoffAutoAcquire,
+                readingPositions: readingPositions,
+                onBack: onBack ?? {}
             )
-            .onReceive(NotificationCenter.default.publisher(for: .nolaOpenChatTab)) { _ in }
-            .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed), perform: receiveConversationRenamed)
-            .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRewound), perform: receiveConversationRewound)
-            .onChange(of: hasActiveModalPresentation) { _, isPresenting in
-                if isPresenting {
-                    deferredScopedResourceImporterTask?.cancel()
-                } else {
-                    schedulePendingScopedResourceImporterPresentation(delayMilliseconds: 350)
+        } else {
+            chatWithSheets
+                .alert(
+                    activeAlert?.title ?? "",
+                    isPresented: Binding(
+                        get: { activeAlert != nil },
+                        set: { if !$0 { activeAlert = nil } }
+                    ),
+                    presenting: activeAlert,
+                    actions: chatAlertActions,
+                    message: chatAlertMessage
+                )
+                .onReceive(NotificationCenter.default.publisher(for: .nolaOpenChatTab)) { _ in }
+                .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed), perform: receiveConversationRenamed)
+                .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRewound), perform: receiveConversationRewound)
+                .onChange(of: hasActiveModalPresentation) { _, isPresenting in
+                    if isPresenting {
+                        deferredScopedResourceImporterTask?.cancel()
+                    } else {
+                        schedulePendingScopedResourceImporterPresentation(delayMilliseconds: 350)
+                    }
                 }
-            }
-            .fileImporter(
-                isPresented: $showLocalAgentFileImporter,
-                allowedContentTypes: [.item],
-                onCompletion: resolveScopedResourceImport
-            )
+                .fileImporter(
+                    isPresented: $showLocalAgentFileImporter,
+                    allowedContentTypes: [.item],
+                    onCompletion: resolveScopedResourceImport
+                )
+        }
     }
 
     private func handleActiveSheetDismissed() {
@@ -2278,7 +2304,8 @@ struct ChatView: View {
     }
 
     private func chatTopBar(showsHistoryToggle: Bool, presentation: ChatTopBar.Presentation = .full) -> ChatTopBar {
-        ChatTopBar(
+        let backAction: (() -> Void)? = onBack == nil ? nil : { leaveConversation() }
+        return ChatTopBar(
             presentation: presentation,
             showsHistoryToggle: showsHistoryToggle,
             showsConversationTitle: false,
@@ -2305,7 +2332,7 @@ struct ChatView: View {
             onShowProgress: { activeSheet = .inspector(.progress) },
             onShowResources: { activeSheet = .inspector(.resources) },
             onShowWorkTools: openWorkTools,
-            onBack: leaveConversation,
+            onBack: backAction,
             onSearch: { activeSheet = .imSearch },
             conversationActions: conversationActions,
             reasoningEfforts: composerReasoningEfforts,
@@ -2522,7 +2549,7 @@ struct ChatView: View {
                 guard bindDraftIfNeeded() != nil else { return }
             }
         }
-        onBack()
+        onBack?()
     }
 
     private func bindDraftIfNeeded() -> UUID? {

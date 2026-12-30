@@ -105,7 +105,14 @@ private struct IOSHostConversationDirectory: View {
                 }
             }
             .navigationDestination(item: $selected) { row in
-                if let host { IOSHostHandoffView(host: host, hostName: hostName, storeEpoch: catalog.storeEpoch, row: row) }
+                if let host {
+                    ChatView(
+                        handoffTarget: IOSHostHandoffTarget(host: host, hostName: hostName, storeEpoch: catalog.storeEpoch, row: row),
+                        autoAcquire: false
+                    ) {
+                        selected = nil
+                    }
+                }
             }
             .navigationDestination(isPresented: $choosingComputer) { computerList }
             .task(id: visible) {
@@ -458,27 +465,28 @@ struct IOSHostHandoffTarget: Hashable, Identifiable {
     }
 }
 
-struct IOSHostHandoffView: View {
-    let host: AppleContinuityHost
-    let hostName: String
-    let storeEpoch: String?
-    let row: AppleHostConversation
+/// Handed-off computer conversation hosted directly inside `ChatView`, reusing the exact
+/// `ChatTopBarHandoffHeader`, `ChatMessageTimeline`, and `ChatComposer` as ordinary chats while
+/// keeping the ephemeral lease and remote draft strictly isolated from local `ConversationStore`.
+struct IOSHostHandoffSurface: View {
+    let target: IOSHostHandoffTarget
     var autoAcquire: Bool = true
+    var readingPositions: ChatReadingPositions? = nil
     var onBack: (() -> Void)? = nil
+    private var host: AppleContinuityHost { target.host }
+    private var hostName: String { target.hostName }
+    private var storeEpoch: String? { target.storeEpoch }
+    private var row: AppleHostConversation { target.row }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
-    @Environment(\.colorScheme) private var colorScheme
     @State private var session = IOSHostHandoffSession()
-    @State private var requested = false
     @State private var hasAutoStarted = false
     @State private var confirmLeave = false
-    @State private var followsLatest = true
-    @State private var isAtLatest = true
-    @State private var userScrolling = false
     @FocusState private var focused: Bool
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
+    private var timelineConversationID: UUID { UUID(uuidString: row.id) ?? IOSHostHandoffSession.liveID(row.id) }
     private var reviewing: Bool {
         !autoAcquire && !session.active && !session.starting && !session.releasing && session.failure == nil
     }
@@ -498,57 +506,23 @@ struct IOSHostHandoffView: View {
         return DesignTokens.successColor
     }
 
-    private var topBarScrim: some View {
-        let canvas = colorScheme == .dark ? Color.black : DesignTokens.backgroundColor
-        return LinearGradient(
-            stops: [
-                .init(color: canvas.opacity(0.95), location: 0),
-                .init(color: canvas.opacity(0.72), location: 0.62),
-                .init(color: canvas.opacity(0), location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-    }
-
-    @ViewBuilder
-    private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
-        ZStack {
-            icon().foregroundStyle(DesignTokens.contentColor)
-        }
-        .frame(width: 40, height: 40)
-        .hubGlass(in: Circle(), showShadow: false)
-        .frame(width: 44, height: 44)
-        .contentShape(Circle())
-    }
-
-    /// Reuses the exact floating glass header grammar of `ChatTopBar` so a
-    /// handed-off computer conversation feels indistinguishable from a new Host chat.
     private var unifiedTopBar: some View {
-        HStack(spacing: 10) {
-            Button {
+        ChatTopBarHandoffHeader(
+            hostName: hostName,
+            statusDotColor: statusDotColor,
+            backLabel: session.active ? copy("release") : L10n.chatTitle,
+            backIdentifier: reviewing ? "chat.handoff.cancel" : "chat.handoff.release",
+            backDisabled: session.releasing,
+            showsTrailingMenu: session.active,
+            onBack: {
                 focused = false
-                if !session.draft.isEmpty {
+                if !session.draft.isEmpty || (!autoAcquire && session.active) {
                     confirmLeave = true
                 } else {
                     leave()
                 }
-            } label: {
-                topBarIconCircle {
-                    Image("nola-back").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 17, height: 17)
-                }
-            }
-            .buttonStyle(.nolaTactileControl)
-            .disabled(session.releasing)
-            .accessibilityLabel(Text(session.active ? copy("release") : L10n.chatTitle))
-            .accessibilityIdentifier(reviewing ? "chat.handoff.cancel" : "chat.handoff.release")
-
-            Spacer(minLength: 4)
-
-            Menu {
+            },
+            centerMenu: {
                 Section(title) {
                     if session.active {
                         Button(role: .destructive) {
@@ -559,86 +533,45 @@ struct IOSHostHandoffView: View {
                         }
                     } else if session.failure != nil {
                         Button {
-                            requested = true
+                            beginAcquire()
                         } label: {
                             Label(copy("retry"), systemImage: "arrow.clockwise")
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusDotColor)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Image(systemName: "desktopcomputer")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(statusDotColor)
-                        .accessibilityHidden(true)
-                    Text(verbatim: hostName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 220, alignment: .leading)
-                    Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 9, height: 9).rotationEffect(.degrees(90))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 38, alignment: .leading)
-                .glassSurface(in: Capsule(style: .continuous))
-                .frame(minHeight: 44, alignment: .leading)
-                .contentShape(Capsule(style: .continuous))
-            }
-            .menuStyle(.button)
-            .buttonStyle(.nolaTactileControl)
-            .accessibilityIdentifier("chat.handoff.active")
-
-            Spacer(minLength: 4)
-
-            if session.active {
-                Menu {
-                    IOSConversationActionButtons(actions: session.actions)
-                    Divider()
-                    Button(role: .destructive) {
-                        focused = false
-                        if !session.draft.isEmpty { confirmLeave = true } else { leave() }
-                    } label: {
-                        Label(copy("release"), systemImage: "arrow.uturn.backward")
-                    }
+            },
+            trailingMenu: {
+                IOSConversationActionButtons(actions: session.actions)
+                Divider()
+                Button(role: .destructive) {
+                    focused = false
+                    if !session.draft.isEmpty { confirmLeave = true } else { leave() }
                 } label: {
-                    topBarIconCircle {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .medium))
-                    }
+                    Label(copy("release"), systemImage: "arrow.uturn.backward")
                 }
-                .buttonStyle(.nolaTactileControl)
-                .accessibilityLabel(Text(String(localized: "common.more", defaultValue: "More")))
-                .accessibilityIdentifier("chat.handoff.more")
-            } else {
-                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(topBarScrim)
+        )
+    }
+
+    private func beginAcquire() {
+        guard scenePhase == .active else { return }
+        session.startAcquire(host: host, storeEpoch: storeEpoch, row: row)
     }
 
     @ViewBuilder
     private var mainContent: some View {
-        if session.active {
-            transcript
-                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-                .modifier(IOSConversationActionPresentation(actions: session.actions))
-        } else if session.starting || session.releasing || (autoAcquire && session.failure == nil) {
-            ProgressView(copy(session.releasing ? "releasing" : "takingOver"))
-        } else if let reason = session.failure {
-            inactive(reason)
-        } else {
-            confirmation
+        ZStack {
+            if session.active {
+                transcript
+                    .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                    .modifier(IOSConversationActionPresentation(actions: session.actions))
+            } else if session.starting || session.releasing || (autoAcquire && session.failure == nil) {
+                ProgressView(copy(session.releasing ? "releasing" : "takingOver"))
+            } else if let reason = session.failure {
+                inactive(reason)
+            } else {
+                confirmation
+            }
         }
     }
 
@@ -670,19 +603,19 @@ struct IOSHostHandoffView: View {
         } message: {
             if session.active { Text(verbatim: copy("releaseHint")) }
         }
-        .task(id: scenePhase) {
-            guard autoAcquire, scenePhase == .active, !hasAutoStarted, !session.active, session.failure == nil else { return }
-            hasAutoStarted = true
-            requested = true
-        }
-        .task(id: requested) {
-            guard requested else { return }
-            defer { requested = false }
-            guard scenePhase == .active, !Task.isCancelled else { return }
-            await session.acquire(host: host, storeEpoch: storeEpoch, row: row)
+        .onAppear {
+            if autoAcquire, scenePhase == .active, !hasAutoStarted, !session.active, session.failure == nil {
+                hasAutoStarted = true
+                beginAcquire()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background, !reviewing { session.end(reason: "expired") }
+            if phase == .active, autoAcquire, !hasAutoStarted, !session.active, session.failure == nil {
+                hasAutoStarted = true
+                beginAcquire()
+            } else if phase == .background, !reviewing {
+                session.end(reason: "expired")
+            }
         }
         .onDisappear { session.end() }
     }
@@ -715,12 +648,12 @@ struct IOSHostHandoffView: View {
                 } icon: {
                     Image(systemName: "lock").foregroundStyle(DesignTokens.secondaryContentColor)
                 }
-                Button { requested = true } label: {
+                Button { beginAcquire() } label: {
                     Text(verbatim: copy("takeOver")).font(.headline)
                         .frame(maxWidth: .infinity).contentShape(Rectangle())
                 }
                 .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
-                .disabled(requested)
+                .disabled(session.starting)
                 .accessibilityIdentifier("chat.handoff.confirm")
             }
             .padding(20)
@@ -770,7 +703,7 @@ struct IOSHostHandoffView: View {
                     }
                     .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
                 } else {
-                    Button(copy("takeOver")) { requested = true }
+                    Button(copy("takeOver")) { beginAcquire() }
                         .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
                         .accessibilityIdentifier("chat.handoff.retry")
                 }
@@ -783,107 +716,54 @@ struct IOSHostHandoffView: View {
     private var transcript: some View {
         let live = session.live
         let rows = session.transcriptRows(live: live)
-        let scrollSignature = "\(rows.count):\(live?.content.count ?? 0):\(live?.thinking.count ?? 0):\(live?.hostToolEvents.count ?? 0):\(session.busy)"
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if session.before != nil {
-                        Button("chat.history.loadEarlier") { Task { await session.loadEarlier() } }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .disabled(session.loadingEarlier)
-                    }
-                    if session.messages.isEmpty && !session.busy {
-                        Text("chat.history.no_messages").foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    ForEach(rows) { message in
-                        bubble(message, live: live?.id == message.id)
-                    }
-                    if live == nil && ChatAssistantPresentation.waitingForFirstPart(
-                        live: session.draftInFlight || session.snapshot?.activeRunID != nil, input: session.pending != nil
-                    ) {
-                        IOSReplyWaitingDot()
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("handoff-bottom")
-                        .onAppear {
-                            if #unavailable(iOS 18.0) {
-                                isAtLatest = true
-                                if !userScrolling { followsLatest = true }
-                            }
-                        }
-                        .onDisappear {
-                            if #unavailable(iOS 18.0) {
-                                isAtLatest = false
-                            }
-                        }
-                }
-                .padding(16)
-                .background(ChatScrollViewOvershootClamp())
-            }
-            .defaultScrollAnchor(session.messages.isEmpty && !session.busy ? .center : .bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .modifier(HandoffScrollObserver(
-                onAtBottomChanged: { atBottom in
-                    if isAtLatest != atBottom { isAtLatest = atBottom }
-                    if atBottom && !userScrolling { followsLatest = true }
-                },
-                onUserScrollBegan: {
-                    userScrolling = true
-                    followsLatest = false
-                },
-                onUserScrollEnded: {
-                    if userScrolling {
-                        userScrolling = false
-                        if isAtLatest { followsLatest = true }
-                    }
-                }
-            ))
-            .onChange(of: scrollSignature) { _, _ in
-                guard followsLatest && !userScrolling else { return }
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    proxy.scrollTo("handoff-bottom", anchor: .bottom)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !followsLatest && !isAtLatest && !rows.isEmpty {
-                    Button {
-                        NolaHaptics.selection()
-                        userScrolling = false
-                        followsLatest = true
-                        isAtLatest = true
-                        withAnimation(DesignTokens.responsiveAnimation) {
-                            proxy.scrollTo("handoff-bottom", anchor: .bottom)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .frame(width: 36, height: 36)
-                            .background(DesignTokens.elevatedColor, in: Circle())
-                            .overlay(Circle().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 8)
-                    .accessibilityLabel(NSLocalizedString("chat.scroll.latest", value: "Jump to latest message", comment: "Jump to latest chat message"))
-                    .transition(.opacity.combined(with: .scale(scale: 0.88)))
-                }
-            }
-            .accessibilityIdentifier("chat.handoff.history")
-        }
-    }
-
-    private func bubble(_ message: ChatMessage, live: Bool) -> some View {
-        ChatBubble(conversationID: nil, message: message, isLatestAssistant: live, isStreaming: live,
-            hasPendingUserQuestion: live && session.pending?.kind == "user_question",
-            awaitingApproval: live && session.pending?.kind == "approval",
-            surfaceInteractionsEnabled: false, readOnlyHistoryOwner: row.id)
+        let showsWaiting = live == nil && ChatAssistantPresentation.waitingForFirstPart(
+            live: session.draftInFlight || session.snapshot?.activeRunID != nil,
+            input: session.pending != nil
+        )
+        return ChatMessageTimeline(
+            conversationID: timelineConversationID,
+            messages: rows,
+            activeAssistantMessageID: live?.id,
+            modelChoices: ChatModelChoices(
+                selectedModel: nil,
+                modelCatalog: ChatModelMenuCatalog(profiles: []),
+                hybridDeviceToolsEnabled: false,
+                onConfigure: {},
+                onSelectModel: { _ in }
+            ),
+            modelNotice: nil,
+            hybridDeviceToolsEnabled: false,
+            hostConnectionPhase: .connected,
+            pendingHostPermissionRequest: nil,
+            hasPendingUserQuestion: session.pending?.kind == "user_question",
+            onLoadCompactionSource: { _ in .exhausted },
+            onSuggestion: { _ in },
+            onPrimaryAction: {},
+            onHostPermissionDecision: { _, _ in },
+            readingPositions: readingPositions,
+            ownerIsRunning: session.busy,
+            hasEarlierHistory: session.before != nil,
+            onLoadEarlier: {
+                let previous = session.before
+                await session.loadEarlier()
+                return session.before != previous
+            },
+            onQuoteMessage: { quote in
+                let trimmed = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                let quoted = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { "> \($0)" }.joined(separator: "\n")
+                let existing = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                session.draft = existing.isEmpty ? "\(quoted)\n\n" : "\(session.draft)\n\n\(quoted)\n\n"
+                focused = true
+            },
+            readOnlyHistoryOwner: row.id,
+            surfaceInteractionsEnabled: false,
+            awaitingApprovalOverride: session.pending?.kind == "approval",
+            showsWaitingDot: showsWaiting,
+            emptyHistoryPlaceholder: NSLocalizedString("chat.history.no_messages", value: "No messages yet", comment: "Empty handed-off conversation"),
+            viewportAccessibilityIdentifier: "chat.handoff.history"
+        )
     }
 
     private var composer: some View {
@@ -952,43 +832,11 @@ struct IOSHostHandoffView: View {
                         comment: "Composer placeholder when connected to a remote host"),
                     hostName
                 ),
+                accessibilityPrefix: "chat.handoff",
                 accessControl: EmptyView()
             )
         }
         .background(DesignTokens.chatBackgroundColor)
-    }
-}
-
-private struct HandoffScrollObserver: ViewModifier {
-    let onAtBottomChanged: (Bool) -> Void
-    let onUserScrollBegan: () -> Void
-    let onUserScrollEnded: () -> Void
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content
-                .onScrollGeometryChange(for: Bool.self) {
-                    max(0, $0.contentSize.height - $0.visibleRect.maxY) <= 44
-                } action: { _, atBottom in
-                    onAtBottomChanged(atBottom)
-                }
-                .onScrollPhaseChange { _, phase in
-                    switch phase {
-                    case .tracking, .interacting:
-                        onUserScrollBegan()
-                    case .idle:
-                        onUserScrollEnded()
-                    default:
-                        break
-                    }
-                }
-        } else {
-            content.simultaneousGesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { _ in onUserScrollBegan() }
-                    .onEnded { _ in onUserScrollEnded() }
-            )
-        }
     }
 }
 

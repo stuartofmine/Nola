@@ -534,6 +534,12 @@ struct ChatMessageTimeline: View {
     var scrollToMessageID: Binding<UUID?> = .constant(nil)
     var scrollToPermissionID: Binding<String?> = .constant(nil)
     var botIdentity: AppleBotReplyIdentity? = nil
+    var readOnlyHistoryOwner: String? = nil
+    var surfaceInteractionsEnabled: Bool = true
+    var awaitingApprovalOverride: Bool = false
+    var showsWaitingDot: Bool = false
+    var emptyHistoryPlaceholder: String? = nil
+    var viewportAccessibilityIdentifier: String = "chat.timeline.viewport"
 
     var body: some View {
         ZStack {
@@ -615,7 +621,7 @@ struct ChatMessageTimeline: View {
                 state: followState,
                 isLive: (activeAssistantMessageID != nil || ownerIsRunning) && pendingHostPermissionRequest == nil
             ).frame(width: 0, height: 0))
-            .accessibilityIdentifier("chat.timeline.viewport")
+            .accessibilityIdentifier(viewportAccessibilityIdentifier)
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: "chat-timeline-viewport")
             .onChange(of: timeline, initial: true) { _, new in
@@ -927,17 +933,33 @@ struct ChatMessageTimeline: View {
             previousConversationID: knownMessageConversationID, conversationID: conversationID, previous: knownMessageIDs, current: timeline.ids
         )
         if messages.isEmpty {
-            ZStack {
-                Color.clear.containerRelativeFrame(.vertical)
-                ChatEmptyStateCard(
-                    modelChoices: modelChoices, modelNotice: modelNotice,
-                    hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
-                    hostConnectionPhase: hostConnectionPhase,
-                    onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
-                    onOpenHost: onOpenHost, loadingModels: loadingModels, modelCatalogFailed: modelCatalogFailed
-                )
+            if let emptyHistoryPlaceholder {
+                VStack {
+                    Spacer(minLength: 0)
+                    if showsWaitingDot {
+                        IOSReplyWaitingDot()
+                    } else if !ownerIsRunning {
+                        Text(verbatim: emptyHistoryPlaceholder)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
+                .containerRelativeFrame(.vertical)
+            } else {
+                ZStack {
+                    Color.clear.containerRelativeFrame(.vertical)
+                    ChatEmptyStateCard(
+                        modelChoices: modelChoices, modelNotice: modelNotice,
+                        hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
+                        hostConnectionPhase: hostConnectionPhase,
+                        onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
+                        onOpenHost: onOpenHost, loadingModels: loadingModels, modelCatalogFailed: modelCatalogFailed
+                    )
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
-            .transition(.opacity.combined(with: .scale(scale: 0.98)))
         } else {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
                 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
@@ -983,13 +1005,16 @@ struct ChatMessageTimeline: View {
                         let canRetryAssistant = message.role == .assistant && onRetryAssistantMessage != nil && (firstNonEmptyUserIndex.map { index > $0 } ?? false)
                         VStack(alignment: .leading, spacing: 2) {
                             ChatBubble(
-                                conversationID: conversationID, message: message,
+                                conversationID: readOnlyHistoryOwner == nil ? conversationID : nil, message: message,
                                 isLatestAssistant: isLatestAssistant, isStreaming: isActiveAssistant,
                                 modelRetry: isActiveAssistant ? modelRetry : nil,
                                 hasPendingUserQuestion: ownsInteraction && hasPendingUserQuestion,
-                                awaitingApproval: ownsInteraction && pendingHostPermissionRequest != nil,
-                                ownerIsRunning: ownerIsRunning, hostPinnedSHA256: resolvedHostPinnedSHA256,
-                                presentMessageEditor: { messageEditorSource = $0 },
+                                awaitingApproval: ownsInteraction && (pendingHostPermissionRequest != nil || awaitingApprovalOverride),
+                                ownerIsRunning: ownerIsRunning,
+                                surfaceInteractionsEnabled: surfaceInteractionsEnabled,
+                                readOnlyHistoryOwner: readOnlyHistoryOwner,
+                                hostPinnedSHA256: resolvedHostPinnedSHA256,
+                                presentMessageEditor: readOnlyHistoryOwner == nil ? { messageEditorSource = $0 } : nil,
                                 onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
                                 onQuote: onQuoteMessage,
                                 botIdentity: botIdentity
@@ -1015,6 +1040,9 @@ struct ChatMessageTimeline: View {
                         }
                         .transition(enteringIDs.contains(message.id) ? .opacity.combined(with: .offset(y: 8)) : .identity)
                         .transaction { if enteringIDs.contains(message.id) { $0.animation = .easeOut(duration: 0.19) } }
+                    }
+                    if activeAssistantMessageID == nil && showsWaitingDot {
+                        IOSReplyWaitingDot()
                     }
                     // Keep reviews outside the assistant's prose measurement. A tall
                     // approval must not trip the reading ceiling or become an

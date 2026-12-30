@@ -2546,6 +2546,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }()
 
     nonisolated static let maxPreviewBytes = 50 * 1024 * 1024
+    nonisolated static let maxVideoPreviewBytes: Int64 = 256 * 1024 * 1024
 
     public static func fetchHostResource(from url: URL, token: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> Data {
         guard url.host != nil, url.user == nil, url.password == nil else { throw URLError(.badURL) }
@@ -2564,6 +2565,39 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let (data, response) = try await AppleBoundedHTTP.read(request, session: session, limit: maxPreviewBytes, errorLimit: 64 * 1024)
         try validateHTTP(response: response, data: data)
         return data
+    }
+
+    public static func downloadHostResourceToFile(
+        from url: URL,
+        destination: URL,
+        token: String? = nil,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> URL {
+        guard url.host != nil, url.user == nil, url.password == nil else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.httpShouldHandleCookies = false
+        let session: URLSession
+        if let token = token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            try requireAllowedTransport(url)
+            applyMobileAuth(to: &request, token: token)
+            session = makeURLSession(pinnedCertificateSHA256: pinnedCertificateSHA256)
+        } else {
+            guard url.scheme?.lowercased() == "https" else { throw URLError(.unsupportedURL) }
+            session = publicPreviewSession
+        }
+        let (tempURL, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try validateHTTP(response: response, data: Data())
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0, size <= maxVideoPreviewBytes else { throw URLError(.dataLengthExceedsMaximum) }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try? FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        return destination
     }
 
     private final class PinnedCertificateDelegate: NSObject, URLSessionDelegate {

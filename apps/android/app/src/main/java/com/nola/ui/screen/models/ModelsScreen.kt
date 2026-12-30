@@ -740,10 +740,13 @@ private fun ModelExecutionCapabilitiesSheet(
     val initial = model.executionCapabilities
     var toolCalls by remember(model.profileId) { mutableStateOf(initial.toolCalls) }
     var imageInput by remember(model.profileId) { mutableStateOf(initial.imageInput) }
+    var imageGeneration by remember(model.profileId) { mutableStateOf(initial.imageGeneration) }
+    var videoGeneration by remember(model.profileId) { mutableStateOf(initial.videoGeneration) }
     var reasoning by remember(model.profileId) { mutableStateOf(initial.reasoning) }
     var samplingParameters by remember(model.profileId) { mutableStateOf(initial.samplingParameters) }
     var outputField by remember(model.profileId) { mutableStateOf(initial.chatOutputTokenField) }
     val dirty = toolCalls != initial.toolCalls || imageInput != initial.imageInput ||
+        imageGeneration != initial.imageGeneration || videoGeneration != initial.videoGeneration ||
         reasoning != initial.reasoning || samplingParameters != initial.samplingParameters || outputField != initial.chatOutputTokenField
 
     GuardedEditorSheet(busy = saving, dirty = dirty, onDismiss = onDismiss) { requestDismiss ->
@@ -757,6 +760,8 @@ private fun ModelExecutionCapabilitiesSheet(
             listOf(
                 Triple(R.string.models_execution_tools, toolCalls, { v: Boolean -> toolCalls = v }),
                 Triple(R.string.models_execution_images, imageInput, { v: Boolean -> imageInput = v }),
+                Triple(R.string.models_execution_image_generation, imageGeneration, { v: Boolean -> imageGeneration = v }),
+                Triple(R.string.models_execution_video_generation, videoGeneration, { v: Boolean -> videoGeneration = v }),
                 Triple(R.string.thinking_process, reasoning, { v: Boolean -> reasoning = v }),
                 Triple(R.string.models_execution_sampling, samplingParameters, { v: Boolean -> samplingParameters = v }),
             ).forEach { (label, checked, update) ->
@@ -777,7 +782,7 @@ private fun ModelExecutionCapabilitiesSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = requestDismiss, enabled = !saving) { Text(stringResource(R.string.common_cancel)) }
                 NolaActionButton(
-                    onClick = { onSave(initial.copy(toolCalls = toolCalls, imageInput = imageInput, reasoning = reasoning, samplingParameters = samplingParameters, chatOutputTokenField = outputField)) },
+                    onClick = { onSave(initial.copy(toolCalls = toolCalls, imageInput = imageInput, imageGeneration = imageGeneration, videoGeneration = videoGeneration, reasoning = reasoning, samplingParameters = samplingParameters, chatOutputTokenField = outputField)) },
                     enabled = (dirty || !model.executionCapabilitiesDeclared) && !saving, modifier = Modifier.heightIn(min = 44.dp),
                 ) { Text(stringResource(R.string.common_save)) }
             }

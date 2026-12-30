@@ -2,7 +2,7 @@
 //! Product settings and their existing execution/Host projections. All writers
 //! update the same revision and projections in one SQLite transaction.
 
-use crate::config::{self, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING};
+use crate::config::{self, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING, PRODUCT_SETTING_VIDEO_MODEL};
 use crate::execution_backends::PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE;
 use crate::json_args::JsonValueExt;
 use nola_store::db::organization::{self, ARCHIVE_DAYS, GROUP_WORKSPACES, WORKSPACE_ORDER};
@@ -167,6 +167,7 @@ fn project_model_slots(
     let mut llm = config.as_ref().and_then(|v| v.get("llm"))
         .map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_else(|| defaults.clone());
     let routing = key == PRODUCT_SETTING_SUBAGENT_ROUTING;
+    let video = key == PRODUCT_SETTING_VIDEO_MODEL;
     if routing {
         if let Some(old) = previous.and_then(nola_store::db::unwrap_product_setting_value).and_then(Value::as_object) {
             config::apply_subagent_routing_object(old, &mut llm);
@@ -178,16 +179,26 @@ fn project_model_slots(
             llm.fast_model = None;
             llm.strong_model = None;
         }
+    } else if video {
+        config::apply_video_model_value(input.unwrap_or(&Value::Null), &mut llm);
     } else {
         config::apply_image_model_value(input.unwrap_or(&Value::Null), &mut llm);
     }
-    let next = if routing { config::subagent_routing_setting_value(&llm) } else { config::image_model_setting_value(&llm) };
+    let next = if routing {
+        config::subagent_routing_setting_value(&llm)
+    } else if video {
+        config::video_model_setting_value(&llm)
+    } else {
+        config::image_model_setting_value(&llm)
+    };
     if let Some(raw) = config.as_mut() {
         let object = raw.as_object_mut().ok_or_else(|| StoreError::Other("invalid model settings".into()))?;
         let llm_obj = object.entry("llm").or_insert_with(|| json!({})).as_object_mut()
             .ok_or_else(|| StoreError::Other("invalid llm settings".into()))?;
         if routing {
             llm_obj.extend(next.as_object().cloned().unwrap_or_default());
+        } else if video {
+            llm_obj.insert("default_video_model".into(), json!(llm.default_video_model));
         } else {
             llm_obj.insert("default_image_model".into(), json!(llm.default_image_model));
         }
@@ -274,7 +285,7 @@ pub(crate) fn write(
         input.as_ref().map(|(val, _)| nola_store::db::compaction_setting_percent(key, val))
             .transpose().map_err(|e| ("invalid_argument", e))?
     } else { None };
-    let model_slot = matches!(key, PRODUCT_SETTING_SUBAGENT_ROUTING | PRODUCT_SETTING_IMAGE_MODEL);
+    let model_slot = matches!(key, PRODUCT_SETTING_SUBAGENT_ROUTING | PRODUCT_SETTING_IMAGE_MODEL | PRODUCT_SETTING_VIDEO_MODEL);
     let defaults = model_slot.then(|| config::load_active_config(store).llm);
     let result = store.with_write_tx(|tx| {
         let name = format!("product_setting:{stored_key}");

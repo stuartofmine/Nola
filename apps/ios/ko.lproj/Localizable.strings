@@ -2968,3 +2968,11 @@
 "Close" = "닫기";
 "Expand" = "펼치기";
 "common.more" = "더보기";
+"model.media_routing.image_model" = "기본 이미지 생성 모델";
+"model.media_routing.image_model_hint" = "generate_image에서 사용합니다(예: gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.video_model" = "기본 동영상 생성 모델";
+"model.media_routing.video_model_hint" = "generate_video에서 사용합니다(예: sora-2, veo-3, seedance, wan2.1).";
+"chat.video.fullscreen" = "전체 화면";
+"chat.video.loading" = "동영상을 불러오는 중…";
+"chat.video.load_failed" = "동영상을 불러올 수 없습니다";
+"chat.video.save_unsupported" = "이 동영상 형식은 사진에 저장할 수 없습니다";

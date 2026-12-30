@@ -183,3 +183,5 @@
 "Protocol default" = "协议默认";
 "Save explicit settings" = "保存能力设置";
 "Clear settings" = "清除覆盖";
+"model.execution.image_generation" = "图像生成";
+"model.execution.video_generation" = "视频生成";

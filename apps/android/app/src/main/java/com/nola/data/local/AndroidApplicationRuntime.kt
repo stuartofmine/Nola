@@ -661,15 +661,38 @@ class AndroidApplicationRuntime(
         }.jsonObject.toCanonicalProductSetting()
     fun productSetting(key: String): CanonicalProductSetting? =
         exec("get_product_setting") { put("key", key) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
-    fun subagentRoutingConfig(): SubagentRoutingConfig =
-        productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING)?.let { SubagentRoutingConfig.fromValueJson(it.valueJson) } ?: SubagentRoutingConfig()
-    fun saveSubagentRoutingConfig(config: SubagentRoutingConfig, updatedAtMs: Long = System.currentTimeMillis()): SubagentRoutingConfig =
-        SubagentRoutingConfig.fromValueJson(putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, config.normalized().toValueJson(), updatedAtMs).valueJson)
+    fun subagentRoutingConfig(): SubagentRoutingConfig {
+        val base = productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING)?.let { SubagentRoutingConfig.fromValueJson(it.valueJson) } ?: SubagentRoutingConfig()
+        val imageModel = productSetting(PRODUCT_SETTING_DEFAULT_IMAGE_MODEL)?.let {
+            SubagentRoutingConfig.parseSingleSlotValue(it.valueJson, "default_image_model", "defaultImageModel")
+        }
+        val videoModel = productSetting(PRODUCT_SETTING_DEFAULT_VIDEO_MODEL)?.let {
+            SubagentRoutingConfig.parseSingleSlotValue(it.valueJson, "default_video_model", "defaultVideoModel")
+        }
+        return base.copy(defaultImageModel = imageModel, defaultVideoModel = videoModel)
+    }
+    fun saveSubagentRoutingConfig(config: SubagentRoutingConfig, updatedAtMs: Long = System.currentTimeMillis()): SubagentRoutingConfig {
+        val clean = config.normalized()
+        putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, clean.toValueJson(), updatedAtMs)
+        putProductSetting(PRODUCT_SETTING_DEFAULT_IMAGE_MODEL, SubagentRoutingConfig.singleSlotJson("default_image_model", clean.defaultImageModel), updatedAtMs)
+        putProductSetting(PRODUCT_SETTING_DEFAULT_VIDEO_MODEL, SubagentRoutingConfig.singleSlotJson("default_video_model", clean.defaultVideoModel), updatedAtMs)
+        return subagentRoutingConfig()
+    }
     internal fun patchSubagentRoutingConfig(previous: SubagentRoutingConfig, config: SubagentRoutingConfig): SubagentRoutingConfig {
-        val changes = config.changesFrom(previous)
-        if (changes.isEmpty()) return subagentRoutingConfig()
-        val saved = putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, changes.toString(), System.currentTimeMillis())
-        return SubagentRoutingConfig.fromValueJson(saved.valueJson)
+        val cleanPrev = previous.normalized()
+        val cleanNext = config.normalized()
+        val now = System.currentTimeMillis()
+        val changes = cleanNext.changesFrom(cleanPrev)
+        if (changes.isNotEmpty()) {
+            putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, changes.toString(), now)
+        }
+        if (cleanNext.defaultImageModel != cleanPrev.defaultImageModel) {
+            putProductSetting(PRODUCT_SETTING_DEFAULT_IMAGE_MODEL, SubagentRoutingConfig.singleSlotJson("default_image_model", cleanNext.defaultImageModel), now)
+        }
+        if (cleanNext.defaultVideoModel != cleanPrev.defaultVideoModel) {
+            putProductSetting(PRODUCT_SETTING_DEFAULT_VIDEO_MODEL, SubagentRoutingConfig.singleSlotJson("default_video_model", cleanNext.defaultVideoModel), now)
+        }
+        return subagentRoutingConfig()
     }
     fun deleteProductSetting(key: String): Boolean = mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
 

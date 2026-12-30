@@ -220,7 +220,13 @@ fn nola_call(name: &str, input: &Value, leaves_folder: bool) -> (String, Value) 
 fn spec_of(tool: &str) -> ToolSpec {
     static BUILT_IN: OnceLock<ToolRegistry> = OnceLock::new();
     if let Some(known) = BUILT_IN.get_or_init(ToolRegistry::with_builtin_tools).get(tool) { return known.spec(); }
-    let domain = if tool.starts_with("mcp__") { CapabilityDomain::Mcp } else { CapabilityDomain::System };
+    let domain = if tool.starts_with("mcp__") {
+        CapabilityDomain::Mcp
+    } else if matches!(tool, "generate_image" | "generate_video") {
+        CapabilityDomain::Network
+    } else {
+        CapabilityDomain::System
+    };
     ToolSpec {
         schema: ToolSchema { name: tool.into(), description: String::new(), parameters: json!({ "type": "object" }) },
         tier: ToolTier::Deferred, domain, read_only: tool == "skill_load",

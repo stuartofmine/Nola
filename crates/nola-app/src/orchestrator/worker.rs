@@ -394,6 +394,7 @@ fn run_nola_agent(
     }
 
     let mut reg = nola_tools::ToolRegistry::with_builtin_tools();
+    crate::register_media_generation_tools(&mut reg, Arc::new(store.clone()), None);
     reg.unregister("request_user_input");
     let home = Some(crate::config::default_home_dir());
     let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, conversation_id, None, None);

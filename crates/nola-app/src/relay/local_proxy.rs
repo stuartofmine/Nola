@@ -960,6 +960,8 @@ fn handle_proxy_http(
                 | "accept-language"
                 | "content-type"
                 | "prefer"
+                | "range"
+                | "if-range"
                 | "last-event-id"
                 | "x-nola-handoff-key"
                 | "x-nola-client-platform"

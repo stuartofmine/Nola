@@ -125,46 +125,59 @@ pub fn sign_dingtalk_webhook_url(
     Ok(parsed.to_string())
 }
 
-/// Build an outbound webhook JSON payload formatted for Slack, Discord, Telegram,
-/// WeCom/WeChat, Feishu/Lark, DingTalk, WhatsApp Cloud API, Email relay, or generic webhooks.
+/// Build an outbound webhook JSON payload with native Markdown formatting per channel
+/// (Slack mrkdwn, Discord Markdown, Telegram HTML, WeCom/DingTalk Markdown, Feishu CardKit v2,
+/// WhatsApp formatting, Email HTML+text, or generic webhook JSON).
 pub fn build_outbound_webhook_payload(kind: &str, text: &str, chat_id: Option<&str>) -> Value {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "slack" => json!({ "text": text }),
+        "slack" => json!({ "text": crate::messaging_format::markdown_to_slack_mrkdwn(text) }),
         "discord" => json!({ "content": text }),
         "telegram" => json!({
             "chat_id": chat_id.unwrap_or(""),
-            "text": text
+            "text": crate::messaging_format::markdown_to_telegram_html(text),
+            "parse_mode": "HTML"
         }),
-        "wechat" | "wecom" => json!({
-            "msgtype": "text",
-            "text": {
+        "wechat" | "wecom" | "we_com" | "wechat_official" => json!({
+            "msgtype": "markdown",
+            "markdown": {
                 "content": text
             }
         }),
         "feishu" | "lark" => json!({
-            "msg_type": "text",
-            "content": {
-                "text": text
+            "msg_type": "interactive",
+            "card": {
+                "schema": "2.0",
+                "body": {
+                    "elements": [{
+                        "tag": "markdown",
+                        "content": crate::messaging_format::markdown_to_feishu_card_md(text)
+                    }]
+                }
             }
         }),
-        "dingtalk" => json!({
-            "msgtype": "text",
-            "text": {
-                "content": text
-            }
-        }),
+        "dingtalk" => {
+            let (title, md) = crate::messaging_format::markdown_to_dingtalk(text);
+            json!({
+                "msgtype": "markdown",
+                "markdown": {
+                    "title": title,
+                    "text": md
+                }
+            })
+        }
         "whatsapp" => json!({
             "messaging_product": "whatsapp",
             "to": chat_id.unwrap_or(""),
             "type": "text",
             "text": {
-                "body": text
+                "body": crate::messaging_format::markdown_to_whatsapp(text)
             }
         }),
         "email" => json!({
             "to": chat_id.unwrap_or(""),
             "subject": "Nola Notification",
-            "text": text
+            "text": text,
+            "html": crate::messaging_format::markdown_to_email_html(text)
         }),
         _ => json!({ "text": text, "content": text }),
     }
@@ -188,7 +201,7 @@ pub fn parse_inbound_webhook_payload(kind: &str, payload: &Value) -> Result<Valu
         "slack" => (&["/text", "/event/text"], &["/channel", "/event/channel"], &["/user_name", "/user", "/event/user"]),
         "discord" => (&["/content", "/text"], &["/channel_id"], &["/author/username", "/username"]),
         "telegram" => (&["/text", "/message/text"], &["/chat_id", "/message/chat/id"], &["/message/from/username", "/from"]),
-        "wechat" | "wecom" => (&["/text/content", "/Content", "/content", "/text"], &["/ChatId", "/chat_id", "/FromUserName"], &["/FromUserName", "/sender"]),
+        "wechat" | "wecom" | "we_com" | "wechat_official" => (&["/text/content", "/Content", "/content", "/text"], &["/ChatId", "/chat_id", "/FromUserName"], &["/FromUserName", "/sender"]),
         "feishu" | "lark" => (&["/event/message/content", "/content/text", "/text"], &["/event/message/chat_id", "/chat_id"], &["/event/sender/sender_id/open_id", "/sender"]),
         "dingtalk" => (&["/text/content", "/text"], &["/conversationId", "/chat_id"], &["/senderNick", "/senderId"]),
         "whatsapp" => (
@@ -257,7 +270,16 @@ pub fn send_channel_message(
     };
 
     let (parsed, host, addrs) = nola_tools::web::resolve_and_validate_public_url(&target_url)?;
-    let body = build_outbound_webhook_payload(&channel.kind, text, chat_id);
+    let max_chunk_chars = match kind_norm.as_str() {
+        "discord" => 1950,
+        "telegram" => 3800,
+        "whatsapp" => 4000,
+        "wecom" | "we_com" | "wechat" | "wechat_official" => 3800,
+        "dingtalk" => 4000,
+        "slack" => 3800,
+        _ => 16_000,
+    };
+    let chunks = crate::messaging_format::split_markdown_chunks(text, max_chunk_chars);
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -265,24 +287,29 @@ pub fn send_channel_message(
         .user_agent("Nola/2.0")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut req = client.post(parsed).json(&body);
-    if matches!(kind_norm.as_str(), "whatsapp" | "email" | "feishu" | "lark") {
-        if let Some(token) = secret_or_token.map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.bearer_auth(token);
+    let mut last_status = 200u16;
+    for chunk in &chunks {
+        let body = build_outbound_webhook_payload(&channel.kind, chunk, chat_id);
+        let mut req = client.post(parsed.clone()).json(&body);
+        if matches!(kind_norm.as_str(), "whatsapp" | "email" | "feishu" | "lark") {
+            if let Some(token) = secret_or_token.map(str::trim).filter(|s| !s.is_empty()) {
+                req = req.bearer_auth(token);
+            }
         }
+        let resp = req.send().map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("channel '{}' returned HTTP {}", channel.name, status));
+        }
+        last_status = status.as_u16();
     }
-    let resp = req.send().map_err(|e| e.to_string())?;
-    let status = resp.status();
-    if status.is_success() {
-        Ok(json!({
-            "delivered": true,
-            "channel": channel.name,
-            "kind": channel.kind,
-            "status": status.as_u16()
-        }))
-    } else {
-        Err(format!("channel '{}' returned HTTP {}", channel.name, status))
-    }
+    Ok(json!({
+        "delivered": true,
+        "channel": channel.name,
+        "kind": channel.kind,
+        "chunks": chunks.len(),
+        "status": last_status
+    }))
 }
 
 struct MessagingLlmCaller {

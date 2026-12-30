@@ -3187,4 +3187,121 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertEqual(unapplied.count, 1, "Only the 1 newly advanced cursor (not all 40 historical cursors) may be queued for journal read")
         XCTAssertEqual(unapplied.first?.identity.assistant_message_id, "run-39:assistant")
     }
+
+    @MainActor
+    func testUnifiedChatViewHandoffLightAndDark() async throws {
+        guard let cfg = loadBootstrapEnv(), let base = URL(string: cfg.host_url), base.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E Host")
+        }
+        let fixture = URL(filePath: cfg.fixture_dir)
+        let hostID = try String(contentsOf: fixture.appendingPathComponent("task-host.txt"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredOwner = try String(contentsOf: fixture.appendingPathComponent("task-owner.txt"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = try WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token, registerPairedTailcat: false)
+        let hostName = "Studio Mac"
+        let host = try AppleContinuityHost(endpoint: endpoint, hostID: hostID, displayName: hostName)
+        let page = try await host.conversationPage(offset: 0)
+        let row = try XCTUnwrap(
+            page.rows.first(where: { $0.id == preferredOwner })
+                ?? page.rows.first(where: { $0.handoff?.active != true && UUID(uuidString: $0.id) != nil })
+                ?? page.rows.first,
+            "Expected a valid host conversation on isolated E2E Host"
+        )
+        let target = IOSHostHandoffTarget(host: host, hostName: hostName, storeEpoch: page.storeEpoch, row: row)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("handoff-isolated.db"))
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+
+        func handoffActive() async throws -> Bool {
+            let statusClient = try AppleHostConversationClient(host: host, owner: row.id, storeEpoch: page.storeEpoch)
+            return try await statusClient.status().active
+        }
+
+        // Verify the test row ID is valid for AppleHostConversationClient before mounting.
+        let initiallyActive = try await handoffActive()
+        XCTAssertFalse(initiallyActive, "Selected host conversation \(row.id) should start without an active lease")
+
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let root = NavigationStack {
+                ChatView(handoffTarget: target, autoAcquire: true, readingPositions: ChatReadingPositions()) {}
+            }
+            .environmentObject(container)
+            .environment(\.scenePhase, .active)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.colorScheme, scheme)
+            let controller = UIHostingController(rootView: root)
+            window.rootViewController = controller
+            window.isHidden = false
+
+            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+            var acquired = false
+            while ContinuousClock.now < deadline {
+                if try await handoffActive() {
+                    acquired = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            if !acquired {
+                let failImg = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let failWords = (try? await Self.displayedText(XCTUnwrap(failImg.cgImage))) ?? ""
+                XCTFail("Unified ChatView(handoffTarget:) failed to acquire lease for row=\(row.id) (\(scheme)); visible=\(failWords.prefix(300))")
+            }
+
+            var rendered = false
+            var words = ""
+            var image = UIImage()
+            let renderDeadline = ContinuousClock.now.advanced(by: .seconds(8))
+            while ContinuousClock.now < renderDeadline {
+                try await Task.sleep(for: .milliseconds(200))
+                image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                words = try await Self.displayedText(XCTUnwrap(image.cgImage))
+                if words.contains("studiomac") {
+                    rendered = true
+                    break
+                }
+            }
+            XCTAssertTrue(rendered, "Unified ChatView handoff topbar/composer must render host name (\(scheme)): \(words.prefix(300))")
+            let shot = XCTAttachment(image: image)
+            shot.name = "handoff-unified-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if let out = ProcessInfo.processInfo.environment["NOLA_MOBILE_VISUAL_AUDIT_DIR"] {
+                try XCTUnwrap(image.pngData()).write(
+                    to: URL(filePath: out).appendingPathComponent("ios_handoff-unified_\(scheme).png"),
+                    options: .atomic
+                )
+            }
+
+            // Security invariant: host-owned conversation must never materialize in local ConversationStore.
+            let localRows = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+            XCTAssertTrue(localRows.isEmpty, "Handed-off host conversation must never be written into local ConversationStore")
+
+            // Dismantle view so onDisappear releases the lease cleanly before the next iteration.
+            window.rootViewController = UIViewController()
+            window.isHidden = true
+            let releaseDeadline = ContinuousClock.now.advanced(by: .seconds(8))
+            var released = false
+            while ContinuousClock.now < releaseDeadline {
+                if !(try await handoffActive()) {
+                    released = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTAssertTrue(released, "Dismantling unified ChatView(handoffTarget:) must release host handoff lease (\(scheme))")
+        }
+    }
 }

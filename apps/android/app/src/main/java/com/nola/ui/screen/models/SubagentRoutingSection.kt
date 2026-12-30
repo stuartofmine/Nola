@@ -54,6 +54,8 @@ internal const val MODEL_SUBAGENT_ROUTING_TOGGLE_TEST_TAG = "models.subagent_rou
 internal const val MODEL_SUBAGENT_ROUTING_DEFAULT_TEST_TAG = "models.subagent_routing.default"
 internal const val MODEL_SUBAGENT_ROUTING_FAST_TEST_TAG = "models.subagent_routing.fast"
 internal const val MODEL_SUBAGENT_ROUTING_STRONG_TEST_TAG = "models.subagent_routing.strong"
+internal const val MODEL_SUBAGENT_ROUTING_IMAGE_TEST_TAG = "models.subagent_routing.image"
+internal const val MODEL_SUBAGENT_ROUTING_VIDEO_TEST_TAG = "models.subagent_routing.video"
 internal const val MODEL_SUBAGENT_ROUTING_ERROR_TEST_TAG = "models.subagent_routing.error"
 internal const val MODEL_SUBAGENT_ROUTING_RETRY_TEST_TAG = "models.subagent_routing.retry"
 
@@ -108,6 +110,8 @@ internal fun SubagentRoutingSection(
     onSelectDefaultSubagent: (String?) -> Unit,
     onSelectFastModel: (String?) -> Unit,
     onSelectStrongModel: (String?) -> Unit,
+    onSelectDefaultImageModel: (String?) -> Unit = {},
+    onSelectDefaultVideoModel: (String?) -> Unit = {},
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -217,6 +221,24 @@ internal fun SubagentRoutingSection(
                     enabled = !saving,
                     testTag = MODEL_SUBAGENT_ROUTING_STRONG_TEST_TAG,
                     onSelect = onSelectStrongModel,
+                )
+                SubagentRoutingSlotSelector(
+                    label = stringResource(R.string.models_subagent_routing_image_label),
+                    hint = stringResource(R.string.models_subagent_routing_image_hint),
+                    selectedValue = normalized.defaultImageModel,
+                    options = options,
+                    enabled = !saving,
+                    testTag = MODEL_SUBAGENT_ROUTING_IMAGE_TEST_TAG,
+                    onSelect = onSelectDefaultImageModel,
+                )
+                SubagentRoutingSlotSelector(
+                    label = stringResource(R.string.models_subagent_routing_video_label),
+                    hint = stringResource(R.string.models_subagent_routing_video_hint),
+                    selectedValue = normalized.defaultVideoModel,
+                    options = options,
+                    enabled = !saving,
+                    testTag = MODEL_SUBAGENT_ROUTING_VIDEO_TEST_TAG,
+                    onSelect = onSelectDefaultVideoModel,
                 )
             }
         }

@@ -90,9 +90,10 @@ internal fun NolaValueRow(
             if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Box {
+            val valueMaxWidth = if (com.nola.ui.adaptive.LocalFoldableWindowState.current.isNarrowCover) 128.dp else 180.dp
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    value, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.bodyMedium, color = valueColor,
+                    value, Modifier.widthIn(max = valueMaxWidth), style = MaterialTheme.typography.bodyMedium, color = valueColor,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End,
                 )
                 Icon(if (opensPage) NolaIcons.Chevron else NolaIcons.ChevronDown, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

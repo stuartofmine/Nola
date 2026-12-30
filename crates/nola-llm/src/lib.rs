@@ -15,6 +15,7 @@ pub mod openai_responses;
 pub mod privacy;
 pub mod siwc;
 pub mod sse;
+pub mod video_gen;
 mod streaming;
 mod transport;
 pub use transport::open_cancellable_response;
@@ -22,7 +23,7 @@ pub use transport::open_cancellable_response;
 pub use adapter::{
     adapter_for, audio_format_for_mime, extract_provider_error_message, finalize_response,
     format_tail_reminders, format_user_friendly_llm_error, is_image_input_unsupported_error,
-    is_sampling_parameter_unsupported_error, is_supported_audio_mime,
+    is_sampling_parameter_unsupported_error, is_supported_audio_mime, is_supported_video_mime,
     normalized_wire_reasoning_effort, unreadable_arguments_error, BuiltHttpRequest, LlmError,
     ProtocolMediaLimits, ProviderWireAdapter,
 };
@@ -32,6 +33,7 @@ pub use antigravity_acp::{
 };
 pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
 pub use image_gen::{GeneratedImage, ImageGenRequest, ImageGenResponse, ReferenceImage};
+pub use video_gen::{GeneratedVideo, VideoGenRequest, VideoGenResponse};
 pub use privacy::{
     is_local_or_lan_endpoint, pii_redaction_mode_override, set_pii_redaction_mode_override,
     redacts_pii, should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,

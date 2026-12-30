@@ -4,6 +4,7 @@
 //
 import SwiftUI
 import UIKit
+import AVKit
 import ImageIO
 import CryptoKit
 import Combine
@@ -1421,11 +1422,279 @@ struct ChatArtifactImagePreview: View {
         return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(pathExt)
     }
 
+    private var isVideoMime: Bool {
+        Self.matchesVideo(uri: uri, mimeType: mimeType)
+    }
+
+    static func matchesVideo(uri: String, mimeType: String?) -> Bool {
+        if let mime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mime.isEmpty { return mime.hasPrefix("video/") }
+        let pathExt = (uri.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased().split(separator: "?").first.map(String.init) ?? ""
+        return ["mp4", "m4v", "mov", "webm"].contains(pathExt)
+    }
+
     var body: some View {
         if isImageMime {
             ChatResolvedImageView(uri: uri, altText: altText, conversationID: conversationID, artifactID: artifactID, maxWidth: 280, maxHeight: 190)
+        } else if isVideoMime {
+            ChatArtifactVideoPreview(uri: uri, mimeType: mimeType, conversationID: conversationID, artifactID: artifactID, title: altText)
         }
     }
+}
+
+private struct ChatArtifactVideoPreview: View {
+    @Environment(\.iosChatImageRemoteHostContext) private var hostContext
+    @Environment(\.iosHostScreenshotPinnedSHA256) private var boundPinnedSHA256
+    @Environment(\.colorScheme) private var colorScheme
+
+    let uri: String
+    let mimeType: String?
+    var conversationID: String? = nil
+    var artifactID: String? = nil
+    var title: String? = nil
+
+    @State private var playableURL: URL?
+    @State private var player: AVPlayer?
+    @State private var loadFailed = false
+    @State private var reloadToken = 0
+    @State private var showFullscreen = false
+
+    private var resolvedExtension: String {
+        let lowerMime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerMime.contains("quicktime") { return "mov" }
+        if lowerMime.contains("webm") { return "webm" }
+        let ext = (uri.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased().split(separator: "?").first.map(String.init) ?? ""
+        return ["mp4", "m4v", "mov", "webm"].contains(ext) ? ext : "mp4"
+    }
+
+    var body: some View {
+        Group {
+            if let player, let playableURL {
+                VStack(alignment: .leading, spacing: 6) {
+                    VideoPlayer(player: player)
+                        .frame(maxWidth: 320, minHeight: 180, maxHeight: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
+                        }
+                    HStack(spacing: 12) {
+                        Button {
+                            player.pause()
+                            showFullscreen = true
+                        } label: {
+                            Label(NSLocalizedString("chat.video.fullscreen", value: "Full screen", comment: "Open video full screen"), systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DesignTokens.primaryColor)
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                }
+                .fullScreenCover(isPresented: $showFullscreen) {
+                    ChatVideoPlayerSheet(videoURL: playableURL, title: title?.nonEmpty)
+                }
+            } else if loadFailed {
+                HStack(spacing: 8) {
+                    Image(systemName: "film").font(.caption).foregroundStyle(.secondary)
+                    Text(NSLocalizedString("chat.video.load_failed", value: "Couldn’t load the video", comment: "")).font(.caption).foregroundStyle(.secondary)
+                    Button { loadFailed = false; reloadToken &+= 1 } label: {
+                        Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: ""))
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.75)
+                    Text(NSLocalizedString("chat.video.loading", value: "Loading video…", comment: "")).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
+            }
+        }
+        .task(id: "\(uri)|\(conversationID ?? "")|\(artifactID ?? "")|\(reloadToken)") {
+            guard playableURL == nil else { return }
+            do {
+                let resolved = try await resolveVideoURL()
+                try Task.checkCancellation()
+                playableURL = resolved
+                player = AVPlayer(url: resolved)
+            } catch {
+                if !Task.isCancelled { loadFailed = true }
+            }
+        }
+        .onDisappear { player?.pause() }
+    }
+
+    private func resolveVideoURL() async throws -> URL {
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw URLError(.badURL) }
+        if !trimmed.hasPrefix("/api/"), !trimmed.hasPrefix("//"),
+           let fileURL = trimmed.hasPrefix("/") ? URL(filePath: trimmed) : URL(string: trimmed),
+           fileURL.isFileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+            return fileURL
+        }
+        let baseURL = hostContext?.baseURL
+        let pin = hostContext?.pinnedCertificateSHA256?.nonEmpty ?? boundPinnedSHA256?.nonEmpty
+        let convID = conversationID?.nonEmpty ?? hostContext?.conversationID?.nonEmpty
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("nola-video-cache", isDirectory: true)
+        let key = Data(SHA256.hash(data: Data("\(trimmed)|\(convID ?? "")|\(artifactID ?? "")|\(baseURL?.absoluteString ?? "")".utf8)))
+            .map { String(format: "%02x", $0) }.joined()
+        let cached = cacheDir.appendingPathComponent("\(key).\(resolvedExtension)")
+        if FileManager.default.fileExists(atPath: cached.path) { return cached }
+
+        if let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
+           baseURL.map({ $0.host?.lowercased() != url.host?.lowercased() }) ?? true {
+            return try await WebAgentProvider.downloadHostResourceToFile(from: url, destination: cached)
+        }
+        guard let baseURL else { throw URLError(.badURL) }
+        let root = AppleRemoteHostURL.apiURL(baseURL: baseURL, path: "")
+        let targetURLs: [URL]
+        if trimmed.hasPrefix("/api/"), let path = URLComponents(string: trimmed),
+           var components = URLComponents(url: root, resolvingAgainstBaseURL: false) {
+            components.percentEncodedPath += "/" + String(path.percentEncodedPath.dropFirst("/api/".count))
+            components.percentEncodedQuery = path.percentEncodedQuery
+            targetURLs = components.url.map { [$0] } ?? []
+        } else if let convID, !convID.contains("/"), !convID.contains("..") {
+            let pathName = (trimmed.hasPrefix("/") ? URL(filePath: trimmed) : URL(string: trimmed))?.lastPathComponent
+            let candidates = [artifactID, pathName].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.contains("/") && !$0.contains("..") }
+            let artifacts = root.appendingPathComponent("chat/conversations").appendingPathComponent(convID).appendingPathComponent("artifacts")
+            targetURLs = candidates.map { artifacts.appendingPathComponent($0) }
+        } else if let direct = URL(string: trimmed) {
+            targetURLs = [direct]
+        } else {
+            targetURLs = []
+        }
+        guard !targetURLs.isEmpty else { throw URLError(.badURL) }
+        let token: String
+        if let explicit = hostContext?.token?.nonEmpty {
+            token = explicit
+        } else if ModelSelectionManager.pairedWebHostIdentity(for: baseURL) != nil,
+                  let saved = ModelSelectionManager.webHostToken(for: baseURL.absoluteString), !saved.isEmpty {
+            token = saved
+        } else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        _ = try await WebAgentProvider.makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pin)
+        for (idx, url) in targetURLs.enumerated() {
+            do {
+                return try await WebAgentProvider.downloadHostResourceToFile(from: url, destination: cached, token: token, pinnedCertificateSHA256: pin)
+            } catch {
+                if idx == targetURLs.count - 1 { throw error }
+            }
+        }
+        throw URLError(.fileDoesNotExist)
+    }
+}
+
+private struct ChatVideoPlayerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let videoURL: URL
+    var title: String? = nil
+
+    @State private var player: AVPlayer?
+    @State private var showShareSheet = false
+    @State private var saveToastMessage: String?
+    @State private var saveToastIsError = false
+    @State private var toastTask: Task<Void, Never>?
+    @State private var activeVideoSaver: ChatVideoAlbumSaver?
+
+    private func circleButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.body.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 40, height: 40).background(.ultraThinMaterial, in: Circle())
+        }.accessibilityLabel(label)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let player {
+                VideoPlayer(player: player).ignoresSafeArea()
+            }
+            VStack {
+                HStack(spacing: 12) {
+                    circleButton(icon: "xmark", label: L10n.close) { dismiss() }
+                    if let title = title?.nonEmpty {
+                        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.92)).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    circleButton(icon: "square.and.arrow.down", label: NSLocalizedString("chat.image.save_to_photos", value: "Save to Photos", comment: "Save video to Photos")) { saveToPhotos() }
+                    circleButton(icon: "square.and.arrow.up", label: NSLocalizedString("chat.image.share", value: "Share", comment: "Share video")) { showShareSheet = true }
+                }.padding(.horizontal, 16).padding(.top, 12)
+                Spacer()
+                if let toast = saveToastMessage {
+                    Label(toast, systemImage: saveToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(saveToastIsError ? DesignTokens.dangerColor.opacity(0.85) : Color.black.opacity(0.75), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                        .padding(.bottom, 28)
+                }
+            }
+        }
+        .statusBarHidden(true)
+        .onAppear {
+            let av = AVPlayer(url: videoURL)
+            player = av
+            av.play()
+        }
+        .onDisappear {
+            player?.pause()
+            toastTask?.cancel()
+        }
+        .sheet(isPresented: $showShareSheet) { ChatFileShareSheet(url: videoURL) }
+    }
+
+    private func saveToPhotos() {
+        guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(videoURL.path) else {
+            NolaHaptics.warning()
+            presentToast(NSLocalizedString("chat.video.save_unsupported", value: "This video format cannot be saved to Photos", comment: ""), isError: true)
+            return
+        }
+        let saver = ChatVideoAlbumSaver { error in
+            activeVideoSaver = nil
+            if let error {
+                NolaHaptics.warning()
+                presentToast(String(format: NSLocalizedString("chat.image.save_failed_format", value: "Failed to save photo: %@", comment: ""), error.localizedDescription), isError: true)
+            } else {
+                NolaHaptics.success()
+                presentToast(NSLocalizedString("chat.image.saved_to_photos", value: "Saved to Photos", comment: ""), isError: false)
+            }
+        }
+        activeVideoSaver = saver
+        saver.save(path: videoURL.path)
+    }
+
+    private func presentToast(_ message: String, isError: Bool) {
+        toastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) { saveToastIsError = isError; saveToastMessage = message }
+        toastTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
+            withAnimation(.easeIn(duration: 0.2)) { saveToastMessage = nil }
+        }
+    }
+}
+
+private final class ChatVideoAlbumSaver: NSObject {
+    private let onComplete: @MainActor (Error?) -> Void
+    init(onComplete: @escaping @MainActor (Error?) -> Void) { self.onComplete = onComplete }
+    func save(path: String) {
+        UISaveVideoAtPathToSavedPhotosAlbum(path, self, #selector(handleSaveCompletion(_:didFinishSavingWithError:contextInfo:)), nil)
+    }
+    @objc private func handleSaveCompletion(_ videoPath: String, didFinishSavingWithError error: Error?, contextInfo: UnsafeMutableRawPointer?) {
+        Task { @MainActor in onComplete(error) }
+    }
+}
+
+private struct ChatFileShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 

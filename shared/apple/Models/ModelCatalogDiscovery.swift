@@ -224,7 +224,7 @@ nonisolated enum AppleModelCatalogDiscovery {
         var contextWindow: Int64? = nil; var outputLimit: Int64? = nil
         var modalities: [String] = []
         var reasoningSupported: Bool? = nil; var summarySupported: Bool? = nil
-        var toolCalls: Bool? = nil; var samplingParameters: Bool? = nil; var imageGeneration: Bool? = nil
+        var toolCalls: Bool? = nil; var samplingParameters: Bool? = nil; var imageGeneration: Bool? = nil; var videoGeneration: Bool? = nil
 
         static func fromCoreEntry(_ entry: [String: Any], fallback: Model? = nil, includeImageGeneration: Bool = true) -> Model? {
             guard let id = (entry["model_id"] as? String) ?? fallback?.id, !id.isEmpty else { return nil }
@@ -239,7 +239,8 @@ nonisolated enum AppleModelCatalogDiscovery {
                 summarySupported: (entry["summary_supported"] as? Bool) ?? fallback?.summarySupported,
                 toolCalls: (caps?["toolCalls"] as? Bool) ?? fallback?.toolCalls,
                 samplingParameters: (caps?["samplingParameters"] as? Bool) ?? fallback?.samplingParameters,
-                imageGeneration: includeImageGeneration ? ((caps?["imageGeneration"] as? Bool) ?? (caps?["image_generation"] as? Bool) ?? fallback?.imageGeneration) : fallback?.imageGeneration
+                imageGeneration: includeImageGeneration ? ((caps?["imageGeneration"] as? Bool) ?? (caps?["image_generation"] as? Bool) ?? (entry["imageGeneration"] as? Bool) ?? (entry["image_generation"] as? Bool) ?? fallback?.imageGeneration) : fallback?.imageGeneration,
+                videoGeneration: (caps?["videoGeneration"] as? Bool) ?? (caps?["video_generation"] as? Bool) ?? (entry["videoGeneration"] as? Bool) ?? (entry["video_generation"] as? Bool) ?? fallback?.videoGeneration
             )
         }
 
@@ -250,10 +251,11 @@ nonisolated enum AppleModelCatalogDiscovery {
                 "modalities": modalities, "reasoning_levels": reasoningLevels,
                 "summary_supported": summarySupported.map { $0 as Any } ?? NSNull(), "execution_capabilities": NSNull()
             ]
-            if reasoningSupported != nil || !reasoningLevels.isEmpty || toolCalls != nil || samplingParameters != nil || imageGeneration != nil {
+            if reasoningSupported != nil || !reasoningLevels.isEmpty || toolCalls != nil || samplingParameters != nil || imageGeneration != nil || videoGeneration != nil {
                 var caps: [String: Any] = ["toolCalls": toolCalls ?? true, "imageInput": modalities.isEmpty ? true : modalities.contains("image"),
                                            "reasoning": reasoningSupported ?? !reasoningLevels.isEmpty, "samplingParameters": samplingParameters ?? false]
                 if let imageGeneration { caps["imageGeneration"] = imageGeneration }
+                if let videoGeneration { caps["videoGeneration"] = videoGeneration }
                 entry["execution_capabilities"] = caps
             }
             return try JSONSerialization.data(withJSONObject: entry)
@@ -410,7 +412,7 @@ nonisolated enum AppleModelCatalogDiscovery {
                         throw DiscoveryError.invalidPayload
                     }
                     let rows = (obj["models"] as? [[String: Any]]) ?? []
-                    continuation.yield(rows.compactMap { Model.fromCoreEntry($0, includeImageGeneration: false) })
+                    continuation.yield(rows.compactMap { Model.fromCoreEntry($0) })
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

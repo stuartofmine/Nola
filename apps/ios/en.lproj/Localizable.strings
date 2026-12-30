@@ -3330,3 +3330,11 @@
 "Close" = "Close";
 "Expand" = "Expand";
 "common.more" = "More";
+"model.media_routing.image_model" = "Default image model";
+"model.media_routing.image_model_hint" = "Used by generate_image (e.g. gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.video_model" = "Default video model";
+"model.media_routing.video_model_hint" = "Used by generate_video (e.g. sora-2, veo-3, seedance, wan2.1).";
+"chat.video.fullscreen" = "Full screen";
+"chat.video.loading" = "Loading video…";
+"chat.video.load_failed" = "Couldn’t load the video";
+"chat.video.save_unsupported" = "This video format cannot be saved to Photos";

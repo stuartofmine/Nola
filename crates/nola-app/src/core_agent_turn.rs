@@ -651,7 +651,7 @@ fn run_agent_turn_worker(
     }
     let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
-    reg.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()))));
+    crate::register_media_generation_tools(&mut reg, Arc::new(store.clone()), None);
 
     let planning_state = Arc::new(PlanningState::default());
     register_planning_tools(store.clone(), &planning_state, &mut reg);
@@ -1118,9 +1118,16 @@ fn run_agent_turn_worker(
     };
     let Some(artifact) = artifact else { emit_cancelled(); return };
     let cancelled = artifact.cancelled;
+    let media_attachments = {
+        let mut collected = Vec::new();
+        if let Ok(ref res) = result {
+            crate::web_server::chat_sse::collect_image_effect_attachments(&req.conversation_id, &res.effects, &mut collected);
+        }
+        collected
+    };
     let status = match &result {
         Ok(res) => nola_engine::runtime::turn_completion_status(
-            cancelled, res.stop_reason.as_deref(), &artifact.text, !artifact.ui_surfaces.is_empty(),
+            cancelled, res.stop_reason.as_deref(), &artifact.text, !artifact.ui_surfaces.is_empty() || !media_attachments.is_empty(),
         ),
         Err(_) if cancelled => "cancelled",
         Err(_) => "failed",
@@ -1136,6 +1143,9 @@ fn run_agent_turn_worker(
             "stop_reason": result.as_ref().ok().and_then(|res| res.stop_reason.as_deref()),
             "usage": artifact.usage, "created_at_ms": now_ms(),
         });
+        if !media_attachments.is_empty() {
+            event["attachments"] = json!(media_attachments);
+        }
         crate::turn_context::apply_reply_attribution_fields(
             &mut event, model_id, true, req.execution_backend.as_deref(),
             req.expert_id.as_deref(), req.expert_name.as_deref(),

@@ -63,7 +63,7 @@ private val BOTTOM_TABS = SIDE_PRIMARY_TABS + NolaTab.Settings
 internal enum class NolaNavigationLayout { Bottom, CompactSide, ExpandedSide }
 
 internal fun nolaNavigationLayout(widthDp: Float): NolaNavigationLayout = when {
-    widthDp < 680f -> NolaNavigationLayout.Bottom
+    widthDp < 600f -> NolaNavigationLayout.Bottom
     widthDp < 1180f -> NolaNavigationLayout.CompactSide
     else -> NolaNavigationLayout.ExpandedSide
 }

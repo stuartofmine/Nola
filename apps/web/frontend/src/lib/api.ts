@@ -491,6 +491,9 @@ export type LocalEngineApiClient = <T>(path: string, options?: RequestInit) => P
 export interface LlmModelConfig {
     default_model?: { connection?: string; model?: string } | null;
     default_image_model?: string | null;
+    defaultImageModel?: string | null;
+    default_video_model?: string | null;
+    defaultVideoModel?: string | null;
     /** Slots whose saved model is gone, decided by Core. */
     missing_routing_slots?: string[];
     default_subagent_model?: string | null;

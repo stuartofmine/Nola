@@ -878,8 +878,11 @@ fun NolaModalBottomSheet(
     grouped: Boolean = false, // `NolaGroup` panels sit on the canvas, as on a settings page.
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
+    val sheetMaxWidth = if (foldable.isDualPane) minOf(640.dp, foldable.widthDp - 32.dp) else BottomSheetDefaults.SheetMaxWidth
     ModalBottomSheet(
         modifier = modifier.dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
+        sheetMaxWidth = sheetMaxWidth,
         containerColor = if (grouped) MaterialTheme.colorScheme.background else NolaDialogTokens.containerColor, tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape, contentWindowInsets = { WindowInsets(0) },
         sheetState = sheetState, content = content,

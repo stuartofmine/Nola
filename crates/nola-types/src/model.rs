@@ -126,6 +126,8 @@ pub struct ModelCapabilities {
     pub image_input: bool,
     #[serde(default, alias = "image_generation")]
     pub image_generation: bool,
+    #[serde(default, alias = "video_generation")]
+    pub video_generation: bool,
     #[serde(default, alias = "native_pdf_input")]
     pub native_pdf_input: bool,
     #[serde(default)]
@@ -152,6 +154,7 @@ impl Default for ModelCapabilities {
             tool_calls: true,
             image_input: true,
             image_generation: false,
+            video_generation: false,
             native_pdf_input: false,
             reasoning: false,
             sampling_parameters: false,

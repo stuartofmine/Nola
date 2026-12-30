@@ -33,6 +33,8 @@ mod continuity;
 mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
+#[path = "real_runtime_e2e/media_and_messaging_e2e.rs"]
+mod media_and_messaging_e2e;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.

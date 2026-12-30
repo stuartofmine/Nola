@@ -740,7 +740,7 @@ struct ChatBubble: View {
             let previewURL = previewableCanonicalAttachmentURL(for: attachment.uri)
             let subtitle = Self.localizedAttachmentSubtitle(operation: attachment.operation, mimeType: attachment.mimeType, filename: attachment.name)
             let mime = attachment.mimeType?.lowercased() ?? ""
-            let iconName = mime.hasPrefix("image/") ? "photo" : (mime == "application/pdf" ? "doc.richtext" : "doc.text")
+            let iconName = mime.hasPrefix("image/") ? "photo" : (mime.hasPrefix("video/") ? "film" : (mime == "application/pdf" ? "doc.richtext" : "doc.text"))
             VStack(alignment: .leading, spacing: 8) {
                 ChatArtifactImagePreview(uri: attachment.uri, mimeType: attachment.mimeType, conversationID: effectiveConversationIDString, artifactID: attachment.attachmentID, altText: attachment.name)
                 if let previewURL {

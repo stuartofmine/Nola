@@ -159,8 +159,10 @@ internal fun SettingsContent(
     val scope = rememberCoroutineScope()
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
+    val dualPane = foldable.isDualPane
     var detailSection by detailState
-    BackHandler(enabled = detailSection != null) { detailSection = null }
+    BackHandler(enabled = !dualPane && detailSection != null) { detailSection = null }
     var isClearingData by remember { mutableStateOf(false) }
     var clearError by remember { mutableStateOf(false) }
     var localExportingData by remember { mutableStateOf(false) }
@@ -252,18 +254,14 @@ internal fun SettingsContent(
         saver = mapSaver(save = { it.toMap() }, restore = { it.mapValues { (_, v) -> v as Int }.toMutableMap() })
     ) { mutableMapOf<String, Int>() }
 
-    AnimatedContent(
-        targetState = detailSection,
-        transitionSpec = { fadeIn(tween(NolaMotion.controlState)) togetherWith fadeOut(tween(NolaMotion.fast)) },
-        label = "settings-detail-section",
-    ) { activeDetail ->
+    val renderDetail: @Composable (String?, Boolean) -> Unit = { activeDetail, showBack ->
         var botEditorVisible by rememberSaveable { mutableStateOf(false) }
         var editingBotId by rememberSaveable { mutableStateOf<String?>(null) }
         val botCopy = rememberBotEditorStrings()
         val canActOnBots = state.startingBotKey == null
         val createBot = { editingBotId = null; botEditorVisible = true }
         SettingsPage(
-            activeDetail, settingsScrollOffsets, onBack = { detailSection = null }, fillViewport = activeDetail == "about",
+            activeDetail, settingsScrollOffsets, onBack = if (showBack) ({ detailSection = null }) else null, fillViewport = activeDetail == "about",
             actions = {
                 if (activeDetail == "bots" && state.bots.isNotEmpty()) NolaIconButton(botCopy("newBot"), createBot, Modifier.testTag("bots.new"), canActOnBots) {
                     Icon(NolaIcons.Plus, botCopy("newBot"), Modifier.size(20.dp))
@@ -432,6 +430,33 @@ internal fun SettingsContent(
                     }
                 } }
             }
+        }
+    }
+
+    if (dualPane) {
+        BoxWithConstraints(Modifier.fillMaxSize().testTag("settings.foldable.dualPane")) {
+            val leftWidth = foldable.leftPaneWidthDp(maxWidth)
+            val hingeWidth = foldable.hingeSpacerWidthDp()
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(leftWidth).fillMaxHeight()) {
+                    renderDetail(null, false)
+                }
+                Box(
+                    Modifier.width(hingeWidth).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                )
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    renderDetail(detailSection ?: "general", false)
+                }
+            }
+        }
+    } else {
+        AnimatedContent(
+            targetState = detailSection,
+            transitionSpec = { fadeIn(tween(NolaMotion.controlState)) togetherWith fadeOut(tween(NolaMotion.fast)) },
+            label = "settings-detail-section",
+        ) { activeDetail ->
+            renderDetail(activeDetail, true)
         }
     }
 }
@@ -613,7 +638,7 @@ private fun BotRow(
 
 @Composable
 private fun SettingsPage(
-    section: String?, scrollOffsets: MutableMap<String, Int>, onBack: () -> Unit, fillViewport: Boolean = false,
+    section: String?, scrollOffsets: MutableMap<String, Int>, onBack: (() -> Unit)?, fillViewport: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -748,6 +773,8 @@ private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltV
         onSelectDefaultSubagent = modelsViewModel::setDefaultSubagentModel,
         onSelectFastModel = modelsViewModel::setFastModel,
         onSelectStrongModel = modelsViewModel::setStrongModel,
+        onSelectDefaultImageModel = modelsViewModel::setDefaultImageModel,
+        onSelectDefaultVideoModel = modelsViewModel::setDefaultVideoModel,
         onRetry = modelsViewModel::reloadSubagentRouting,
     )
 }

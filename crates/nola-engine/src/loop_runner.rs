@@ -308,6 +308,8 @@ pub struct AgentRunResult {
     pub steps: usize,
     pub usage: TokenUsage,
     pub effects: Vec<ResourceEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_media: Vec<MediaAttachment>,
     pub cancelled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
@@ -980,7 +982,7 @@ impl AgentEngine {
         };
         refresh_bot(&mut cfg.frozen_system_blocks, &mut pending_reminders, &history);
 
-        let (mut total_usage, mut all_effects, mut final_text) = (TokenUsage::default(), Vec::new(), String::new());
+        let (mut total_usage, mut all_effects, mut all_tool_media, mut final_text) = (TokenUsage::default(), Vec::new(), Vec::<MediaAttachment>::new(), String::new());
         let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
         let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
         let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
@@ -1571,6 +1573,12 @@ impl AgentEngine {
 
                     pending_reminders.extend(out.reminders);
                     all_effects.extend(out.result.effects.clone());
+                    for media_item in &out.result.media {
+                        if all_tool_media.len() >= 6 { break; }
+                        if !all_tool_media.iter().any(|existing| existing.sha256 == media_item.sha256) {
+                            all_tool_media.push(media_item.clone());
+                        }
+                    }
                     verification_tracker.record_tool_outcome(steps, &tc.name, &tc.arguments, &out.result);
                     if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
                         let task_id = matches!(tc.name.as_str(), "spawn_agent" | "delegate_expert" | "task_control")
@@ -1683,7 +1691,7 @@ impl AgentEngine {
             stop_reason: stop_reason.clone(), cancelled, status: cancelled.then(|| "cancelled".into()),
         }, &mut on_event);
 
-        Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, cancelled, stop_reason, verification: verification_summary })
+        Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, tool_media: all_tool_media, cancelled, stop_reason, verification: verification_summary })
     }
 
     pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
@@ -1736,10 +1744,13 @@ fn filter_media_for_route(media: &[MediaAttachment], route: &ModelRouteConfig) -
         let is_image = matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp");
         let is_pdf = mime == "application/pdf";
         let is_audio = nola_llm::is_supported_audio_mime(&mime);
-        if !is_image && !is_pdf && !is_audio {
+        let is_video = nola_llm::is_supported_video_mime(&mime);
+        if !is_image && !is_pdf && !is_audio && !is_video {
             notes.push(format!("Omitted media '{}' ({}): unsupported mime type", att.filename, att.mime_type));
         } else if is_audio && !limits.supports_audio {
             notes.push(format!("Omitted audio '{}' ({}): protocol {:?} does not support audio input", att.filename, att.mime_type, route.protocol));
+        } else if is_video && !limits.supports_video {
+            notes.push(format!("Omitted video '{}' ({}): protocol {:?} does not support video input", att.filename, att.mime_type, route.protocol));
         } else if is_image && !route.capabilities.image_input {
             notes.push(format!("Omitted image '{}' ({} bytes): active model '{}' does not support image_input", att.filename, att.raw_bytes_len, route.model));
         } else if is_pdf && !route.capabilities.native_pdf_input {

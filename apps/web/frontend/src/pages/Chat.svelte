@@ -761,17 +761,22 @@
     let lastCompositionEndMs = 0;
 
     function openAttachmentPreview(att: V2Attachment) {
-        const imageSrc = att.url || att.dataUrl;
+        const mediaSrc = att.url || att.dataUrl;
+        const mime = att.mimeType.toLowerCase();
         const isImage =
-            (att.mimeType.toLowerCase().startsWith('image/') && Boolean(imageSrc))
+            (mime.startsWith('image/') && Boolean(mediaSrc))
             || Boolean(att.dataUrl?.startsWith('data:image/'));
+        const isVideo =
+            (mime.startsWith('video/') && Boolean(mediaSrc))
+            || Boolean(att.dataUrl?.startsWith('data:video/'));
         filePreviewModal = {
             title: att.name,
             subtitle: att.mimeType,
-            kind: isImage ? 'image' : 'text',
+            kind: isImage ? 'image' : isVideo ? 'video' : 'text',
             mimeType: att.mimeType,
-            imageUrl: isImage ? imageSrc : undefined,
-            text: isImage ? undefined : att.text || att.name,
+            imageUrl: isImage ? mediaSrc : undefined,
+            videoUrl: isVideo ? mediaSrc : undefined,
+            text: isImage || isVideo ? undefined : att.text || att.name,
         };
     }
 

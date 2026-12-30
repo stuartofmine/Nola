@@ -408,6 +408,8 @@ class ModelsViewModel @Inject constructor(
     fun setDefaultSubagentModel(modelId: String?) = updateSubagentRouting { it.copy(defaultSubagentModel = modelId) }
     fun setFastModel(modelId: String?) = updateSubagentRouting { it.copy(fastModel = modelId) }
     fun setStrongModel(modelId: String?) = updateSubagentRouting { it.copy(strongModel = modelId) }
+    fun setDefaultImageModel(modelId: String?) = updateSubagentRouting { it.copy(defaultImageModel = modelId) }
+    fun setDefaultVideoModel(modelId: String?) = updateSubagentRouting { it.copy(defaultVideoModel = modelId) }
 
     fun onRoutingVisible() {
         if (_uiState.value.hasLoaded && modelInventoryJob?.isActive != true) reloadSubagentRouting()

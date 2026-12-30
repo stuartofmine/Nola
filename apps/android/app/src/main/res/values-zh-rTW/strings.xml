@@ -1570,4 +1570,10 @@
     <string name="notifications_policy_quiet_hours_sub">僅保留緊急靜音橫幅</string>
     <string name="notifications_policy_cooldown_label">同對話冷卻</string>
     <string name="notifications_policy_rate_limit_label">全域速率上限</string>
+    <string name="models_execution_image_generation">圖像生成</string>
+    <string name="models_execution_video_generation">影片生成</string>
+    <string name="models_subagent_routing_image_label">預設繪圖模型</string>
+    <string name="models_subagent_routing_image_hint">供 generate_image 呼叫（如 gpt-image-1、imagen-3、gemini-2.5-flash-image）。</string>
+    <string name="models_subagent_routing_video_label">預設影片模型</string>
+    <string name="models_subagent_routing_video_hint">供 generate_video 呼叫（如 sora-2、veo-3、seedance、wan2.1）。</string>
 </resources>

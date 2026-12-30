@@ -505,7 +505,7 @@ where
         effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
     }
 
-    const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
+    const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, `generate_video` for video generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
     let mut reported_model = model.map(ToString::to_string);
     let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, conv_id);
     if enable_mcp_bridge {
@@ -718,6 +718,7 @@ where
             steps: 1,
             usage: res.usage,
             effects: Vec::new(),
+            tool_media: Vec::new(),
             cancelled: res.cancelled,
             stop_reason: None,
             verification: None,

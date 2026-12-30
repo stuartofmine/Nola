@@ -453,11 +453,11 @@ impl LiveJournalPublisher {
                             "mime_type": mime,
                             "operation": op
                         }));
-                        let is_explicit_generated_image = tool.name == "generate_image"
-                            && eff.uri.starts_with("file://")
-                            && mime.starts_with("image/");
+                        let is_explicit_generated_media =
+                            (tool.name == "generate_image" && eff.uri.starts_with("file://") && mime.starts_with("image/"))
+                            || (tool.name == "generate_video" && eff.uri.starts_with("file://") && mime.starts_with("video/"));
                         if (self.workspace.is_some() && is_deliverable_artifact_path(&p))
-                            || is_explicit_generated_image
+                            || is_explicit_generated_media
                         {
                             record_deliverable(&mut self.generated_deliverables, p, op);
                         }
@@ -796,7 +796,9 @@ impl LiveJournalPublisher {
                 .unwrap_or_else(|| format!("{assistant_id}:text"))
         };
 
-        if status != "cancelled" && status != "failed" {
+        // Preserve already-generated deliverables (images, videos, documents) even if a later
+        // tool call fails or the user cancels mid-turn so partial work stays inspectable.
+        {
             let deliverables = std::mem::take(&mut self.generated_deliverables);
             for (idx, (path, op)) in deliverables.into_iter().enumerate() {
                 if !path.is_file() {
@@ -992,6 +994,9 @@ fn infer_artifact_mime(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("svg") => "image/svg+xml",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
         Some("pdf") => "application/pdf",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1024,6 +1029,10 @@ fn is_deliverable_artifact_path(path: &Path) -> bool {
                 | "webp"
                 | "gif"
                 | "svg"
+                | "mp4"
+                | "m4v"
+                | "webm"
+                | "mov"
                 | "pdf"
                 | "docx"
                 | "xlsx"

@@ -3,6 +3,7 @@
 // and permission controls continue to use their separate canonical models.
 import SwiftUI
 import AppKit
+import AVKit
 import ImageIO
 import Observation
 
@@ -2782,6 +2783,8 @@ struct MacJournalArtifactList: View {
                             onOpen: { open(destination) },
                             fallback: { artifactLabelButton(artifact: artifact, destination: destination) }
                         )
+                    } else if case .some(.localFile(let url)) = destination, Self.isVideoArtifact(artifact, url: url) {
+                        MacJournalArtifactVideoCard(url: url, name: artifact.name, onOpen: { open(destination) })
                     } else { artifactLabelButton(artifact: artifact, destination: destination) }
                 }
                 .onHover { next in
@@ -2866,6 +2869,11 @@ struct MacJournalArtifactList: View {
         return ["png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg"].contains(url.pathExtension.lowercased())
     }
 
+    private static func isVideoArtifact(_ artifact: MacCorePartArtifact, url: URL) -> Bool {
+        if artifact.mimeType?.lowercased().hasPrefix("video/") == true { return true }
+        return ["mp4", "m4v", "mov", "webm"].contains(url.pathExtension.lowercased())
+    }
+
     private func open(_ destination: MacJournalArtifactDestination?) {
         switch destination {
         case .web(let url): openURL(url)
@@ -2884,6 +2892,53 @@ struct MacJournalArtifactList: View {
         }
         .font(.caption).foregroundStyle(highlighted ? Color.primary : Color(nsColor: .secondaryLabelColor))
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+@MainActor
+struct MacJournalArtifactVideoCard: View {
+    let url: URL
+    let name: String
+    let onOpen: () -> Void
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Color.black
+                if let player {
+                    VideoPlayer(player: player)
+                }
+            }
+            .frame(maxWidth: 440, minHeight: 220, maxHeight: 260)
+            HStack(spacing: 8) {
+                Image(systemName: "film")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppleInlineReferenceStyle.linkColor)
+                Text(verbatim: name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                Button(action: onOpen) {
+                    Text(String(localized: "Preview"))
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(MacDesignColor.surfaceRaised)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
+        )
+        .frame(maxWidth: 440, alignment: .leading)
+        .onAppear { player = AVPlayer(url: url) }
+        .onDisappear { player?.pause(); player = nil }
     }
 }
 

@@ -184,3 +184,5 @@
 "Updating This Mac’s Account…" = "Actualizando la cuenta de este Mac…";
 "Use this Mac’s ChatGPT account controls above to discover models. API-key capability tests do not apply to this authorization." = "Usa los controles de cuenta de ChatGPT de este Mac que aparecen arriba para buscar modelos. Las pruebas de capacidades con clave de API no se aplican a esta autorización.";
 "Waiting for Authorization…" = "Esperando autorización…";
+"model.execution.image_generation" = "Generación de imágenes";
+"model.execution.video_generation" = "Generación de vídeo";

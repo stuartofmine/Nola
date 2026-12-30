@@ -3324,3 +3324,11 @@
 "Close" = "关闭";
 "Expand" = "展开";
 "common.more" = "更多";
+"model.media_routing.image_model" = "默认绘图模型";
+"model.media_routing.image_model_hint" = "供 generate_image 调用（如 gpt-image-1、imagen-3、gemini-2.5-flash-image）。";
+"model.media_routing.video_model" = "默认视频模型";
+"model.media_routing.video_model_hint" = "供 generate_video 调用（如 sora-2、veo-3、seedance、wan2.1）。";
+"chat.video.fullscreen" = "全屏播放";
+"chat.video.loading" = "正在加载视频…";
+"chat.video.load_failed" = "无法加载视频";
+"chat.video.save_unsupported" = "该视频格式暂不支持保存到相册";

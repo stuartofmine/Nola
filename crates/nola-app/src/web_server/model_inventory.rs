@@ -92,14 +92,19 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
                 row["reasoning_levels"] = json!(caps.supported_reasoning_levels);
             }
             let image_gen = row.bool_any(&["image_generation", "imageGeneration"]).unwrap_or(caps.image_generation);
+            let video_gen = row.bool_any(&["video_generation", "videoGeneration"]).unwrap_or(caps.video_generation);
             row["image_generation"] = json!(image_gen);
             row["imageGeneration"] = json!(image_gen);
+            row["video_generation"] = json!(video_gen);
+            row["videoGeneration"] = json!(video_gen);
             if raw.get("output_modalities").is_none_or(Value::is_null) {
-                row["output_modalities"] = if image_gen { json!(["text", "image"]) } else { json!(["text"]) };
+                row["output_modalities"] = if video_gen { json!(["video"]) } else if image_gen { json!(["text", "image"]) } else { json!(["text"]) };
             }
             if let Some(exec_obj) = row.get_mut("execution_capabilities").and_then(Value::as_object_mut) {
                 exec_obj.entry("imageGeneration").or_insert_with(|| json!(image_gen));
                 exec_obj.entry("image_generation").or_insert_with(|| json!(image_gen));
+                exec_obj.entry("videoGeneration").or_insert_with(|| json!(video_gen));
+                exec_obj.entry("video_generation").or_insert_with(|| json!(video_gen));
             }
             let enabled = saved.as_ref().map_or(primary, |set| set.contains(&key) || set.contains(&mid));
             let selected = enabled && primary && default_sel.is_some_and(|d| d.connection == id && d.model == mid);

@@ -22,12 +22,16 @@ nonisolated struct MacModelExecutionCapabilities: Codable, Hashable, Sendable {
     var samplingRequiresNoReasoning = false
     var chatOutputTokenField: MacChatOutputTokenField? = nil
     var imageGeneration: Bool? = nil
+    var videoGeneration: Bool? = nil
     var reasoningSummarySupported: Bool? = nil
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case toolCalls, imageInput, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField, imageGeneration
+        case toolCalls, imageInput, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField, imageGeneration, videoGeneration
     }
-    private enum SnakeCodingKeys: String, CodingKey { case imageGeneration = "image_generation" }
+    private enum SnakeCodingKeys: String, CodingKey {
+        case imageGeneration = "image_generation"
+        case videoGeneration = "video_generation"
+    }
 }
 
 extension MacModelExecutionCapabilities {
@@ -41,6 +45,7 @@ extension MacModelExecutionCapabilities {
         samplingRequiresNoReasoning = values.contains(.samplingRequiresNoReasoning) ? try values.decode(Bool.self, forKey: .samplingRequiresNoReasoning) : false
         chatOutputTokenField = values.contains(.chatOutputTokenField) ? try values.decodeIfPresent(MacChatOutputTokenField.self, forKey: .chatOutputTokenField) : nil
         imageGeneration = try values.decodeIfPresent(Bool.self, forKey: .imageGeneration) ?? snakeValues.decodeIfPresent(Bool.self, forKey: .imageGeneration)
+        videoGeneration = try values.decodeIfPresent(Bool.self, forKey: .videoGeneration) ?? snakeValues.decodeIfPresent(Bool.self, forKey: .videoGeneration)
         guard !samplingRequiresNoReasoning || (samplingParameters && reasoning) else {
             throw DecodingError.dataCorruptedError(forKey: .samplingRequiresNoReasoning, in: values,
                                                    debugDescription: "Sampling effort restriction requires sampling and reasoning support.")

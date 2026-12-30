@@ -781,6 +781,7 @@ impl ProviderWireAdapter for AntigravityAcpAdapter {
             max_bytes_per_item: 20 * 1024 * 1024,
             max_items_per_request: 10,
             supports_audio: false,
+            supports_video: false,
         }
     }
 
