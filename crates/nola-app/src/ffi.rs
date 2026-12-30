@@ -1313,7 +1313,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 }
                                 Ok(())
                             }
-                            Err(e) => { let msg = e.user_friendly_message(); runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
+                            Err(e) => { let msg = crate::reasons::told(&e, crate::continuity::locale(req.str_any(&["locale"]))).user_message; runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
                         }
                     } else {
                         let model = req.str_or(&["model_id", "model"], "").to_owned();

@@ -31,7 +31,8 @@ const KIND_ORCHESTRATION_WORK_ITEM: &str = "orchestration_work_item";
 /// Names the process that schedules a run. Present exactly while its scheduler is alive.
 const OWNER_PREFIX: &str = "orchestration_owner:";
 /// Why an item was skipped. A follow-up on the failed task runs the skipped ones as well.
-const UPSTREAM_STOPPED: &str = "skipped: a task it depends on did not finish";
+pub(crate) const UPSTREAM_STOPPED: &str = "skipped: a task it depends on did not finish";
+pub(crate) const COPY_IS_GONE: &str = "the folder with this result was deleted. Continue the task to do it again, or discard it";
 /// How long an action waits for a run that is just stopping.
 const STOPPING_GRACE: Duration = Duration::from_secs(5);
 

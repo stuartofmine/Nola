@@ -27,7 +27,7 @@ use crate::adapter::{
 };
 use crate::streaming::{
     allows_tool_calls, build_continuation, for_each_sse_frame, json_headers, non_empty_string,
-    normalized_media_mime, owned_str, str_field, strip_json_keys, u64_field,
+    normalized_media_mime, owned_str, reported_error, str_field, strip_json_keys, u64_field,
     validate_request_media, SseFrame, SseResponseAccumulator,
 };
 
@@ -756,9 +756,7 @@ impl ProviderWireAdapter for GeminiAdapter {
                     None,
                 ));
             }
-            return Err(LlmError::Wire(
-                "gemini response missing candidates[0]".into(),
-            ));
+            return Err(reported_error(body).unwrap_or_else(|| LlmError::Wire("gemini response missing candidates[0]".into())));
         };
 
         let stop_reason = str_field(candidate, "finishReason")
@@ -827,9 +825,7 @@ impl ProviderWireAdapter for GeminiAdapter {
                 return Ok(());
             };
             saw_any_chunk = true;
-            if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
-                return Err(LlmError::Wire(format!("gemini SSE error: {err}")));
-            }
+            if let Some(error) = reported_error(&chunk) { return Err(error); }
             acc.set_id_if_none(str_field(&chunk, "responseId"));
             acc.set_model_if_none(str_field(&chunk, "modelVersion"));
             if let Some(u) = chunk.get("usageMetadata").filter(|v| v.is_object()) {

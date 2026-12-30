@@ -126,6 +126,7 @@ internal object AndroidCoreAgentTurnRunner {
             if (isEditedResend) { put("is_edited_resend", true); d.editedResendOperationId?.let { put("edited_resend_operation_id", it) } }
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
             put("persist_user_message", true)
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
             // An advertised device tool plan is not a request to change the Core conversation policy.
             d.automationSpec?.permissionProfile?.let {
                 require(it == request.toolPlan.permissionMode.wireValue)

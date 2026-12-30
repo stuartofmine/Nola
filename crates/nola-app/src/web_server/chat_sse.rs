@@ -753,6 +753,7 @@ pub(super) fn handle_sse_chat_turn(
     let tool_locale = req.headers().iter().find(|h| h.field.equiv("Accept-Language"))
         .map(|h| nola_modules::normalize_locale(Some(h.value.as_str())))
         .unwrap_or_else(|| crate::tui::tool_locale(None));
+    let locale = crate::tui::i18n::TuiLocale::from_lang_str(tool_locale);
     let client_id_for_device_tools = body.get("client_id").or_else(|| body.get("clientId"))
         .or_else(|| body.pointer("/device_bridge/client_id")).or_else(|| body.pointer("/deviceBridge/clientId"))
         .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("nola-client").to_string();
@@ -801,8 +802,8 @@ pub(super) fn handle_sse_chat_turn(
                 for j_frame in PairedTurnJournal::finish_and_frames(paired_turn, &store, "failed", "", "") {
                     send_sse(&tx, &j_frame, crypto_ref);
                 }
-                let ce = nola_types::CanonicalError::from(&e);
-                let msg = e.user_friendly_message();
+                let ce = crate::reasons::told(&e, locale);
+                let msg = ce.user_message.clone();
                 let _ = runtime.finish_turn_error_canonical(&conv_id_c, ce.clone());
                 let _ = store.append_event(&conv_id_c, "turn_failed", json!({
                     "type": "turn_failed", "session_id": conv_id_c, "run_id": runtime_run_id, "code": ce.code,
@@ -1051,7 +1052,7 @@ pub(super) fn handle_sse_chat_turn(
                 };
                 runtime.finish_turn_ok(&conv_id_c, clean, res.usage.clone(), res.cancelled)
             }
-            Err(err) => runtime.finish_turn_error_canonical(&conv_id_c, nola_types::CanonicalError::from(err)),
+            Err(err) => runtime.finish_turn_error_canonical(&conv_id_c, crate::reasons::told(err, locale)),
         };
         let Some(artifact) = artifact else {
             // The conversation was deleted while the provider was unwinding.
@@ -1065,8 +1066,8 @@ pub(super) fn handle_sse_chat_turn(
         let ui_surfaces = artifact.ui_surfaces;
         match run_res {
             Err(e) if !cancelled => {
-                let ce = nola_types::CanonicalError::from(&e);
-                let friendly_msg = e.user_friendly_message();
+                let ce = crate::reasons::told(&e, locale);
+                let friendly_msg = ce.user_message.clone();
                 let partial_text = artifact.text;
                 if session_accepts_turn_result(&store, &conv_id_c, &tx, crypto_ref) {
                     let terminal_frames = PairedTurnJournal::finish_and_frames(paired_turn, &store, "failed", &partial_text, &reasoning);

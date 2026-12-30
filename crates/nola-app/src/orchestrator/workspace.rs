@@ -13,7 +13,6 @@ use nola_tools::workspace_isolation::{
 use super::*;
 
 const MAX_DIFF_BYTES: usize = 64 * 1024;
-pub(super) const COPY_IS_GONE: &str = "the folder with this result was deleted. Continue the task to do it again, or discard it";
 // Commits made for an agent must not depend on the user's signing setup, which can ask for a password.
 const AGENT_IDENTITY: [&str; 6] =
     ["-c", "user.name=Nola Agent", "-c", "user.email=agent@nola.local", "-c", "commit.gpgsign=false"];

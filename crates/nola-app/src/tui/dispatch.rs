@@ -261,7 +261,7 @@ impl TuiApp {
             let _ = tx.send(match result {
                 Ok(body) if name == "diff" => WorkerMsg::AssistantEntry { title: String::new(), body },
                 Ok(text) => WorkerMsg::DispatchChanged { is_error: false, text },
-                Err(error) => WorkerMsg::DispatchChanged { is_error: true, text: crate::orchestrator::view::explain(&error, locale) },
+                Err(error) => WorkerMsg::DispatchChanged { is_error: true, text: crate::reasons::explain(&error, locale) },
             });
         };
         if self.interactive { thread::spawn(work); } else { work(); self.drain_worker_messages(); }

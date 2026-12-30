@@ -147,7 +147,7 @@ fn worth_retrying(error: &str) -> Option<bool> {
     }
     (has(&["connection reset", "connection closed", "connection error", "connection refused", "connection lost", "network error", "network is unreachable",
         "stream disconnected", "stream closed", "error sending request", "socket hang up", "fetch failed", "econnreset", "etimedout", "overloaded",
-        "temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout", "internal server error", "request timed out", "dns error"])
+        "could not connect to model provider", "temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout", "internal server error", "request timed out", "dns error"])
         || has_code(&["502", "503", "504", "529"])).then_some(false)
 }
 
@@ -404,7 +404,7 @@ fn run_nola_agent(
             nola_engine::AgentEvent::ToolFinished { .. } => live.tool_finished(),
             _ => live.last_sign = Instant::now(),
         }
-    }).map_err(|e| e.to_string())?;
+    }).map_err(|e| e.user_friendly_message())?;
     if res.cancelled { return Err("cancelled".into()); }
     if let Some(reason) = res.stop_reason {
         return Err(match reason.as_str() {

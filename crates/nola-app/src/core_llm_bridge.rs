@@ -872,7 +872,7 @@ fn run_stream_worker(
                         matches!(*status, 408 | 429 | 500..=599),
                     ),
                     LlmError::Media(_) => ("media_error", Value::Null, false),
-                    LlmError::Wire(_) => ("wire_error", Value::Null, false),
+                    LlmError::Wire(_) | LlmError::Agent(_) => ("wire_error", Value::Null, false),
                     LlmError::Http(_) => ("network_error", Value::Null, true),
                     LlmError::RepetitiveReasoning => {
                         ("repetitive_reasoning", Value::Null, true)

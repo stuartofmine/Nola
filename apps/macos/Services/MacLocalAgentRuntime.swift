@@ -2566,6 +2566,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             payload["permission_profile"] = effectivePermissionMode.permissionProfile
         }
         payload["expert_mentions"] = try MacRemoteContextPayload.mentions(request.contextComponents)
+        payload["locale"] = ComposerCommand.locale
         payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(request.contextComponents)
         if let epoch = try MacRemoteContextPayload.selectionEpoch(request.contextComponents) { payload["expected_source_store_epoch"] = epoch }
         if usesNolaModel { payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local())) }

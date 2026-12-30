@@ -387,6 +387,7 @@ impl ToolHandler for DeviceProxyToolHandler {
 
 struct ParsedTurnRequest {
     conversation_id: String,
+    locale: crate::tui::i18n::TuiLocale,
     goal_instruction: Option<Value>,
     run_id: String,
     user_message_id: String,
@@ -518,6 +519,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
     Ok(ParsedTurnRequest {
+        locale: crate::continuity::locale(obj.str_non_empty(&["locale"])),
         goal_instruction: obj.get("goal_instruction").filter(|v| !v.is_null()).cloned(),
         conversation_id, run_id, user_message_id, assistant_message_id,
         persist_user_message: obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
@@ -606,9 +608,9 @@ fn run_agent_turn_worker(
         match crate::config::http_model_caller(req.timeout_secs) {
             Ok(http_caller) => Arc::new(http_caller.with_generation(req.generation.clone())),
             Err(e) => {
-                let canon = CanonicalError::from(&e);
+                let canon = crate::reasons::told(&e, req.locale);
                 let _ = ev_tx.send(json!({
-                    "kind": "turn_failed", "error": e.user_friendly_message(),
+                    "kind": "turn_failed", "error": canon.user_message,
                     "canonical_error": canon, "error_detail": canon, "cancelled": false,
                 }));
                 return;
@@ -617,6 +619,7 @@ fn run_agent_turn_worker(
     };
 
     let emit_turn_failed = |canon: CanonicalError, cancelled: bool| {
+        let canon = crate::reasons::told(canon, req.locale);
         let _ = ev_tx.send(json!({
             "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
             "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
@@ -1109,7 +1112,7 @@ fn run_agent_turn_worker(
             };
             runtime.finish_turn_ok(&req.conversation_id, clean, res.usage.clone(), res.cancelled)
         }
-        Err(err) => runtime.finish_turn_error_canonical(&req.conversation_id, CanonicalError::from(err)),
+        Err(err) => runtime.finish_turn_error_canonical(&req.conversation_id, crate::reasons::told(err, req.locale)),
     };
     let Some(artifact) = artifact else { emit_cancelled(); return };
     let cancelled = artifact.cancelled;
@@ -1178,10 +1181,10 @@ fn run_agent_turn_worker(
             return;
         }
         Err(err) => {
-            let canon = CanonicalError::from(&err);
+            let canon = crate::reasons::told(&err, req.locale);
             json!({
                 "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
-                "error": err.user_friendly_message(), "canonical_error": canon,
+                "error": canon.user_message, "canonical_error": canon,
                 "error_detail": canon, "cancelled": cancelled,
             })
         }

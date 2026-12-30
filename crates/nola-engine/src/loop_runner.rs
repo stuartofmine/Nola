@@ -68,11 +68,9 @@ impl AgentError {
         match self {
             AgentError::Llm(e) => e.user_friendly_message(),
             AgentError::Store(e) => format!("Storage error: {e}"),
-            AgentError::CorruptedSessionState { session_id, reason } =>
-                format!("Saved state for session '{session_id}' is unreadable: {reason}"),
-            AgentError::ConcurrentSessionConflict { session_id, .. } => format!(
-                "Session '{session_id}' was updated concurrently by another client; stopped to avoid overwriting newer turns. Reload and retry."
-            ),
+            AgentError::CorruptedSessionState { reason, .. } => format!("The saved state of this conversation is unreadable: {reason}"),
+            AgentError::ConcurrentSessionConflict { .. } =>
+                "This conversation was changed from another window at the same time. Reload it and try again.".into(),
             AgentError::SchemaValidation(msg) => format!("Output schema validation failed: {msg}"),
             AgentError::Cancelled => "Turn cancelled.".to_string(),
         }

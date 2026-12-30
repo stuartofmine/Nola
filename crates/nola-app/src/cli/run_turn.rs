@@ -7,6 +7,7 @@ use crate::runtime_state::normalize_reasoning_effort;
 
 #[derive(Default)]
 pub(super) struct HostRunOverrides {
+    pub(super) locale: Option<String>,
     pub(super) session_id: Option<String>,
     pub(super) submission_id: Option<String>,
     pub(super) queued_user_command_id: Option<String>,
@@ -207,6 +208,7 @@ pub(super) fn handle_run_subcommand(
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
             context_components: req.arr_any(&["context_components", "contextComponents"]).cloned().unwrap_or_default(),
             attachments: req.arr_any(&["attachments"]).cloned().unwrap_or_default(),
+            locale: req.str_non_empty(&["locale"]).map(ToOwned::to_owned),
             automation_execution_lease: req.get("automation_execution_lease").filter(|v| v.is_object()).cloned(),
         };
         return execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, Some(overrides));
@@ -626,7 +628,7 @@ pub(super) fn execute_agent_turn(
     if opts.host_request_stdin && overrides.as_ref().is_some_and(|o| o.submission_id.is_some() && o.assistant_message_id.is_some()) {
         return run_canonical_mac_host_turn(
             store, workspace, opts, prompt, overrides.as_ref().unwrap(), &effective_session_id,
-            &route_endpoint, &route_model, effective_lang.as_deref(),
+            &route_endpoint, &route_model, overrides.as_ref().and_then(|o| o.locale.as_deref()).or(effective_lang.as_deref()),
             attachment_reads, &mut ctx, input, engine, run_cfg, cancel, stdout_lock, execution,
         );
     }
@@ -687,7 +689,7 @@ pub(super) fn execute_agent_turn(
     printer.finish();
     drop(rows);
     let res = res.map_err(|e| {
-        let message = e.user_friendly_message();
+        let message = crate::reasons::told(e, crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None)).user_message;
         let _ = store.append_event(&effective_session_id, "turn_failed", json!({
             "type": "turn_failed", "session_id": effective_session_id, "error": message,
         }), nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE);
@@ -1188,6 +1190,7 @@ fn run_canonical_mac_host_turn(
         }
         Err(e) => {
             let err_msg = format_user_facing_run_error(&e.user_friendly_message(), route_endpoint);
+            let err_msg = crate::reasons::explain(&err_msg, crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang, None));
             let was_cancelled = cancel.load(Ordering::Relaxed) || matches!(e, nola_engine::AgentError::Cancelled);
             let artifact = if was_cancelled {
                 host_runtime.finish_turn_ok(conv_id, "", Default::default(), true)

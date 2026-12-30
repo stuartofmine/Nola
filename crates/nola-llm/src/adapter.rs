@@ -31,6 +31,9 @@ pub enum LlmError {
     Status { status: u16, body: String },
     #[error("wire protocol error: {0}")]
     Wire(String),
+    /// Another agent program did the turn and failed, in its own words.
+    #[error("{0}")]
+    Agent(String),
     #[error("media policy error: {0}")]
     Media(String),
     #[error("request cancelled")]
@@ -121,12 +124,13 @@ pub fn format_user_friendly_llm_error(err: &LlmError) -> String {
     match err {
         LlmError::Status { status, body } => {
             let detail = extract_provider_error_message(body);
+            let detail = detail.trim_end_matches('.');
             let with_detail = |prefix: &str, hint: &str| {
                 if detail.is_empty() { format!("{prefix} (HTTP {status}). {hint}") }
                 else { format!("{prefix} (HTTP {status}): {detail}. {hint}") }
             };
             match *status {
-                401 => with_detail("Authentication failed", "Check your API key or sign-in credentials (/model or Settings)."),
+                401 => with_detail("Authentication failed", "Check your API key or sign-in credentials."),
                 403 => with_detail("Access denied", "Verify API key permissions, billing, or account/region access."),
                 404 => with_detail("Model or endpoint not found", "Check the configured model ID and provider base URL."),
                 408 => with_detail("Provider request timed out", "Please retry or check network connectivity."),
@@ -150,6 +154,7 @@ pub fn format_user_friendly_llm_error(err: &LlmError) -> String {
         LlmError::Cancelled => "Request cancelled.".into(),
         LlmError::RepetitiveReasoning => "Model entered a repetitive reasoning loop and was stopped.".into(),
         LlmError::Wire(m) => format!("Provider stream error: {}", extract_provider_error_message(m)),
+        LlmError::Agent(m) => extract_provider_error_message(m),
         LlmError::Media(m) => format!("Media attachment error: {m}"),
         LlmError::Io(e) => format!("Stream I/O error: {e}"),
         LlmError::Json(e) => format!("Invalid JSON response from provider: {e}"),
@@ -201,6 +206,7 @@ impl From<&LlmError> for nola_types::CanonicalError {
             LlmError::Wire(body) if is_invalid_request_envelope(body) =>
                 ("invalid_request", ErrorCategory::Validation, None, false, RecoveryAction::EditAndRetry, true),
             LlmError::Wire(_) => ("upstream_wire_error", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),
+            LlmError::Agent(_) => ("agent_failed", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),
             LlmError::Media(_) => ("invalid_media", ErrorCategory::Validation, None, false, RecoveryAction::EditAndRetry, true),
             LlmError::Io(_) => ("network_io_error", ErrorCategory::Network, None, true, RecoveryAction::CheckNetwork, true),
             LlmError::Json(_) => ("upstream_invalid_json", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),

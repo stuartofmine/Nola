@@ -2348,7 +2348,7 @@ impl TuiApp {
 
         if self.interactive {
             let engine = Arc::clone(&self.engine);
-            let pin_new_model = self.pin_new_model;
+            let (pin_new_model, locale) = (self.pin_new_model, self.locale);
             let tx = self.worker_tx.clone();
             thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2357,7 +2357,7 @@ impl TuiApp {
                         rt_ev.apply_event(&conv_ev, &ev);
                         let _ = tx_ev.send(WorkerMsg::AgentEvent(ev));
                     });
-                    finalize_runtime_turn(&rt, &rt_conv_id, res)
+                    finalize_runtime_turn(&rt, &rt_conv_id, res, locale)
                 }));
                 let (result, tools) = outcome.unwrap_or_else(|p| {
                     let msg = p
@@ -2412,7 +2412,7 @@ impl TuiApp {
                 }
             });
             drop((printer, rows));
-            let (result, tools) = finalize_runtime_turn(&rt, &rt_conv_id, res);
+            let (result, tools) = finalize_runtime_turn(&rt, &rt_conv_id, res, self.locale);
             drop(slot);
             self.finish_turn(result, tools);
         }
@@ -5471,9 +5471,9 @@ fn split_subcmd(rest: &str) -> (&str, &str) {
 }
 
 fn finalize_runtime_turn(
-    rt: &nola_engine::ConversationRuntime, conv_id: &str, res: Result<AgentRunResult, nola_engine::AgentError>,
+    rt: &nola_engine::ConversationRuntime, conv_id: &str, res: Result<AgentRunResult, nola_engine::AgentError>, locale: TuiLocale,
 ) -> (Result<AgentRunResult, String>, Vec<ToolCallRecord>) {
-    let result = res.map_err(|error| error.user_friendly_message());
+    let result = res.map_err(|error| crate::reasons::told(error, locale).user_message);
     let artifact = match &result {
         Ok(ok) => rt.finish_turn_ok(conv_id, &ok.final_text, ok.usage.clone(), ok.cancelled),
         Err(msg) => rt.finish_turn_error(conv_id, msg.clone()),
@@ -6663,7 +6663,7 @@ pub(crate) fn format_relative_time(updated_at_ms: i64, now_ms: i64, locale: TuiL
 pub(crate) fn session_message_count_and_preview(store: &Store, sid: &str) -> (usize, String) {
     let messages = crate::web_api::reconstruct_v2_messages_only(store, sid);
     let preview = messages.iter().rev().find_map(|message| {
-        let compact = message.str_any(&["content", "text"])?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let compact = ["content", "text", "error"].iter().find_map(|key| message.str_non_empty(&[key]))?.split_whitespace().collect::<Vec<_>>().join(" ");
         (!compact.is_empty()).then(|| truncate_with_ellipsis(&sanitize_display_text(&compact), 96))
     }).unwrap_or_default();
     (if messages.is_empty() { session_message_count(store, sid) } else { messages.len() }, preview)

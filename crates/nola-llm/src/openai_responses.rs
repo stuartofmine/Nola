@@ -22,7 +22,7 @@ use crate::adapter::{
 use crate::openai_chat::parse_openai_usage;
 use crate::streaming::{
     allows_tool_calls, bearer_headers, build_continuation, finalize_partial_tool_calls,
-    for_each_sse_frame, non_empty_string, normalized_media_mime, owned_str, resolve_v1_endpoint,
+    for_each_sse_frame, non_empty_string, normalized_media_mime, owned_str, reported_error, resolve_v1_endpoint,
     str_field, validate_request_media, SseFrame, SseResponseAccumulator,
 };
 
@@ -414,32 +414,7 @@ pub(crate) fn parse_responses_sse(
             .unwrap_or("");
         match kind {
             "error" | "response.failed" => {
-                let err_obj = payload
-                    .get("error")
-                    .or_else(|| payload.get("response").and_then(|r| r.get("error")))
-                    .unwrap_or(&payload);
-                let err_code = str_field(err_obj, "code")
-                    .or_else(|| str_field(err_obj, "type"))
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let transient_status = match err_code.as_str() {
-                    "rate_limit_exceeded" | "rate_limit_error" => Some(429),
-                    "server_error" | "overloaded_error" | "service_unavailable"
-                    | "api_connection_error" | "internal_error" => Some(503),
-                    "timeout" | "request_timeout" => Some(504),
-                    _ => err_obj
-                        .get("status")
-                        .and_then(Value::as_u64)
-                        .and_then(|s| u16::try_from(s).ok())
-                        .filter(|s| matches!(*s, 408 | 429 | 500 | 502 | 503 | 504 | 529)),
-                };
-                if let Some(status) = transient_status {
-                    return Err(LlmError::Status {
-                        status,
-                        body: format!("responses SSE error ({kind}): {payload}"),
-                    });
-                }
-                return Err(LlmError::Wire(format!("responses SSE error ({kind}): {payload}")));
+                return Err(reported_error(&payload).unwrap_or_else(|| LlmError::Wire(payload.to_string())));
             }
             "response.output_text.delta" => {
                 if let Some(d) = str_field(&payload, "delta") {

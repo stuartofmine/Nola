@@ -28,7 +28,7 @@ use crate::adapter::{
 };
 use crate::streaming::{
     allows_tool_calls, build_continuation, for_each_sse_frame, json_headers, non_empty_string,
-    normalized_media_mime, owned_str, str_field, u64_field,
+    normalized_media_mime, owned_str, reported_error, str_field, u64_field,
     validate_request_media, SseFrame, SseResponseAccumulator,
 };
 
@@ -525,19 +525,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                 .or(event.as_deref())
                 .unwrap_or("");
             match kind {
-                "error" => {
-                    let err_type = payload
-                        .get("error")
-                        .and_then(|e| str_field(e, "type"))
-                        .unwrap_or("");
-                    let body = format!("anthropic SSE error: {payload}");
-                    return match err_type {
-                        "overloaded_error" => Err(LlmError::Status { status: 529, body }),
-                        "rate_limit_error" => Err(LlmError::Status { status: 429, body }),
-                        "api_error" => Err(LlmError::Status { status: 500, body }),
-                        _ => Err(LlmError::Wire(body)),
-                    };
-                }
+                "error" => return Err(reported_error(&payload).unwrap_or_else(|| LlmError::Wire(payload.to_string()))),
                 "message_stop" => acc.saw_terminal = true,
                 "message_start" => {
                     if let Some(m) = payload.get("message") {

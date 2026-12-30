@@ -29,7 +29,7 @@ use crate::adapter::{
 };
 use crate::streaming::{
     allows_tool_calls, bearer_headers, finalize_partial_tool_calls, for_each_sse_frame,
-    normalized_media_mime, owned_str, resolve_v1_endpoint, str_field, validate_request_media,
+    normalized_media_mime, owned_str, reported_error, resolve_v1_endpoint, str_field, validate_request_media,
     SseFrame, SseResponseAccumulator,
 };
 
@@ -470,7 +470,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             .get("choices")
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
-            .ok_or_else(|| LlmError::Wire("chat completion response missing choices[0]".into()))?;
+            .ok_or_else(|| reported_error(body).unwrap_or_else(|| LlmError::Wire("chat completion response missing choices[0]".into())))?;
         let msg = choice
             .get("message")
             .ok_or_else(|| LlmError::Wire("chat completion choice missing message".into()))?;
@@ -531,9 +531,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 }
                 SseFrame::Json { payload, .. } => payload,
             };
-            if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
-                return Err(LlmError::Wire(format!("chat SSE error frame: {err}")));
-            }
+            if let Some(error) = reported_error(&chunk) { return Err(error); }
             acc.set_id_if_none(str_field(&chunk, "id"));
             acc.set_model_if_none(str_field(&chunk, "model"));
             if let Some(u) = chunk.get("usage").filter(|v| v.is_object()) {

@@ -288,6 +288,7 @@ fn should_try_fallback(err: &LlmError) -> bool {
         | LlmError::RepetitiveReasoning
         | LlmError::Media(_)
         | LlmError::Wire(_)
+        | LlmError::Agent(_)
         | LlmError::Json(_) => false,
     }
 }
@@ -836,8 +837,8 @@ impl LlmClient {
                                                     true
                                                 }
                                             }
-                                            LlmError::Status { status, .. } => {
-                                                is_retryable_status(*status)
+                                            LlmError::Status { status, body } => {
+                                                is_retryable_status(*status) && !is_quota_exhausted(*status, body)
                                             }
                                             other => is_broken_stream(other),
                                         } =>
@@ -846,11 +847,11 @@ impl LlmClient {
                                     {
                                         timeout_retries_used += 1;
                                     }
-                                    let status = match &err {
-                                        LlmError::Status { status, .. } => Some(*status),
-                                        _ => None,
+                                    let (status, asked) = match &err {
+                                        LlmError::Status { status, body } => (Some(*status), requested_delay_ms(&Default::default(), body)),
+                                        _ => (None, None),
                                     };
-                                    let delay_ms = retry_backoff_ms(attempt);
+                                    let delay_ms = asked.unwrap_or_else(|| retry_backoff_ms(attempt));
                                     last_err = Some(err);
                                     if let Some(reset_cb) = &call_params.on_stream_reset {
                                         reset_cb();

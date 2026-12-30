@@ -23,6 +23,8 @@ mod worker_lease;
 mod tool_activity;
 #[path = "real_runtime_e2e/dispatch.rs"]
 mod dispatch;
+#[path = "real_runtime_e2e/failed_replies.rs"]
+mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
 #[path = "real_runtime_e2e/shared_state.rs"]

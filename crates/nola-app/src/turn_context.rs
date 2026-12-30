@@ -1147,5 +1147,6 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     if lower.contains("timed out") || lower.contains("timeout") || lower.contains("connection refused") {
         return nola_llm::LlmError::Http(msg);
     }
-    nola_llm::LlmError::Wire(msg)
+    // An agent can pass on the error envelope of its provider.
+    if msg.trim_start().starts_with('{') { nola_llm::LlmError::Wire(msg) } else { nola_llm::LlmError::Agent(msg) }
 }

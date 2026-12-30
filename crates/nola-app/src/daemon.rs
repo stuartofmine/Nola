@@ -1145,7 +1145,7 @@ fn reader_locale(args: &Value) -> Option<crate::tui::i18n::TuiLocale> {
 
 fn orchestration_error(args: &Value, reason: String) -> (&'static str, String) {
     let code = if reason.ends_with("not found") { "not_found" } else { "orchestration_error" };
-    (code, crate::orchestrator::view::explain(&reason, crate::continuity::locale(args.str_non_empty(&["locale"]))))
+    (code, crate::reasons::explain(&reason, crate::continuity::locale(args.str_non_empty(&["locale"]))))
 }
 
 pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, args: &Value) -> Result<Value, (&'static str, String)> {

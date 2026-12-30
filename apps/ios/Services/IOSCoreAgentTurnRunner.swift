@@ -193,7 +193,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "conversation_id": conversationID, "run_id": runID, "user_message_id": userMessageID,
             "assistant_message_id": assistantMessageID, "prompt": prompt, "resume": true,
             "mobile_safe_builtins": true, "publish_live_journal": true, "persist_user_message": true,
-            "stream": true, "route": route, "device_tools": tools,
+            "stream": true, "route": route, "device_tools": tools, "locale": ComposerCommand.locale,
             // iOS schedules data sources and tasks itself. Nothing here would ever run a Core automation.
             "disable_builtin_tools": ["automation_manage"],
         ]

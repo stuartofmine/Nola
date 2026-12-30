@@ -18,6 +18,31 @@ use crate::adapter::{
 };
 use crate::sse::{ReasoningProgressGuard, SseReader};
 
+/// The error a provider reports inside an answer that began with HTTP 200, as gateways do. It counts
+/// like the same error with a status of its own, so a rate limit or an overload is tried again.
+pub(crate) fn reported_error(payload: &Value) -> Option<LlmError> {
+    let error = [payload.get("error"), payload.pointer("/response/error")].into_iter().flatten().find(|e| !e.is_null())
+        .or_else(|| matches!(str_field(payload, "type"), Some("error" | "response.failed")).then_some(payload))?;
+    let number = |key: &str| error.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        .and_then(|code| u16::try_from(code).ok()).filter(|code| (400..600).contains(code));
+    let named = || ["code", "type", "status"].iter().filter_map(|key| str_field(error, key)).find_map(|name| Some(match name.to_ascii_lowercase().as_str() {
+        "rate_limit_exceeded" | "rate_limit_error" | "too_many_requests" | "insufficient_quota" | "resource_exhausted" => 429,
+        "overloaded_error" | "overloaded" | "engine_overloaded" => 529,
+        "server_error" | "service_unavailable" | "unavailable" | "api_connection_error" | "internal_error" => 503,
+        "api_error" | "internal_server_error" | "internal" => 500,
+        "timeout" | "request_timeout" | "deadline_exceeded" => 504,
+        "authentication_error" | "invalid_api_key" | "unauthenticated" => 401,
+        "permission_error" | "permission_denied" => 403,
+        "context_length_exceeded" => 400,
+        _ => return None,
+    }));
+    let body = serde_json::json!({"error": error}).to_string();
+    Some(match number("status").or_else(|| number("code")).or_else(named) {
+        Some(status) => LlmError::Status { status, body },
+        None => LlmError::Wire(body),
+    })
+}
+
 pub(crate) fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
