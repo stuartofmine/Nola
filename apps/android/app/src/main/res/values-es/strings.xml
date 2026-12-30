@@ -1354,12 +1354,13 @@
     <string name="settings_about_me">Sobre mí</string>
     <string name="settings_about_created_by">Creado por Gao.</string>
     <string name="chat_queue_header">En cola · %1$d</string>
+    <string name="chat_queue_paused">Cola en pausa · %1$d</string>
     <string name="chat_queue_text_only">La cola y /now solo admiten texto sin formato. Envía los adjuntos y las @menciones directamente después de la respuesta.</string>
     <string name="chat_queue_empty">La cola está vacía. Escribe un mensaje después de /now.</string>
     <string name="chat_queue_send">Añadir a la cola</string>
     <string name="chat_queue_steer_now">Enviar ahora</string>
     <string name="chat_queue_interrupt_send">Detener y enviar</string>
-    <string name="chat_queue_stale">Cambió la cola de mensajes. Se pausó el envío automático. Revisa la cola.</string>
+    <string name="chat_queue_stale">No se envió: la cola acaba de cambiar en otro sitio. Revísala e inténtalo de nuevo.</string>
     <string name="chat_queue_remove">Quitar de la cola</string>
     <string name="models_subagent_routing_title">Modelos de subagentes</string>
     <string name="models_subagent_routing_subtitle">Los subagentes usan el modelo del chat actual de forma predeterminada. Cambia solo las opciones que necesiten otro modelo.</string>

@@ -994,6 +994,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let caller = turn_caller(&request);
             nola_engine::runtime::HostSend {
                 locale: caller.locale.code().into(), paired_mobile: caller.paired_mobile, local_trust: caller.local_trust,
+                execution_backend: body.str_non_empty(&["execution_backend"]).map(ToString::to_string),
             }
         });
         let left_to_host = host.is_some();
@@ -2076,7 +2077,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if saved["identity"] != *identity || identity["source_host_id"] != host_id.as_str() || identity["conversation_id"] != id {
                     return reply_err(req, 409, "submission_identity_mismatch", crypto_tok);
                 }
-                let cancelled = (current.as_ref().and_then(Value::as_str) == Some(run)).then(|| conversation_runtime.request_cancel(&id)).unwrap_or(false);
+                let runs = current.as_ref().and_then(Value::as_str) == Some(run);
+                if runs { let _ = crate::runtime_state::queue::Queue::new(&store, conversation_runtime, &id).hold(false, None); }
+                let cancelled = runs && conversation_runtime.request_cancel(&id);
                 return reply(req, 200, &json!({"cancelled": cancelled}));
             }
             reply(req, 200, &json!({"ok": true, "cancelled": conversation_runtime.request_cancel(&id)}));

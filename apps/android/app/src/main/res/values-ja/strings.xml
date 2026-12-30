@@ -1356,12 +1356,13 @@
     <string name="settings_about_me">制作者について</string>
     <string name="settings_about_created_by">Gao によって制作されました。</string>
     <string name="chat_queue_header">待機キュー · %1$d</string>
+    <string name="chat_queue_paused">送信待ちを一時停止中 · %1$d</string>
     <string name="chat_queue_text_only">キューと /now はテキスト専用です。添付ファイルや @メンションは応答後に直接送信してください。</string>
     <string name="chat_queue_empty">キューは空です。/now の後にメッセージを入力してください。</string>
     <string name="chat_queue_send">キューに追加</string>
     <string name="chat_queue_steer_now">今すぐ送信</string>
     <string name="chat_queue_interrupt_send">中断して送信</string>
-    <string name="chat_queue_stale">送信待ちの内容が変わったため、自動送信を一時停止しました。キューを確認してください。</string>
+    <string name="chat_queue_stale">送信していません。キューがほかの場所で変更されました。確認してからもう一度お試しください。</string>
     <string name="chat_queue_remove">キューから削除</string>
     <string name="models_subagent_routing_title">サブエージェントのモデル</string>
     <string name="models_subagent_routing_subtitle">通常は現在の会話のモデルを使います。別のモデルを使いたい作業の項目だけ変更してください。</string>

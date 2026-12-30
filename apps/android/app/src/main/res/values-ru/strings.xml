@@ -1354,12 +1354,13 @@
     <string name="settings_about_me">Обо мне</string>
     <string name="settings_about_created_by">Создано Gao.</string>
     <string name="chat_queue_header">Очередь · %1$d</string>
+    <string name="chat_queue_paused">Очередь приостановлена · %1$d</string>
     <string name="chat_queue_text_only">В очередь и через /now можно отправить только текст. Отправьте вложения и @упоминания напрямую после ответа.</string>
     <string name="chat_queue_empty">Очередь пуста. Введите сообщение после /now.</string>
     <string name="chat_queue_send">В очередь</string>
     <string name="chat_queue_steer_now">Отправить сейчас</string>
     <string name="chat_queue_interrupt_send">Остановить и отправить</string>
-    <string name="chat_queue_stale">Очередь изменилась. Автоматическая отправка приостановлена. Проверьте очередь.</string>
+    <string name="chat_queue_stale">Не отправлено: очередь только что изменили в другом месте. Проверьте её и попробуйте снова.</string>
     <string name="chat_queue_remove">Убрать из очереди</string>
     <string name="models_subagent_routing_title">Модели субагентов</string>
     <string name="models_subagent_routing_subtitle">По умолчанию субагенты используют модель текущего чата. Измените только те настройки, для которых нужна другая модель.</string>

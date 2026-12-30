@@ -243,6 +243,23 @@ fn real_queued_messages_go_on_without_a_client_and_stand_still_when_they_should(
     chat.rests_with(&[]);
     assert_eq!(chat.said(), ["hold in the terminal", "re: hold in the terminal", "after the terminal", "re: after the terminal"]);
 
+    // A phone can choose an agent only for itself. The host sends the message with that one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let agent = home.join("agent");
+        std::fs::write(&agent, concat!("#!/bin/sh\ncase \"$*\" in *--version*) echo '2.0.0 (Claude Code)'; exit 0;; esac\nread -r line\n",
+            "echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}'\necho '{\"type\":\"result\",\"result\":\"from the agent\"}'\n")).unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        host.send("PUT", "execution-backends/claude_code/profile", json!({"custom_binary_path": agent}));
+        let chat = host.chat();
+        chat.ask("hold for the agent");
+        chat.send("POST", "queue", json!({"content": "with my agent", "host_send": true, "execution_backend": "claude_code"}));
+        host.allow("for the agent");
+        chat.rests_with(&[]);
+        assert_eq!(chat.said(), ["hold for the agent", "re: hold for the agent", "with my agent", "from the agent"]);
+    }
+
     // A second host on the same data, such as the Mac app, does not stop what the first one sends.
     let chat = host.chat();
     chat.ask("hold for the second host");

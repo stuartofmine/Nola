@@ -1354,12 +1354,13 @@
     <string name="settings_about_me">À propos de moi</string>
     <string name="settings_about_created_by">Créé par Gao.</string>
     <string name="chat_queue_header">File d\u2019attente · %1$d</string>
+    <string name="chat_queue_paused">File en pause · %1$d</string>
     <string name="chat_queue_text_only">La file et /now acceptent uniquement du texte brut. Envoyez les pièces jointes ou @mentions directement après la réponse.</string>
     <string name="chat_queue_empty">La file est vide. Saisissez un message après /now.</string>
     <string name="chat_queue_send">Mettre en file</string>
     <string name="chat_queue_steer_now">Envoyer maintenant</string>
     <string name="chat_queue_interrupt_send">Arrêter et envoyer</string>
-    <string name="chat_queue_stale">La file d’attente a changé. L’envoi automatique est suspendu. Vérifiez les messages en attente.</string>
+    <string name="chat_queue_stale">Non envoyé : la file vient de changer ailleurs. Vérifiez-la et réessayez.</string>
     <string name="chat_queue_remove">Retirer de la file</string>
     <string name="models_subagent_routing_title">Modèles des sous-agents</string>
     <string name="models_subagent_routing_subtitle">Par défaut, les sous-agents utilisent le modèle de la conversation en cours. Modifiez uniquement les options qui nécessitent un autre modèle.</string>

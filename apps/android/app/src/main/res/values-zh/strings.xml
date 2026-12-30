@@ -1354,12 +1354,13 @@
     <string name="settings_about_me">关于我</string>
     <string name="settings_about_created_by">由 Gao 创造。</string>
     <string name="chat_queue_header">待处理队列 · %1$d</string>
+    <string name="chat_queue_paused">队列已暂停 · %1$d</string>
     <string name="chat_queue_text_only">队列和 /now 只支持纯文本。附件或 @专家请在空闲时直接发送。</string>
     <string name="chat_queue_empty">队列为空。请在 /now 后输入要发送的消息。</string>
     <string name="chat_queue_send">加入队列</string>
     <string name="chat_queue_steer_now">立即发送</string>
     <string name="chat_queue_interrupt_send">中断并发送</string>
-    <string name="chat_queue_stale">待发送消息已变化，自动发送已暂停。请检查队列。</string>
+    <string name="chat_queue_stale">没有发送：队列刚在别处变动过。请核对后再试。</string>
     <string name="chat_queue_remove">移出队列</string>
     <string name="models_subagent_routing_title">子代理模型</string>
     <string name="models_subagent_routing_subtitle">子代理默认使用当前会话的模型。需要为某类任务换模型时，只改对应的一项即可。</string>

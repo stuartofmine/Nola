@@ -124,11 +124,12 @@ impl Slot {
                 }
             }
         }
-        let HostSend { locale, paired_mobile, local_trust } = sender.clone();
+        let HostSend { locale, paired_mobile, local_trust, execution_backend } = sender.clone();
         let _host = crate::continuity::host_scope();
         let body = json!({
             "content": head.content, "queued_message_id": head.id,
             "keep_running_on_disconnect": true, "expert_dispatch": "main_agent",
+            "execution_backend": execution_backend,
         });
         let caller = TurnCaller { crypto_tok: None, paired_mobile, local_trust, locale: TuiLocale::from_lang_str(&locale) };
         // Every client follows the reply through the conversation, so nobody reads this stream.

@@ -500,9 +500,9 @@ class WebAgentProvider @Inject constructor(
 
     suspend fun mutateQueue(
         conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
-        value: String, configuration: Config, expectedRunId: String? = null,
+        value: String, configuration: Config, expectedRunId: String? = null, hostSendsWith: String? = null,
     ) = webHostApi.mutateQueue(configuration.hostBaseUrl, configuration.token, conversationId, action,
-        value, configuration.pinnedCertificateSha256, expectedRunId)
+        value, configuration.pinnedCertificateSha256, expectedRunId, hostSendsWith)
 
     suspend fun conversationPermissionMode(conversationId: String, configuration: Config): AndroidAgentPermissionMode =
         withConfig(configuration) { webHostApi.conversationPermissionMode(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }

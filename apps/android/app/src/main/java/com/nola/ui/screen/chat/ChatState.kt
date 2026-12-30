@@ -292,6 +292,11 @@ internal val ChatUiState.queueTargetRunId: String?
         else -> ""
     }
 
+/** Reading a chat from the computer also keeps the composer busy, but there is nothing to stop then. */
+internal val ChatUiState.hasReplyToStop: Boolean
+    get() = processingState.isStreaming ||
+        processingState.isGenerating && (activeResponseId != null || queuedMessages.firstOrNull()?.hostSend == true)
+
 internal fun ChatUiState.beginAssistantTurn(
     responseId: String,
     startedAt: Long,

@@ -448,7 +448,13 @@ class ChatViewModel @Inject constructor(
                     if (traceQueue) android.util.Log.d("ConversationQueue", "Dispatch $action remote=" + (host != null))
                     if (host != null) {
                         continuity.ensureWritable(id)
-                        webAgentProvider.mutateQueue(host.id, action, value, host.config, expectedRunId)
+                        // The computer goes on with the queue while this app is closed. Only a
+                        // message that may use the tools of this phone has to wait for the phone.
+                        val lendsTools = prefs.hostDeviceGrants.first().let {
+                            it.enabled && it.identity.isNotBlank() && it.identity == host.config.expectedHostId
+                        }
+                        val sender = owner.value.currentExecutionBackend.takeIf { session?.directHostHistory == true && !lendsTools }
+                        webAgentProvider.mutateQueue(host.id, action, value, host.config, expectedRunId, hostSendsWith = sender)
                     } else {
                         when (action) {
                             QueueAction.Enqueue -> applicationRuntime.enqueueConversationMessage(id, value)
@@ -476,7 +482,8 @@ class ChatViewModel @Inject constructor(
                     if (session.queueWindow != window) session.queuedHere.clear()
                     session.queueWindow = window
                     session.queuedHere.retainAll(result.queuedMessages.map { it.id }.toSet())
-                    if (action == QueueAction.Enqueue && response != null && response == owner.value.activeResponseId &&
+                    if (result.item?.hostSend == true) followHostQueue(session, id)
+                    else if (action == QueueAction.Enqueue && response != null && response == owner.value.activeResponseId &&
                         owner.value.processingState.isGenerating && !session.successorCancellationRequested) {
                         result.item?.let { session.queuedHere.add(it.id) }
                     }
@@ -546,12 +553,20 @@ class ChatViewModel @Inject constructor(
             queuedContinuation = if (continueBatch) session.queuedHere.drop(1) else emptyList())
     }
 
+    /** The computer sends the next message. This page goes over to its reply, unless a reply still runs. */
+    private fun followHostQueue(session: ChatRunSession, id: String) {
+        val configuration = session.configuration ?: return
+        if (session.state.value.conversationId == id) runRegistry.enter(session) {
+            observeDirectHostHistory(id, configuration, afterReply = true)
+        }
+    }
+
     // A loading screen, a failed stream and a stopped turn can all become idle.
     // Only a verified successful completion can advance ordinary queued text.
     private fun advanceQueuedAfterSuccess(session: ChatRunSession) {
         val state = session.state.value
         val id = state.conversationId ?: return
-        val item = state.queuedMessages.firstOrNull() ?: return
+        val item = state.queuedMessages.firstOrNull()?.takeIf { !it.hostSend } ?: return
         if (!session.dispatchStarted || session.successorCancellationRequested || session.queuedMessageId != null ||
             session.steerRequest?.isActive == true || item.mode != "queue" ||
             state.processingState != ProcessingState.Idle || !state.error.isNullOrBlank() || state.queueErrorRes != null) return
@@ -564,7 +579,7 @@ class ChatViewModel @Inject constructor(
 
     /** Only the item explicitly chosen by the user can follow an interrupted turn. */
     fun sendSteeredMessage(id: String, responseId: String?, result: ConversationQueueResponse) {
-        val target = result.item?.id ?: return
+        val target = result.item?.takeIf { !it.hostSend }?.id ?: return
         val session = runRegistry.find(composerDrafts.ownerKey(id)) ?: return
         val state = session.state.value
         if (state.conversationId != id || displayedState.value.conversationId != id ||
@@ -3062,7 +3077,10 @@ class ChatViewModel @Inject constructor(
     private val RemoteRunObservation.sealKind: String?
         get() = terminalSeal?.get("result")?.jsonObject?.get("value")?.jsonObject?.get("kind")?.jsonPrimitive?.content
 
-    private fun observeDirectHostHistory(localId: String, configuration: WebAgentProvider.Config, afterSend: Boolean = false) {
+    /** [afterReply]: a reply of this page has just ended, and the computer may go on with the queue. */
+    private fun observeDirectHostHistory(
+        localId: String, configuration: WebAgentProvider.Config, afterSend: Boolean = false, afterReply: Boolean = false,
+    ) {
         val session = executionSession
         val markOpening = historyOpeningTrace(enabled = !afterSend)
         if (session.directHistoryJob?.isActive == true || session.runtime.hasOutstandingGeneration()) return
@@ -3097,14 +3115,17 @@ class ChatViewModel @Inject constructor(
                         identity.conversationId == remoteId)
                     session.directPrepared = bound
                 }
-                var checkExists = true
+                var checkExists = !afterReply
+                var queue = _uiState.value.queuedMessages
+                // Another reply came after the one that this phone asked for. Its receipt says nothing more.
+                var superseded = afterReply
                 var mayAdvance = sentIdentity != null && identity == sentIdentity
                 // The running reply on the screen. While it goes on, only its own changes are read.
                 var shown: com.nola.data.remote.api.WebHostChatHistory? = null
                 while (current()) {
                     var sealKind: String? = null
                     var observedProgress: ReplyProgress? = null
-                    if (bound != null && identity != null && shown == null) {
+                    if (bound != null && identity != null && shown == null && !superseded) {
                         val digest = checkNotNull(bound.requestDigest)
                         val result = webAgentProvider.submissionTransport(configuration)(
                             remoteSubmissionReconciliationRequest(identity, digest)).getValue("result").jsonObject
@@ -3150,8 +3171,29 @@ class ChatViewModel @Inject constructor(
                         shown = null
                         continue
                     }
+                    if (snapshot.active && snapshot.runId != null && snapshot.runId != identity?.submissionId) {
+                        superseded = true
+                        mayAdvance = false
+                        sealKind = null
+                    }
                     val active = snapshot.active || sealKind == "pending"
-                    if (snapshot.active && snapshot.runId != identity?.submissionId) mayAdvance = false
+                    val shownQueue = _uiState.value.queuedMessages
+                    if (shown == null) {
+                        val next = queue.firstOrNull()?.takeIf { it.hostSend }?.id
+                        queue = runCancellable {
+                            webAgentProvider.getConversationRuntimeSnapshot(remoteId, configuration).queuedMessages
+                        }.getOrNull() ?: shownQueue
+                        if (!current()) return@launch
+                        // It went right between the two reads. Read again, so that it is never out of sight.
+                        if (!active && next != null && queue.none { it.id == next }) continue
+                    }
+                    fun ChatUiState.currentQueue() = if (queuedMessages == shownQueue) queue else queuedMessages
+                    if (!active && !checkExists && queue.firstOrNull()?.hostSend == true) {
+                        // Right between two replies the page stays as it is.
+                        _uiState.update { it.copy(processingState = ProcessingState.BuildingContext, queuedMessages = it.currentQueue()) }
+                        delay(120)
+                        continue
+                    }
                     if (!active && sealKind != null) session.v2TurnCompleted = true
                     if (!active || saved == null && checkExists) {
                         rememberHostSession(configuration.expectedHostId, localId, remoteId, snapshot.messages)
@@ -3168,7 +3210,8 @@ class ChatViewModel @Inject constructor(
                     permissionSession.setHostRequests(permissionSession.hostRequests().filter { it.id in asked })
                     _uiState.update { state ->
                         val failedBySeal = sealKind in setOf("failed", "blocked", "incomplete")
-                        val hadStreamError = !state.error.isNullOrBlank()
+                        val nextReply = superseded && snapshot.active && snapshot.runId != state.activeTurnId
+                        val hadStreamError = !nextReply && !state.error.isNullOrBlank()
                         val hasTrailingAssistantText = snapshot.messages.lastOrNull()?.let { last ->
                             last.role == ChatRole.assistant && last.text.isNotBlank()
                         } == true
@@ -3191,6 +3234,7 @@ class ChatViewModel @Inject constructor(
                         state.copy(
                             v2SessionId = remoteId,
                             messages = snapshot.messages,
+                            queuedMessages = state.currentQueue(),
                             currentExecutionBackend = snapshot.executionBackend?.takeIf { continuity.owns(localId) }
                                 ?: state.currentExecutionBackend,
                             v2UiSurfaces = snapshot.surfaces,
@@ -5909,7 +5953,8 @@ class ChatViewModel @Inject constructor(
         // cleared activeResponseId. Do not fetch and replace that history again.
         // Only a locally queued continuation needs the exact Host seal.
         val queued = session.queuedHere.firstOrNull()
-        if (awaitingTerminal || (session.v2TurnCompleted && streamPermitsAdvance && queued != null)) {
+        val sendsNext = session.v2TurnCompleted && streamPermitsAdvance && queued != null
+        if (awaitingTerminal || sendsNext || session.directHostHistory) {
             if (awaitingTerminal) session.v2DeltaCoalescer.flush(session.state)
             val scope = executionScope
             kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion { failure ->
@@ -5922,6 +5967,11 @@ class ChatViewModel @Inject constructor(
                             afterSend = failure == null && streamPermitsAdvance)
                         return@launch
                     }
+                    if (session.state.value.queuedMessages.firstOrNull()?.hostSend == true) {
+                        observeDirectHostHistory(convId, configuration, afterReply = true)
+                        return@launch
+                    }
+                    if (!sendsNext) return@launch
                     if (failure != null || session.successorCancellationRequested || session.queuedHere.firstOrNull() != queued ||
                         session.queueWindow != conversationLoads.currentGeneration()) return@launch
                     val observation = runCancellable { observePairedRun(configuration, frozen.identity) }.getOrElse {
@@ -6622,17 +6672,20 @@ class ChatViewModel @Inject constructor(
             val local = observed.conversationId
             val run = observed.activeTurnId?.takeIf(String::isNotBlank)
             val remote = observed.v2SessionId?.takeIf(String::isNotBlank)
-            if (local != null && remote != null && run != null && continuity.owns(local) &&
-                direct?.identity?.submissionId != run) {
-                // The Host started this run before the phone took over. Never fall back to
-                // conversation-wide cancellation: the Host may already be on the next turn.
-                fun sameTurn() = !session.retired && continuity.owns(local) &&
+            val borrowed = local != null && continuity.owns(local)
+            val observes = borrowed || !session.runtime.hasOutstandingGeneration()
+            // Right between two replies nothing runs yet, and Stop means the message that is about to go.
+            val hostSends = run == null && observed.queuedMessages.firstOrNull()?.hostSend == true
+            if (local != null && remote != null && observes && (run != null && direct?.identity?.submissionId != run || hostSends)) {
+                // The Host started this run by itself. Never fall back to conversation-wide
+                // cancellation: the Host may already be on the next turn.
+                fun sameTurn() = !session.retired && (!borrowed || continuity.owns(local)) &&
                     session.state.value.activeTurnId == run && session.state.value.activeResponseId == responseId
                 session.stopRequest = launchCancellable(executionScope, onError = {
                     if (sameTurn()) session.state.update { it.copy(error = unconfirmed) }
                 }) {
                     if (!sameTurn()) return@launchCancellable
-                    check(webAgentProvider.webHostApi.cancelHandoffRun(configuration, remote, run))
+                    check(webAgentProvider.webHostApi.stopHostRun(configuration, remote, run, borrowed))
                     // Leave the history observer attached until Core publishes the terminal state.
                 }
                 return
@@ -6671,6 +6724,8 @@ class ChatViewModel @Inject constructor(
                     else if (hasPartial) completeV2TurnState(stopped, local, remote, "", responseId, System.currentTimeMillis())
                     else stopped.resetTurnToIdle(thinkingFinished = true)
                 }
+                // Stop also holds what the computer would have sent next.
+                if (local != null && session.state.value.queuedMessages.isNotEmpty()) refreshQueue(session, local)
             }
             return
         }

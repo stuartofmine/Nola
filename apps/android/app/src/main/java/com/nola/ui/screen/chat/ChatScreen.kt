@@ -108,6 +108,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -2607,7 +2608,7 @@ internal fun ChatScreen(
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionBlocksSubmission && !composerDrafts.initializing.value,
                 awaitingAnswer = state.userQuestionQueue.isNotEmpty(),
-                isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating),
+                isGenerating = stopRecoveredRun != null || (presentationReady && state.hasReplyToStop),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
@@ -2657,7 +2658,7 @@ internal fun ChatScreen(
                         stopRecoveredRun()
                         return@sendOrStop
                     }
-                    val canStopGeneration = presentationReady && state.processingState.isGenerating
+                    val canStopGeneration = presentationReady && state.hasReplyToStop
                     if (canStopGeneration) {
                         if (!hasCurrentDraftScope()) return@sendOrStop
                         viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
@@ -3780,7 +3781,10 @@ internal fun ChatComposerBar(
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + expandVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
             exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + shrinkVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
         ) {
-            ComposerQueueTray(queuedMessages, queueInterrupts, queueBusy, onSteerQueuedNow, onRemoveQueued)
+            // While the tray folds away it still shows what it held.
+            val shownQueue = remember { arrayOf(queuedMessages) }
+            if (queuedMessages.isNotEmpty()) shownQueue[0] = queuedMessages
+            ComposerQueueTray(shownQueue[0], isGenerating, queueInterrupts, queueBusy, onSteerQueuedNow, onRemoveQueued)
         }
         val composerShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
         Column(
@@ -3942,6 +3946,7 @@ internal fun ChatComposerBar(
 @Composable
 private fun ComposerQueueTray(
     queuedMessages: List<QueuedMessageItem>,
+    replying: Boolean,
     queueInterrupts: Boolean,
     queueBusy: Boolean,
     onSteerQueuedNow: ((QueuedMessageItem) -> Unit)?,
@@ -3952,6 +3957,10 @@ private fun ComposerQueueTray(
     val haptics = rememberNolaHaptics()
     val overflow by remember(list) { derivedStateOf { list.canScrollBackward || list.canScrollForward } }
     val atEnd by remember(list) { derivedStateOf { list.canScrollBackward && !list.canScrollForward } }
+    // Nothing goes on by itself after Stop or a failed reply. The moment between two replies is not a pause.
+    val rests = !replying && queuedMessages.firstOrNull()?.hostSend == false
+    val paused by produceState(false, rests) { if (rests) delay(900); value = rests }
+    val reason = queuedMessages.firstOrNull()?.error?.takeIf { paused }
     val trayShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("chat.composer.queued-tray").clip(trayShape)
@@ -3976,7 +3985,7 @@ private fun ComposerQueueTray(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(stringResource(R.string.chat_queue_header, queuedMessages.size),
+                Text(stringResource(if (paused) R.string.chat_queue_paused else R.string.chat_queue_header, queuedMessages.size),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f))
                 if (overflow) {
@@ -3986,6 +3995,8 @@ private fun ComposerQueueTray(
                         contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
             }
+            if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
             LazyColumn(
                 Modifier.fillMaxWidth().padding(start = 12.dp).heightIn(max = row * rows).testTag("chat.queue.list"),
                 state = list,

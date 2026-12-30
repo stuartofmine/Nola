@@ -1354,12 +1354,13 @@
     <string name="settings_about_me">Über mich</string>
     <string name="settings_about_created_by">Erstellt von Gao.</string>
     <string name="chat_queue_header">Warteschlange · %1$d</string>
+    <string name="chat_queue_paused">Warteschlange pausiert · %1$d</string>
     <string name="chat_queue_text_only">Die Warteschlange und /now unterstützen nur reinen Text. Sende Anhänge und @Erwähnungen nach der Antwort direkt.</string>
     <string name="chat_queue_empty">Die Warteschlange ist leer. Gib nach /now eine Nachricht ein.</string>
     <string name="chat_queue_send">In Warteschlange</string>
     <string name="chat_queue_steer_now">Sofort senden</string>
     <string name="chat_queue_interrupt_send">Stoppen und senden</string>
-    <string name="chat_queue_stale">Die Warteschlange wurde geändert. Automatischer Versand pausiert. Prüfen Sie die Warteschlange.</string>
+    <string name="chat_queue_stale">Nicht gesendet: Die Warteschlange wurde gerade anderswo geändert. Prüfe sie und versuche es erneut.</string>
     <string name="chat_queue_remove">Aus Warteschlange entfernen</string>
     <string name="models_subagent_routing_title">Modelle für Unteragenten</string>
     <string name="models_subagent_routing_subtitle">Unteragenten nutzen standardmäßig das Modell des aktuellen Chats. Ändere nur die Einträge, für die du ein anderes Modell brauchst.</string>

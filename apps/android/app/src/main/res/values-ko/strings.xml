@@ -1345,12 +1345,13 @@
     <string name="settings_about_me">제작자 소개</string>
     <string name="settings_about_created_by">Gao가 만들었습니다.</string>
     <string name="chat_queue_header">대기열 · %1$d</string>
+    <string name="chat_queue_paused">대기열 일시 중지됨 · %1$d</string>
     <string name="chat_queue_text_only">대기열과 /now는 일반 텍스트만 지원해요. 첨부 파일과 @멘션은 답변이 끝난 후 직접 보내세요.</string>
     <string name="chat_queue_empty">대기열이 비었어요. /now 뒤에 메시지를 입력하세요.</string>
     <string name="chat_queue_send">대기열에 추가</string>
     <string name="chat_queue_steer_now">지금 전송</string>
     <string name="chat_queue_interrupt_send">중단 후 전송</string>
-    <string name="chat_queue_stale">대기 중인 메시지가 변경되어 자동 전송을 일시 중지했습니다. 대기열을 확인하세요.</string>
+    <string name="chat_queue_stale">보내지 않았습니다. 대기열이 방금 다른 곳에서 변경되었습니다. 확인한 뒤 다시 시도하세요.</string>
     <string name="chat_queue_remove">대기열에서 제거</string>
     <string name="models_subagent_routing_title">하위 에이전트 모델</string>
     <string name="models_subagent_routing_subtitle">기본적으로 현재 대화의 모델을 사용합니다. 다른 모델이 필요한 작업만 변경하세요.</string>

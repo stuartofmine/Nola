@@ -1365,12 +1365,13 @@
     <string name="settings_about_me">About Me</string>
     <string name="settings_about_created_by">Created by Gao.</string>
     <string name="chat_queue_header">Queued · %1$d</string>
+    <string name="chat_queue_paused">Queue paused · %1$d</string>
     <string name="chat_queue_text_only">The queue and /now only accept plain text. Send attachments or @mentions directly after the current reply.</string>
     <string name="chat_queue_empty">No messages are queued. Type a message after /now.</string>
     <string name="chat_queue_send">Queue message</string>
     <string name="chat_queue_steer_now">Send now</string>
     <string name="chat_queue_interrupt_send">Stop and send</string>
-    <string name="chat_queue_stale">The queue changed. Automatic sending is paused. Check your queued messages.</string>
+    <string name="chat_queue_stale">Not sent: the queue just changed somewhere else. Check it and try again.</string>
     <string name="chat_queue_remove">Remove from queue</string>
     <string name="models_subagent_routing_title">Subagent models</string>
     <string name="models_subagent_routing_subtitle">Subagents use the current chat model by default. Change only the options that need a different model.</string>

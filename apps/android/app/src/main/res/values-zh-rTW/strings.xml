@@ -1345,12 +1345,13 @@
     <string name="settings_about_me">關於我</string>
     <string name="settings_about_created_by">由 Gao 創造。</string>
     <string name="chat_queue_header">待處理佇列 · %1$d</string>
+    <string name="chat_queue_paused">佇列已暫停 · %1$d</string>
     <string name="chat_queue_text_only">佇列和 /now 僅支援純文字。附件或 @專家請在閒置時直接傳送。</string>
     <string name="chat_queue_empty">佇列是空的。請在 /now 後輸入要傳送的訊息。</string>
     <string name="chat_queue_send">加入佇列</string>
     <string name="chat_queue_steer_now">立即傳送</string>
     <string name="chat_queue_interrupt_send">中斷並傳送</string>
-    <string name="chat_queue_stale">待傳送的訊息已變更，自動傳送已暫停。請檢查佇列。</string>
+    <string name="chat_queue_stale">沒有傳送：佇列剛在別處變動過。請核對後再試。</string>
     <string name="chat_queue_remove">移出佇列</string>
     <string name="models_subagent_routing_title">子代理模型</string>
     <string name="models_subagent_routing_subtitle">子代理預設使用目前對話的模型。需要為特定任務更換模型時，只要調整對應的項目即可。</string>

@@ -1160,6 +1160,9 @@ pub struct HostSend {
     pub locale: String,
     pub paired_mobile: bool,
     pub local_trust: bool,
+    /// The agent chosen on that client, where the conversation does not name one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
 }
 
 /// Complete, client-agnostic snapshot of a conversation's live execution state.

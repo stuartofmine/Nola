@@ -61,6 +61,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -549,15 +550,16 @@ class WebHostApiService @Inject constructor(
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/cancel",
             JsonObject(emptyMap()), pinnedCertificateSha256)["cancelled"] == JsonPrimitive(true)
 
-    internal suspend fun cancelHandoffRun(host: WebAgentProvider.Config, id: String, runId: String): Boolean {
+    /** Stops a reply that the Host started by itself. Without [runId] it is the message that the Host is about to send. */
+    internal suspend fun stopHostRun(host: WebAgentProvider.Config, id: String, runId: String?, borrowed: Boolean): Boolean {
         val path = "chat/conversations/${encodeUrlSegment(id)}/cancel"
-        val lease = requireNotNull(handoffFor(host.hostBaseUrl, host.token, host.pinnedCertificateSha256, path))
-        require(host.expectedHostId == lease.host.expectedHostId && runId.isNotBlank())
+        val lease = if (borrowed) requireNotNull(handoffFor(host.hostBaseUrl, host.token, host.pinnedCertificateSha256, path)) else null
+        require((lease == null || host.expectedHostId == lease.host.expectedHostId) && runId?.isBlank() != true)
         val result = requestV2Json(HttpMethod.Post, host.hostBaseUrl, host.token, path, buildJsonObject {
             put("expected_host_id", host.expectedHostId)
-            put("expected_run_id", runId)
+            runId?.let { put("expected_run_id", it) }
         }, host.pinnedCertificateSha256, explicitLease = lease)
-        return result["cancelled"] == JsonPrimitive(true)
+        return runId == null || result["cancelled"] == JsonPrimitive(true)
     }
 
     suspend fun parseDocumentAttachment(
@@ -630,8 +632,10 @@ class WebHostApiService @Inject constructor(
 
     suspend fun mutateQueue(
         hostBaseUrl: String, token: String, conversationId: String, action: QueueAction,
-        value: String, pinnedCertificateSha256: String, expectedRunId: String? = null,
+        value: String, pinnedCertificateSha256: String, expectedRunId: String? = null, hostSendsWith: String? = null,
     ): com.nola.data.local.ConversationQueueResponse {
+        // The computer then sends the message when its turn comes, with this agent.
+        fun JsonObjectBuilder.leaveToHost() = hostSendsWith?.let { put("host_send", true); put("execution_backend", it) }
         val path = "chat/conversations/${encodeUrlSegment(conversationId)}/queue"
         val result = when (action) {
             QueueAction.Enqueue, QueueAction.EnqueueNow -> postV2Json(hostBaseUrl, token, path,
@@ -639,9 +643,10 @@ class WebHostApiService @Inject constructor(
                     put("content", value)
                     put("mode", if (action == QueueAction.EnqueueNow) "steer" else "queue")
                     if (action == QueueAction.EnqueueNow) expectedRunId?.let { put("expected_run_id", it) }
+                    leaveToHost()
                 }, pinnedCertificateSha256)
             QueueAction.Steer -> postV2Json(hostBaseUrl, token, "$path/${encodeUrlSegment(value)}/steer",
-                buildJsonObject { expectedRunId?.let { put("expected_run_id", it) } }, pinnedCertificateSha256)
+                buildJsonObject { expectedRunId?.let { put("expected_run_id", it) }; leaveToHost() }, pinnedCertificateSha256)
             QueueAction.Remove -> requestV2Json(HttpMethod.Delete, hostBaseUrl, token,
                 "$path/${encodeUrlSegment(value)}", pinnedCertificateSha256 = pinnedCertificateSha256, readDeleteResult = true)
         }
