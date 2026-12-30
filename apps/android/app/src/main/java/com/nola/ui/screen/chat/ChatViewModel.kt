@@ -421,8 +421,7 @@ class ChatViewModel @Inject constructor(
         fun clear(state: ChatUiState): ChatUiState =
             if (state.conversationId != id || state.queueErrorRes != expected.queueErrorRes) state
             else state.copy(queueErrorRes = null)
-        runRegistry.find(composerDrafts.ownerKey(id))?.state?.update(::clear)
-        displayedState.update(::clear)
+        updateChat(::clear)
     }
 
     private suspend fun mutateQueue(
@@ -615,7 +614,7 @@ class ChatViewModel @Inject constructor(
 
     private inline fun launchCancellable(
         scope: CoroutineScope = viewModelScope,
-        crossinline onError: (Exception) -> Unit = { e -> _uiState.update { it.copy(error = e.localizedMessage ?: e.javaClass.simpleName) } },
+        crossinline onError: (Exception) -> Unit = { e -> updateChat { it.copy(error = e.localizedMessage ?: e.javaClass.simpleName) } },
         crossinline block: suspend CoroutineScope.() -> Unit,
     ): Job = scope.launch {
         try {
@@ -631,7 +630,7 @@ class ChatViewModel @Inject constructor(
         convId: String?,
         crossinline transform: (ChatUiState) -> ChatUiState,
     ) {
-        _uiState.update { if (it.conversationId == convId) transform(it) else it }
+        updateChat { if (it.conversationId == convId) transform(it) else it }
     }
 
     private fun ChatUiState.withClearedInteractiveQueues(
@@ -671,7 +670,7 @@ class ChatViewModel @Inject constructor(
 
     private fun dropRetiredMessages(owner: String, priorMessages: List<ConversationMessage>, prefixSize: Int, ignoreCase: Boolean = false) {
         val retired = priorMessages.drop(prefixSize).mapTo(mutableSetOf()) { it.id }
-        _uiState.update { current ->
+        updateChat { current ->
             val matches = if (ignoreCase) current.conversationId.equals(owner, ignoreCase = true) else current.conversationId == owner
             if (!matches) current else current.copy(messages = current.messages.filterNot { it.id in retired })
         }
@@ -1956,7 +1955,7 @@ class ChatViewModel @Inject constructor(
                     buildJsonObject { put(change.field, change.on) }.toString()).requireCommitted()
             }
             check(snapshot[change.field] == JsonPrimitive(change.on))
-            _uiState.update { state ->
+            updateChat { state ->
                 if (state.conversationId == row.id && state.configurationRevision == row.configurationRevision)
                     state.copy(configurationRevision = row.configurationRevision + 1) else state
             }
@@ -2180,7 +2179,7 @@ class ChatViewModel @Inject constructor(
         }
     }, sealedRunObserved = { session ->
         session.runtime.conversationOwner?.let { owner -> viewModelScope.launch(Dispatchers.Main) { wakeLocalGoal(owner) } }
-    }) { session, snapshot ->
+    }, shown = { key -> displayedState.value.takeIf { composerDrafts.ownerKey(it.conversationId) == key } }) { session, snapshot ->
         snapshot.conversationId?.let { id -> conversationActivity.update { it + (id to snapshot) } }
         if (composerDrafts.ownerKey(displayedState.value.conversationId) == session.ownerKey) {
             displayedState.value = snapshot
@@ -2191,6 +2190,20 @@ class ChatViewModel @Inject constructor(
         ?: runRegistry.session(composerDrafts.ownerKey(displayedState.value.conversationId), displayedState.value)
     private val executionScope get() = runRegistry.current?.let(runRegistry::scope) ?: viewModelScope
     private val _uiState get() = runRegistry.current?.state ?: displayedState
+
+    /**
+     * Changes the chat on the screen: its settings, its folder, a message above it. A reply in progress
+     * publishes its own copy of the chat, so it gets the change too. Else its next word would undo it.
+     */
+    private fun updateChat(change: (ChatUiState) -> ChatUiState) {
+        runRegistry.current?.let { it.state.update(change); return }
+        displayedState.update(change)
+        val shown = displayedState.value.conversationId ?: return
+        runRegistry.live(composerDrafts.ownerKey(shown))?.state?.update { state ->
+            change(state).takeIf { it.conversationId == state.conversationId } ?: state
+        }
+    }
+
     private fun isExecutionCurrent(generation: Long): Boolean = runRegistry.current?.let { !it.retired }
         ?: conversationLoads.isCurrent(generation)
     val uiState: StateFlow<ChatUiState> = displayedState.asStateFlow()
@@ -2329,7 +2342,7 @@ class ChatViewModel @Inject constructor(
     private fun loadPreferences() {
         viewModelScope.launch {
             prefs.hostDeviceGrants.catch { Log.w("ChatViewModel", "hostDeviceGrants collector failed", it) }.collect { g ->
-                _uiState.update {
+                updateChat {
                     val source = continuity.ownerHostId(it.conversationId) ?: g.identity
                     it.copy(pairedHostIdentity = source, hybridDeviceToolsEnabled = source == g.identity && g.enabled,
                         hybridDeviceCapabilities = if (source == g.identity) g.capabilities else emptySet())
@@ -2343,7 +2356,7 @@ class ChatViewModel @Inject constructor(
             documentEditorSnapshot = documents; memoryEditorSnapshot = profile
             healthConnectionState = readHealthConnectionState()
             val dataSources = buildDataSources(profile.uploadedDocuments, mcpServers = profile.mcpServers, customDataSources = profile.customDataSources)
-            _uiState.update {
+            updateChat {
                 it.copy(
                     agentMode = agentMode,
                     longTermMemory = profile.longTermMemory.joinToString("\n"),
@@ -2366,7 +2379,7 @@ class ChatViewModel @Inject constructor(
                     memoryProfileDataStore.autoCompactTriggerPercent.first()
             }
             defaultPermissionMode = permission
-            _uiState.update { it.copy(autoCompactTriggerPercent = autoCompact,
+            updateChat { it.copy(autoCompactTriggerPercent = autoCompact,
                 permissionMode = if (it.conversationId == null && !it.permissionBlocksSubmission) draftPermissionMode() else it.permissionMode) }
         }
     }
@@ -2379,7 +2392,7 @@ class ChatViewModel @Inject constructor(
         launchCancellable(onError = { failure ->
             Log.w("ChatViewModel", "Model catalog read failed", failure)
             if (request == modelCatalogGeneration && composerDrafts.ownsRead(owner, _uiState.value.conversationId, modelSelectionGeneration)) {
-                _uiState.update { it.copy(error = it.error ?: context.getString(R.string.model_connections_failed)) }
+                updateChat { it.copy(error = it.error ?: context.getString(R.string.model_connections_failed)) }
             }
         }) { refreshAvailableModels(request, owner) }
     }
@@ -2406,7 +2419,7 @@ class ChatViewModel @Inject constructor(
             savedHosts.none { it.address == previous.baseURL && it.pin == previous.tlsCertificateSHA256.orEmpty() }) {
             clearRetiredHost(previous.baseURL, previous.tlsCertificateSHA256.orEmpty())
         }
-        _uiState.update { state ->
+        updateChat { state ->
             val applyDefault = state.conversationId == null && state.currentModel == null && composerDrafts.ownsRead(owner, null, modelSelectionGeneration)
             state.copy(
                 availableModels = models, modelCatalogLoaded = true,
@@ -2965,7 +2978,7 @@ class ChatViewModel @Inject constructor(
                     try { wakeIdleQueuedUiInput(conversationId) }
                     catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (failure: Exception) {
-                        if (_uiState.value.conversationId == conversationId) _uiState.update { it.copy(error = failure.message) }
+                        if (_uiState.value.conversationId == conversationId) updateChat { it.copy(error = failure.message) }
                     }
                 }
             }
@@ -3466,12 +3479,12 @@ class ChatViewModel @Inject constructor(
                     }
                 } else null
             }
-            if (current()) _uiState.update { it.copy(unknownEffectRecovery = snapshot,
+            if (current()) updateChat { it.copy(unknownEffectRecovery = snapshot,
                 processingState = if (snapshot != null) ProcessingState.AwaitingRecovery else it.processingState) }
             return current()
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
-            if (current()) _uiState.update { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
+            if (current()) updateChat { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
             return false
         }
     }
@@ -3483,7 +3496,7 @@ class ChatViewModel @Inject constructor(
         val generation = conversationLoads.currentGeneration()
         launchCancellable(onError = {
             if (_uiState.value.conversationId == conversationId && conversationLoads.currentGeneration() == generation) {
-                _uiState.update { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
+                updateChat { it.copy(error = context.getString(R.string.chat_unknown_check_failed)) }
             }
         }) {
             val conversation = conversationRepo.getConversation(conversationId) ?: return@launchCancellable
@@ -3590,7 +3603,7 @@ class ChatViewModel @Inject constructor(
         val conversationId = request.conversationId; val sourceItemIds = request.sourceItemIds
         conversationLoads.cancelCompactionLookup()
         CompactionSourceNavigator.targetMessageId(sourceItemIds, initial.messages)?.let { target ->
-            _uiState.update { it.copy(compactionSourceTargetId = target, compactionSourceRequest = it.compactionSourceRequest + 1, compactionSourceStatus = CompactionSourceStatus.Idle) }
+            updateChat { it.copy(compactionSourceTargetId = target, compactionSourceRequest = it.compactionSourceRequest + 1, compactionSourceStatus = CompactionSourceStatus.Idle) }
             return
         }
         val loadGeneration = conversationLoads.currentGeneration()
@@ -3601,11 +3614,11 @@ class ChatViewModel @Inject constructor(
             val stagedOlderPages = mutableListOf<List<ConversationMessage>>()
             var stagedBeforeOrdinal: Long? = null; var stagedHasMore = false
             fun finishWithoutPages(status: CompactionSourceStatus) {
-                if (isCurrentLookup()) _uiState.update { if (isCurrentFor(it.conversationId)) it.copy(compactionSourceStatus = status) else it }
+                if (isCurrentLookup()) updateChat { if (isCurrentFor(it.conversationId)) it.copy(compactionSourceStatus = status) else it }
             }
             fun commit(status: CompactionSourceStatus, target: String? = null) {
                 if (!isCurrentLookup()) return
-                _uiState.update { state ->
+                updateChat { state ->
                     when {
                         !isCurrentFor(state.conversationId) -> state
                         !CompactionSourceNavigator.accepts(request, state.conversationId, state.messages) -> state.copy(compactionSourceStatus = CompactionSourceStatus.Failed)
@@ -3623,7 +3636,7 @@ class ChatViewModel @Inject constructor(
                 withContext(Dispatchers.IO) { conversationRepo.getProjectionWindow(conversationId, beforeOrdinal) }
             } catch (c: CancellationException) { throw c } catch (_: Exception) { finishWithoutPages(CompactionSourceStatus.Failed); null }
 
-            _uiState.update { if (isCurrentLookup()) it.copy(compactionSourceStatus = CompactionSourceStatus.Loading) else it }
+            updateChat { if (isCurrentLookup()) it.copy(compactionSourceStatus = CompactionSourceStatus.Loading) else it }
             val initialWindow = fetchWindow(null) ?: return@startCompactionLookup
             if (!acceptsCurrent() || initialWindow.projection.conversationId != conversationId) { finishWithoutPages(CompactionSourceStatus.Failed); return@startCompactionLookup }
             val expectedRevision = initialWindow.projection.revision; val expectedEventSequence = initialWindow.eventSequence
@@ -3651,7 +3664,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun consumeCompactionSourceTarget(request: Long) {
-        _uiState.update { it.consumeCompactionSourceTarget(request) }
+        updateChat { it.consumeCompactionSourceTarget(request) }
     }
 
     internal suspend fun availableToolsets() = withContext(Dispatchers.IO) {
@@ -3725,7 +3738,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun setAgentMode(enabled: Boolean) {
-        _uiState.update { it.copy(agentMode = enabled) }
+        updateChat { it.copy(agentMode = enabled) }
         viewModelScope.launch { prefs.setAgentModeEnabled(enabled) }
     }
 
@@ -3925,12 +3938,12 @@ class ChatViewModel @Inject constructor(
     }
 
     fun setHybridDeviceToolsEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(hybridDeviceToolsEnabled = enabled) }
+        updateChat { it.copy(hybridDeviceToolsEnabled = enabled) }
         viewModelScope.launch { prefs.setHybridDeviceToolsEnabled(enabled) }
     }
 
     fun setHybridDeviceCapability(capability: String, enabled: Boolean) {
-        _uiState.update { state ->
+        updateChat { state ->
             val capabilities = state.hybridDeviceCapabilities.toMutableSet()
             if (enabled) capabilities += capability else capabilities -= capability
             state.copy(hybridDeviceCapabilities = capabilities)
@@ -4016,7 +4029,7 @@ class ChatViewModel @Inject constructor(
         val requestedDraftOwner = composerDrafts.ownerKey(requestedConversationId)
         val generation = ++modelSelectionGeneration
         launchCancellable(onError = { error ->
-            _uiState.update {
+            updateChat {
                 if (generation == modelSelectionGeneration && it.conversationId == requestedConversationId) {
                     it.copy(error = error.localizedMessage ?: context.getString(R.string.models_error_model_unavailable))
                 } else it
@@ -4033,7 +4046,7 @@ class ChatViewModel @Inject constructor(
                 ModelInfo.ModelSource.Local -> if ((localLlamaProvider.state.value as? LocalModelRuntimeState.Ready)?.modelId != model.id) {
                     val record = deviceModelStore.installedModels().firstOrNull { it.id == model.id }
                     if (record == null) {
-                        _uiState.update { it.copy(error = context.getString(R.string.models_error_model_unavailable)) }
+                        updateChat { it.copy(error = context.getString(R.string.models_error_model_unavailable)) }
                         return@launchCancellable
                     }
                     val localParams = modelParamsStore.loadLocalParameters(model.id, record.contextWindow)
@@ -4043,7 +4056,7 @@ class ChatViewModel @Inject constructor(
                 ModelInfo.ModelSource.Cloud -> {
                     val config = modelRepo.getApiModelConfigFor(model)
                     if (!current()) return@launchCancellable
-                    if (config == null) { _uiState.update { it.copy(error = context.getString(R.string.models_error_configure_endpoint_before_cloud)) }; return@launchCancellable }
+                    if (config == null) { updateChat { it.copy(error = context.getString(R.string.models_error_configure_endpoint_before_cloud)) }; return@launchCancellable }
                 }
                 ModelInfo.ModelSource.WebHost -> hostConfiguration = buildHostConfig(requireNotNull(prefs.webHostConfiguration()) {
                     context.getString(R.string.chat_error_web_host_not_configured)
@@ -4061,7 +4074,7 @@ class ChatViewModel @Inject constructor(
                 com.nola.domain.model.ConversationGenerationOverride.modelKeyOrNull(model)?.let { conversationRepo.getConversation(id)?.generationOverrides?.get(it) }
             } ?: com.nola.domain.model.ConversationGenerationOverride()
             if (!current()) return@launchCancellable
-            _uiState.update {
+            updateChat {
                 it.copy(
                     currentModel = if (committed != null) committed.selectedModelInfo else model,
                     configurationRevision = committed?.configurationRevision ?: 0, executionHostBinding = binding,
@@ -4089,7 +4102,7 @@ class ChatViewModel @Inject constructor(
         com.nola.domain.model.requireValidPromptResponseStyle(style)
         val conversationId = _uiState.value.conversationId
         val committedRevision = if (conversationId != null) conversationRepo.updateResponseStyle(conversationId, style) else null
-        _uiState.update { current ->
+        updateChat { current ->
             if (current.conversationId == conversationId) current.copy(
                 responseStyleOverride = style,
                 configurationRevision = committedRevision?.let { maxOf(current.configurationRevision, it) } ?: current.configurationRevision,
@@ -4099,7 +4112,7 @@ class ChatViewModel @Inject constructor(
 
     suspend fun setAutoCompactPercent(percent: Int) {
         memoryProfileDataStore.saveAutoCompactTriggerPercent(percent)
-        _uiState.update { it.copy(autoCompactTriggerPercent = percent) }
+        updateChat { it.copy(autoCompactTriggerPercent = percent) }
     }
 
     private var parameterEditorOwner: Pair<String?, ModelInfo>? = null
@@ -4142,7 +4155,7 @@ class ChatViewModel @Inject constructor(
             } catch (c: CancellationException) { throw c }
             catch (_: Exception) {
                 if (_uiState.value.conversationId == state.conversationId && _uiState.value.currentModel == model)
-                    _uiState.update { it.copy(error = context.getString(R.string.chat_save_failed)) }
+                    updateChat { it.copy(error = context.getString(R.string.chat_save_failed)) }
             } finally { _savingReasoningPreference.value = false }
         }
     }
@@ -4160,7 +4173,7 @@ class ChatViewModel @Inject constructor(
         if (owner.first == null && draftOwner != composerDrafts.ownerKey(null)) return
         val committed = owner.first?.let { conversationRepo.saveModelParameters(it, owner.second, params, parameterEditorBaseline, parameterEditorRevision) }
         if (parameterEditorOwner != owner || _uiState.value.conversationId != owner.first || _uiState.value.currentModel != owner.second) return
-        _uiState.update {
+        updateChat {
             it.copy(currentParameters = params, configurationRevision = committed?.configurationRevision ?: 0,
                 generationOverride = com.nola.domain.model.ConversationGenerationOverride(), contextMaxTokens = params.maxContextTokens, error = null)
         }
@@ -4202,7 +4215,7 @@ class ChatViewModel @Inject constructor(
         val model = checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_first) }
         require(model.source != ModelInfo.ModelSource.WebHost) { "Host model settings are managed by the host" }
         val committedRevision = conversationRepo.updateGenerationOverride(conversationId, model, value)
-        _uiState.update { cur ->
+        updateChat { cur ->
             if (cur.conversationId == conversationId && cur.currentModel == model) {
                 val limit = value.applyingTo(cur.currentParameters).maxContextTokens
                 cur.copy(
@@ -4223,7 +4236,7 @@ class ChatViewModel @Inject constructor(
             userPreferences = state.userPreferences.split("\n").filter { it.isNotBlank() },
         ))
         memoryEditorSnapshot = committed
-        _uiState.update { cur ->
+        updateChat { cur ->
             cur.copy(
                 longTermMemory = if (cur.longTermMemory == state.longTermMemory) committed.longTermMemory.joinToString("\n") else cur.longTermMemory,
                 userPreferences = if (cur.userPreferences == state.userPreferences) committed.userPreferences.joinToString("\n") else cur.userPreferences,
@@ -4252,8 +4265,7 @@ class ChatViewModel @Inject constructor(
         if (!sameSelection() || _uiState.value.hostOnline != true) return
         val gone = setOf(R.string.models_error_host_unreachable, R.string.models_error_host_timeout).map(context::getString)
         fun answered(state: ChatUiState) = if (state.error in gone) state.copy(error = null, hostOnline = true) else state
-        runRegistry.find(composerDrafts.ownerKey(id))?.state?.update(::answered)
-        displayedState.update(::answered)
+        updateChat(::answered)
         if (id == null) return
         runRegistry.find(composerDrafts.ownerKey(id))?.let { refreshQueue(it, id) }
         if (sameSelection() && _uiState.value.processingState == ProcessingState.AwaitingRecovery) recheckHostTurn(id)
@@ -4277,7 +4289,7 @@ class ChatViewModel @Inject constructor(
         fun current() = hostSettingsOwnership.accepts(request, _uiState.value.conversationId, modelSelectionGeneration, webAgentProvider.config)
         // Keep a confirmed connection visible during routine refreshes. A new
         // selection must not report a failed connection before the reply.
-        if (!retrying) _uiState.update { if (it.hostOnline == false) it.copy(hostOnline = null, hostConnectionErrorRes = null) else it }
+        if (!retrying) updateChat { if (it.hostOnline == false) it.copy(hostOnline = null, hostConnectionErrorRes = null) else it }
         try {
             val settings = checkNotNull(
                 com.nola.data.remote.api.AndroidHostReadGate.read(request.configuration.hostBaseUrl, retry = retrying) {
@@ -4286,7 +4298,7 @@ class ChatViewModel @Inject constructor(
             )
             if (!current()) return
             if (settings.hostIdentity?.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
-                _uiState.update { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_permission_protocol) }
+                updateChat { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_permission_protocol) }
                 return
             }
             val identity = settings.hostIdentity?.id?.trim()?.takeIf { it.isNotEmpty() }
@@ -4301,7 +4313,7 @@ class ChatViewModel @Inject constructor(
                 } else prefs.trustWebHostIdentity(configuredHost.hostBaseUrl, identity)
                 if (!current()) return
                 if (!trusted) {
-                    _uiState.update { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_identity_changed) }
+                    updateChat { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_identity_changed) }
                     return
                 }
             }
@@ -4341,7 +4353,7 @@ class ChatViewModel @Inject constructor(
                 ?: settings.agentLlmModel?.takeIf(String::isNotBlank) ?: settings.modelProfiles.firstOrNull()?.label()
             val grants = prefs.hostDeviceGrants.first().takeIf { it.identity.isNotBlank() && it.identity == configuredHost.expectedHostId }
             if (!current()) return
-            _uiState.update {
+            updateChat {
                 it.copy(
                     pairedHostIdentity = identity ?: configuredHost.expectedHostId, hostDisplayName = resolvedHostName, hostOnline = true, hostConnectionErrorRes = null,
                     hybridDeviceToolsEnabled = grants?.enabled == true, hybridDeviceCapabilities = grants?.capabilities.orEmpty(),
@@ -4360,18 +4372,18 @@ class ChatViewModel @Inject constructor(
             if (!current()) return
             val status = (error as? com.nola.data.remote.api.WebHostStatusException)?.statusCode
             Log.w("ChatViewModel", "Host settings unavailable (${error.javaClass.simpleName}, status=${status ?: "-"})")
-            _uiState.update { it.withoutHostCapabilities() }
+            updateChat { it.withoutHostCapabilities() }
         } finally {
             // A cancelled or replaced configuration cannot leave a pending
             // indicator behind or clear the result of a newer request.
-            if (hostSettingsOwnership.isLatest(request)) _uiState.update {
+            if (hostSettingsOwnership.isLatest(request)) updateChat {
                 if (it.conversationId == conversationId && it.hostOnline == null) it.withoutHostCapabilities() else it
             }
         }
     }
 
     fun updateSessionMemory(memory: String) {
-        val prev = _uiState.value.sessionMemory; _uiState.update { it.copy(sessionMemory = memory) }
+        val prev = _uiState.value.sessionMemory; updateChat { it.copy(sessionMemory = memory) }
         val convId = _uiState.value.conversationId ?: return
         launchCancellable(onError = { e -> updateConversationState(convId) { c -> c.copy(sessionMemory = if (c.sessionMemory == memory) prev else c.sessionMemory, error = e.userMessage(R.string.chat_save_failed)) } }) {
             conversationRepo.updateSessionMemory(convId, memory)
@@ -4385,7 +4397,7 @@ class ChatViewModel @Inject constructor(
         val convId = state.conversationId
         val prev = state.currentExecutionBackend
         val prevOverride = state.activeHostModelOverride
-        _uiState.update { it.copy(currentExecutionBackend = backendId, activeHostModelOverride = null) }
+        updateChat { it.copy(currentExecutionBackend = backendId, activeHostModelOverride = null) }
         if (convId == null) return
         launchCancellable(onError = { e -> updateConversationState(convId) { c -> c.copy(currentExecutionBackend = if (c.currentExecutionBackend == backendId) prev else c.currentExecutionBackend, activeHostModelOverride = if (c.activeHostModelOverride == null) prevOverride else c.activeHostModelOverride, error = e.userMessage(R.string.chat_save_failed)) } }) {
             val conv = conversationRepo.getConversation(convId) ?: return@launchCancellable
@@ -4404,7 +4416,7 @@ class ChatViewModel @Inject constructor(
 
     suspend fun updateConversationKnowledge(knowledgePoints: String, wiki: String) {
         val prevK = _uiState.value.knowledgePoints; val prevW = _uiState.value.conversationWiki
-        _uiState.update { it.copy(knowledgePoints = knowledgePoints, conversationWiki = wiki) }
+        updateChat { it.copy(knowledgePoints = knowledgePoints, conversationWiki = wiki) }
         val convId = _uiState.value.conversationId ?: return
         runCancellable {
             val rev = conversationRepo.updateKnowledge(convId, knowledgePoints, wiki)
@@ -4418,8 +4430,8 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun updateLongTermMemory(memory: String) { _uiState.update { it.copy(longTermMemory = memory) } }
-    fun updateUserPreferences(prefs: String) { _uiState.update { it.copy(userPreferences = prefs) } }
+    fun updateLongTermMemory(memory: String) { updateChat { it.copy(longTermMemory = memory) } }
+    fun updateUserPreferences(prefs: String) { updateChat { it.copy(userPreferences = prefs) } }
     fun toggleSkill(skill: UploadedContent, enabled: Boolean) = mutateSkillActivation(skill, false) { memoryProfileDataStore.setSkillEnabled(it, enabled) }
     fun deleteSkill(skill: UploadedContent) = mutateSkillActivation(skill, true) { memoryProfileDataStore.deleteSkill(it) }
 
@@ -4432,7 +4444,7 @@ class ChatViewModel @Inject constructor(
                 check(if (deleting) access.canDelete else access.canEditContent) { "Skill operation is not permitted" }
                 operation(memoryProfileDataStore.skillEditor(skill))
                 val committed = memoryProfileDataStore.skills()
-                _uiState.update { it.copy(uploadedSkills = committed, error = null) }
+                updateChat { it.copy(uploadedSkills = committed, error = null) }
             }
         }
     }
@@ -4445,7 +4457,7 @@ class ChatViewModel @Inject constructor(
             resourceId = UUID.randomUUID().toString(), accessOwnerId = principal)).copy(name = name.trim(), description = description.trim(), content = content)
         memoryProfileDataStore.saveSkill(original?.let(memoryProfileDataStore::skillEditor), edited)
         val committed = memoryProfileDataStore.skills()
-        _uiState.update { it.copy(uploadedSkills = committed, error = null) }
+        updateChat { it.copy(uploadedSkills = committed, error = null) }
     }
 
     fun refreshDataSourceCatalog() {
@@ -4455,10 +4467,10 @@ class ChatViewModel @Inject constructor(
             val profile = chatRepo.getMemoryProfile()
             if (displayedState.value.executionHostBinding == null && displayedState.value.currentModel?.source != ModelInfo.ModelSource.WebHost) {
                 runCancellable { conversationAccessSources(owner) }.onFailure { f ->
-                    displayedState.update { s -> if (composerDrafts.ownerKey(s.conversationId) == owner) s.copy(selectedDataSourceIds = emptyList(), selectableSourceIds = emptySet(), error = f.localizedMessage) else s }
+                    updateChat { s -> if (composerDrafts.ownerKey(s.conversationId) == owner) s.copy(selectedDataSourceIds = emptyList(), selectableSourceIds = emptySet(), error = f.localizedMessage) else s }
                 }
             }
-            _uiState.update { s ->
+            updateChat { s ->
                 s.copy(mcpServers = profile.mcpServers, customDataSources = profile.customDataSources,
                     dataSources = buildDataSources(s.uploadedDocuments, s.hostUploadedDocuments, profile.mcpServers, s.hostMcpServers, profile.customDataSources))
             }
@@ -4486,19 +4498,19 @@ class ChatViewModel @Inject constructor(
                 result["tokens_after"]?.jsonPrimitive?.contentOrNull,
                 result["summary"]?.jsonPrimitive?.contentOrNull,
             )
-            _uiState.update { it.copy(v2CompactionSummary = summary, error = null) }
+            updateChat { it.copy(v2CompactionSummary = summary, error = null) }
             reloadContextState()
-        }.onFailure { e -> _uiState.update { it.copy(error = e.userMessage(R.string.chat_v2_context_compaction_failed)) } }
+        }.onFailure { e -> updateChat { it.copy(error = e.userMessage(R.string.chat_v2_context_compaction_failed)) } }
     }
 
-    fun dismissV2CompactionSummary() { _uiState.update { it.copy(v2CompactionSummary = null) } }
+    fun dismissV2CompactionSummary() { updateChat { it.copy(v2CompactionSummary = null) } }
 
     fun branchConversation() {
         val state = _uiState.value
         if (state.processingState.blocksInput) return
         val convId = state.conversationId ?: return
         val isRemote = state.currentModel?.source == ModelInfo.ModelSource.WebHost || state.executionHostBinding != null
-        launchCancellable(onError = { e -> _uiState.update { it.copy(error = e.userMessage(R.string.chat_v2_branch_failed)) } }) {
+        launchCancellable(onError = { e -> updateChat { it.copy(error = e.userMessage(R.string.chat_v2_branch_failed)) } }) {
             if (isRemote) {
                 val cfg = resolveActiveHostConfig(state) ?: error(context.getString(R.string.chat_error_web_host_not_configured))
                 val result = withContext(Dispatchers.IO) { webAgentProvider.v2BranchConversation(state.v2SessionId?.takeIf(String::isNotBlank) ?: convId, cfg) }
@@ -4517,7 +4529,7 @@ class ChatViewModel @Inject constructor(
     fun openForkedConversation(copyId: String) {
         val state = _uiState.value
         val convId = state.conversationId ?: return
-        launchCancellable(onError = { e -> _uiState.update { it.copy(error = e.userMessage(R.string.chat_v2_branch_failed)) } }) {
+        launchCancellable(onError = { e -> updateChat { it.copy(error = e.userMessage(R.string.chat_v2_branch_failed)) } }) {
             val host = commandHost(convId, state.v2SessionId)
             if (host != null) openHostCopy(state, convId, host.config.expectedHostId, copyId, null)
             else { loadConversations(); loadConversation(copyId) }
@@ -4550,13 +4562,13 @@ class ChatViewModel @Inject constructor(
         } catch (_: Exception) {
             if (request == workspaceRead && modelSelectionGeneration == generation &&
                 HostConversationTarget(_uiState.value) == target && _uiState.value.hostWorkspaceRoot == null) {
-                _uiState.update { it.copy(hostWorkspaceError = context.getString(R.string.host_workspace_load_failed)) }
+                updateChat { it.copy(hostWorkspaceError = context.getString(R.string.host_workspace_load_failed)) }
             }
             return
         }
         // A computer reports a folder for every chat it knows. No answer never replaces a known one.
         if (folder == null || request != workspaceRead || modelSelectionGeneration != generation) return
-        _uiState.update {
+        updateChat {
             if (HostConversationTarget(it) != target || it.hostWorkspaceSwitching || it.hostWorkspaceRoot == folder) it
             else it.copy(
                 hostWorkspaceRoot = folder,
@@ -4575,18 +4587,18 @@ class ChatViewModel @Inject constructor(
         val generation = modelSelectionGeneration
         fun current() = generation == modelSelectionGeneration && stillRequested() &&
             target == HostConversationTarget(_uiState.value)
-        _uiState.update(onStart)
+        updateChat(onStart)
         launchCancellable(onError = { error ->
             if (current()) {
                 val message = (error as? com.nola.data.remote.api.WebHostStatusException)
                     ?.canonicalError?.userMessage?.takeIf(String::isNotBlank) ?: context.getString(fallbackErrorRes)
-                _uiState.update { onError(it, message) }
+                updateChat { onError(it, message) }
             }
         }) {
             val cfg = resolveActiveHostConfig(state)
             if (!current()) return@launchCancellable
             if (cfg == null) {
-                _uiState.update { onError(it, context.getString(R.string.chat_v2_workspace_review_host_required)) }
+                updateChat { onError(it, context.getString(R.string.chat_v2_workspace_review_host_required)) }
                 return@launchCancellable
             }
             action(cfg, ::current)
@@ -4603,13 +4615,13 @@ class ChatViewModel @Inject constructor(
             val id = hostConversationId(HostConversationTarget(state))
             if (!current()) return@launchHostAction
             val raw = withContext(Dispatchers.IO) { webAgentProvider.v2WorkspaceReview(id, cfg) }
-            if (current()) _uiState.update { it.copy(v2WorkspaceReview = parseV2WorkspaceReview(raw)) }
+            if (current()) updateChat { it.copy(v2WorkspaceReview = parseV2WorkspaceReview(raw)) }
         }
     }
 
     fun dismissWorkspaceReview() {
         reviewRead++
-        _uiState.update { it.copy(v2WorkspaceReview = null) }
+        updateChat { it.copy(v2WorkspaceReview = null) }
     }
 
     fun browseHostWorkspaceDirectories(path: String? = null) {
@@ -4620,7 +4632,7 @@ class ChatViewModel @Inject constructor(
             R.string.host_workspace_load_failed, stillRequested = { request == directoryRead }) { cfg, current ->
             val listing = withContext(Dispatchers.IO) { webAgentProvider.listWorkspaceDirectories(path = path, configuration = cfg) }
             if (!current()) return@launchHostAction
-            _uiState.update {
+            updateChat {
                 val root = if (it.conversationId == null) listing.defaultWorkspaceDir else it.hostWorkspaceRoot
                 it.copy(
                     hostWorkspaceListing = listing, hostWorkspaceLoading = false, hostWorkspaceError = null,
@@ -4635,7 +4647,7 @@ class ChatViewModel @Inject constructor(
         val state = _uiState.value
         if (state.hostWorkspaceSwitching) return
         if (state.conversationId == null) {
-            _uiState.update { it.copy(hostWorkspaceError = context.getString(R.string.host_workspace_switch_failed)) }
+            updateChat { it.copy(hostWorkspaceError = context.getString(R.string.host_workspace_switch_failed)) }
             return
         }
         workspaceRead++
@@ -4650,7 +4662,7 @@ class ChatViewModel @Inject constructor(
             }
             if (!current()) return@launchHostAction
             reviewRead++
-            _uiState.update { it.copy(
+            updateChat { it.copy(
                 hostWorkspaceRoot = root, hostWorkspaceIsScratch = scratch, hostWorkspaceSwitching = false,
                 hostWorkspaceError = null, v2WorkspaceReview = null,
             ) }
@@ -4660,7 +4672,7 @@ class ChatViewModel @Inject constructor(
 
     fun clearHostWorkspaceError() {
         directoryRead++
-        _uiState.update { it.copy(hostWorkspaceLoading = false, hostWorkspaceError = null) }
+        updateChat { it.copy(hostWorkspaceLoading = false, hostWorkspaceError = null) }
     }
 
     fun switchConversationHostModel(modelOverride: String?, onSuccess: () -> Unit = {}) {
@@ -4669,7 +4681,7 @@ class ChatViewModel @Inject constructor(
         val localConvId = state.conversationId
         val cachedV2SessionId = state.v2SessionId?.takeIf { it.isNotBlank() }
         if (localConvId == null && cachedV2SessionId == null) {
-            _uiState.update { it.copy(activeHostModelOverride = normalized, hostModelSwitching = false, hostWorkspaceError = null) }
+            updateChat { it.copy(activeHostModelOverride = normalized, hostModelSwitching = false, hostWorkspaceError = null) }
             onSuccess()
             return
         }
@@ -4690,7 +4702,7 @@ class ChatViewModel @Inject constructor(
                 else com.nola.data.local.ConversationControlPatch(modelOverride = normalized),
             )
             if (!current()) return@launchHostAction
-            _uiState.update { it.copy(activeHostModelOverride = normalized, hostModelSwitching = false, hostWorkspaceError = null) }
+            updateChat { it.copy(activeHostModelOverride = normalized, hostModelSwitching = false, hostWorkspaceError = null) }
             onSuccess()
         }
     }
@@ -4792,7 +4804,7 @@ class ChatViewModel @Inject constructor(
                 memoryProfileDataStore.saveDocuments(baseline, transform(baseline.documents))
             }
             documentEditorSnapshot = committed
-            _uiState.update {
+            updateChat {
                 it.copy(
                     uploadedDocuments = committed.documents,
                     error = null,
@@ -4835,7 +4847,7 @@ class ChatViewModel @Inject constructor(
     private fun applyConversationDataSourceOverride(sourceId: String, enabled: Boolean?, requestSourcePermission: (suspend () -> Boolean)? = null) {
         val owner = composerDrafts.ownerKey(displayedState.value.conversationId)
         launchCancellable(onError = { failure ->
-            displayedState.update { state ->
+            updateChat { state ->
                 if (composerDrafts.ownerKey(state.conversationId) == owner)
                     state.copy(error = failure.localizedMessage ?: failure.javaClass.simpleName) else state
             }
@@ -5104,7 +5116,7 @@ class ChatViewModel @Inject constructor(
                     outcomePending = pending != null,
                     progress = if (pending != null) context.getString(R.string.expert_host_awaiting_confirmation) else null)
             } catch (failure: Exception) {
-                _uiState.update { it.copy(error = failure.message ?: "The original message is unavailable") }
+                updateChat { it.copy(error = failure.message ?: "The original message is unavailable") }
             }
         }
     }
@@ -6792,12 +6804,12 @@ class ChatViewModel @Inject constructor(
                     .onSuccess { if (isCurrent()) observeRemoteAgentTasks(state.conversationId) }
                     .onFailure { error ->
                         if (error is kotlinx.coroutines.CancellationException) throw error
-                        if (isCurrent()) _uiState.update { it.copy(error = error.message ?: context.getString(R.string.chat_agent_error)) }
+                        if (isCurrent()) updateChat { it.copy(error = error.message ?: context.getString(R.string.chat_agent_error)) }
                     }
             }
             return
         }
-        _uiState.update { it.copy(error = context.getString(R.string.chat_task_control_unavailable)) }
+        updateChat { it.copy(error = context.getString(R.string.chat_task_control_unavailable)) }
     }
 
     private val remoteGuidanceMutex = kotlinx.coroutines.sync.Mutex()
@@ -6838,12 +6850,12 @@ class ChatViewModel @Inject constructor(
                     true
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    _uiState.update { it.copy(error = error.message ?: context.getString(R.string.chat_agent_error)) }
+                    updateChat { it.copy(error = error.message ?: context.getString(R.string.chat_agent_error)) }
                     false
                 }
             }
         }
-        _uiState.update { it.copy(error = context.getString(R.string.chat_task_control_unavailable)) }
+        updateChat { it.copy(error = context.getString(R.string.chat_task_control_unavailable)) }
         return kotlinx.coroutines.CompletableDeferred(false)
     }
 
@@ -6853,12 +6865,12 @@ class ChatViewModel @Inject constructor(
         remoteTaskObservation.advance(event.cursor)
         if (event.planRows != null) {
             // Host list rows carry no parent-turn admission. Only the inspector consumes them.
-            _uiState.update { it.copy(hostTaskList = event) }
+            updateChat { it.copy(hostTaskList = event) }
             return
         }
         val projection = event.projection ?: return
         if (projection.revision >= state.coreTaskProjection.revision) {
-            _uiState.update { it.copy(coreTaskProjection = projection, hostTaskList = null) }
+            updateChat { it.copy(coreTaskProjection = projection, hostTaskList = null) }
         }
     }
 
@@ -6883,7 +6895,7 @@ class ChatViewModel @Inject constructor(
                     state.processingState !in setOf(ProcessingState.Idle, ProcessingState.Error)
             },
             onProjection = ::applyRemoteTaskProjection,
-            onFailure = { _uiState.update { it.copy(error = context.getString(R.string.inspector_progress_unavailable)) } },
+            onFailure = { updateChat { it.copy(error = context.getString(R.string.inspector_progress_unavailable)) } },
         )
     }
 
@@ -6892,7 +6904,8 @@ class ChatViewModel @Inject constructor(
         if (current !== expected) return false
         // Closing a banner is not cancellation, completion or release of the
         // active response. Only the runtime owns those fields.
-        return _uiState.compareAndSet(current, current.dismissingDisplayedError(expected))
+        updateChat { if (it.error == expected.error) it.dismissingDisplayedError(it) else it }
+        return true
     }
 
     private fun markConversationUnavailable() {

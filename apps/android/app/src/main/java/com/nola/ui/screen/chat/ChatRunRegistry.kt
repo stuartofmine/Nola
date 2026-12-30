@@ -85,6 +85,8 @@ internal class ChatRunSession(
     var directHistoryJob: Job? = null
     var directHistoryMissing = false
     var loadingPresentation = false
+    /** The last state that reached the screen. */
+    var published: ChatUiState? = null
     fun retainsLoadedPresentation(): Boolean {
         val snapshot = state.value
         if (loadingPresentation || runtime.hasOutstandingGeneration() || directHistoryJob?.isActive == true ||
@@ -128,6 +130,8 @@ internal class ChatRunRegistry(
     private val traceRepository: AgentTraceRepository,
     private val generationCompleted: (ChatRunSession) -> Unit = {},
     private val sealedRunObserved: (ChatRunSession) -> Unit = {},
+    /** What the screen shows for this owner, if it shows it. */
+    private val shown: (String) -> ChatUiState?,
     private val publish: (ChatRunSession, ChatUiState) -> Unit,
 ) {
     companion object {
@@ -138,9 +142,19 @@ internal class ChatRunRegistry(
     private var activeKey: String? = null
     private val execution = ThreadLocal<ChatRunSession?>()
     val current: ChatRunSession? get() = execution.get()
-    fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }
+    fun find(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired }?.also { catchUp(key, it) }
+    /** A session that still changes the chat. */
+    fun live(key: String): ChatRunSession? = sessions[key]?.takeUnless { it.retired || !it.retainsLoadedPresentation() }
     fun updateAllActiveStates(transform: (ChatUiState) -> ChatUiState) {
-        sessions.values.filterNot { it.retired }.forEach { it.state.update(transform) }
+        sessions.values.filter { !it.retired && it.retainsLoadedPresentation() }.forEach { it.state.update(transform) }
+    }
+    /** Once a run is done, the chat goes on without it. Its next change starts from what is on the screen now. */
+    private fun catchUp(key: String, session: ChatRunSession) {
+        if (session.retainsLoadedPresentation() || session.state.value !== session.published) return
+        val now = shown(key)?.takeIf { it !== session.published } ?: return
+        session.published = now
+        session.state.value = now
+        session.published = session.state.value
     }
     fun sessionsForHost(address: String, pin: String): List<ChatRunSession> = sessions.values.filter {
         !it.retired && it.configuration?.hostBaseUrl == address && it.configuration?.pinnedCertificateSha256 == pin
@@ -171,7 +185,13 @@ internal class ChatRunRegistry(
         activeKey = key
         val session = ChatRunSession(key, initial, traceRepository, scope.coroutineContext[Job])
         sessions[key] = session
-        session.presentationJob = scope.launch { session.state.collect { if (!session.retired) publish(session, it) } }
+        session.presentationJob = scope.launch {
+            session.state.collect {
+                if (session.retired || it === session.published) return@collect
+                session.published = it
+                publish(session, it)
+            }
+        }
         evictIdleSessions(protectedKey = key)
         return session
     }
