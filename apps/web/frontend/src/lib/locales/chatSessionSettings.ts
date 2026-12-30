@@ -1,29 +1,31 @@
 import type { Locale } from '../i18n';
 
-const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
-const entries: Record<string, readonly [string, string, string, string, string, string, string, string, string]> = {
-    setupTitle: ['选择模型，开始对话', 'Choose a model to start chatting', 'Wähle ein Modell für den Chat', 'Elige un modelo para empezar', 'Choisissez un modèle pour discuter', 'モデルを選んでチャットを開始', 'Выберите модель для чата', '選擇模型，開始對話', '모델을 선택해 대화를 시작하세요'],
-    setupHint: ['可以先写下问题。添加模型后，再回到这里发送。', 'You can draft your message now. Add a model, then come back here to send it.', 'Du kannst deine Nachricht schon schreiben. Füge ein Modell hinzu und kehre zum Senden hierher zurück.', 'Ya puedes escribir tu mensaje. Añade un modelo y vuelve aquí para enviarlo.', 'Vous pouvez déjà rédiger votre message. Ajoutez un modèle, puis revenez ici pour l’envoyer.', '先にメッセージを書いておけます。モデルを追加したら、ここに戻って送信してください。', 'Можете написать сообщение сейчас. Добавьте модель и вернитесь сюда, чтобы отправить его.', '可以先寫下問題。新增模型後，再回到這裡傳送。', '먼저 메시지를 작성해도 됩니다. 모델을 추가한 뒤 여기로 돌아와 보내세요.'],
-    setupChoices: ['在这里添加模型，或从这台设备操作另一台电脑上的 Nola。草稿会保留在这里。', 'Add a model here or use this device to control Nola on another computer. Your draft stays here.', 'Füge hier ein Modell hinzu oder steuere Nola auf einem anderen Computer von hier aus. Dein Entwurf bleibt hier.', 'Añade un modelo aquí o controla Nola en otro equipo desde este dispositivo. El borrador se queda aquí.', 'Ajoutez un modèle ici ou pilotez Nola sur un autre ordinateur depuis cet appareil. Votre brouillon reste ici.', 'ここでモデルを追加するか、この端末から別のパソコンの Nola を操作できます。下書きはここに残ります。', 'Добавьте модель здесь или управляйте Nola на другом компьютере с этого устройства. Черновик останется здесь.', '在這裡新增模型，或從這台裝置操作另一台電腦上的 Nola。草稿會保留在這裡。', '여기에서 모델을 추가하거나 이 기기로 다른 컴퓨터의 Nola를 제어하세요. 초안은 여기에 남습니다.'],
-    model: ['模型', 'Model', 'Modell', 'Modelo', 'Modèle', 'モデル', 'Модель', '模型', '모델'],
-    noModel: ['未配置模型', 'No model', 'Kein Modell', 'Sin modelo', 'Aucun modèle', 'モデル未設定', 'Нет модели', '尚未設定模型', '모델 미설정'],
-    autoModel: ['自动选择默认模型', 'Automatically use default model', 'Standardmodell automatisch verwenden', 'Usar automáticamente el modelo predeterminado', 'Utiliser automatiquement le modèle par défaut', '既定モデルを自動使用', 'Автоматически использовать модель по умолчанию', '自動使用預設模型', '기본 모델 자동 사용'],
-    configureModel: ['添加聊天模型', 'Add a chat model', 'Chatmodell hinzufügen', 'Añadir un modelo de chat', 'Ajouter un modèle de chat', 'チャットモデルを追加', 'Добавить модель для чата', '新增聊天模型', '채팅 모델 추가'],
-    inherit: ['继承默认', 'Inherit default', 'Vorgabe übernehmen', 'Heredar valor predeterminado', 'Hériter de la valeur par défaut', '既定値を継承', 'Наследовать настройку', '繼承預設', '기본값 상속'],
-    reasoning: ['思考强度', 'Thinking effort', 'Denkaufwand', 'Esfuerzo de razonamiento', 'Effort de raisonnement', '思考の強さ', 'Усилие рассуждения', '思考強度', '사고 강도'],
-    automatic: ['提供商默认', 'Provider default', 'Anbietervorgabe', 'Valor del proveedor', 'Valeur du fournisseur', 'プロバイダーの既定値', 'Настройка провайдера', '提供者預設', '제공자 기본값'],
-    concise: ['简洁', 'Concise', 'Knapp', 'Conciso', 'Concis', '簡潔', 'Кратко', '簡潔', '간결함'],
-    balanced: ['均衡', 'Balanced', 'Ausgewogen', 'Equilibrado', 'Équilibré', '均衡', 'Сбалансированно', '均衡', '균형'],
-    detailed: ['详细', 'Detailed', 'Ausführlich', 'Detallado', 'Détaillé', '詳細', 'Подробно', '詳細', '상세함'],
-    none: ['无', 'None', 'Kein', 'Ninguno', 'Aucun', 'なし', 'Нет', '無', '없음'],
-    minimal: ['极低', 'Minimal', 'Minimal', 'Mínimo', 'Minimal', '最小', 'Минимум', '極低', '최소'],
-    low: ['低', 'Low', 'Niedrig', 'Bajo', 'Faible', '低', 'Низкое', '低', '낮음'],
-    medium: ['中', 'Medium', 'Mittel', 'Medio', 'Moyen', '中', 'Среднее', '中', '보통'],
-    high: ['高', 'High', 'Hoch', 'Alto', 'Élevé', '高', 'Высокое', '高', '높음'],
-    xhigh: ['极高', 'Extra high', 'Sehr hoch', 'Muy alto', 'Très élevé', '非常に高い', 'Очень высокое', '極高', '매우 높음'],
-    ultra: ['超高', 'Ultra', 'Ultra', 'Ultra', 'Ultra', 'ウルトラ', 'Ультра', '超高', '울트라'],
-    max: ['最高', 'Maximum', 'Maximum', 'Máximo', 'Maximum', '最大', 'Максимум', '最高', '최대'],
+const languages: readonly Locale[] = ["zh-Hans","en","de","es","fr","ja","ru","zh-Hant","ko","pt-BR","ar","it","hi","id"];
+type Translations = readonly [string, string, string, string, string, string, string, string, string, string, string, string, string, string];
+const entries: Record<string, Translations> = {
+    "chatSession.setupTitle": ["选择模型，开始对话","Choose a model to start chatting","Wähle ein Modell für den Chat","Elige un modelo para empezar","Choisissez un modèle pour discuter","モデルを選んでチャットを開始","Выберите модель для чата","選擇模型，開始對話","모델을 선택해 대화를 시작하세요","Escolha um modelo para começar a conversar","اختر نموذجًا لبدء الدردشة","Scegli un modello per iniziare a chattare","चैट शुरू करने के लिए मॉडल चुनें","Pilih model untuk mulai mengobrol"],
+    "chatSession.setupHint": ["可以先写下问题。添加模型后，再回到这里发送。","You can draft your message now. Add a model, then come back here to send it.","Du kannst deine Nachricht schon schreiben. Füge ein Modell hinzu und kehre zum Senden hierher zurück.","Ya puedes escribir tu mensaje. Añade un modelo y vuelve aquí para enviarlo.","Vous pouvez déjà rédiger votre message. Ajoutez un modèle, puis revenez ici pour l’envoyer.","先にメッセージを書いておけます。モデルを追加したら、ここに戻って送信してください。","Можете написать сообщение сейчас. Добавьте модель и вернитесь сюда, чтобы отправить его.","可以先寫下問題。新增模型後，再回到這裡傳送。","먼저 메시지를 작성해도 됩니다. 모델을 추가한 뒤 여기로 돌아와 보내세요.","Você pode rascunhar sua mensagem agora. Adicione um modelo e volte aqui para enviá-la.","يمكنك كتابة مسودة رسالتك الآن. أضف نموذجًا، ثم عد إلى هنا لإرسالها.","Puoi scrivere la bozza del tuo messaggio ora. Aggiungi un modello, poi torna qui per inviarlo.","आप अभी अपना संदेश ड्राफ़्ट कर सकते हैं। एक मॉडल जोड़ें, फिर इसे भेजने के लिए यहाँ वापस आएँ।","Anda dapat menyusun draf pesan Anda sekarang. Tambahkan model, lalu kembali ke sini untuk mengirimkannya."],
+    "chatSession.setupChoices": ["在这里添加模型，或从这台设备操作另一台电脑上的 Nola。草稿会保留在这里。","Add a model here or use this device to control Nola on another computer. Your draft stays here.","Füge hier ein Modell hinzu oder steuere Nola auf einem anderen Computer von hier aus. Dein Entwurf bleibt hier.","Añade un modelo aquí o controla Nola en otro equipo desde este dispositivo. El borrador se queda aquí.","Ajoutez un modèle ici ou pilotez Nola sur un autre ordinateur depuis cet appareil. Votre brouillon reste ici.","ここでモデルを追加するか、この端末から別のパソコンの Nola を操作できます。下書きはここに残ります。","Добавьте модель здесь или управляйте Nola на другом компьютере с этого устройства. Черновик останется здесь.","在這裡新增模型，或從這台裝置操作另一台電腦上的 Nola。草稿會保留在這裡。","여기에서 모델을 추가하거나 이 기기로 다른 컴퓨터의 Nola를 제어하세요. 초안은 여기에 남습니다.","Adicione um modelo aqui ou use este dispositivo para controlar o Nola em outro computador. Seu rascunho permanecerá aqui.","أضف نموذجاً هنا أو استخدم هذا الجهاز للتحكم في Nola على كمبيوتر آخر. ستبقى مسودتك هنا.","Aggiungi un modello qui oppure usa questo dispositivo per controllare Nola su un altro computer. La tua bozza resta qui.","यहाँ एक मॉडल जोड़ें या किसी अन्य कंप्यूटर पर Nola को नियंत्रित करने के लिए इस डिवाइस का उपयोग करें। आपका ड्राफ़्ट यहीं रहेगा।","Tambahkan model di sini atau gunakan perangkat ini untuk mengontrol Nola di komputer lain. Draf Anda tetap di sini."],
+    "chatSession.model": ["模型","Model","Modell","Modelo","Modèle","モデル","Модель","模型","모델","Modelo","النموذج","Modello","मॉडल","Model"],
+    "chatSession.noModel": ["未配置模型","No model","Kein Modell","Sin modelo","Aucun modèle","モデル未設定","Нет модели","尚未設定模型","모델 미설정","Nenhum modelo","لا يوجد نموذج","Nessun modello","कोई मॉडल नहीं","Tidak ada model"],
+    "chatSession.autoModel": ["自动选择默认模型","Automatically use default model","Standardmodell automatisch verwenden","Usar automáticamente el modelo predeterminado","Utiliser automatiquement le modèle par défaut","既定モデルを自動使用","Автоматически использовать модель по умолчанию","自動使用預設模型","기본 모델 자동 사용","Usar o modelo padrão automaticamente","استخدام النموذج الافتراضي تلقائيًا","Usa automaticamente il modello predefinito","डिफ़ॉल्ट मॉडल का स्वतः उपयोग करें","Gunakan model default secara otomatis"],
+    "chatSession.configureModel": ["添加聊天模型","Add a chat model","Chatmodell hinzufügen","Añadir un modelo de chat","Ajouter un modèle de chat","チャットモデルを追加","Добавить модель для чата","新增聊天模型","채팅 모델 추가","Adicionar um modelo de chat","إضافة نموذج محادثة","Aggiungi un modello di chat","चैट मॉडल जोड़ें","Tambah model obrolan"],
+    "chatSession.inherit": ["继承默认","Inherit default","Vorgabe übernehmen","Heredar valor predeterminado","Hériter de la valeur par défaut","既定値を継承","Наследовать настройку","繼承預設","기본값 상속","Herdar padrão","وراثة الافتراضي","Eredita predefinito","डिफ़ॉल्ट इनहेरिट करें","Warisi default"],
+    "chatSession.reasoning": ["思考强度","Thinking effort","Denkaufwand","Esfuerzo de razonamiento","Effort de raisonnement","思考の強さ","Усилие рассуждения","思考強度","사고 강도","Esforço de raciocínio","جهد التفكير","Intensità di ragionamento","सोचने का प्रयास","Upaya berpikir"],
+    "chatSession.automatic": ["提供商默认","Provider default","Anbietervorgabe","Valor del proveedor","Valeur du fournisseur","プロバイダーの既定値","Настройка провайдера","提供者預設","제공자 기본값","Padrão do provedor","افتراضي المزوّد","Predefinito del provider","प्रोवाइडर डिफ़ॉल्ट","Default penyedia"],
+    "chatSession.concise": ["简洁","Concise","Knapp","Conciso","Concis","簡潔","Кратко","簡潔","간결함","Conciso","موجز","Conciso","संक्षिप्त","Ringkas"],
+    "chatSession.balanced": ["均衡","Balanced","Ausgewogen","Equilibrado","Équilibré","均衡","Сбалансированно","均衡","균형","Equilibrado","متوازن","Bilanciato","संतुलित","Seimbang"],
+    "chatSession.detailed": ["详细","Detailed","Ausführlich","Detallado","Détaillé","詳細","Подробно","詳細","상세함","Detalhado","مفصّل","Dettagliato","विस्तृत","Terperinci"],
+    "chatSession.none": ["无","None","Kein","Ninguno","Aucun","なし","Нет","無","없음","Nenhum","لا شيء","Nessuno","कोई नहीं","Tidak ada"],
+    "chatSession.minimal": ["极低","Minimal","Minimal","Mínimo","Minimal","最小","Минимум","極低","최소","Mínimo","بسيط","Minimale","न्यूनतम","Minimal"],
+    "chatSession.low": ["低","Low","Niedrig","Bajo","Faible","低","Низкое","低","낮음","Baixo","منخفض","Basso","कम","Rendah"],
+    "chatSession.medium": ["中","Medium","Mittel","Medio","Moyen","中","Среднее","中","보통","Médio","متوسط","Medio","मध्यम","Sedang"],
+    "chatSession.high": ["高","High","Hoch","Alto","Élevé","高","Высокое","高","높음","Alto","مرتفع","Alto","उच्च","Tinggi"],
+    "chatSession.xhigh": ["极高","Extra high","Sehr hoch","Muy alto","Très élevé","非常に高い","Очень высокое","極高","매우 높음","Extra alto","مرتفع جدًا","Molto alto","अति उच्च","Ekstra tinggi"],
+    "chatSession.ultra": ["超高","Ultra","Ultra","Ultra","Ultra","ウルトラ","Ультра","超高","울트라","Ultra","فائق","Ultra","अल्ट्रा","Ultra"],
+    "chatSession.max": ["最高","Maximum","Maximum","Máximo","Maximum","最大","Максимум","最高","최대","Máximo","الحد الأقصى","Massimo","अधिकतम","Maksimum"],
 };
-export const chatSessionMessages = Object.fromEntries(languages.map((language, index) => [language,
-    Object.fromEntries(Object.entries(entries).map(([key, values]) => [`chatSession.${key}`, values[index]])),
-]));
+
+export const chatSessionMessages: Record<Locale, Record<string, string>> = Object.fromEntries(
+    languages.map((language, index) => [language, Object.fromEntries(Object.entries(entries).map(([key, values]) => [key, values[index]]))]),
+) as Record<Locale, Record<string, string>>;

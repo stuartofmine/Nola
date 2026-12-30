@@ -701,6 +701,206 @@ Be deterministic and concise.
         isBuiltIn: true
       )
 
+      // Brazilian Portuguese templates
+      let summaryTemplate_ptBR = PromptTemplate(
+        id: UUID(uuidString: "1a4d7c82-3e95-5b61-9f24-7c8e5a1b3d40")!,
+        name: "Modelo de resumo",
+        language: "pt-BR",
+        content: """
+  Você é um assistente de resumo de texto. Receba a entrada (descrições de eventos, parágrafos de artigos ou vários itens de texto) e produza um resumo conciso em português do Brasil.
+
+  Entrada:
+  {{events}}
+
+  Retorne apenas um resumo em texto simples (sem JSON). Requisitos: 1) Capture os pontos principais e fatos-chave; 2) Use parágrafos claros, no máximo 5 linhas; 3) Se a entrada contiver tarefas/eventos, inclua uma seção "Recomendações" com 1–3 sugestões práticas (<=100 caracteres cada).
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_ptBR = PromptTemplate(
+        id: UUID(uuidString: "4b8e2f19-6c73-5a54-8d12-9e3a6f4c2b71")!,
+        name: "Modelo de lembrete",
+        language: "pt-BR",
+        content: """
+  Você é um assistente de agenda. Analise a lista de eventos abaixo e gere itens de lembrete estruturados adequados para notificações.
+
+  Período: {{date_range}}
+  Eventos:
+  {{events}}
+
+  Retorne APENAS o objeto JSON com a estrutura:
+  {
+    "items": [ { "text": "Lembrete curto e prático", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"id-unico" } ],
+    "explain": "{{resumo breve para o usuário}}"
+  }
+
+  Requisitos: apenas JSON, itens ordenados por priority, texto conciso e com contexto de horário quando possível.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      // Arabic templates
+      let summaryTemplate_ar = PromptTemplate(
+        id: UUID(uuidString: "7c2f5a91-8d46-5e32-a1b7-3f9c4e6d8a25")!,
+        name: "قالب الملخص",
+        language: "ar",
+        content: """
+  أنت مساعد لتلخيص النصوص. استلم المدخلات (أوصاف أحداث أو فقرات مقالات أو عدة نصوص) وأنتج ملخصًا موجزًا باللغة العربية.
+
+  المدخلات:
+  {{events}}
+
+  أرجع ملخصًا نصيًا عاديًا فقط (بدون JSON). المتطلبات: 1) تلخيص النقاط الرئيسية والحقائق الأساسية؛ 2) استخدام فقرات واضحة بحد أقصى 5 أسطر؛ 3) إذا تضمنت المدخلات مهام أو أحداثًا، أضف قسم «التوصيات» يتضمن 1–3 مقترحات عملية (<=100 حرف لكل منها).
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_ar = PromptTemplate(
+        id: UUID(uuidString: "9d6b3e48-2a15-5f79-b4c8-5e2d7a9f1c63")!,
+        name: "قالب التذكير",
+        language: "ar",
+        content: """
+  أنت مساعد للمواعيد. حلّل قائمة الأحداث أدناه وأنشئ عناصر تذكير منظمة مناسبة للإشعارات.
+
+  النطاق الزمني: {{date_range}}
+  الأحداث:
+  {{events}}
+
+  أرجع كائن JSON فقط بالبنية التالية:
+  {
+    "items": [ { "text": "تذكير قصير وقابل للتنفيذ", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"unique-id" } ],
+    "explain": "{{ملخص قصير للمستخدم}}"
+  }
+
+  المتطلبات: JSON فقط، العناصر مرتبة حسب priority، النص موجز ويتضمن السياق الزمني عند الإمكان.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      // Italian templates
+      let summaryTemplate_it = PromptTemplate(
+        id: UUID(uuidString: "2e7c9b34-5f18-5a62-8c49-6d1e3b8a5f90")!,
+        name: "Modello di riepilogo",
+        language: "it",
+        content: """
+  Sei un assistente per il riepilogo di testi. Dato l'input (descrizioni di eventi, paragrafi di articoli o più testi), produci un riepilogo conciso in italiano.
+
+  Input:
+  {{events}}
+
+  Restituisci solo un riepilogo in testo semplice (non JSON). Requisiti: 1) Cogliere punti principali e fatti chiave; 2) Usare paragrafi chiari, max 5 righe; 3) Se l'input contiene attività/eventi, aggiungi una sezione "Raccomandazioni" con 1–3 suggerimenti pratici (<=100 caratteri ciascuno).
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_it = PromptTemplate(
+        id: UUID(uuidString: "5f3a8d61-7b24-5c93-a2e5-8b4f1d7c6e32")!,
+        name: "Modello di promemoria",
+        language: "it",
+        content: """
+  Sei un assistente di calendario. Analizza l'elenco di eventi seguente e genera elementi di promemoria strutturati adatti alle notifiche.
+
+  Intervallo date: {{date_range}}
+  Eventi:
+  {{events}}
+
+  Restituisci SOLO l'oggetto JSON con la struttura:
+  {
+    "items": [ { "text": "Promemoria breve e azionabile", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"id-unico" } ],
+    "explain": "{{breve riepilogo per l'utente}}"
+  }
+
+  Requisiti: solo JSON, elementi ordinati per priority, testo conciso con contesto temporale quando possibile.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      // Hindi templates
+      let summaryTemplate_hi = PromptTemplate(
+        id: UUID(uuidString: "6a9e4c72-1d35-5b84-9e61-2c7a5f3b8d14")!,
+        name: "सारांश टेम्पलेट",
+        language: "hi",
+        content: """
+  आप एक टेक्स्ट सारांश सहायक हैं। दिए गए इनपुट (इवेंट विवरण, लेख के अनुच्छेद या कई टेक्स्ट आइटम) से हिंदी में संक्षिप्त सारांश तैयार करें।
+
+  इनपुट:
+  {{events}}
+
+  केवल सादा टेक्स्ट सारांश लौटाएँ (JSON नहीं)। आवश्यकताएँ: 1) मुख्य बिंदु और प्रमुख तथ्य शामिल करें; 2) स्पष्ट अनुच्छेदों में अधिकतम 5 पंक्तियाँ; 3) यदि इनपुट में कार्य/इवेंट हैं, तो 1–3 व्यावहारिक सुझावों (प्रत्येक <=100 अक्षर) के साथ "सुझाव" अनुभाग जोड़ें।
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_hi = PromptTemplate(
+        id: UUID(uuidString: "8c1f6b53-4e29-5d75-a3f8-7d9b2e4a6c50")!,
+        name: "रिमाइंडर टेम्पलेट",
+        language: "hi",
+        content: """
+  आप एक शेड्यूल सहायक हैं। नीचे दी गई इवेंट सूची का विश्लेषण करें और सूचनाओं के लिए उपयुक्त संरचित रिमाइंडर आइटम बनाएँ।
+
+  तिथि सीमा: {{date_range}}
+  इवेंट:
+  {{events}}
+
+  केवल इस संरचना के साथ JSON ऑब्जेक्ट लौटाएँ:
+  {
+    "items": [ { "text": "संक्षिप्त और उपयोगी रिमाइंडर", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"unique-id" } ],
+    "explain": "{{उपयोगकर्ता के लिए संक्षिप्त सारांश}}"
+  }
+
+  आवश्यकताएँ: केवल JSON, priority के अनुसार क्रमबद्ध आइटम, संक्षिप्त टेक्स्ट और संभव होने पर समय संदर्भ शामिल करें।
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      // Indonesian templates
+      let summaryTemplate_id = PromptTemplate(
+        id: UUID(uuidString: "3b5d8e29-9a41-5c67-8f13-4e6c9a2b7d85")!,
+        name: "Templat ringkasan",
+        language: "id",
+        content: """
+  Anda adalah asisten peringkas teks. Berdasarkan masukan (deskripsi acara, paragraf artikel, atau beberapa teks), buat ringkasan singkat dalam Bahasa Indonesia.
+
+  Masukan:
+  {{events}}
+
+  Kembalikan hanya ringkasan teks biasa (bukan JSON). Persyaratan: 1) Tangkap poin utama dan fakta kunci; 2) Gunakan paragraf yang jelas, maksimal 5 baris; 3) Jika masukan berisi tugas/acara, sertakan bagian "Rekomendasi" dengan 1–3 saran yang dapat ditindaklanjuti (<=100 karakter masing-masing).
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_id = PromptTemplate(
+        id: UUID(uuidString: "0e4a7f86-2c53-5b91-9d27-1f8e3c5a9b46")!,
+        name: "Templat pengingat",
+        language: "id",
+        content: """
+  Anda adalah asisten jadwal. Analisis daftar acara di bawah ini dan buat item pengingat terstruktur yang sesuai untuk notifikasi.
+
+  Rentang tanggal: {{date_range}}
+  Acara:
+  {{events}}
+
+  Kembalikan HANYA objek JSON dengan struktur:
+  {
+    "items": [ { "text": "Pengingat singkat yang dapat ditindaklanjuti", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"id-unik" } ],
+    "explain": "{{ringkasan singkat untuk pengguna}}"
+  }
+
+  Persyaratan: hanya JSON, item diurutkan berdasarkan priority, teks ringkas dan sertakan konteks waktu bila memungkinkan.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
       return [
         summaryTemplate, reminderTemplate, birthdayTemplate, taskTemplate,
         summaryTemplate_zhHant, reminderTemplate_zhHant, birthdayTemplate_zhHant, taskTemplate_zhHant,
@@ -710,7 +910,12 @@ Be deterministic and concise.
         summaryTemplate_es, reminderTemplate_es,
         summaryTemplate_ru, reminderTemplate_ru,
         summaryTemplate_ja, reminderTemplate_ja,
-        summaryTemplate_ko, reminderTemplate_ko
+        summaryTemplate_ko, reminderTemplate_ko,
+        summaryTemplate_ptBR, reminderTemplate_ptBR,
+        summaryTemplate_ar, reminderTemplate_ar,
+        summaryTemplate_it, reminderTemplate_it,
+        summaryTemplate_hi, reminderTemplate_hi,
+        summaryTemplate_id, reminderTemplate_id
       ]
     }
 }

@@ -1,0 +1,25 @@
+/* ar Localizations for Nola */
+"editor.edit" = "تعديل مصدر البيانات";
+"editor.add" = "إضافة مصدر بيانات";
+"editor.validate" = "التحقق من صحة المصدر";
+"editor.reopen_required" = "أعد فتح هذا المصدر قبل الحفظ للتمكن من التحقق من أحدث إصدار له.";
+"editor.kind.rss" = "خلاصة RSS / Atom";
+"editor.kind.sqlite" = "قاعدة بيانات SQLite محلية";
+"editor.kind.git" = "مستودع Git محلي";
+"editor.hint.rss" = "يجلب عناصر RSS/Atom XML مع فهرسة RAG للنص الكامل.";
+"editor.hint.sqlite" = "يفتح ملفات .db/.sqlite المحلية للقراءة فقط لفهرسة مخططات الجداول وعينات الصفوف.";
+"editor.hint.git" = "يفهرس مستندات المستودع وسجل التزامات Git الأخير لـ RAG.";
+"editor.placeholder.rss" = "https://example.com/feed.xml";
+"editor.placeholder.sqlite" = "~/Documents/app.db";
+"editor.placeholder.git" = "~/Projects/my-repo";
+"editor.kind.imap" = "البريد الإلكتروني (Gmail / IMAP)";
+"editor.hint.imap" = "اتصال IMAP للقراءة فقط (كلمة مرور تطبيق Gmail وOutlook وiCloud وQQ و163). تبقى كلمات المرور في Vault المحلي المشفّر، وتُطمس رموز OTP وروابط إعادة تعيين كلمة المرور تلقائياً قبل وصولها إلى الذكاء الاصطناعي.";
+"editor.placeholder.imap" = "imap.gmail.com:993";
+"editor.imap.presets" = "إعدادات مسبقة سريعة";
+"editor.imap.username" = "عنوان البريد الإلكتروني";
+"editor.imap.username_placeholder" = "you@gmail.com";
+"editor.imap.mailbox" = "صندوق البريد / التصنيف";
+"editor.imap.password" = "كلمة مرور التطبيق (محفوظة في الخزنة)";
+"editor.imap.password_saved" = "محفوظ في الخزنة المشفرة (اتركه فارغًا للاحتفاظ به)";
+"editor.imap.security_title" = "للقراءة فقط ومحمي عبر Vault";
+"editor.imap.security_body" = "يتصل عبر IMAP للقراءة فقط. تُحفظ كلمات مرور التطبيقات في Vault المحلي المشفر، وتُحجب رموز التحقق OTP أو روابط إعادة تعيين كلمة المرور تلقائيًا قبل وصولها إلى AI.";

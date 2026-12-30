@@ -173,6 +173,11 @@ struct MacAutomationSessionTabView: View {
         if lang.hasPrefix("es") { return "Continuar en el chat" }
         if lang.hasPrefix("fr") { return "Continuer dans le chat" }
         if lang.hasPrefix("ru") { return "Продолжить в чате" }
+        if lang.hasPrefix("pt") { return "Continuar no chat" }
+        if lang.hasPrefix("ar") { return "المتابعة في المحادثة" }
+        if lang.hasPrefix("it") { return "Continua nella chat" }
+        if lang.hasPrefix("hi") { return "चैट में जारी रखें" }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Lanjutkan di Obrolan" }
         return "Continue in Chat"
     }
 

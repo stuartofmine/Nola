@@ -55,7 +55,7 @@ impl Dispatched {
 }
 
 fn heading(locale: TuiLocale) -> &'static str {
-    locale.pick(["Delegated work", "协作任务", "協作任務", "委任したタスク", "위임한 작업", "Delegierte Aufgaben", "Trabajo delegado", "Travail délégué", "Порученные задачи"])
+    locale.pick(["Delegated work", "协作任务", "協作任務", "委任したタスク", "위임한 작업", "Delegierte Aufgaben", "Trabajo delegado", "Travail délégué", "Порученные задачи", "Trabalho delegado", "العمل المفوّض", "Lavoro delegato", "सौंपा गया कार्य", "Pekerjaan didelegasikan"])
 }
 
 /// What is under way, and the latest work after that.
@@ -155,7 +155,7 @@ impl TuiApp {
             format!("{} · {}", self.locale.task_status_label(&task.status), task.prompt_summary.as_deref().unwrap_or("")), false,
         )));
         self.open_picker(PickerKind::Task, self.locale.pick([
-            "Tasks", "任务", "任務", "タスク", "작업", "Aufgaben", "Tareas", "Tâches", "Задачи",
+            "Tasks", "任务", "任務", "タスク", "작업", "Aufgaben", "Tareas", "Tâches", "Задачи", "Tarefas", "المهام", "Attività", "कार्य", "Tugas",
         ]), newest_first);
         true
     }
@@ -168,7 +168,7 @@ impl TuiApp {
             .map(|action| PickerItem::new(format!("{} {number}", command_of(text(action, &["id"]))), text(action, &["label"]), "", false)).collect::<Vec<_>>();
         let title = format!("{} · {}", text(task.item, &["title"]), facts(task.item));
         let result = (!text(task.item, &["output_summary"]).is_empty()).then(|| PickerItem::new(format!("read {number}"), self.locale.pick([
-            "Read the answer", "查看回复", "檢視回覆", "回答を読む", "답변 읽기", "Antwort lesen", "Leer la respuesta", "Lire la réponse", "Прочитать ответ",
+            "Read the answer", "查看回复", "檢視回覆", "回答を読む", "답변 읽기", "Antwort lesen", "Leer la respuesta", "Lire la réponse", "Прочитать ответ", "Ler a resposta", "اقرأ الإجابة", "Leggi la risposta", "उत्तर पढ़ें", "Baca jawabannya",
         ]), "", false));
         let actions: Vec<PickerItem> = actions.into_iter().chain(result).collect();
         if actions.is_empty() { let line = self.dispatched_line(task); return self.push_system(line); }
@@ -213,7 +213,7 @@ impl TuiApp {
             self.push_error(format!("{}\n{line}", self.locale.pick([
                 "This is not possible in the task's current state.", "任务当前的状态不支持这个操作。", "任務目前的狀態不支援這個操作。", "タスクの現在の状態ではこの操作はできません。",
                 "작업의 현재 상태에서는 할 수 없습니다.", "Das ist im aktuellen Zustand der Aufgabe nicht möglich.", "No es posible en el estado actual de la tarea.",
-                "Impossible dans l’état actuel de la tâche.", "В текущем состоянии задачи это невозможно.",
+                "Impossible dans l’état actuel de la tâche.", "В текущем состоянии задачи это невозможно.", "Isso não é possível no estado atual da tarefa.", "هذا غير ممكن في الحالة الحالية للمهمة.", "Non è possibile nello stato attuale dell'attività.", "कार्य की वर्तमान स्थिति में यह संभव नहीं है।", "Ini tidak dapat dilakukan pada status tugas saat ini.",
             ])));
             return true;
         };
@@ -223,12 +223,12 @@ impl TuiApp {
             self.slash_menu_dismissed = true;
             self.completion_hint = Some(self.locale.pick([
                 "What should it do next?", "接下来要它做什么？", "接下來要它做什麼？", "次に何をしてもらいますか？", "다음에 무엇을 할까요?",
-                "Was soll als Nächstes passieren?", "¿Qué debe hacer ahora?", "Que doit-il faire ensuite ?", "Что сделать дальше?",
+                "Was soll als Nächstes passieren?", "¿Qué debe hacer ahora?", "Que doit-il faire ensuite ?", "Что сделать дальше?", "O que deve fazer em seguida?", "ماذا يجب أن يفعل بعد ذلك؟", "Cosa dovrebbe fare dopo?", "इसे आगे क्या करना चाहिए?", "Apa yang harus dilakukan selanjutnya?",
             ]).into());
             return true;
         }
         if self.interactive && !confirmed && action["confirm"].is_object() {
-            let back = self.locale.pick(["Back", "返回", "返回", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад"]);
+            let back = self.locale.pick(["Back", "返回", "返回", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]);
             self.open_picker(PickerKind::TaskConfirm, text(&action, &["confirm", "title"]), vec![
                 PickerItem::new(format!("{verb} {number}"), text(&action, &["label"]), text(&action, &["confirm", "text"]), false),
                 PickerItem::new("", back, "", false),
@@ -237,10 +237,10 @@ impl TuiApp {
         }
         let done = match name {
             "merge" => self.locale.pick(["Merged “{}” into the project.", "已将“{}”合并到项目。", "已將「{}」合併到專案。", "「{}」をプロジェクトにマージしました。", "‘{}’을(를) 프로젝트에 병합했습니다.",
-                "„{}“ wurde in das Projekt übernommen.", "«{}» se fusionó en el proyecto.", "« {} » a été fusionné dans le projet.", "«{}» объединено с проектом."]),
-            "discard" => self.locale.pick(["Discarded “{}”.", "已放弃“{}”。", "已捨棄「{}」。", "「{}」を破棄しました。", "‘{}’을(를) 버렸습니다.", "„{}“ wurde verworfen.", "«{}» se descartó.", "« {} » a été abandonné.", "«{}» отброшено."]),
-            "continue" => self.locale.pick(["“{}” goes on.", "“{}”已继续。", "「{}」已繼續。", "「{}」を再開しました。", "‘{}’을(를) 계속합니다.", "„{}“ geht weiter.", "«{}» continúa.", "« {} » reprend.", "«{}» продолжается."]),
-            "cancel" => self.locale.pick(["Stopped “{}”.", "已停止“{}”。", "已停止「{}」。", "「{}」を停止しました。", "‘{}’을(를) 중지했습니다.", "„{}“ wurde gestoppt.", "«{}» se detuvo.", "« {} » a été arrêté.", "«{}» остановлено."]),
+                "„{}“ wurde in das Projekt übernommen.", "«{}» se fusionó en el proyecto.", "« {} » a été fusionné dans le projet.", "«{}» объединено с проектом.", "“{}” mesclado ao projeto.", "تم دمج «{}» في المشروع.", "“{}” unito nel progetto.", "“{}” को प्रोजेक्ट में मर्ज किया गया।", "“{}” digabung ke proyek."]),
+            "discard" => self.locale.pick(["Discarded “{}”.", "已放弃“{}”。", "已捨棄「{}」。", "「{}」を破棄しました。", "‘{}’을(를) 버렸습니다.", "„{}“ wurde verworfen.", "«{}» se descartó.", "« {} » a été abandonné.", "«{}» отброшено.", "“{}” descartado.", "تم تجاهل «{}».", "“{}” scartato.", "“{}” को छोड़ा गया।", "“{}” dibuang."]),
+            "continue" => self.locale.pick(["“{}” goes on.", "“{}”已继续。", "「{}」已繼續。", "「{}」を再開しました。", "‘{}’을(를) 계속합니다.", "„{}“ geht weiter.", "«{}» continúa.", "« {} » reprend.", "«{}» продолжается.", "“{}” continua.", "«{}» مستمر.", "“{}” continua.", "“{}” जारी है।", "“{}” berlanjut."]),
+            "cancel" => self.locale.pick(["Stopped “{}”.", "已停止“{}”。", "已停止「{}」。", "「{}」を停止しました。", "‘{}’을(를) 중지했습니다.", "„{}“ wurde gestoppt.", "«{}» se detuvo.", "« {} » a été arrêté.", "«{}» остановлено.", "“{}” interrompido.", "تم إيقاف “{}”.", "“{}” arrestato.", "“{}” रोका गया।", "“{}” dihentikan."]),
             _ => "",
         }.replace("{}", if name == "cancel" { &run_title } else { &title });
         let (name, instruction, store, tx, locale) = (name.to_owned(), instruction.trim().to_owned(), self.store.clone(), self.worker_tx.clone(), self.locale);

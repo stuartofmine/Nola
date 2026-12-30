@@ -330,7 +330,8 @@ private struct MacExternalAgentsUsageView: View {
 }
 
 private func macExternalAgentLocalized(
-    zhHans: String, zhHant: String, en: String, ja: String, ko: String, de: String, es: String, fr: String, ru: String
+    zhHans: String, zhHant: String, en: String, ja: String, ko: String, de: String, es: String, fr: String, ru: String,
+        ptBR: String, ar: String, it: String, hi: String, id: String
 ) -> String {
     let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
     if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
@@ -341,6 +342,11 @@ private func macExternalAgentLocalized(
     if lang.hasPrefix("es") { return es }
     if lang.hasPrefix("fr") { return fr }
     if lang.hasPrefix("ru") { return ru }
+        if lang.hasPrefix("pt") { return ptBR }
+        if lang.hasPrefix("ar") { return ar }
+        if lang.hasPrefix("it") { return it }
+        if lang.hasPrefix("hi") { return hi }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return id }
     return en
 }
 
@@ -386,31 +392,31 @@ private struct MacExternalAgentCardView: View {
         String(format: macExternalAgentLocalized(
             zhHans: "已用 %d%% · 剩余 %d%%", zhHant: "已用 %d%% · 剩餘 %d%%", en: "%d%% used · %d%% left",
             ja: "使用済み %d%% · 残り %d%%", ko: "%d%% 사용 · %d%% 남음", de: "%d%% genutzt · %d%% übrig",
-            es: "%d%% usado · %d%% restante", fr: "%d%% utilisé · %d%% restant", ru: "Использовано %d%% · Осталось %d%%"
+            es: "%d%% usado · %d%% restante", fr: "%d%% utilisé · %d%% restant", ru: "Использовано %d%% · Осталось %d%%", ptBR: "%d%% usado · %d%% restante", ar: "%d%% مستخدم · %d%% متبقٍ", it: "%d%% usato · %d%% rimanente", hi: "%d%% उपयोग किया गया · %d%% शेष", id: "%d%% terpakai · %d%% tersisa"
         ), used, remaining)
     }
 
     private func creditsSummaryText(_ balance: String) -> String {
         String(format: macExternalAgentLocalized(
             zhHans: "额度：%@", zhHant: "額度：%@", en: "Credits: %@", ja: "クレジット: %@", ko: "크레딧: %@",
-            de: "Guthaben: %@", es: "Créditos: %@", fr: "Crédits : %@", ru: "Кредиты: %@"
+            de: "Guthaben: %@", es: "Créditos: %@", fr: "Crédits : %@", ru: "Кредиты: %@", ptBR: "Créditos: %@", ar: "الرصيد: %@", it: "Crediti: %@", hi: "क्रेडिट: %@", id: "Kredit: %@"
         ), balance)
     }
 
     private var modelsPillTitle: String {
-        "\(macExternalAgentLocalized(zhHans: "模型", zhHant: "模型", en: "Models", ja: "モデル", ko: "모델", de: "Modelle", es: "Modelos", fr: "Modèles", ru: "Модели")) · \(backend.models.count)"
+        "\(macExternalAgentLocalized(zhHans: "模型", zhHant: "模型", en: "Models", ja: "モデル", ko: "모델", de: "Modelle", es: "Modelos", fr: "Modèles", ru: "Модели", ptBR: "Modelos", ar: "النماذج", it: "Modelli", hi: "मॉडल", id: "Model")) · \(backend.models.count)"
     }
     private var searchPlaceholder: String {
-        macExternalAgentLocalized(zhHans: "搜索模型…", zhHant: "搜尋模型…", en: "Search models…", ja: "モデルを検索…", ko: "모델 검색…", de: "Modelle suchen…", es: "Buscar modelos…", fr: "Rechercher des modèles…", ru: "Поиск моделей…")
+        macExternalAgentLocalized(zhHans: "搜索模型…", zhHant: "搜尋模型…", en: "Search models…", ja: "モデルを検索…", ko: "모델 검색…", de: "Modelle suchen…", es: "Buscar modelos…", fr: "Rechercher des modèles…", ru: "Поиск моделей…", ptBR: "Pesquisar modelos…", ar: "ابحث عن النماذج…", it: "Cerca modelli…", hi: "मॉडल खोजें…", id: "Cari model…")
     }
     private var noMatchingModelsText: String {
-        macExternalAgentLocalized(zhHans: "没有匹配的模型", zhHant: "沒有相符的模型", en: "No matching models", ja: "一致するモデルがありません", ko: "일치하는 모델 없음", de: "Keine passenden Modelle", es: "No hay modelos coincidentes", fr: "Aucun modèle correspondant", ru: "Подходящих моделей нет")
+        macExternalAgentLocalized(zhHans: "没有匹配的模型", zhHant: "沒有相符的模型", en: "No matching models", ja: "一致するモデルがありません", ko: "일치하는 모델 없음", de: "Keine passenden Modelle", es: "No hay modelos coincidentes", fr: "Aucun modèle correspondant", ru: "Подходящих моделей нет", ptBR: "Nenhum modelo correspondente", ar: "لا توجد نماذج مطابقة", it: "Nessun modello corrispondente", hi: "कोई मेल खाने वाला मॉडल नहीं", id: "Tidak ada model yang cocok")
     }
     private var copyLabel: String {
-        macExternalAgentLocalized(zhHans: "复制", zhHant: "複製", en: "Copy", ja: "コピー", ko: "복사", de: "Kopieren", es: "Copiar", fr: "Copier", ru: "Копировать")
+        macExternalAgentLocalized(zhHans: "复制", zhHant: "複製", en: "Copy", ja: "コピー", ko: "복사", de: "Kopieren", es: "Copiar", fr: "Copier", ru: "Копировать", ptBR: "Copiar", ar: "نسخ", it: "Copia", hi: "कॉपी करें", id: "Salin")
     }
     private var copiedLabel: String {
-        macExternalAgentLocalized(zhHans: "已复制", zhHant: "已複製", en: "Copied", ja: "コピー済み", ko: "복사됨", de: "Kopiert", es: "Copiado", fr: "Copié", ru: "Скопировано")
+        macExternalAgentLocalized(zhHans: "已复制", zhHant: "已複製", en: "Copied", ja: "コピー済み", ko: "복사됨", de: "Kopiert", es: "Copiado", fr: "Copié", ru: "Скопировано", ptBR: "Copiado", ar: "تم النسخ", it: "Copiato", hi: "कॉपी किया गया", id: "Disalin")
     }
 
     private func isModelEnabled(_ item: MacRemoteExecutionBackend.Model) -> Bool {

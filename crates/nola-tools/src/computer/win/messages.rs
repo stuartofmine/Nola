@@ -10,9 +10,14 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
         "es" => 6,
         "fr" => 7,
         "ru" => 8,
+        "pt-BR" => 9,
+        "ar" => 10,
+        "it" => 11,
+        "hi" => 12,
+        "id" => 13,
         _ => 0,
     };
-    let messages:[&str;9]=match code{
+    let messages:[&str;14]=match code{
         "desktop"=>[
             "On the Windows host, sign in, unlock the desktop and handle any system prompts locally.",
             "请在执行操作的 Windows 主机上登录并解锁桌面，在本机处理系统确认提示。",
@@ -22,7 +27,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Melde dich am Windows-Host an, entsperre den Desktop und beantworte Systemabfragen vor Ort.",
             "Inicia sesión en el equipo Windows, desbloquea el escritorio y responde allí a los avisos del sistema.",
             "Ouvrez une session sur l’hôte Windows, déverrouillez le bureau et répondez sur place aux demandes du système.",
-            "Войдите в Windows на хосте, разблокируйте рабочий стол и ответьте на системные запросы на самом компьютере."
+            "Войдите в Windows на хосте, разблокируйте рабочий стол и ответьте на системные запросы на самом компьютере.",
+            "No host Windows, entre, desbloqueie a área de trabalho e responda localmente aos avisos do sistema.",
+            "على مضيف Windows، سجّل الدخول وافتح قفل سطح المكتب وتعامل مع مطالبات النظام محليًا.",
+            "Sull'host Windows, accedi, sblocca il desktop e gestisci localmente le richieste di sistema.",
+            "Windows होस्ट पर साइन इन करें, डेस्कटॉप अनलॉक करें और सिस्टम प्रॉम्प्ट को स्थानीय रूप से संभालें।",
+            "Di host Windows, masuk, buka kunci desktop, dan tangani permintaan sistem secara lokal."
         ],
         "focus"=>[
             "Bring the target window to the foreground on the Windows host and check that the control is visible.",
@@ -33,7 +43,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Hole das Zielfenster auf dem Windows-Host nach vorne und prüfe, ob das Steuerelement sichtbar ist.",
             "Pon la ventana de destino en primer plano en Windows y comprueba que se vea el control.",
             "Placez la fenêtre cible au premier plan sur l’hôte Windows et vérifiez que le contrôle est visible.",
-            "Выведите нужное окно на передний план в Windows и убедитесь, что элемент виден."
+            "Выведите нужное окно на передний план в Windows и убедитесь, что элемент виден.",
+            "Traga a janela de destino para o primeiro plano no host Windows e verifique se o controle está visível.",
+            "انقل النافذة المستهدفة إلى المقدمة على مضيف Windows وتحقّق من أن عنصر التحكم مرئي.",
+            "Porta in primo piano la finestra di destinazione sull'host Windows e verifica che il controllo sia visibile.",
+            "Windows होस्ट पर लक्षित विंडो को सामने लाएँ और सुनिश्चित करें कि नियंत्रण दिखाई दे रहा है।",
+            "Bawa jendela target ke latar depan di host Windows dan pastikan kontrol terlihat."
         ],
         "target"=>[
             "No unique, usable target. Refresh the window or control list and choose one match.",
@@ -44,7 +59,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Kein eindeutiges Ziel. Aktualisiere die Fenster- oder Steuerelementliste und wähle einen Treffer.",
             "No hay un destino único disponible. Actualiza la lista de ventanas o controles y elige una coincidencia.",
             "Cible introuvable ou ambiguë. Actualisez la liste des fenêtres ou des contrôles et choisissez un résultat.",
-            "Не удалось выбрать одну цель. Обновите список окон или элементов и выберите одно совпадение."
+            "Не удалось выбрать одну цель. Обновите список окон или элементов и выберите одно совпадение.",
+            "Nenhum alvo único disponível. Atualize a lista de janelas ou controles e escolha uma correspondência.",
+            "لا يوجد هدف فريد صالح. حدّث قائمة النوافذ أو عناصر التحكم واختر تطابقًا واحدًا.",
+            "Nessun obiettivo univoco utilizzabile. Aggiorna l'elenco di finestre o controlli e scegli una corrispondenza.",
+            "कोई एकल उपयोगी लक्ष्य नहीं मिला। विंडो या नियंत्रण सूची रीफ़्रेश करें और एक मिलान चुनें।",
+            "Tidak ada target unik yang dapat digunakan. Segarkan daftar jendela atau kontrol lalu pilih satu kecocokan."
         ],
         "capture"=>[
             "Windows could not capture the screen. Check the display and capture area.",
@@ -55,7 +75,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Windows konnte den Bildschirm nicht aufnehmen. Prüfe Anzeige und Bereich.",
             "Windows no pudo capturar la pantalla. Comprueba el monitor y la región.",
             "Capture Windows impossible. Vérifiez l’écran et la zone sélectionnée.",
-            "Не удалось сделать снимок Windows. Проверьте монитор и область захвата."
+            "Не удалось сделать снимок Windows. Проверьте монитор и область захвата.",
+            "O Windows não conseguiu capturar a tela. Verifique o monitor e a área de captura.",
+            "تعذّر على Windows التقاط الشاشة. تحقّق من الشاشة ومنطقة الالتقاط.",
+            "Windows non è riuscito ad acquisire lo schermo. Controlla il monitor e l'area di acquisizione.",
+            "Windows स्क्रीन कैप्चर नहीं कर सका। डिस्प्ले और कैप्चर क्षेत्र जांचें।",
+            "Windows tidak dapat menangkap layar. Periksa tampilan dan area tangkapan."
         ],
         "post_capture"=>[
             "Action completed, but capture failed. Check the result before repeating the action.",
@@ -66,7 +91,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Aktion ausgeführt, Aufnahme fehlgeschlagen. Prüfe das Ergebnis vor einer Wiederholung.",
             "La acción terminó, pero falló la captura. Comprueba el resultado antes de repetirla.",
             "Action effectuée, capture impossible. Vérifiez le résultat avant de recommencer.",
-            "Действие выполнено, но снимок не получен. Проверьте результат перед повтором."
+            "Действие выполнено, но снимок не получен. Проверьте результат перед повтором.",
+            "Ação concluída, mas a captura falhou. Verifique o resultado antes de repetir.",
+            "اكتمل الإجراء، لكن فشل الالتقاط. تحقّق من النتيجة قبل تكرار الإجراء.",
+            "Azione completata, ma acquisizione non riuscita. Controlla il risultato prima di ripetere.",
+            "क्रिया पूरी हुई, लेकिन कैप्चर विफल रहा। दोहराने से पहले परिणाम जांचें।",
+            "Tindakan selesai, tetapi tangkapan gagal. Periksa hasil sebelum mengulangi tindakan."
         ],
         "ocr"=>[
             "Check the Windows OCR language pack or try a smaller capture area.",
@@ -77,7 +107,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Prüfe das OCR-Sprachpaket von Windows oder verkleinere den Aufnahmebereich.",
             "Comprueba el paquete de idioma OCR de Windows o reduce la zona de captura.",
             "Vérifiez le module linguistique OCR de Windows ou réduisez la zone de capture.",
-            "Проверьте языковой пакет OCR в Windows или уменьшите область снимка."
+            "Проверьте языковой пакет OCR в Windows или уменьшите область снимка.",
+            "Verifique o pacote de idioma OCR do Windows ou tente uma área de captura menor.",
+            "تحقّق من حزمة لغة OCR في Windows أو جرّب منطقة التقاط أصغر.",
+            "Controlla il pacchetto lingua OCR di Windows o prova un'area di acquisizione più piccola.",
+            "Windows OCR भाषा पैक जांचें या छोटा कैप्चर क्षेत्र आज़माएँ।",
+            "Periksa paket bahasa OCR Windows atau coba area tangkapan yang lebih kecil."
         ],
         "clipboard"=>[
             "Clipboard text unavailable. Close any app holding the clipboard and try again.",
@@ -88,7 +123,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Kein Text verfügbar oder die Zwischenablage wird von einer anderen App verwendet.",
             "El portapapeles no contiene texto o está ocupado por otra aplicación.",
             "Le presse-papiers ne contient pas de texte ou est occupé par une autre application.",
-            "В буфере обмена нет текста или он занят другим приложением."
+            "В буфере обмена нет текста или он занят другим приложением.",
+            "Texto da área de transferência indisponível. Feche apps que estejam usando a área de transferência e tente novamente.",
+            "نص الحافظة غير متاح. أغلق أي تطبيق يستخدم الحافظة وحاول مرة أخرى.",
+            "Testo negli appunti non disponibile. Chiudi le app che usano gli appunti e riprova.",
+            "क्लिपबोर्ड टेक्स्ट उपलब्ध नहीं है। क्लिपबोर्ड का उपयोग कर रहे किसी भी ऐप को बंद करें और पुनः प्रयास करें।",
+            "Teks papan klip tidak tersedia. Tutup aplikasi yang menggunakan papan klip lalu coba lagi."
         ],
         "invalid"=>[
             "Unsupported Windows action or invalid arguments. Check the tool parameters.",
@@ -99,7 +139,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Nicht unterstützte Windows-Aktion oder ungültige Parameter. Prüfe die Eingaben.",
             "Acción de Windows no admitida o argumentos no válidos. Revisa los parámetros.",
             "Action Windows non prise en charge ou arguments incorrects. Vérifiez les paramètres.",
-            "Действие не поддерживается в Windows или переданы неверные параметры. Проверьте их."
+            "Действие не поддерживается в Windows или переданы неверные параметры. Проверьте их.",
+            "Ação do Windows não suportada ou argumentos inválidos. Verifique os parâmetros da ferramenta.",
+            "إجراء Windows غير مدعوم أو وسائط غير صالحة. تحقّق من معلمات الأداة.",
+            "Azione Windows non supportata o argomenti non validi. Controlla i parametri dello strumento.",
+            "असमर्थित Windows क्रिया या अमान्य तर्क। टूल पैरामीटर जांचें।",
+            "Tindakan Windows tidak didukung atau argumen tidak valid. Periksa parameter alat."
         ],
         _=>[
             "Windows could not complete the action. Check the result. Handle elevated or protected windows locally.",
@@ -110,7 +155,12 @@ pub(crate) fn message(locale: &str, code: &str) -> &'static str {
             "Aktion unvollständig. Prüfe das Ergebnis und bediene geschützte Fenster oder Adminfenster direkt am Windows-Host.",
             "No se completó la acción. Comprueba el resultado y gestiona las ventanas protegidas o de administrador en el equipo Windows.",
             "Action incomplète. Vérifiez le résultat et traitez les fenêtres protégées ou administrateur sur l’hôte Windows.",
-            "Действие не завершено. Проверьте результат. Работайте с защищёнными окнами и окнами администратора на хосте Windows."
+            "Действие не завершено. Проверьте результат. Работайте с защищёнными окнами и окнами администратора на хосте Windows.",
+            "O Windows não conseguiu concluir a ação. Verifique o resultado e trate janelas elevadas ou protegidas localmente.",
+            "تعذّر على Windows إكمال الإجراء. تحقّق من النتيجة وتعامل مع النوافذ المحمية أو الإدارية محليًا.",
+            "Windows non ha completato l'azione. Controlla il risultato e gestisci localmente le finestre protette o con privilegi elevati.",
+            "Windows क्रिया पूरी नहीं कर सका। परिणाम जांचें और प्रशासक या संरक्षित विंडो को स्थानीय रूप से संभालें।",
+            "Windows tidak dapat menyelesaikan tindakan. Periksa hasil dan tangani jendela terlindungi atau administrator secara lokal."
         ]
     };
     messages[lang]

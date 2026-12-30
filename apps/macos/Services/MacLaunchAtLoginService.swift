@@ -28,6 +28,16 @@ enum MacLaunchAtLoginError: LocalizedError, Equatable {
                 return "Pour lancer Nola à l’ouverture de session, installez d’abord Nola dans le dossier Applications."
             } else if lang.hasPrefix("ru") {
                 return "Для запуска при входе в систему сначала установите Nola в папку «Программы»."
+            } else if lang.hasPrefix("pt") {
+                return "Para iniciar no login, instale o Nola na pasta Aplicativos primeiro."
+            } else if lang.hasPrefix("ar") {
+                return "يتطلب التشغيل عند تسجيل الدخول تثبيت نسخة من Nola في مجلد التطبيقات."
+            } else if lang.hasPrefix("it") {
+                return "Per avviare Nola al login, installalo prima nella cartella Applicazioni."
+            } else if lang.hasPrefix("hi") {
+                return "लॉगिन पर शुरू करने के लिए Nola को Applications फ़ोल्डर में इंस्टॉल होना आवश्यक है।"
+            } else if lang.hasPrefix("id") || lang.hasPrefix("in") {
+                return "Peluncuran saat masuk memerlukan Nola yang terpasang di folder Aplikasi."
             } else {
                 return "Launch at login requires an installed copy of Nola in Applications."
             }

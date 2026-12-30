@@ -10,10 +10,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-internal fun Locale.nolaLanguageCode(): String = when {
-    language != "zh" -> language
-    script == "Hant" || country in setOf("TW", "HK", "MO") -> "zh-Hant"
-    else -> "zh-Hans"
+internal fun Locale.nolaLanguageCode(): String = when (language) {
+    "zh" -> if (script == "Hant" || country in setOf("TW", "HK", "MO")) "zh-Hant" else "zh-Hans"
+    "pt" -> "pt-BR"
+    "in", "id" -> "id"
+    else -> language
 }
 
 internal abstract class CatalogStrings(locale: Locale, resourceName: String, private val prefix: String) {

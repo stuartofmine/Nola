@@ -368,7 +368,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "`--prompt/-p` wird auf oberster Ebene nicht unterstützt. Für Einzelaufgaben: nola run \"<Aufgabe>\" (oder `nola` für TUI).",
             "`--prompt/-p` no se admite en el nivel raíz. Para una tarea única ejecuta: nola run \"<tarea>\" (o `nola` para la TUI).",
             "`--prompt/-p` n’est pas pris en charge à la racine. Pour une tâche unique : nola run \"<tâche>\" (ou `nola` pour le terminal).",
-            "`--prompt/-p` не поддерживается на верхнем уровне. Для разовой задачи запустите: nola run \"<задача>\" (или `nola` для TUI).",
+            "`--prompt/-p` не поддерживается на верхнем уровне. Для разовой задачи запустите: nola run \"<задача>\" (или `nola` для TUI).", "A opção `--prompt/-p` no nível principal não é suportada. Execute uma tarefa única com: nola run \"<task>\" (ou execute `nola` para a TUI interativa).", "الخيار `--prompt/-p` في المستوى الأعلى غير مدعوم. شغّل مهمة لمرة واحدة عبر: nola run \"<task>\" (أو شغّل `nola` لواجهة TUI التفاعلية).", "L'opzione `--prompt/-p` di primo livello non è supportata. Esegui un'attività singola con: nola run \"<task>\" (oppure esegui `nola` per la TUI interattiva).", "टॉप-लेवल `--prompt/-p` समर्थित नहीं है। इसके साथ एक बार का कार्य चलाएं: nola run \"<task>\" (या इंटरैक्टिव TUI के लिए `nola` चलाएं)।", "`--prompt/-p` tingkat atas tidak didukung. Jalankan tugas sekali jalan dengan: nola run \"<task>\" (atau jalankan `nola` untuk TUI interaktif).",
         ]).into());
     }
     if io::stdin().is_terminal() && !opts.json_mode {
@@ -383,7 +383,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         "Für `nola` ist ein interaktives Terminal erforderlich. Für Pipes: `echo \"<Aufgabe>\" | nola run`, für Web-UI: `nola web`.",
         "`nola` requiere una terminal interactiva. Para tuberías usa `echo \"<tarea>\" | nola run`, o inicia la interfaz web con `nola web`.",
         "`nola` nécessite un terminal interactif. En mode tube utilisez `echo \"<tâche>\" | nola run`, ou lancez `nola web`.",
-        "Для `nola` требуется интерактивный терминал. Для конвейера используйте `echo \"<задача>\" | nola run`, для веб-интерфейса — `nola web`.",
+        "Для `nola` требуется интерактивный терминал. Для конвейера используйте `echo \"<задача>\" | nola run`, для веб-интерфейса — `nola web`.", "Terminal interativo necessário para `nola`. Para tarefas em pipe/non-TTY execute `echo \"<task>\" | nola run`, ou inicie a Web UI com `nola web`.", "يتطلب `nola` طرفية تفاعلية. للمهام الممررة أو غير الطرفية (non-TTY) شغّل `echo \"<task>\" | nola run`، أو ابدأ واجهة الويب باستخدام `nola web`.", "Terminale interattivo richiesto per `nola`. Per attività in pipe/non-TTY esegui `echo \"<task>\" | nola run`, oppure avvia la Web UI con `nola web`.", "`nola` के लिए इंटरैक्टिव टर्मिनल आवश्यक है। पाइप किए गए/non-TTY कार्यों के लिए `echo \"<task>\" | nola run` चलाएँ, या `nola web` से Web UI शुरू करें।", "Terminal interaktif diperlukan untuk `nola`. Untuk tugas piped/non-TTY jalankan `echo \"<task>\" | nola run`, atau mulai Web UI dengan `nola web`.",
     ]).into())
 }
 
@@ -609,7 +609,7 @@ fn prompt_wizard_line(reader: &mut dyn BufRead, prompt: &str, default: Option<&s
         return Err(locale.pick([
             "configuration cancelled (EOF)", "已取消配置（EOF）", "已取消設定（EOF）",
             "設定がキャンセルされました（EOF）", "설정이 취소되었습니다 (EOF)", "Konfiguration abgebrochen (EOF)",
-            "configuración cancelada (EOF)", "configuration annulée (EOF)", "настройка отменена (EOF)",
+            "configuración cancelada (EOF)", "configuration annulée (EOF)", "настройка отменена (EOF)", "configuração cancelada (EOF)", "تم إلغاء الإعداد (EOF)", "configurazione annullata (EOF)", "कॉन्फ़िगरेशन रद्द किया गया (EOF)", "konfigurasi dibatalkan (EOF)",
         ]).into());
     }
     let trimmed = line.trim();
@@ -646,7 +646,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         "Es ist noch kein Modell konfiguriert. Richten wir dein erstes Modell ein:",
         "Aún no hay ningún modelo configurado. Configuremos tu primer modelo:",
         "Aucun modèle n'est encore configuré. Configurons votre premier modèle :",
-        "Модель ещё не настроена. Настроим вашу первую модель:",
+        "Модель ещё не настроена. Настроим вашу первую модель:", "Nenhum modelo configurado ainda. Vamos configurar seu primeiro modelo:", "لم يتم تكوين أي نموذج بعد. لنقم بإعداد نموذجك الأول:", "Nessun modello ancora configurato. Configuriamo il tuo primo modello:", "अभी तक कोई मॉडल कॉन्फ़िगर नहीं किया गया है। आइए आपका पहला मॉडल सेट करें:", "Belum ada model yang dikonfigurasi. Mari atur model pertama Anda:",
     ]));
     for (idx, preset) in WIZARD_PRESETS.iter().enumerate() {
         let label = if preset.id == "custom" {
@@ -655,7 +655,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
                 "OpenAI 相容 / 自訂 (chat_completions)", "OpenAI 互換 / カスタム (chat_completions)",
                 "OpenAI 호환 / 사용자 지정 (chat_completions)", "OpenAI-kompatibel / Benutzerdefiniert (chat_completions)",
                 "Compatible con OpenAI / Personalizado (chat_completions)", "Compatible OpenAI / Personnalisé (chat_completions)",
-                "OpenAI-совместимый / Пользовательский (chat_completions)",
+                "OpenAI-совместимый / Пользовательский (chat_completions)", "Compatível com OpenAI / Personalizado (chat_completions)", "متوافق مع OpenAI / مخصص (chat_completions)", "Compatibile OpenAI / Personalizzato (chat_completions)", "OpenAI-संगत / कस्टम (chat_completions)", "Kompatibel OpenAI / Kustom (chat_completions)",
             ])
         } else { preset.label };
         println!("  {}. {}", idx + 1, label);
@@ -663,20 +663,20 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
 
     let choice_raw = prompt_wizard_line(&mut reader, locale.pick([
         "Choose provider (1-4)", "选择服务商 (1-4)", "選擇服務商 (1-4)", "プロバイダーを選択 (1-4)",
-        "공급자 선택 (1-4)", "Anbieter wählen (1-4)", "Elige proveedor (1-4)", "Choisissez le fournisseur (1-4)", "Выберите провайдера (1-4)",
+        "공급자 선택 (1-4)", "Anbieter wählen (1-4)", "Elige proveedor (1-4)", "Choisissez le fournisseur (1-4)", "Выберите провайдера (1-4)", "Escolha o provedor (1-4)", "اختر المزوّد (1-4)", "Scegli il provider (1-4)", "प्रदाता चुनें (1-4)", "Pilih penyedia (1-4)",
     ]), Some("1"), locale)?;
     let preset = &WIZARD_PRESETS[choice_raw.parse::<usize>().ok().filter(|n| (1..=WIZARD_PRESETS.len()).contains(n)).map_or(0, |n| n - 1)];
 
     let endpoint = prompt_wizard_line(&mut reader, locale.pick([
         "API Endpoint", "API 接口地址 (Endpoint)", "API 端點位址 (Endpoint)", "API エンドポイント",
-        "API 엔드포인트", "API-Endpunkt", "Endpoint de API", "Point de terminaison API", "URL API (Endpoint)",
+        "API 엔드포인트", "API-Endpunkt", "Endpoint de API", "Point de terminaison API", "URL API (Endpoint)", "Endpoint da API", "نقطة نهاية API", "Endpoint API", "API एंडपॉइंट", "Endpoint API",
     ]), Some(preset.endpoint), locale)?;
     if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
         return Err(format!("invalid API endpoint '{endpoint}' (must start with http:// or https://)"));
     }
 
     let model_id = prompt_wizard_line(&mut reader, locale.pick([
-        "Model ID", "模型 ID", "模型 ID", "モデル ID", "모델 ID", "Modell-ID", "ID del modelo", "ID du modèle", "ID модели",
+        "Model ID", "模型 ID", "模型 ID", "モデル ID", "모델 ID", "Modell-ID", "ID del modelo", "ID du modèle", "ID модели", "ID do modelo", "معرّف النموذج", "ID modello", "मॉडल ID", "ID Model",
     ]), Some(preset.model), locale)?;
     if model_id.trim().is_empty() { return Err("model id must not be empty".into()); }
 
@@ -690,7 +690,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         "API-Schlüssel oder Umgebungsvariable (mit env: oder $; Eingabe verdeckt)",
         "Clave API o variable de entorno (con prefijo env: o $; entrada oculta)",
         "Clé API ou variable d'environnement (préfixe env: ou $; saisie masquée)",
-        "API-ключ или переменная окружения (с префиксом env: или $; ввод скрыт)",
+        "API-ключ или переменная окружения (с префиксом env: или $; ввод скрыт)", "Chave da API ou variável de ambiente (prefixe com env: ou $; oculta no TTY)", "مفتاح API أو متغيّر بيئة (ابدأ بـ env: أو $؛ مخفي في TTY)", "Chiave API o variabile d'ambiente (prefisso env: o $; nascosta su TTY)", "API कुंजी या env वैरिएबल (env: या $ उपसर्ग लगाएँ; TTY पर छिपा हुआ)", "Kunci API atau variabel env (awali dengan env: atau $; tersembunyi di TTY)",
     ]);
     let auth_input = if io::stdin().is_terminal() {
         let prompt_str = format!("{auth_prompt} [{default_auth}]: ");
@@ -773,7 +773,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
     println!("\n{} {} ({}/{})", locale.pick([
         "Saved and applied model config:", "已保存并生效模型配置：", "已儲存並套用模型設定：",
         "モデル設定を保存して適用しました：", "모델 설정을 저장하고 적용했습니다:", "Modellkonfiguration gespeichert und angewendet:",
-        "Configuración de modelo guardada y aplicada:", "Configuration du modèle enregistrée et appliquée :", "Конфигурация модели сохранена и применена:",
+        "Configuración de modelo guardada y aplicada:", "Configuration du modèle enregistrée et appliquée :", "Конфигурация модели сохранена и применена:", "Configuração do modelo salva e aplicada:", "تم حفظ إعدادات النموذج وتطبيقها:", "Configurazione del modello salvata e applicata:", "मॉडल कॉन्फ़िग सहेजा और लागू किया गया:", "Konfigurasi model disimpan dan diterapkan:",
     ]), config_path.display(), preset.id, model_id);
     if let Some(env_name) = &api_key_env {
         if std::env::var(env_name).ok().map_or(true, |v| v.trim().is_empty()) {
@@ -781,7 +781,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
                 "Hint: export your key before chatting:", "提示：对话前请先设置环境变量：", "提示：對話前請先設定環境變數：",
                 "ヒント：会話前に環境変数を設定してください：", "팁: 대화 전에 환경 변수를 설정하세요:",
                 "Hinweis: API-Schlüssel vor dem Chat exportieren:", "Sugerencia: exporta tu clave antes de chatear:",
-                "Astuce : exportez votre clé avant de discuter :", "Подсказка: задайте переменную окружения перед началом чата:",
+                "Astuce : exportez votre clé avant de discuter :", "Подсказка: задайте переменную окружения перед началом чата:", "Dica: exporte sua chave antes de conversar:", "تلميح: صدّر مفتاحك قبل بدء الدردشة:", "Suggerimento: esporta la tua chiave prima di chattare:", "संकेत: चैट शुरू करने से पहले अपनी कुंजी एक्सपोर्ट करें:", "Petunjuk: ekspor kunci Anda sebelum mulai chat:",
             ]));
         }
     }

@@ -8,7 +8,12 @@
     "ja": "Nola プラグインの作成、設定、更新、検証を行います。",
     "ru": "Создание, настройка, обновление и проверка плагинов Nola.",
     "zh-Hant": "建立、設定、更新並驗證 Nola 外掛程式。",
-    "ko": "Nola 플러그인을 만들고 설정, 업데이트, 검증합니다."
+    "ko": "Nola 플러그인을 만들고 설정, 업데이트, 검증합니다.",
+    "pt-BR": "Crie, configure, atualize e verifique plugins do Nola.",
+    "ar": "أنشئ إضافات Nola واضبطها وحدّثها وتحقّق منها.",
+    "it": "Crea, configura, aggiorna e verifica i plugin di Nola.",
+    "hi": "Nola प्लगइन बनाएं, कॉन्फ़िगर करें, अपडेट करें और सत्यापित करें।",
+    "id": "Buat, konfigurasi, perbarui, dan verifikasi plugin Nola."
   },
   "code-review": {
     "en": "Systematic security, correctness, and maintainability review workflow.",
@@ -19,7 +24,12 @@
     "ja": "セキュリティ・正確性・保守性を体系的に確認するコードレビュー手順。",
     "ru": "Системный процесс проверки безопасности, корректности и поддерживаемости кода.",
     "zh-Hant": "系統化的安全性、正確性與可維護性程式碼審查工作流。",
-    "ko": "보안, 정확성 및 유지보수성을 체계적으로 검토하는 코드 리뷰 워크플로."
+    "ko": "보안, 정확성 및 유지보수성을 체계적으로 검토하는 코드 리뷰 워크플로.",
+    "pt-BR": "Fluxo de trabalho sistemático de revisão de segurança, correção e manutenibilidade.",
+    "ar": "سير عمل منهجي لمراجعة الأمان والدقة وقابلية الصيانة.",
+    "it": "Flusso di revisione sistematica di sicurezza, correttezza e manutenibilità.",
+    "hi": "सुरक्षा, शुद्धता और रखरखाव क्षमता की व्यवस्थित समीक्षा का वर्कफ़्लो।",
+    "id": "Alur kerja tinjauan sistematis untuk keamanan, ketepatan, dan kemudahan pemeliharaan."
   },
   "debugging": {
     "en": "Root-cause debugging workflow with minimal reproduction before patching.",
@@ -30,7 +40,12 @@
     "ja": "修正前に最小再現を行い根本原因を特定するデバッグ手順。",
     "ru": "Поиск первопричины ошибок с минимальным воспроизведением перед исправлением.",
     "zh-Hant": "先最小化重現、再定位根因並修復的除錯工作流。",
-    "ko": "수정 전에 최소 재현으로 근본 원인을 찾는 디버깅 워크플로."
+    "ko": "수정 전에 최소 재현으로 근본 원인을 찾는 디버깅 워크플로.",
+    "pt-BR": "Fluxo de depuração da causa raiz com reprodução mínima antes de aplicar o patch.",
+    "ar": "سير عمل تصحيح أخطاء السبب الجذري مع إعادة إنتاج بالحد الأدنى قبل التصحيح.",
+    "it": "Flusso di lavoro per il debug della causa principale con riproduzione minima prima della patch.",
+    "hi": "पैच करने से पहले न्यूनतम पुनरुत्पादन के साथ रूट-कॉज़ डीबगिंग वर्कफ़्लो।",
+    "id": "Alur kerja debugging akar masalah dengan reproduksi minimal sebelum melakukan patch."
   },
   "tdd": {
     "en": "Test-driven development loop (red → green → refactor).",
@@ -41,7 +56,12 @@
     "ja": "テスト駆動開発のサイクル（レッド → グリーン → リファクタリング）。",
     "ru": "Цикл разработки через тестирование (красный → зелёный → рефакторинг).",
     "zh-Hant": "測試驅動開發循環（紅燈 → 綠燈 → 重構）。",
-    "ko": "테스트 주도 개발 사이클(실패 → 통과 → 리팩터링)."
+    "ko": "테스트 주도 개발 사이클(실패 → 통과 → 리팩터링).",
+    "pt-BR": "Ciclo de desenvolvimento orientado a testes (vermelho → verde → refatorar).",
+    "ar": "حلقة التطوير الموجه بالاختبارات (أحمر ← أخضر ← إعادة هيكلة).",
+    "it": "Ciclo di sviluppo guidato dai test (rosso → verde → refactor).",
+    "hi": "टेस्ट-ड्रिवन डेवलपमेंट लूप (लाल → हरा → रीफ़ैक्टर)।",
+    "id": "Siklus pengembangan berbasis pengujian (merah → hijau → refaktor)."
   },
   "deep-research": {
     "en": "Multi-source research and structured synthesis with cited evidence.",
@@ -52,7 +72,12 @@
     "ja": "複数ソースの徹底調査と出典付きの構造化まとめ。",
     "ru": "Глубокое исследование по нескольким источникам и структурированный синтез со ссылками.",
     "zh-Hant": "多來源深度調研與附帶引用依據的結構化綜述。",
-    "ko": "다중 출처 심층 리서치 및 근거 인용을 포함한 구조화된 요약."
+    "ko": "다중 출처 심층 리서치 및 근거 인용을 포함한 구조화된 요약.",
+    "pt-BR": "Pesquisa multifonte e síntese estruturada com evidências citadas.",
+    "ar": "بحث متعدد المصادر وتركيب منظم مع أدلة موثقة.",
+    "it": "Ricerca multi-fonte e sintesi strutturata con prove citate.",
+    "hi": "उद्धृत साक्ष्य के साथ बहु-स्रोत शोध और संरचित संश्लेषण।",
+    "id": "Riset multisumber dan sintesis terstruktur dengan bukti yang dikutip."
   },
   "meeting-summary": {
     "en": "Distill meeting notes into key decisions, action items, and owners.",
@@ -63,7 +88,12 @@
     "ja": "議事メモから決定事項・アクション項目・担当者を整理します。",
     "ru": "Структурирование заметок встреч: решения, задачи и ответственные.",
     "zh-Hant": "將會議紀錄提煉為關鍵決議、待辦事項與負責人。",
-    "ko": "회의록을 핵심 결정 사항, 실행 항목 및 담당자로 정리합니다."
+    "ko": "회의록을 핵심 결정 사항, 실행 항목 및 담당자로 정리합니다.",
+    "pt-BR": "Sintetize notas de reunião em decisões principais, ações e responsáveis.",
+    "ar": "لخّص ملاحظات الاجتماع إلى قرارات رئيسية ومهام ومسؤولين.",
+    "it": "Distilla gli appunti della riunione in decisioni chiave, azioni da intraprendere e responsabili.",
+    "hi": "मीटिंग नोट्स को मुख्य निर्णयों, कार्य बिंदुओं और जिम्मेदार व्यक्तियों में संक्षेपित करें।",
+    "id": "Rangkum catatan rapat menjadi keputusan utama, item tindakan, dan penanggung jawab."
   },
   "writing-polish": {
     "en": "Refine clarity, tone, and structure while preserving original meaning.",
@@ -74,7 +104,12 @@
     "ja": "本来の意味を保ちながら、明快さ・トーン・構成を洗練させます。",
     "ru": "Улучшение ясности, тона и структуры текста с сохранением исходного смысла.",
     "zh-Hant": "在保留原意的前提下最佳化表達清晰度、語氣與篇章結構。",
-    "ko": "원래 의미를 유지하면서 문장의 명확성, 어조 및 구조를 다듬습니다."
+    "ko": "원래 의미를 유지하면서 문장의 명확성, 어조 및 구조를 다듬습니다.",
+    "pt-BR": "Aprimorar clareza, tom e estrutura preservando o significado original.",
+    "ar": "حسّن الوضوح والنبرة والبنية مع الحفاظ على المعنى الأصلي.",
+    "it": "Affina chiarezza, tono e struttura preservando il significato originale.",
+    "hi": "मूल अर्थ को बनाए रखते हुए स्पष्टता, लहजा और संरचना को निखारें।",
+    "id": "Sempurnakan kejelasan, nada, dan struktur sambil mempertahankan makna asli."
   },
   "invariant-audit": {
     "en": "Backward-egress, SSOT, runtime-contract, and adversarial-lifecycle audit workflow.",
@@ -85,6 +120,11 @@
     "ja": "最終出口から逆算する不変条件・SSOT・実行時契約・異常系ライフサイクル監査手順。",
     "ru": "Аудит инвариантов от точки выхода, SSOT, контрактов времени выполнения и граничных сценариев.",
     "zh-Hant": "從終點出口倒推的系統不變量、單一事實源、執行時契約與對抗生命週期稽核工作流。",
-    "ko": "최종 출력 경계 역추적, SSOT, 런타임 계약 및 이상 시나리오 감사 워크플로."
+    "ko": "최종 출력 경계 역추적, SSOT, 런타임 계약 및 이상 시나리오 감사 워크플로.",
+    "pt-BR": "Fluxo de auditoria de egresso reverso, SSOT, contrato de runtime e ciclo de vida adversarial.",
+    "ar": "سير عمل تدقيق المخرجات العكسية وSSOT وعقود وقت التشغيل ودورة الحياة العدائية.",
+    "it": "Flusso di lavoro di audit per backward-egress, SSOT, contratti di runtime e ciclo di vita avversario.",
+    "hi": "बैकवर्ड-ईग्रेस, SSOT, रनटाइम-कॉन्ट्रैक्ट और एडवर्सरियल-लाइफसाइकल ऑडिट वर्कफ़्लो।",
+    "id": "Alur kerja audit backward-egress, SSOT, kontrak runtime, dan siklus hidup adversaria."
   }
 }

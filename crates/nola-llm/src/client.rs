@@ -140,6 +140,11 @@ impl RetryNotice {
                 "es" => "no está disponible. Cambiando al modelo alternativo",
                 "fr" => "est indisponible. Passage au modèle de secours",
                 "ru" => "недоступна. Переход на резервную модель",
+                "pt-BR" => "está indisponível. Alternando para o modelo alternativo",
+                "ar" => "غير متوفر. جارٍ التبديل إلى النموذج البديل",
+                "it" => "non è disponibile. Passaggio al modello alternativo",
+                "hi" => "उपलब्ध नहीं है। बैकअप मॉडल पर स्विच किया जा रहा है",
+                "id" => "tidak tersedia. Beralih ke model cadangan",
                 _ => "is unavailable. Switching to fallback model",
             };
             return format!("{from}{status} {label} {model}");
@@ -154,6 +159,11 @@ impl RetryNotice {
             "es" if self.delay_ms == 0 => "Reconectando".into(),
             "fr" if self.delay_ms == 0 => "Reconnexion".into(),
             "ru" if self.delay_ms == 0 => "Повторное подключение".into(),
+            "pt-BR" if self.delay_ms == 0 => "Reconectando".into(),
+            "ar" if self.delay_ms == 0 => "جارٍ إعادة الاتصال".into(),
+            "it" if self.delay_ms == 0 => "Riconnessione in corso".into(),
+            "hi" if self.delay_ms == 0 => "पुनः कनेक्ट हो रहा है".into(),
+            "id" if self.delay_ms == 0 => "Menyambungkan ulang".into(),
             _ if self.delay_ms == 0 => "Reconnecting".into(),
             "zh-Hans" => format!("{delay} 后重试"),
             "zh-Hant" => format!("{delay} 後重試"),
@@ -163,6 +173,11 @@ impl RetryNotice {
             "es" => format!("Nuevo intento en {delay}"),
             "fr" => format!("Nouvel essai dans {delay}"),
             "ru" => format!("Повтор через {delay}"),
+            "pt-BR" => format!("Nova tentativa em {delay}"),
+            "ar" => format!("إعادة المحاولة خلال {delay}"),
+            "it" => format!("Nuovo tentativo tra {delay}"),
+            "hi" => format!("{delay} में पुनः प्रयास"),
+            "id" => format!("Mencoba lagi dalam {delay}"),
             _ => format!("Retrying in {delay}"),
         };
         // What matters comes first: a narrow header may cut the rest.

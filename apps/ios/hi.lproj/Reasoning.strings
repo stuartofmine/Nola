@@ -1,0 +1,13 @@
+/* hi Localizations for Nola */
+"reasoning.effort.title" = "सोचने का प्रयास";
+"reasoning.effort.automatic" = "प्रोवाइडर डिफ़ॉल्ट";
+"reasoning.effort.none" = "कोई नहीं";
+"reasoning.effort.minimal" = "न्यूनतम";
+"reasoning.effort.low" = "कम";
+"reasoning.effort.medium" = "मध्यम";
+"reasoning.effort.high" = "उच्च";
+"reasoning.effort.xhigh" = "अति उच्च";
+"reasoning.effort.max" = "अधिकतम";
+"reasoning.effort.fast" = "तेज़";
+"reasoning.effort.balanced" = "संतुलित";
+"reasoning.effort.detailed" = "विस्तृत";

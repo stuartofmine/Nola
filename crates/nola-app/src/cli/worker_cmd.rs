@@ -82,6 +82,11 @@ fn delegated_requirement(locale: crate::tui::i18n::TuiLocale) -> &'static str {
         TuiLocale::Es => "Un proceso de confianza usa la clave API del anfitrión para una sola tarea. Solo TLS directo con --trust del emparejamiento. Para retransmisión, elige --model-source host o worker.",
         TuiLocale::Fr => "Un processus de confiance utilise la clé API de l’hôte pour une seule tâche. TLS direct uniquement avec --trust fourni lors du jumelage. Pour le relais, choisissez --model-source host ou worker.",
         TuiLocale::Ru => "Доверенный процесс использует ключ API хоста для одной задачи. Только прямое соединение TLS с параметром --trust, полученным при сопряжении. Для ретранслятора выберите --model-source host или worker.",
+        TuiLocale::PtBr => "Um executor confiável de tarefa única usa a chave de API do host. Apenas TLS direto. Use --trust do pareamento. Para relay, escolha --model-source host ou worker.",
+        TuiLocale::Ar => "يستخدم منفّذ المهمة الواحدة الموثوق مفتاح API الخاص بالمضيف. اتصال TLS مباشر فقط مع --trust من الاقتران. للترحيل اختر --model-source host أو worker.",
+        TuiLocale::It => "Un processo affidabile per singola attività usa la chiave API dell'host. Solo TLS diretto con --trust dall'abbinamento. Per il relay scegli --model-source host o worker.",
+        TuiLocale::Hi => "एक विश्वसनीय सिंगल-जॉब रनर होस्ट की API कुंजी का उपयोग करता है। केवल डायरेक्ट TLS; पेयरिंग से --trust उपयोग करें। रिले के लिए --model-source host या worker चुनें।",
+        TuiLocale::Id => "Runner tugas tunggal tepercaya menggunakan kunci API host. Hanya TLS langsung dengan --trust dari pemasangan. Untuk relay, pilih --model-source host atau worker.",
     }
 }
 
@@ -275,7 +280,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
                 "--host <https-url> (oder NOLA_WORKER_HOST) fehlt; alternativ --pair <ip:port> verwenden.",
                 "Falta --host <https-url> (o NOLA_WORKER_HOST); también puedes usar --pair <ip:port>.",
                 "Option --host <https-url> (ou NOLA_WORKER_HOST) manquante ; ou utilisez --pair <ip:port>.",
-                "Не указан --host <https-url> (или NOLA_WORKER_HOST); либо используйте --pair <ip:port>.",
+                "Не указан --host <https-url> (или NOLA_WORKER_HOST); либо используйте --pair <ip:port>.", "Faltando --host <https-url> (ou NOLA_WORKER_HOST), ou use --pair <ip:port>.", "المعامل --host <https-url> (أو NOLA_WORKER_HOST) مفقود، أو استخدم --pair <ip:port>.", "Manca --host <https-url> (o NOLA_WORKER_HOST), oppure usa --pair <ip:port>.", "--host <https-url> (या NOLA_WORKER_HOST) अनुपस्थित है, या --pair <ip:port> का उपयोग करें।", "--host <https-url> (atau NOLA_WORKER_HOST) tidak ada, atau gunakan --pair <ip:port>.",
             ]).into());
         }
         if !crate::verify_runtime::model::secure_endpoint(&host) {
@@ -288,7 +293,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
                 "Remote-Worker erfordern HTTPS. Erzeuge auf dem Host einen Kopplungsbefehl.",
                 "Los nodos remotos requieren HTTPS. Genera un comando de vinculación en el anfitrión.",
                 "Les nœuds distants nécessitent HTTPS. Générez une commande de jumelage sur l’hôte.",
-                "Удалённым узлам требуется HTTPS. Создайте команду сопряжения на хосте.",
+                "Удалённым узлам требуется HTTPS. Создайте команду сопряжения на хосте.", "Workers remotos exigem HTTPS. Gere um comando de pareamento no host.", "يتطلب العاملون عن بُعد HTTPS. أنشئ أمر إقران على المضيف.", "I worker remoti richiedono HTTPS. Genera un comando di associazione sull'host.", "रिमोट Worker के लिए HTTPS आवश्यक है। Host पर पेयरिंग कमांड जनरेट करें।", "Worker jarak jauh memerlukan HTTPS. Buat perintah pemasangan di host.",
             ]).into());
         }
         if token.trim().is_empty() {
@@ -301,7 +306,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
                 "--token <nola_wrk_...> (oder NOLA_WORKER_TOKEN) fehlt.",
                 "Falta --token <nola_wrk_...> (o NOLA_WORKER_TOKEN).",
                 "Option --token <nola_wrk_...> (ou NOLA_WORKER_TOKEN) manquante.",
-                "Не указан --token <nola_wrk_...> (или NOLA_WORKER_TOKEN).",
+                "Не указан --token <nola_wrk_...> (или NOLA_WORKER_TOKEN).", "Faltando --token <nola_wrk_...> (ou NOLA_WORKER_TOKEN).", "المعامل --token <nola_wrk_...> (أو NOLA_WORKER_TOKEN) مفقود.", "Manca --token <nola_wrk_...> (o NOLA_WORKER_TOKEN).", "--token <nola_wrk_...> (या NOLA_WORKER_TOKEN) अनुपस्थित है।", "--token <nola_wrk_...> (atau NOLA_WORKER_TOKEN) tidak ada.",
             ]).into());
         }
     }
@@ -315,7 +320,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
             "Worker --os muss mit dem Betriebssystem dieses Computers übereinstimmen.",
             "El parámetro --os debe coincidir con el sistema operativo local.",
             "L’option --os doit correspondre au système d’exploitation local.",
-            "Параметр --os должен совпадать с операционной системой этого компьютера.",
+            "Параметр --os должен совпадать с операционной системой этого компьютера.", "Worker --os deve corresponder ao sistema operacional deste computador.", "يجب أن يتطابق Worker --os مع نظام تشغيل هذا الحاسوب.", "Worker --os deve corrispondere al sistema operativo di questo computer.", "Worker --os इस कंप्यूटर के ऑपरेटिंग सिस्टम से मेल खाना चाहिए।", "Worker --os harus cocok dengan sistem operasi komputer ini.",
         ]).into());
     }
     if caps.is_empty() {
@@ -333,7 +338,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
             "Nicht unterstützte --tasks-Option (all, models oder commands; Windows-Befehle erfordern --slots 1).",
             "Opción --tasks no compatible (usa all, models o commands; en Windows los comandos requieren --slots 1).",
             "Option --tasks non prise en charge (all, models ou commands ; sous Windows, --slots 1 requis).",
-            "Неподдерживаемый параметр --tasks (ожидается all, models или commands; в Windows нужен --slots 1).",
+            "Неподдерживаемый параметр --tasks (ожидается all, models или commands; в Windows нужен --slots 1).", "Permissão --tasks não suportada (esperado all, models ou commands; tarefas de comando no Windows exigem --slots 1).", "إذن --tasks غير مدعوم (المتوقع all أو models أو commands؛ مهام الأوامر على Windows تتطلب --slots 1).", "Autorizzazione --tasks non supportata (previsto all, models o commands; le attività di comando su Windows richiedono --slots 1).", "असमर्थित --tasks अनुमति (अपेक्षित: all, models या commands; Windows कमांड कार्यों के लिए --slots 1 आवश्यक है)।", "Izin --tasks tidak didukung (diharapkan all, models, atau commands; tugas perintah Windows memerlukan --slots 1).",
         ]).into());
     }
     if !(1..=32).contains(&slots) {
@@ -346,7 +351,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
             "Worker --slots muss zwischen 1 und 32 liegen.",
             "--slots debe estar entre 1 y 32.",
             "--slots doit être compris entre 1 et 32.",
-            "Параметр --slots должен быть от 1 до 32.",
+            "Параметр --slots должен быть от 1 до 32.", "Worker --slots deve estar entre 1 e 32.", "يجب أن يكون Worker --slots بين 1 و 32.", "Worker --slots deve essere compreso tra 1 e 32.", "Worker --slots 1 से 32 के बीच होना चाहिए।", "Worker --slots harus antara 1 dan 32.",
         ]).into());
     }
     match model_source.as_str() {
@@ -360,7 +365,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
                 "--config erfordert --model-source worker.",
                 "--config requiere --model-source worker.",
                 "--config nécessite --model-source worker.",
-                "Для --config требуется --model-source worker.",
+                "Для --config требуется --model-source worker.", "--config requer --model-source worker.", "يتطلب --config الخيار --model-source worker.", "--config richiede --model-source worker.", "--config के लिए --model-source worker आवश्यक है।", "--config memerlukan --model-source worker.",
             ]).into())
         }
         "worker" | "host" | "delegated" => {}
@@ -373,7 +378,7 @@ fn parse_worker_args(args: &[String], store: BotStore) -> Result<WorkerCliConfig
             "--model-source muss host, worker oder delegated sein.",
             "--model-source debe ser host, worker o delegated.",
             "--model-source doit être host, worker ou delegated.",
-            "--model-source должен быть host, worker или delegated.",
+            "--model-source должен быть host, worker или delegated.", "--model-source deve ser host, worker ou delegated.", "يجب أن يكون --model-source إحدى القيم: host أو worker أو delegated.", "--model-source deve essere host, worker o delegated.", "--model-source का मान host, worker या delegated होना चाहिए।", "--model-source harus berupa host, worker, atau delegated.",
         ]).into()),
     }
     let pin = cert.map(|der| identity::pin(&mut host, der)).transpose()?;
@@ -959,6 +964,11 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
             TuiLocale::Es => "Se usa una ranura de retransmisión. Actualiza el equipo anfitrión para ejecutar tareas en paralelo.",
             TuiLocale::Fr => "Un seul emplacement de relais est actif. Mettez l’hôte à jour pour exécuter des tâches en parallèle.",
             TuiLocale::Ru => "Для ретрансляции доступен один слот. Обновите хост для параллельного выполнения задач.",
+            TuiLocale::PtBr => "Usando um slot de relay. Atualize o host para executar tarefas em paralelo.",
+            TuiLocale::Ar => "يُستخدم منفذ ترحيل واحد. حدّث المضيف لتشغيل المهام بالتوازي.",
+            TuiLocale::It => "In uso uno slot relay. Aggiorna l'host per eseguire attività in parallelo.",
+            TuiLocale::Hi => "एक रिले स्लॉट का उपयोग हो रहा है। समानांतर कार्य चलाने के लिए होस्ट को अपडेट करें।",
+            TuiLocale::Id => "Menggunakan satu slot relay. Perbarui host untuk menjalankan tugas secara paralel.",
         });
         1
     };

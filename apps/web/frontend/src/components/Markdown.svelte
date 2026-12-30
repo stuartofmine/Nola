@@ -335,8 +335,8 @@
     .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown:not(.streamed) :global(li) { text-wrap: pretty; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
-    blockquote { position: relative; margin: 14px 0; padding: 10px 14px 10px 17px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }
-    blockquote::before { content: ''; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }
+    blockquote { position: relative; margin: 14px 0; padding-block: 10px; padding-inline: 17px 14px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }
+    blockquote::before { content: ''; position: absolute; inset-inline-start: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }
     .markdown :global(:not(pre) > code) { font-family: var(--font-code); font-size: .865em; font-weight: 450; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
     .code-block { margin: 1em 0; border: 1px solid color-mix(in srgb, var(--content) 10%, transparent); border-radius: 10px; background: var(--md-code-bg); overflow: hidden; contain: layout style paint; }
     .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 3px 10px 3px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }

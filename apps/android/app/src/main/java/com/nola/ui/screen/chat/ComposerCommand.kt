@@ -20,10 +20,11 @@ internal val ComposerCommand.needsArgument: Boolean get() = usage.firstOrNull()?
 internal fun ComposerCommand.startsWith(typed: String): Boolean = name.startsWith(typed) || aliases.any { it.startsWith(typed) }
 
 internal fun ComposerCommand.Companion.localeIndex(locale: Locale): Int {
-    val language = when {
-        locale.language != "zh" -> locale.language
-        locale.script == "Hant" || (locale.script.isEmpty() && locale.country in listOf("HK", "MO", "TW")) -> "zh-Hant"
-        else -> "zh-Hans"
+    val language = when (locale.language) {
+        "zh" -> if (locale.script == "Hant" || (locale.script.isEmpty() && locale.country in listOf("HK", "MO", "TW"))) "zh-Hant" else "zh-Hans"
+        "pt" -> "pt-BR"
+        "in", "id" -> "id"
+        else -> locale.language
     }
     return locales.indexOf(language).coerceAtLeast(0)
 }

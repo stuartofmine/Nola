@@ -53,7 +53,7 @@ fn unavailable(lang: TuiLocale) -> Error {
             "Wähle für eine Zwischenfrage ein API-Modell für diesen Chat.",
             "Selecciona un modelo de API para hacer una pregunta aparte.",
             "Choisissez un modèle d’API pour poser une question en aparté.",
-            "Для отдельного вопроса выберите модель API для этой беседы.",
+            "Для отдельного вопроса выберите модель API для этой беседы.", "Selecione um modelo de API para esta conversa para fazer uma pergunta paralela.", "اختر نموذج API لهذه المحادثة لطرح سؤال جانبي.", "Seleziona un modello API per questa conversazione per porre una domanda laterale.", "साइड प्रश्न पूछने के लिए इस वार्तालाप हेतु एक API मॉडल चुनें।", "Pilih model API untuk percakapan ini guna mengajukan pertanyaan sampingan.",
         ])
         .into(),
     )
@@ -71,7 +71,7 @@ fn invalid_input(lang: TuiLocale) -> Error {
             "Bitte eine kurze Frage eingeben. Das Feld darf nicht leer sein.",
             "Escribe una pregunta breve. El campo no puede quedar vacío.",
             "Saisissez une question courte. Le champ ne peut pas être vide.",
-            "Введите короткий вопрос. Поле не должно быть пустым.",
+            "Введите короткий вопрос. Поле не должно быть пустым.", "Digite uma pergunta paralela mais curta e não vazia.", "أدخل سؤالًا جانبيًا أقصر وغير فارغ.", "Inserisci una domanda secondaria più breve e non vuota.", "एक छोटा, गैर-खाली साइड प्रश्न दर्ज करें।", "Masukkan pertanyaan sampingan yang lebih singkat dan tidak kosong.",
         ])
         .into(),
     )
@@ -89,7 +89,7 @@ fn failed(lang: TuiLocale) -> Error {
             "Keine Antwort möglich. Prüfe die Modellverbindung.",
             "No se pudo responder. Revisa la conexión del modelo.",
             "Réponse impossible. Vérifiez la connexion au modèle.",
-            "Нет ответа. Проверьте подключение к модели.",
+            "Нет ответа. Проверьте подключение к модели.", "Não foi possível responder à pergunta paralela. Verifique a conexão do modelo.", "تعذرت الإجابة عن السؤال الجانبي. تحقق من اتصال النموذج.", "Impossibile rispondere alla domanda collaterale. Controlla la connessione al modello.", "साइड प्रश्न का उत्तर नहीं दिया जा सका। मॉडल कनेक्शन जाँचें।", "Tidak dapat menjawab pertanyaan sampingan. Periksa koneksi model.",
         ])
         .into(),
     )
@@ -172,7 +172,7 @@ pub(crate) fn side_question_with_cancel(
                 "Eine Frage wird bereits beantwortet. Bitte gleich noch einmal versuchen.",
                 "Hay una pregunta en curso. Inténtalo de nuevo en un momento.",
                 "Une réponse est en cours. Réessayez dans un instant.",
-                "Уже готовится ответ на вопрос. Повторите попытку чуть позже.",
+                "Уже готовится ответ на вопрос. Повторите попытку чуть позже.", "Uma pergunta paralela já está em andamento. Tente novamente em instantes.", "هناك سؤال جانبي قيد التنفيذ بالفعل. حاول مرة أخرى بعد قليل.", "Una domanda parallela è già in corso. Riprova tra poco.", "एक साइड प्रश्न पहले से चल रहा है। थोड़ी देर बाद फिर प्रयास करें।", "Pertanyaan sampingan sudah berjalan. Coba lagi sebentar lagi.",
             ])
             .into(),
         )
@@ -315,7 +315,7 @@ pub(crate) fn promote_side_question(
                 "Zwischenfrage",
                 "Pregunta aparte",
                 "Question en aparté",
-                "Отдельный вопрос",
+                "Отдельный вопрос", "Pergunta paralela", "سؤال جانبي", "Domanda a margine", "साइड प्रश्न", "Pertanyaan sampingan",
             ])
             .to_owned()
         } else if single_line.chars().count() > 56 {

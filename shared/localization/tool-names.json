@@ -77,7 +77,12 @@
       "fr": "Examiner la configuration de l’agent",
       "ja": "エージェント設定を確認",
       "ko": "에이전트 설정 확인",
-      "ru": "Проверить настройки агента"
+      "ru": "Проверить настройки агента",
+      "pt-BR": "Inspecionar configuração do agente",
+      "ar": "فحص إعدادات الوكيل",
+      "it": "Ispeziona configurazione agente",
+      "hi": "एजेंट कॉन्फ़िगरेशन की जांच करें",
+      "id": "Periksa konfigurasi agen"
     },
     "agent_context": {
       "en": "Read agent context",
@@ -88,7 +93,12 @@
       "fr": "Lire le contexte de l’agent",
       "ja": "エージェントのコンテキストを読む",
       "ko": "에이전트 컨텍스트 읽기",
-      "ru": "Прочитать контекст агента"
+      "ru": "Прочитать контекст агента",
+      "pt-BR": "Ler contexto do agente",
+      "ar": "قراءة سياق الوكيل",
+      "it": "Leggi contesto agente",
+      "hi": "एजेंट संदर्भ पढ़ें",
+      "id": "Baca konteks agen"
     },
     "agent_plan_file": {
       "en": "Manage plan file",
@@ -99,7 +109,12 @@
       "fr": "Gérer le fichier du plan",
       "ja": "計画ファイルを管理",
       "ko": "계획 파일 관리",
-      "ru": "Управлять файлом плана"
+      "ru": "Управлять файлом плана",
+      "pt-BR": "Gerenciar arquivo de plano",
+      "ar": "إدارة ملف الخطة",
+      "it": "Gestisci file del piano",
+      "hi": "प्लान फ़ाइल प्रबंधित करें",
+      "id": "Kelola file rencana"
     },
     "agent_task_status": {
       "en": "Check agent task status",
@@ -110,7 +125,12 @@
       "fr": "Vérifier l’état de la tâche de l’agent",
       "ja": "エージェントのタスク状態を確認",
       "ko": "에이전트 작업 상태 확인",
-      "ru": "Проверить состояние задачи агента"
+      "ru": "Проверить состояние задачи агента",
+      "pt-BR": "Verificar status da tarefa do agente",
+      "ar": "التحقق من حالة مهمة الوكيل",
+      "it": "Verifica stato dell'attività dell'agente",
+      "hi": "एजेंट कार्य स्थिति जांचें",
+      "id": "Periksa status tugas agen"
     },
     "append_file": {
       "en": "Append to file",
@@ -121,7 +141,12 @@
       "fr": "Ajouter à la fin du fichier",
       "ja": "ファイルに追記",
       "ko": "파일 끝에 추가",
-      "ru": "Дописать в файл"
+      "ru": "Дописать в файл",
+      "pt-BR": "Anexar ao arquivo",
+      "ar": "إلحاق بالملف",
+      "it": "Aggiungi al file",
+      "hi": "फ़ाइल में जोड़ें",
+      "id": "Tambahkan ke file"
     },
     "apply_patch": {
       "en": "Apply patch",
@@ -132,7 +157,12 @@
       "fr": "Appliquer le correctif",
       "ja": "パッチを適用",
       "ko": "패치 적용",
-      "ru": "Применить патч"
+      "ru": "Применить патч",
+      "pt-BR": "Aplicar patch",
+      "ar": "تطبيق التصحيح",
+      "it": "Applica patch",
+      "hi": "पैच लागू करें",
+      "id": "Terapkan patch"
     },
     "automation_manage": {
       "en": "Manage automations",
@@ -143,7 +173,12 @@
       "fr": "Gérer les automatisations",
       "ja": "自動化を管理",
       "ko": "자동화 관리",
-      "ru": "Управление автоматизациями"
+      "ru": "Управление автоматизациями",
+      "pt-BR": "Gerenciar automações",
+      "ar": "إدارة الأتمتة",
+      "it": "Gestisci automazioni",
+      "hi": "ऑटोमेशन प्रबंधित करें",
+      "id": "Kelola otomatisasi"
     },
     "await_external_work": {
       "en": "Wait for delegated tasks",
@@ -154,7 +189,12 @@
       "fr": "Attendre les tâches déléguées",
       "ja": "委任したタスクを待機",
       "ko": "위임한 작업 대기",
-      "ru": "Дождаться делегированных задач"
+      "ru": "Дождаться делегированных задач",
+      "pt-BR": "Aguardar tarefas delegadas",
+      "ar": "انتظار المهام المفوّضة",
+      "it": "Attendi attività delegate",
+      "hi": "सौंपे गए कार्यों की प्रतीक्षा करें",
+      "id": "Tunggu tugas yang didelegasikan"
     },
     "bash": {
       "en": "Run command",
@@ -165,7 +205,12 @@
       "fr": "Exécuter une commande",
       "ja": "コマンドを実行",
       "ko": "명령 실행",
-      "ru": "Выполнить команду"
+      "ru": "Выполнить команду",
+      "pt-BR": "Executar comando",
+      "ar": "تشغيل أمر",
+      "it": "Esegui comando",
+      "hi": "कमांड चलाएँ",
+      "id": "Jalankan perintah"
     },
     "bash_background_status": {
       "en": "Check background command",
@@ -176,7 +221,12 @@
       "fr": "Vérifier la commande en arrière-plan",
       "ja": "バックグラウンドコマンドの状態を確認",
       "ko": "백그라운드 명령 상태 확인",
-      "ru": "Проверить фоновую команду"
+      "ru": "Проверить фоновую команду",
+      "pt-BR": "Verificar comando em segundo plano",
+      "ar": "التحقق من الأمر في الخلفية",
+      "it": "Verifica comando in background",
+      "hi": "बैकग्राउंड कमांड जांचें",
+      "id": "Periksa perintah latar belakang"
     },
     "bash_background_stop": {
       "en": "Stop background command",
@@ -187,7 +237,12 @@
       "fr": "Arrêter la commande en arrière-plan",
       "ja": "バックグラウンドコマンドを停止",
       "ko": "백그라운드 명령 중지",
-      "ru": "Остановить фоновую команду"
+      "ru": "Остановить фоновую команду",
+      "pt-BR": "Parar comando em segundo plano",
+      "ar": "إيقاف الأمر في الخلفية",
+      "it": "Interrompi comando in background",
+      "hi": "बैकग्राउंड कमांड रोकें",
+      "id": "Hentikan perintah latar belakang"
     },
     "bash_background_wait": {
       "en": "Wait for background command",
@@ -198,7 +253,12 @@
       "fr": "Attendre la commande en arrière-plan",
       "ja": "バックグラウンドコマンドを待機",
       "ko": "백그라운드 명령 대기",
-      "ru": "Дождаться фоновой команды"
+      "ru": "Дождаться фоновой команды",
+      "pt-BR": "Aguardar comando em segundo plano",
+      "ar": "انتظار أمر الخلفية",
+      "it": "Attendi comando in background",
+      "hi": "बैकग्राउंड कमांड की प्रतीक्षा करें",
+      "id": "Tunggu perintah latar belakang"
     },
     "bash_command_review": {
       "en": "Review shell command",
@@ -209,7 +269,12 @@
       "fr": "Examiner la commande",
       "ja": "シェルコマンドを確認",
       "ko": "셸 명령 검토",
-      "ru": "Проверить команду оболочки"
+      "ru": "Проверить команду оболочки",
+      "pt-BR": "Revisar comando shell",
+      "ar": "مراجعة أمر shell",
+      "it": "Rivedi comando shell",
+      "hi": "शेल कमांड की समीक्षा करें",
+      "id": "Tinjau perintah shell"
     },
     "bash_control": {
       "en": "Control background command",
@@ -220,7 +285,12 @@
       "fr": "Contrôler une commande en arrière-plan",
       "ja": "バックグラウンドコマンドを制御",
       "ko": "백그라운드 명령 제어",
-      "ru": "Управление фоновой командой"
+      "ru": "Управление фоновой командой",
+      "pt-BR": "Controlar comando em segundo plano",
+      "ar": "التحكم في الأمر بالخلفية",
+      "it": "Controlla comando in background",
+      "hi": "बैकग्राउंड कमांड नियंत्रित करें",
+      "id": "Kontrol perintah latar belakang"
     },
     "browser": {
       "en": "Use browser",
@@ -231,7 +301,12 @@
       "fr": "Utiliser le navigateur",
       "ja": "ブラウザを操作",
       "ko": "브라우저 사용",
-      "ru": "Использовать браузер"
+      "ru": "Использовать браузер",
+      "pt-BR": "Usar navegador",
+      "ar": "استخدام المتصفح",
+      "it": "Usa browser",
+      "hi": "ब्राउज़र का उपयोग करें",
+      "id": "Gunakan browser"
     },
     "browser_click": {
       "en": "Click webpage element",
@@ -242,7 +317,12 @@
       "fr": "Cliquer sur un élément de la page",
       "ja": "ページの要素をクリック",
       "ko": "웹페이지 요소 클릭",
-      "ru": "Нажать элемент страницы"
+      "ru": "Нажать элемент страницы",
+      "pt-BR": "Clicar em elemento da página",
+      "ar": "النقر على عنصر صفحة ويب",
+      "it": "Fai clic su elemento della pagina web",
+      "hi": "वेबपेज तत्व पर क्लिक करें",
+      "id": "Klik elemen halaman web"
     },
     "browser_navigate": {
       "en": "Navigate to webpage",
@@ -253,7 +333,12 @@
       "fr": "Accéder à la page web",
       "ja": "ウェブページに移動",
       "ko": "웹페이지로 이동",
-      "ru": "Перейти на веб-страницу"
+      "ru": "Перейти на веб-страницу",
+      "pt-BR": "Navegar para página web",
+      "ar": "الانتقال إلى صفحة الويب",
+      "it": "Vai alla pagina web",
+      "hi": "वेबपेज पर जाएँ",
+      "id": "Buka halaman web"
     },
     "browser_screenshot": {
       "en": "Capture webpage",
@@ -264,7 +349,12 @@
       "fr": "Capturer la page web",
       "ja": "ページを撮影",
       "ko": "웹페이지 캡처",
-      "ru": "Сделать снимок страницы"
+      "ru": "Сделать снимок страницы",
+      "pt-BR": "Capturar página web",
+      "ar": "التقاط صفحة ويب",
+      "it": "Cattura pagina web",
+      "hi": "वेबपेज कैप्चर करें",
+      "id": "Tangkap halaman web"
     },
     "browser_snapshot": {
       "en": "Inspect webpage",
@@ -275,7 +365,12 @@
       "fr": "Inspecter la page web",
       "ja": "ウェブページを調べる",
       "ko": "웹페이지 검사",
-      "ru": "Проверить веб-страницу"
+      "ru": "Проверить веб-страницу",
+      "pt-BR": "Inspecionar página web",
+      "ar": "فحص صفحة الويب",
+      "it": "Ispeziona pagina web",
+      "hi": "वेबपेज की जांच करें",
+      "id": "Periksa halaman web"
     },
     "browser_start": {
       "en": "Start browser",
@@ -286,7 +381,12 @@
       "fr": "Lancer le navigateur",
       "ja": "ブラウザを起動",
       "ko": "브라우저 시작",
-      "ru": "Запустить браузер"
+      "ru": "Запустить браузер",
+      "pt-BR": "Iniciar navegador",
+      "ar": "بدء المتصفح",
+      "it": "Avvia browser",
+      "hi": "ब्राउज़र शुरू करें",
+      "id": "Mulai browser"
     },
     "browser_status": {
       "en": "Check browser connection",
@@ -297,7 +397,12 @@
       "fr": "Vérifier la connexion au navigateur",
       "ja": "ブラウザ接続を確認",
       "ko": "브라우저 연결 확인",
-      "ru": "Проверить связь с браузером"
+      "ru": "Проверить связь с браузером",
+      "pt-BR": "Verificar conexão do navegador",
+      "ar": "التحقق من اتصال المتصفح",
+      "it": "Verifica connessione del browser",
+      "hi": "ब्राउज़र कनेक्शन जांचें",
+      "id": "Periksa koneksi browser"
     },
     "browser_stop": {
       "en": "Stop browser",
@@ -308,7 +413,12 @@
       "fr": "Fermer le navigateur",
       "ja": "ブラウザを閉じる",
       "ko": "브라우저 종료",
-      "ru": "Закрыть браузер"
+      "ru": "Закрыть браузер",
+      "pt-BR": "Parar navegador",
+      "ar": "إيقاف المتصفح",
+      "it": "Interrompi browser",
+      "hi": "ब्राउज़र रोकें",
+      "id": "Hentikan browser"
     },
     "browser_switch_page": {
       "en": "Switch browser tab",
@@ -319,7 +429,12 @@
       "fr": "Changer d’onglet",
       "ja": "タブを切り替え",
       "ko": "브라우저 탭 전환",
-      "ru": "Переключить вкладку"
+      "ru": "Переключить вкладку",
+      "pt-BR": "Trocar aba do navegador",
+      "ar": "تبديل علامة تبويب المتصفح",
+      "it": "Cambia scheda del browser",
+      "hi": "ब्राउज़र टैब बदलें",
+      "id": "Ganti tab browser"
     },
     "browser_tabs": {
       "en": "List browser tabs",
@@ -330,7 +445,12 @@
       "fr": "Lister les onglets",
       "ja": "タブを一覧表示",
       "ko": "브라우저 탭 목록 보기",
-      "ru": "Показать вкладки браузера"
+      "ru": "Показать вкладки браузера",
+      "pt-BR": "Listar abas do navegador",
+      "ar": "عرض علامات تبويب المتصفح",
+      "it": "Elenca schede del browser",
+      "hi": "ब्राउज़र टैब की सूची दिखाएँ",
+      "id": "Daftar tab browser"
     },
     "browser_type_text": {
       "en": "Type on webpage",
@@ -341,7 +461,12 @@
       "fr": "Saisir du texte sur la page",
       "ja": "ウェブページに入力",
       "ko": "웹페이지에 입력",
-      "ru": "Ввести текст на странице"
+      "ru": "Ввести текст на странице",
+      "pt-BR": "Digitar na página da web",
+      "ar": "اكتب على صفحة الويب",
+      "it": "Digita sulla pagina web",
+      "hi": "वेबपेज पर टाइप करें",
+      "id": "Ketik di halaman web"
     },
     "call_graph": {
       "en": "Inspect call graph",
@@ -352,7 +477,12 @@
       "fr": "Examiner le graphe d’appels",
       "ja": "呼び出し関係を確認",
       "ko": "호출 관계 보기",
-      "ru": "Посмотреть граф вызовов"
+      "ru": "Посмотреть граф вызовов",
+      "pt-BR": "Inspecionar grafo de chamadas",
+      "ar": "فحص مخطط الاستدعاءات",
+      "it": "Ispeziona grafo delle chiamate",
+      "hi": "कॉल ग्राफ़ की जांच करें",
+      "id": "Periksa grafik panggilan"
     },
     "change_review": {
       "en": "Review changes",
@@ -363,7 +493,12 @@
       "fr": "Examiner les modifications",
       "ja": "変更をレビュー",
       "ko": "변경 사항 검토",
-      "ru": "Проверить изменения"
+      "ru": "Проверить изменения",
+      "pt-BR": "Revisar alterações",
+      "ar": "مراجعة التغييرات",
+      "it": "Rivedi modifiche",
+      "hi": "परिवर्तनों की समीक्षा करें",
+      "id": "Tinjau perubahan"
     },
     "changed_symbols": {
       "en": "Find changed symbols",
@@ -374,7 +509,12 @@
       "fr": "Voir les symboles modifiés",
       "ja": "変更されたシンボルを表示",
       "ko": "변경된 심볼 보기",
-      "ru": "Показать изменённые символы"
+      "ru": "Показать изменённые символы",
+      "pt-BR": "Encontrar símbolos alterados",
+      "ar": "البحث عن الرموز المعدّلة",
+      "it": "Trova simboli modificati",
+      "hi": "बदले गए प्रतीक खोजें",
+      "id": "Temukan simbol yang berubah"
     },
     "chrome_native_accessibility_snapshot": {
       "en": "Inspect page accessibility tree",
@@ -385,7 +525,12 @@
       "fr": "Examiner l’arbre d’accessibilité de la page",
       "ja": "ページのアクセシビリティツリーを確認",
       "ko": "페이지 접근성 트리 보기",
-      "ru": "Посмотреть дерево доступности страницы"
+      "ru": "Посмотреть дерево доступности страницы",
+      "pt-BR": "Inspecionar árvore de acessibilidade da página",
+      "ar": "فحص شجرة إمكانية الوصول للصفحة",
+      "it": "Ispeziona albero di accessibilità della pagina",
+      "hi": "पेज एक्सेसिबिलिटी ट्री की जांच करें",
+      "id": "Periksa pohon aksesibilitas halaman"
     },
     "chrome_native_assert": {
       "en": "Verify webpage state",
@@ -396,7 +541,12 @@
       "fr": "Vérifier l’état de la page",
       "ja": "ページの状態を検証",
       "ko": "페이지 상태 검증",
-      "ru": "Проверить состояние страницы"
+      "ru": "Проверить состояние страницы",
+      "pt-BR": "Verificar estado da página web",
+      "ar": "التحقق من حالة صفحة الويب",
+      "it": "Verifica stato della pagina web",
+      "hi": "वेबपेज स्थिति सत्यापित करें",
+      "id": "Verifikasi status halaman web"
     },
     "chrome_native_console_logs": {
       "en": "Read browser console",
@@ -407,7 +557,12 @@
       "fr": "Lire la console du navigateur",
       "ja": "ブラウザのコンソールを読む",
       "ko": "브라우저 콘솔 읽기",
-      "ru": "Прочитать консоль браузера"
+      "ru": "Прочитать консоль браузера",
+      "pt-BR": "Ler console do navegador",
+      "ar": "قراءة وحدة تحكم المتصفح",
+      "it": "Leggi console del browser",
+      "hi": "ब्राउज़र कंसोल पढ़ें",
+      "id": "Baca konsol browser"
     },
     "chrome_native_dom_snapshot": {
       "en": "Inspect page structure",
@@ -418,7 +573,12 @@
       "fr": "Examiner la structure de la page",
       "ja": "ページ構造を確認",
       "ko": "페이지 구조 보기",
-      "ru": "Посмотреть структуру страницы"
+      "ru": "Посмотреть структуру страницы",
+      "pt-BR": "Inspecionar estrutura da página",
+      "ar": "فحص بنية الصفحة",
+      "it": "Ispeziona struttura della pagina",
+      "hi": "पेज संरचना की जांच करें",
+      "id": "Periksa struktur halaman"
     },
     "chrome_native_drag": {
       "en": "Drag webpage element",
@@ -429,7 +589,12 @@
       "fr": "Faire glisser un élément de la page",
       "ja": "ページの要素をドラッグ",
       "ko": "페이지 요소 끌기",
-      "ru": "Перетащить элемент страницы"
+      "ru": "Перетащить элемент страницы",
+      "pt-BR": "Arrastar elemento da página web",
+      "ar": "سحب عنصر صفحة الويب",
+      "it": "Trascina elemento della pagina web",
+      "hi": "वेबपेज एलिमेंट खींचें",
+      "id": "Seret elemen halaman web"
     },
     "chrome_native_hover": {
       "en": "Hover over webpage element",
@@ -440,7 +605,12 @@
       "fr": "Survoler un élément de la page",
       "ja": "ページの要素にポインタを合わせる",
       "ko": "페이지 요소 위에 포인터 올리기",
-      "ru": "Навести указатель на элемент страницы"
+      "ru": "Навести указатель на элемент страницы",
+      "pt-BR": "Passar o cursor sobre elemento da página web",
+      "ar": "التمرير فوق عنصر صفحة الويب",
+      "it": "Passa il cursore sull'elemento della pagina web",
+      "hi": "वेबपेज एलिमेंट पर होवर करें",
+      "id": "Arahkan kursor ke elemen halaman web"
     },
     "chrome_native_network_events": {
       "en": "Inspect browser network events",
@@ -451,7 +621,12 @@
       "fr": "Examiner les événements réseau du navigateur",
       "ja": "ブラウザのネットワークイベントを確認",
       "ko": "브라우저 네트워크 이벤트 보기",
-      "ru": "Проверить сетевые события браузера"
+      "ru": "Проверить сетевые события браузера",
+      "pt-BR": "Inspecionar eventos de rede do navegador",
+      "ar": "فحص أحداث شبكة المتصفح",
+      "it": "Ispeziona eventi di rete del browser",
+      "hi": "ब्राउज़र नेटवर्क इवेंट्स की जांच करें",
+      "id": "Periksa peristiwa jaringan browser"
     },
     "chrome_native_open_page": {
       "en": "Open webpage",
@@ -462,7 +637,12 @@
       "fr": "Ouvrir la page web",
       "ja": "ページを開く",
       "ko": "웹페이지 열기",
-      "ru": "Открыть веб-страницу"
+      "ru": "Открыть веб-страницу",
+      "pt-BR": "Abrir página web",
+      "ar": "فتح صفحة الويب",
+      "it": "Apri pagina web",
+      "hi": "वेबपेज खोलें",
+      "id": "Buka halaman web"
     },
     "chrome_native_press_key": {
       "en": "Press key on webpage",
@@ -473,7 +653,12 @@
       "fr": "Appuyer sur une touche dans la page",
       "ja": "ページでキーを押す",
       "ko": "페이지에서 키 누르기",
-      "ru": "Нажать клавишу на странице"
+      "ru": "Нажать клавишу на странице",
+      "pt-BR": "Pressionar tecla na página web",
+      "ar": "اضغط على مفتاح في صفحة الويب",
+      "it": "Premi tasto sulla pagina web",
+      "hi": "वेबपेज पर कुंजी दबाएँ",
+      "id": "Tekan tombol di halaman web"
     },
     "chrome_native_scroll": {
       "en": "Scroll webpage",
@@ -484,7 +669,12 @@
       "fr": "Faire défiler la page",
       "ja": "ページをスクロール",
       "ko": "웹페이지 스크롤",
-      "ru": "Прокрутить страницу"
+      "ru": "Прокрутить страницу",
+      "pt-BR": "Rolar página da web",
+      "ar": "تمرير صفحة الويب",
+      "it": "Scorri pagina web",
+      "hi": "वेबपेज स्क्रॉल करें",
+      "id": "Gulir halaman web"
     },
     "chrome_native_select_option": {
       "en": "Select webpage option",
@@ -495,7 +685,12 @@
       "fr": "Choisir une option sur la page",
       "ja": "ページの選択肢を選ぶ",
       "ko": "페이지 옵션 선택",
-      "ru": "Выбрать вариант на странице"
+      "ru": "Выбрать вариант на странице",
+      "pt-BR": "Selecionar opção da página web",
+      "ar": "اختر خيار صفحة الويب",
+      "it": "Seleziona opzione pagina web",
+      "hi": "वेबपेज विकल्प चुनें",
+      "id": "Pilih opsi halaman web"
     },
     "chrome_native_set_checked": {
       "en": "Set webpage checkbox",
@@ -506,7 +701,12 @@
       "fr": "Régler la case à cocher de la page",
       "ja": "チェックボックスを設定",
       "ko": "페이지 체크박스 설정",
-      "ru": "Изменить флажок на странице"
+      "ru": "Изменить флажок на странице",
+      "pt-BR": "Definir caixa de seleção da página web",
+      "ar": "تعيين مربع اختيار صفحة الويب",
+      "it": "Imposta casella di controllo pagina web",
+      "hi": "वेबपेज चेकबॉक्स सेट करें",
+      "id": "Atur kotak centang halaman web"
     },
     "chrome_native_storage_state": {
       "en": "Read browser storage state",
@@ -517,7 +717,12 @@
       "fr": "Lire l’état du stockage du navigateur",
       "ja": "ブラウザのストレージ状態を確認",
       "ko": "브라우저 저장소 상태 읽기",
-      "ru": "Посмотреть состояние хранилища браузера"
+      "ru": "Посмотреть состояние хранилища браузера",
+      "pt-BR": "Ler estado de armazenamento do navegador",
+      "ar": "قراءة حالة تخزين المتصفح",
+      "it": "Leggi stato archiviazione browser",
+      "hi": "ब्राउज़र स्टोरेज स्थिति पढ़ें",
+      "id": "Baca status penyimpanan browser"
     },
     "chrome_native_wait_for": {
       "en": "Wait for webpage state",
@@ -528,7 +733,12 @@
       "fr": "Attendre un état de la page",
       "ja": "ページの状態変化を待つ",
       "ko": "페이지 상태 변화 대기",
-      "ru": "Дождаться состояния страницы"
+      "ru": "Дождаться состояния страницы",
+      "pt-BR": "Aguardar estado da página",
+      "ar": "انتظار حالة صفحة الويب",
+      "it": "Attendi stato della pagina web",
+      "hi": "वेबपेज स्थिति की प्रतीक्षा करें",
+      "id": "Tunggu status halaman web"
     },
     "ci_context": {
       "en": "Inspect CI context",
@@ -539,7 +749,12 @@
       "fr": "Vérifier l’environnement CI",
       "ja": "CI 環境を確認",
       "ko": "CI 환경 확인",
-      "ru": "Проверить окружение CI"
+      "ru": "Проверить окружение CI",
+      "pt-BR": "Inspecionar contexto de CI",
+      "ar": "فحص سياق CI",
+      "it": "Ispeziona contesto CI",
+      "hi": "CI संदर्भ की जांच करें",
+      "id": "Periksa konteks CI"
     },
     "code_diagnostics": {
       "en": "Read code diagnostics",
@@ -550,7 +765,12 @@
       "fr": "Consulter les diagnostics du code",
       "ja": "コードの診断結果を表示",
       "ko": "코드 진단 보기",
-      "ru": "Посмотреть диагностику кода"
+      "ru": "Посмотреть диагностику кода",
+      "pt-BR": "Ler diagnósticos de código",
+      "ar": "قراءة تشخيصات الشيفرة البرمجية",
+      "it": "Leggi diagnostica del codice",
+      "hi": "कोड डायग्नोस्टिक्स पढ़ें",
+      "id": "Baca diagnostik kode"
     },
     "code_exec": {
       "en": "Run code sandbox",
@@ -561,7 +781,12 @@
       "fr": "Exécuter du code en bac à sable",
       "ja": "コードサンドボックスを実行",
       "ko": "코드 샌드박스 실행",
-      "ru": "Выполнить код в песочнице"
+      "ru": "Выполнить код в песочнице",
+      "pt-BR": "Executar sandbox de código",
+      "ar": "تشغيل بيئة معزولة للكود",
+      "it": "Esegui sandbox del codice",
+      "hi": "कोड सैंडबॉक्स चलाएँ",
+      "id": "Jalankan sandbox kode"
     },
     "code_memory_snapshot": {
       "en": "Inspect code memory snapshot",
@@ -572,7 +797,12 @@
       "fr": "Examiner l’instantané mémoire code",
       "ja": "コードメモリスナップショットを確認",
       "ko": "코드 메모리 스냅샷 확인",
-      "ru": "Просмотр снимка памяти кода"
+      "ru": "Просмотр снимка памяти кода",
+      "pt-BR": "Inspecionar instantâneo da memória de código",
+      "ar": "فحص لقطة ذاكرة الشيفرة",
+      "it": "Ispeziona snapshot della memoria del codice",
+      "hi": "कोड मेमोरी स्नैपशॉट की जांच करें",
+      "id": "Periksa snapshot memori kode"
     },
     "code_mode_exec": {
       "en": "Run code",
@@ -583,7 +813,12 @@
       "fr": "Exécuter le code",
       "ja": "コードを実行",
       "ko": "코드 실행",
-      "ru": "Выполнить код"
+      "ru": "Выполнить код",
+      "pt-BR": "Executar código",
+      "ar": "تشغيل الكود",
+      "it": "Esegui codice",
+      "hi": "कोड चलाएँ",
+      "id": "Jalankan kode"
     },
     "code_mode_wait": {
       "en": "Wait for code execution",
@@ -594,7 +829,12 @@
       "fr": "Attendre l’exécution du code",
       "ja": "コードの実行を待つ",
       "ko": "코드 실행 대기",
-      "ru": "Дождаться выполнения кода"
+      "ru": "Дождаться выполнения кода",
+      "pt-BR": "Aguardar execução de código",
+      "ar": "انتظار تنفيذ الكود",
+      "it": "Attendi esecuzione codice",
+      "hi": "कोड निष्पादन की प्रतीक्षा करें",
+      "id": "Tunggu eksekusi kode"
     },
     "code_navigation": {
       "en": "Navigate code",
@@ -605,7 +845,12 @@
       "fr": "Parcourir le code",
       "ja": "コードをたどる",
       "ko": "코드 탐색",
-      "ru": "Перейти по коду"
+      "ru": "Перейти по коду",
+      "pt-BR": "Navegar no código",
+      "ar": "تصفح الشيفرة البرمجية",
+      "it": "Esplora il codice",
+      "hi": "कोड नेविगेट करें",
+      "id": "Jelajahi kode"
     },
     "code_search": {
       "en": "Search code",
@@ -616,7 +861,12 @@
       "fr": "Rechercher dans le code",
       "ja": "コードを検索",
       "ko": "코드 검색",
-      "ru": "Поиск по коду"
+      "ru": "Поиск по коду",
+      "pt-BR": "Pesquisar código",
+      "ar": "البحث في الكود",
+      "it": "Cerca nel codice",
+      "hi": "कोड खोजें",
+      "id": "Cari kode"
     },
     "codebase_adr": {
       "en": "Inspect architecture decisions",
@@ -627,7 +877,12 @@
       "fr": "Consulter les décisions d’architecture",
       "ja": "アーキテクチャの決定を確認",
       "ko": "아키텍처 결정 확인",
-      "ru": "Посмотреть архитектурные решения"
+      "ru": "Посмотреть архитектурные решения",
+      "pt-BR": "Inspecionar decisões de arquitetura",
+      "ar": "فحص قرارات البنية",
+      "it": "Ispeziona decisioni architetturali",
+      "hi": "आर्किटेक्चर निर्णयों की जांच करें",
+      "id": "Periksa keputusan arsitektur"
     },
     "codebase_architecture": {
       "en": "Inspect codebase architecture",
@@ -638,7 +893,12 @@
       "fr": "Examiner l’architecture du code",
       "ja": "コードの構成を確認",
       "ko": "코드 구조 확인",
-      "ru": "Изучить архитектуру кода"
+      "ru": "Изучить архитектуру кода",
+      "pt-BR": "Inspecionar arquitetura da base de código",
+      "ar": "فحص بنية قاعدة الشيفرة",
+      "it": "Ispeziona architettura della codebase",
+      "hi": "कोडबेस आर्किटेक्चर की जांच करें",
+      "id": "Periksa arsitektur basis kode"
     },
     "codebase_changed_impact": {
       "en": "Inspect impact of changed code",
@@ -649,7 +909,12 @@
       "fr": "Examiner l’impact des modifications du code",
       "ja": "コード変更の影響を確認",
       "ko": "코드 변경 영향 확인",
-      "ru": "Оценить влияние изменений кода"
+      "ru": "Оценить влияние изменений кода",
+      "pt-BR": "Inspecionar impacto do código alterado",
+      "ar": "فحص تأثير الشيفرة المعدّلة",
+      "it": "Ispeziona impatto del codice modificato",
+      "hi": "बदले गए कोड के प्रभाव की जांच करें",
+      "id": "Periksa dampak kode yang diubah"
     },
     "codebase_check_coverage": {
       "en": "Check code index coverage",
@@ -660,7 +925,12 @@
       "fr": "Vérifier la couverture de l’index du code",
       "ja": "コード索引の網羅率を確認",
       "ko": "코드 색인 범위 확인",
-      "ru": "Проверить охват индекса кода"
+      "ru": "Проверить охват индекса кода",
+      "pt-BR": "Verificar cobertura do índice de código",
+      "ar": "التحقق من تغطية فهرس التعليمات البرمجية",
+      "it": "Verifica copertura dell'indice del codice",
+      "hi": "कोड इंडेक्स कवरेज जांचें",
+      "id": "Periksa cakupan indeks kode"
     },
     "codebase_coverage": {
       "en": "Check codebase index coverage",
@@ -671,7 +941,12 @@
       "fr": "Vérifier la couverture d’indexation",
       "ja": "コードベース索引カバレッジを確認",
       "ko": "코드베이스 인덱스 범위 확인",
-      "ru": "Проверить покрытие индекса кода"
+      "ru": "Проверить покрытие индекса кода",
+      "pt-BR": "Verificar cobertura do índice da codebase",
+      "ar": "التحقق من تغطية فهرس قاعدة التعليمات البرمجية",
+      "it": "Verifica copertura dell'indice della codebase",
+      "hi": "कोडबेस इंडेक्स कवरेज जांचें",
+      "id": "Periksa cakupan indeks codebase"
     },
     "codebase_delete_index": {
       "en": "Delete code index",
@@ -682,7 +957,12 @@
       "fr": "Supprimer l’index du code",
       "ja": "コード索引を削除",
       "ko": "코드 색인 삭제",
-      "ru": "Удалить индекс кода"
+      "ru": "Удалить индекс кода",
+      "pt-BR": "Excluir índice de código",
+      "ar": "حذف فهرس الكود",
+      "it": "Elimina indice del codice",
+      "hi": "कोड इंडेक्स हटाएं",
+      "id": "Hapus indeks kode"
     },
     "codebase_index": {
       "en": "Index codebase",
@@ -693,7 +973,12 @@
       "fr": "Indexer la base de code",
       "ja": "コードベースを索引化",
       "ko": "코드베이스 색인 생성",
-      "ru": "Проиндексировать кодовую базу"
+      "ru": "Проиндексировать кодовую базу",
+      "pt-BR": "Indexar base de código",
+      "ar": "فهرسة قاعدة الكود",
+      "it": "Indicizza codebase",
+      "hi": "कोडबेस इंडेक्स करें",
+      "id": "Indeks basis kode"
     },
     "codebase_index_status": {
       "en": "Check codebase index status",
@@ -704,7 +989,12 @@
       "fr": "Vérifier l’état de l’index du code",
       "ja": "コード索引の状態を確認",
       "ko": "코드 색인 상태 확인",
-      "ru": "Проверить состояние индекса кода"
+      "ru": "Проверить состояние индекса кода",
+      "pt-BR": "Verificar status do índice da codebase",
+      "ar": "التحقق من حالة فهرس قاعدة التعليمات البرمجية",
+      "it": "Verifica stato dell'indice della codebase",
+      "hi": "कोडबेस इंडेक्स स्थिति जांचें",
+      "id": "Periksa status indeks codebase"
     },
     "codebase_ingest_traces": {
       "en": "Import execution traces",
@@ -715,7 +1005,12 @@
       "fr": "Importer les traces d’exécution",
       "ja": "実行トレースを取り込む",
       "ko": "실행 추적 가져오기",
-      "ru": "Импортировать трассировки выполнения"
+      "ru": "Импортировать трассировки выполнения",
+      "pt-BR": "Importar rastros de execução",
+      "ar": "استيراد آثار التنفيذ",
+      "it": "Importa tracce di esecuzione",
+      "hi": "निष्पादन ट्रेस इंपोर्ट करें",
+      "id": "Impor jejak eksekusi"
     },
     "codebase_projects": {
       "en": "List indexed projects",
@@ -726,7 +1021,12 @@
       "fr": "Lister les projets indexés",
       "ja": "索引済みプロジェクトを一覧表示",
       "ko": "색인된 프로젝트 목록 보기",
-      "ru": "Показать проиндексированные проекты"
+      "ru": "Показать проиндексированные проекты",
+      "pt-BR": "Listar projetos indexados",
+      "ar": "عرض المشاريع المفهرسة",
+      "it": "Elenca progetti indicizzati",
+      "hi": "इंडेक्स किए गए प्रोजेक्ट की सूची दिखाएँ",
+      "id": "Daftar proyek terindeks"
     },
     "codebase_query": {
       "en": "Query code index",
@@ -737,7 +1037,12 @@
       "fr": "Interroger l’index du code",
       "ja": "コード索引に問い合わせ",
       "ko": "코드 색인 조회",
-      "ru": "Запросить индекс кода"
+      "ru": "Запросить индекс кода",
+      "pt-BR": "Consultar índice de código",
+      "ar": "استعلام فهرس الكود",
+      "it": "Interroga indice del codice",
+      "hi": "कोड इंडेक्स क्वेरी करें",
+      "id": "Kueri indeks kode"
     },
     "codebase_read_symbol": {
       "en": "Read codebase symbol",
@@ -748,7 +1053,12 @@
       "fr": "Lire un symbole de la base de code",
       "ja": "コードベースのシンボルを読む",
       "ko": "코드베이스 심볼 읽기",
-      "ru": "Прочитать символ кодовой базы"
+      "ru": "Прочитать символ кодовой базы",
+      "pt-BR": "Ler símbolo da base de código",
+      "ar": "قراءة رمز قاعدة الشيفرة البرمجية",
+      "it": "Leggi simbolo codebase",
+      "hi": "कोडबेस सिंबल पढ़ें",
+      "id": "Baca simbol basis kode"
     },
     "codebase_schema": {
       "en": "Inspect code index schema",
@@ -759,7 +1069,12 @@
       "fr": "Examiner le schéma de l’index du code",
       "ja": "コード索引の構造を確認",
       "ko": "코드 색인 구조 확인",
-      "ru": "Посмотреть схему индекса кода"
+      "ru": "Посмотреть схему индекса кода",
+      "pt-BR": "Inspecionar esquema do índice de código",
+      "ar": "فحص مخطط فهرس الشيفرة",
+      "it": "Ispeziona schema dell'indice del codice",
+      "hi": "कोड इंडेक्स स्कीमा की जांच करें",
+      "id": "Periksa skema indeks kode"
     },
     "codebase_search": {
       "en": "Search codebase",
@@ -770,7 +1085,12 @@
       "fr": "Rechercher dans la base de code",
       "ja": "コードベースを検索",
       "ko": "코드베이스 검색",
-      "ru": "Найти в кодовой базе"
+      "ru": "Найти в кодовой базе",
+      "pt-BR": "Pesquisar base de código",
+      "ar": "البحث في قاعدة الكود",
+      "it": "Cerca nella codebase",
+      "hi": "कोडबेस खोजें",
+      "id": "Cari basis kode"
     },
     "codebase_text_search": {
       "en": "Search codebase text",
@@ -781,7 +1101,12 @@
       "fr": "Rechercher du texte dans la base de code",
       "ja": "コードベースのテキストを検索",
       "ko": "코드베이스 텍스트 검색",
-      "ru": "Найти текст в кодовой базе"
+      "ru": "Найти текст в кодовой базе",
+      "pt-BR": "Pesquisar texto na base de código",
+      "ar": "البحث في نص قاعدة الكود",
+      "it": "Cerca testo nella codebase",
+      "hi": "कोडबेस टेक्स्ट खोजें",
+      "id": "Cari teks basis kode"
     },
     "codebase_trace": {
       "en": "Trace code paths",
@@ -792,7 +1117,12 @@
       "fr": "Suivre les chemins du code",
       "ja": "コードの経路を追跡",
       "ko": "코드 경로 추적",
-      "ru": "Проследить пути выполнения"
+      "ru": "Проследить пути выполнения",
+      "pt-BR": "Rastrear caminhos do código",
+      "ar": "تتبّع مسارات الكود",
+      "it": "Traccia i percorsi del codice",
+      "hi": "कोड पथ ट्रेस करें",
+      "id": "Lacak jalur kode"
     },
     "coding_conventions": {
       "en": "Read coding conventions",
@@ -803,7 +1133,12 @@
       "fr": "Lire les conventions de code",
       "ja": "コーディング規約を読む",
       "ko": "코딩 규칙 읽기",
-      "ru": "Прочитать правила оформления кода"
+      "ru": "Прочитать правила оформления кода",
+      "pt-BR": "Ler convenções de código",
+      "ar": "قراءة قواعد كتابة الشيفرة البرمجية",
+      "it": "Leggi convenzioni di codice",
+      "hi": "कोडिंग नियम पढ़ें",
+      "id": "Baca konvensi pengkodean"
     },
     "command_context": {
       "en": "Read command context",
@@ -814,7 +1149,12 @@
       "fr": "Lire le contexte de la commande",
       "ja": "コマンドのコンテキストを読む",
       "ko": "명령 컨텍스트 읽기",
-      "ru": "Прочитать контекст команды"
+      "ru": "Прочитать контекст команды",
+      "pt-BR": "Ler contexto do comando",
+      "ar": "قراءة سياق الأمر",
+      "it": "Leggi contesto del comando",
+      "hi": "कमांड संदर्भ पढ़ें",
+      "id": "Baca konteks perintah"
     },
     "computer": {
       "en": "Automate desktop",
@@ -825,7 +1165,12 @@
       "fr": "Automatiser le bureau",
       "ja": "デスクトップを操作",
       "ko": "데스크톱 자동화",
-      "ru": "Автоматизация рабочего стола"
+      "ru": "Автоматизация рабочего стола",
+      "pt-BR": "Automatizar área de trabalho",
+      "ar": "أتمتة سطح المكتب",
+      "it": "Automatizza desktop",
+      "hi": "डेस्कटॉप ऑटोमेट करें",
+      "id": "Otomatiskan desktop"
     },
     "computer_accessibility_snapshot": {
       "en": "Inspect accessibility tree",
@@ -836,7 +1181,12 @@
       "fr": "Examiner l’arbre d’accessibilité",
       "ja": "アクセシビリティツリーを確認",
       "ko": "접근성 트리 확인",
-      "ru": "Проверить дерево доступности"
+      "ru": "Проверить дерево доступности",
+      "pt-BR": "Inspecionar árvore de acessibilidade",
+      "ar": "فحص شجرة إمكانية الوصول",
+      "it": "Ispeziona albero di accessibilità",
+      "hi": "एक्सेसिबिलिटी ट्री की जांच करें",
+      "id": "Periksa pohon aksesibilitas"
     },
     "computer_activate_app": {
       "en": "Activate application",
@@ -847,7 +1197,12 @@
       "fr": "Activer l’application",
       "ja": "アプリをアクティブにする",
       "ko": "앱 활성화",
-      "ru": "Активировать приложение"
+      "ru": "Активировать приложение",
+      "pt-BR": "Ativar aplicativo",
+      "ar": "تفعيل التطبيق",
+      "it": "Attiva applicazione",
+      "hi": "ऐप्लिकेशन सक्रिय करें",
+      "id": "Aktifkan aplikasi"
     },
     "computer_assert_app": {
       "en": "Verify application state",
@@ -858,7 +1213,12 @@
       "fr": "Vérifier l’état de l’application",
       "ja": "アプリの状態を検証",
       "ko": "앱 상태 검증",
-      "ru": "Проверить состояние приложения"
+      "ru": "Проверить состояние приложения",
+      "pt-BR": "Verificar estado do aplicativo",
+      "ar": "التحقق من حالة التطبيق",
+      "it": "Verifica stato dell'applicazione",
+      "hi": "एप्लिकेशन स्थिति सत्यापित करें",
+      "id": "Verifikasi status aplikasi"
     },
     "computer_assert_clipboard": {
       "en": "Verify clipboard contents",
@@ -869,7 +1229,12 @@
       "fr": "Vérifier le presse-papiers",
       "ja": "クリップボードを検証",
       "ko": "클립보드 검증",
-      "ru": "Проверить буфер обмена"
+      "ru": "Проверить буфер обмена",
+      "pt-BR": "Verificar conteúdo da área de transferência",
+      "ar": "التحقق من محتوى الحافظة",
+      "it": "Verifica contenuto degli appunti",
+      "hi": "क्लिपबोर्ड सामग्री सत्यापित करें",
+      "id": "Verifikasi isi papan klip"
     },
     "computer_assert_element": {
       "en": "Verify interface element",
@@ -880,7 +1245,12 @@
       "fr": "Vérifier l’élément",
       "ja": "要素を検証",
       "ko": "요소 검증",
-      "ru": "Проверить элемент"
+      "ru": "Проверить элемент",
+      "pt-BR": "Verificar elemento da interface",
+      "ar": "التحقق من عنصر الواجهة",
+      "it": "Verifica elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस तत्व सत्यापित करें",
+      "id": "Verifikasi elemen antarmuka"
     },
     "computer_assert_text": {
       "en": "Verify on-screen text",
@@ -891,7 +1261,12 @@
       "fr": "Vérifier le texte à l’écran",
       "ja": "画面のテキストを検証",
       "ko": "화면 텍스트 검증",
-      "ru": "Проверить текст на экране"
+      "ru": "Проверить текст на экране",
+      "pt-BR": "Verificar texto na tela",
+      "ar": "التحقق من النص على الشاشة",
+      "it": "Verifica testo sullo schermo",
+      "hi": "स्क्रीन पर टेक्स्ट सत्यापित करें",
+      "id": "Verifikasi teks di layar"
     },
     "computer_assert_window": {
       "en": "Verify window state",
@@ -902,7 +1277,12 @@
       "fr": "Vérifier l’état de la fenêtre",
       "ja": "ウインドウの状態を検証",
       "ko": "창 상태 검증",
-      "ru": "Проверить состояние окна"
+      "ru": "Проверить состояние окна",
+      "pt-BR": "Verificar estado da janela",
+      "ar": "التحقق من حالة النافذة",
+      "it": "Verifica stato della finestra",
+      "hi": "विंडो स्थिति सत्यापित करें",
+      "id": "Verifikasi status jendela"
     },
     "computer_click": {
       "en": "Click mouse",
@@ -913,7 +1293,12 @@
       "fr": "Cliquer avec la souris",
       "ja": "マウスでクリック",
       "ko": "마우스 클릭",
-      "ru": "Щёлкнуть мышью"
+      "ru": "Щёлкнуть мышью",
+      "pt-BR": "Clicar com o mouse",
+      "ar": "النقر بالماوس",
+      "it": "Fai clic con il mouse",
+      "hi": "माउस क्लिक करें",
+      "id": "Klik mouse"
     },
     "computer_click_element": {
       "en": "Click interface element",
@@ -924,7 +1309,12 @@
       "fr": "Cliquer sur l’élément",
       "ja": "要素をクリック",
       "ko": "요소 클릭",
-      "ru": "Нажать элемент"
+      "ru": "Нажать элемент",
+      "pt-BR": "Clicar em elemento da interface",
+      "ar": "النقر على عنصر واجهة",
+      "it": "Fai clic su elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस तत्व पर क्लिक करें",
+      "id": "Klik elemen antarmuka"
     },
     "computer_click_text": {
       "en": "Click on-screen text",
@@ -935,7 +1325,12 @@
       "fr": "Cliquer sur le texte à l’écran",
       "ja": "画面のテキストをクリック",
       "ko": "화면 텍스트 클릭",
-      "ru": "Нажать текст на экране"
+      "ru": "Нажать текст на экране",
+      "pt-BR": "Clicar em texto na tela",
+      "ar": "النقر على نص على الشاشة",
+      "it": "Fai clic su testo sullo schermo",
+      "hi": "स्क्रीन पर दिखने वाले टेक्स्ट पर क्लिक करें",
+      "id": "Klik teks di layar"
     },
     "computer_close_window": {
       "en": "Close window",
@@ -946,7 +1341,12 @@
       "fr": "Fermer la fenêtre",
       "ja": "ウインドウを閉じる",
       "ko": "창 닫기",
-      "ru": "Закрыть окно"
+      "ru": "Закрыть окно",
+      "pt-BR": "Fechar janela",
+      "ar": "إغلاق النافذة",
+      "it": "Chiudi finestra",
+      "hi": "विंडो बंद करें",
+      "id": "Tutup jendela"
     },
     "computer_copy_selection": {
       "en": "Copy selection",
@@ -957,7 +1357,12 @@
       "fr": "Copier la sélection",
       "ja": "選択範囲をコピー",
       "ko": "선택 항목 복사",
-      "ru": "Скопировать выделенное"
+      "ru": "Скопировать выделенное",
+      "pt-BR": "Copiar seleção",
+      "ar": "نسخ التحديد",
+      "it": "Copia selezione",
+      "hi": "चयन कॉपी करें",
+      "id": "Salin pilihan"
     },
     "computer_drag": {
       "en": "Drag pointer",
@@ -968,7 +1373,12 @@
       "fr": "Faire glisser le pointeur",
       "ja": "ポインタをドラッグ",
       "ko": "포인터 끌기",
-      "ru": "Перетащить указатель"
+      "ru": "Перетащить указатель",
+      "pt-BR": "Arrastar ponteiro",
+      "ar": "سحب المؤشر",
+      "it": "Trascina puntatore",
+      "hi": "पॉइंटर खींचें",
+      "id": "Seret penunjuk"
     },
     "computer_drag_element": {
       "en": "Drag interface element",
@@ -979,7 +1389,12 @@
       "fr": "Faire glisser l’élément",
       "ja": "要素をドラッグ",
       "ko": "요소 끌기",
-      "ru": "Перетащить элемент"
+      "ru": "Перетащить элемент",
+      "pt-BR": "Arrastar elemento da interface",
+      "ar": "سحب عنصر الواجهة",
+      "it": "Trascina elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस एलिमेंट खींचें",
+      "id": "Seret elemen antarmuka"
     },
     "computer_element_at": {
       "en": "Identify element at pointer",
@@ -990,7 +1405,12 @@
       "fr": "Identifier l’élément à la position",
       "ja": "指定位置の要素を特定",
       "ko": "지정 위치의 요소 확인",
-      "ru": "Определить элемент по координатам"
+      "ru": "Определить элемент по координатам",
+      "pt-BR": "Identificar elemento no cursor",
+      "ar": "تحديد العنصر عند المؤشر",
+      "it": "Identifica elemento al puntatore",
+      "hi": "पॉइंटर पर एलिमेंट पहचानें",
+      "id": "Identifikasi elemen di penunjuk"
     },
     "computer_find_text": {
       "en": "Find on-screen text",
@@ -1001,7 +1421,12 @@
       "fr": "Rechercher du texte à l’écran",
       "ja": "画面上のテキストを検索",
       "ko": "화면에서 텍스트 찾기",
-      "ru": "Найти текст на экране"
+      "ru": "Найти текст на экране",
+      "pt-BR": "Encontrar texto na tela",
+      "ar": "البحث عن نص على الشاشة",
+      "it": "Trova testo sullo schermo",
+      "hi": "स्क्रीन पर टेक्स्ट खोजें",
+      "id": "Temukan teks di layar"
     },
     "computer_focus_element": {
       "en": "Focus interface element",
@@ -1012,7 +1437,12 @@
       "fr": "Placer le focus sur l’élément",
       "ja": "要素にフォーカス",
       "ko": "요소에 포커스",
-      "ru": "Сфокусировать элемент"
+      "ru": "Сфокусировать элемент",
+      "pt-BR": "Focar elemento da interface",
+      "ar": "التركيز على عنصر الواجهة",
+      "it": "Attiva elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस तत्व पर फ़ोकस करें",
+      "id": "Fokus pada elemen antarmuka"
     },
     "computer_focus_window": {
       "en": "Focus window",
@@ -1023,7 +1453,12 @@
       "fr": "Activer la fenêtre",
       "ja": "ウインドウにフォーカス",
       "ko": "창에 포커스",
-      "ru": "Активировать окно"
+      "ru": "Активировать окно",
+      "pt-BR": "Focar janela",
+      "ar": "التركيز على النافذة",
+      "it": "Attiva finestra",
+      "hi": "विंडो पर फ़ोकस करें",
+      "id": "Fokus pada jendela"
     },
     "computer_get_position": {
       "en": "Read pointer position",
@@ -1034,7 +1469,12 @@
       "fr": "Lire la position du pointeur",
       "ja": "ポインタ位置を取得",
       "ko": "포인터 위치 읽기",
-      "ru": "Узнать положение указателя"
+      "ru": "Узнать положение указателя",
+      "pt-BR": "Ler posição do cursor",
+      "ar": "قراءة موضع المؤشر",
+      "it": "Leggi posizione puntatore",
+      "hi": "पॉइंटर की स्थिति पढ़ें",
+      "id": "Baca posisi penunjuk"
     },
     "computer_hotkey": {
       "en": "Press keyboard shortcut",
@@ -1045,7 +1485,12 @@
       "fr": "Utiliser le raccourci clavier",
       "ja": "ショートカットキーを押す",
       "ko": "단축키 누르기",
-      "ru": "Нажать сочетание клавиш"
+      "ru": "Нажать сочетание клавиш",
+      "pt-BR": "Pressionar atalho de teclado",
+      "ar": "اضغط على اختصار لوحة المفاتيح",
+      "it": "Premi scorciatoia da tastiera",
+      "hi": "कीबोर्ड शॉर्टकट दबाएँ",
+      "id": "Tekan pintasan papan tik"
     },
     "computer_key_down": {
       "en": "Hold key",
@@ -1056,7 +1501,12 @@
       "fr": "Maintenir la touche enfoncée",
       "ja": "キーを押したままにする",
       "ko": "키 누르고 있기",
-      "ru": "Зажать клавишу"
+      "ru": "Зажать клавишу",
+      "pt-BR": "Manter tecla pressionada",
+      "ar": "الضغط المطوّل على المفتاح",
+      "it": "Tieni premuto il tasto",
+      "hi": "कुंजी दबाए रखें",
+      "id": "Tahan tombol keyboard"
     },
     "computer_key_up": {
       "en": "Release key",
@@ -1067,7 +1517,12 @@
       "fr": "Relâcher la touche",
       "ja": "キーを放す",
       "ko": "키 놓기",
-      "ru": "Отпустить клавишу"
+      "ru": "Отпустить клавишу",
+      "pt-BR": "Soltar tecla",
+      "ar": "تحرير المفتاح",
+      "it": "Rilascia tasto",
+      "hi": "कुंजी छोड़ें",
+      "id": "Lepaskan tombol"
     },
     "computer_list_apps": {
       "en": "List applications",
@@ -1078,7 +1533,12 @@
       "fr": "Lister les applications",
       "ja": "アプリを一覧表示",
       "ko": "앱 목록 보기",
-      "ru": "Показать приложения"
+      "ru": "Показать приложения",
+      "pt-BR": "Listar aplicativos",
+      "ar": "عرض التطبيقات",
+      "it": "Elenca applicazioni",
+      "hi": "ऐप्लिकेशन की सूची दिखाएँ",
+      "id": "Daftar aplikasi"
     },
     "computer_list_displays": {
       "en": "List displays",
@@ -1089,7 +1549,12 @@
       "fr": "Lister les écrans",
       "ja": "ディスプレイを一覧表示",
       "ko": "디스플레이 목록 보기",
-      "ru": "Показать дисплеи"
+      "ru": "Показать дисплеи",
+      "pt-BR": "Listar monitores",
+      "ar": "عرض الشاشات",
+      "it": "Elenca schermi",
+      "hi": "डिस्प्ले की सूची दिखाएँ",
+      "id": "Daftar layar"
     },
     "computer_list_menus": {
       "en": "List menus",
@@ -1100,7 +1565,12 @@
       "fr": "Lister les menus",
       "ja": "メニューを一覧表示",
       "ko": "메뉴 목록 보기",
-      "ru": "Показать меню"
+      "ru": "Показать меню",
+      "pt-BR": "Listar menus",
+      "ar": "عرض القوائم",
+      "it": "Elenca menu",
+      "hi": "मेनू की सूची दिखाएँ",
+      "id": "Daftar menu"
     },
     "computer_list_windows": {
       "en": "List windows",
@@ -1111,7 +1581,12 @@
       "fr": "Lister les fenêtres",
       "ja": "ウインドウを一覧表示",
       "ko": "창 목록 보기",
-      "ru": "Показать окна"
+      "ru": "Показать окна",
+      "pt-BR": "Listar janelas",
+      "ar": "عرض النوافذ",
+      "it": "Elenca finestre",
+      "hi": "विंडो की सूची दिखाएँ",
+      "id": "Daftar jendela"
     },
     "computer_mouse_down": {
       "en": "Hold mouse button",
@@ -1122,7 +1597,12 @@
       "fr": "Maintenir le bouton de la souris",
       "ja": "マウスボタンを押したままにする",
       "ko": "마우스 버튼 누르기",
-      "ru": "Зажать кнопку мыши"
+      "ru": "Зажать кнопку мыши",
+      "pt-BR": "Manter botão do mouse pressionado",
+      "ar": "الضغط المطوّل على زر الفأرة",
+      "it": "Tieni premuto il pulsante del mouse",
+      "hi": "माउस बटन दबाए रखें",
+      "id": "Tahan tombol mouse"
     },
     "computer_mouse_up": {
       "en": "Release mouse button",
@@ -1133,7 +1613,12 @@
       "fr": "Relâcher le bouton de la souris",
       "ja": "マウスボタンを放す",
       "ko": "마우스 버튼 놓기",
-      "ru": "Отпустить кнопку мыши"
+      "ru": "Отпустить кнопку мыши",
+      "pt-BR": "Soltar botão do mouse",
+      "ar": "تحرير زر الفأرة",
+      "it": "Rilascia pulsante del mouse",
+      "hi": "माउस बटन छोड़ें",
+      "id": "Lepaskan tombol mouse"
     },
     "computer_move_mouse": {
       "en": "Move pointer",
@@ -1144,7 +1629,12 @@
       "fr": "Déplacer le pointeur",
       "ja": "ポインタを移動",
       "ko": "포인터 이동",
-      "ru": "Переместить указатель"
+      "ru": "Переместить указатель",
+      "pt-BR": "Mover ponteiro",
+      "ar": "تحريك المؤشر",
+      "it": "Sposta puntatore",
+      "hi": "पॉइंटर ले जाएँ",
+      "id": "Gerakkan penunjuk"
     },
     "computer_move_to_element": {
       "en": "Move pointer to element",
@@ -1155,7 +1645,12 @@
       "fr": "Déplacer le pointeur vers l’élément",
       "ja": "要素にポインタを移動",
       "ko": "요소로 포인터 이동",
-      "ru": "Переместить указатель к элементу"
+      "ru": "Переместить указатель к элементу",
+      "pt-BR": "Mover ponteiro para o elemento",
+      "ar": "تحريك المؤشر إلى العنصر",
+      "it": "Sposta il puntatore sull'elemento",
+      "hi": "पॉइंटर को एलिमेंट पर ले जाएँ",
+      "id": "Gerakkan penunjuk ke elemen"
     },
     "computer_move_to_text": {
       "en": "Move pointer to text",
@@ -1166,7 +1661,12 @@
       "fr": "Déplacer le pointeur vers le texte",
       "ja": "テキストにポインタを移動",
       "ko": "텍스트로 포인터 이동",
-      "ru": "Переместить указатель к тексту"
+      "ru": "Переместить указатель к тексту",
+      "pt-BR": "Mover ponteiro para o texto",
+      "ar": "تحريك المؤشر إلى النص",
+      "it": "Sposta il puntatore sul testo",
+      "hi": "पॉइंटर को टेक्स्ट पर ले जाएँ",
+      "id": "Gerakkan penunjuk ke teks"
     },
     "computer_observe": {
       "en": "Inspect desktop",
@@ -1177,7 +1677,12 @@
       "fr": "Examiner le bureau",
       "ja": "デスクトップを確認",
       "ko": "데스크톱 확인",
-      "ru": "Осмотреть рабочий стол"
+      "ru": "Осмотреть рабочий стол",
+      "pt-BR": "Inspecionar área de trabalho",
+      "ar": "فحص سطح المكتب",
+      "it": "Ispeziona desktop",
+      "hi": "डेस्कटॉप की जांच करें",
+      "id": "Periksa desktop"
     },
     "computer_open_item": {
       "en": "Open item",
@@ -1188,7 +1693,12 @@
       "fr": "Ouvrir l’élément",
       "ja": "項目を開く",
       "ko": "항목 열기",
-      "ru": "Открыть объект"
+      "ru": "Открыть объект",
+      "pt-BR": "Abrir item",
+      "ar": "فتح العنصر",
+      "it": "Apri elemento",
+      "hi": "आइटम खोलें",
+      "id": "Buka item"
     },
     "computer_perform_element_action": {
       "en": "Perform element action",
@@ -1199,7 +1709,12 @@
       "fr": "Exécuter l’action de l’élément",
       "ja": "要素の操作を実行",
       "ko": "요소 동작 실행",
-      "ru": "Выполнить действие элемента"
+      "ru": "Выполнить действие элемента",
+      "pt-BR": "Executar ação do elemento",
+      "ar": "تنفيذ إجراء العنصر",
+      "it": "Esegui azione elemento",
+      "hi": "तत्व क्रिया निष्पादित करें",
+      "id": "Jalankan tindakan elemen"
     },
     "computer_perform_window_action": {
       "en": "Perform window action",
@@ -1210,7 +1725,12 @@
       "fr": "Exécuter l’action de fenêtre",
       "ja": "ウインドウ操作を実行",
       "ko": "창 동작 실행",
-      "ru": "Выполнить действие окна"
+      "ru": "Выполнить действие окна",
+      "pt-BR": "Executar ação da janela",
+      "ar": "تنفيذ إجراء النافذة",
+      "it": "Esegui azione finestra",
+      "hi": "विंडो क्रिया निष्पादित करें",
+      "id": "Jalankan tindakan jendela"
     },
     "computer_press_at": {
       "en": "Press at coordinates",
@@ -1221,7 +1741,12 @@
       "fr": "Appuyer aux coordonnées",
       "ja": "指定座標を押す",
       "ko": "지정 좌표 누르기",
-      "ru": "Нажать по координатам"
+      "ru": "Нажать по координатам",
+      "pt-BR": "Pressionar nas coordenadas",
+      "ar": "اضغط عند الإحداثيات",
+      "it": "Premi alle coordinate",
+      "hi": "निर्देशांकों पर दबाएँ",
+      "id": "Tekan pada koordinat"
     },
     "computer_press_element": {
       "en": "Press interface element",
@@ -1232,7 +1757,12 @@
       "fr": "Appuyer sur l’élément",
       "ja": "要素を押す",
       "ko": "요소 누르기",
-      "ru": "Нажать на элемент"
+      "ru": "Нажать на элемент",
+      "pt-BR": "Pressionar elemento da interface",
+      "ar": "اضغط على عنصر الواجهة",
+      "it": "Premi elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस तत्व दबाएँ",
+      "id": "Tekan elemen antarmuka"
     },
     "computer_press_key": {
       "en": "Press key",
@@ -1243,7 +1773,12 @@
       "fr": "Appuyer sur une touche",
       "ja": "キーを押す",
       "ko": "키 누르기",
-      "ru": "Нажать клавишу"
+      "ru": "Нажать клавишу",
+      "pt-BR": "Pressionar tecla",
+      "ar": "اضغط على مفتاح",
+      "it": "Premi tasto",
+      "hi": "कुंजी दबाएँ",
+      "id": "Tekan tombol"
     },
     "computer_quit_app": {
       "en": "Quit application",
@@ -1254,7 +1789,12 @@
       "fr": "Quitter l’application",
       "ja": "アプリを終了",
       "ko": "앱 종료",
-      "ru": "Выйти из приложения"
+      "ru": "Выйти из приложения",
+      "pt-BR": "Encerrar aplicativo",
+      "ar": "إنهاء التطبيق",
+      "it": "Esci dall'applicazione",
+      "hi": "ऐप्लिकेशन बंद करें",
+      "id": "Keluar dari aplikasi"
     },
     "computer_read_text": {
       "en": "Read on-screen text",
@@ -1265,7 +1805,12 @@
       "fr": "Lire le texte à l’écran",
       "ja": "画面のテキストを読む",
       "ko": "화면 텍스트 읽기",
-      "ru": "Прочитать текст на экране"
+      "ru": "Прочитать текст на экране",
+      "pt-BR": "Ler texto na tela",
+      "ar": "قراءة النص على الشاشة",
+      "it": "Leggi testo sullo schermo",
+      "hi": "स्क्रीन पर मौजूद टेक्स्ट पढ़ें",
+      "id": "Baca teks di layar"
     },
     "computer_screenshot": {
       "en": "Capture screen",
@@ -1276,7 +1821,12 @@
       "fr": "Capturer l’écran",
       "ja": "画面を撮影",
       "ko": "화면 캡처",
-      "ru": "Сделать снимок экрана"
+      "ru": "Сделать снимок экрана",
+      "pt-BR": "Capturar tela",
+      "ar": "التقاط الشاشة",
+      "it": "Cattura schermo",
+      "hi": "स्क्रीन कैप्चर करें",
+      "id": "Tangkap layar"
     },
     "computer_screenshot_element": {
       "en": "Capture interface element",
@@ -1287,7 +1837,12 @@
       "fr": "Capturer l’élément",
       "ja": "要素を撮影",
       "ko": "요소 캡처",
-      "ru": "Сделать снимок элемента"
+      "ru": "Сделать снимок элемента",
+      "pt-BR": "Capturar elemento da interface",
+      "ar": "التقاط عنصر واجهة",
+      "it": "Cattura elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस एलिमेंट कैप्चर करें",
+      "id": "Tangkap elemen antarmuka"
     },
     "computer_screenshot_window": {
       "en": "Capture window",
@@ -1298,7 +1853,12 @@
       "fr": "Capturer la fenêtre",
       "ja": "ウインドウを撮影",
       "ko": "창 캡처",
-      "ru": "Сделать снимок окна"
+      "ru": "Сделать снимок окна",
+      "pt-BR": "Capturar janela",
+      "ar": "التقاط نافذة",
+      "it": "Cattura finestra",
+      "hi": "विंडो कैप्चर करें",
+      "id": "Tangkap jendela"
     },
     "computer_scroll": {
       "en": "Scroll",
@@ -1309,7 +1869,12 @@
       "fr": "Faire défiler",
       "ja": "スクロール",
       "ko": "스크롤",
-      "ru": "Прокрутить"
+      "ru": "Прокрутить",
+      "pt-BR": "Rolar",
+      "ar": "تمرير",
+      "it": "Scorri",
+      "hi": "स्क्रॉल करें",
+      "id": "Gulir"
     },
     "computer_scroll_at": {
       "en": "Scroll at coordinates",
@@ -1320,7 +1885,12 @@
       "fr": "Faire défiler aux coordonnées",
       "ja": "指定座標でスクロール",
       "ko": "지정 좌표에서 스크롤",
-      "ru": "Прокрутить по координатам"
+      "ru": "Прокрутить по координатам",
+      "pt-BR": "Rolar nas coordenadas",
+      "ar": "التمرير عند الإحداثيات",
+      "it": "Scorri alle coordinate",
+      "hi": "निर्देशांक पर स्क्रॉल करें",
+      "id": "Gulir pada koordinat"
     },
     "computer_scroll_element": {
       "en": "Scroll interface element",
@@ -1331,7 +1901,12 @@
       "fr": "Faire défiler l’élément",
       "ja": "要素をスクロール",
       "ko": "요소 스크롤",
-      "ru": "Прокрутить элемент"
+      "ru": "Прокрутить элемент",
+      "pt-BR": "Rolar elemento da interface",
+      "ar": "تمرير عنصر الواجهة",
+      "it": "Scorri elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस एलिमेंट स्क्रॉल करें",
+      "id": "Gulir elemen antarmuka"
     },
     "computer_select_menu": {
       "en": "Select menu item",
@@ -1342,7 +1917,12 @@
       "fr": "Choisir une entrée du menu",
       "ja": "メニュー項目を選択",
       "ko": "메뉴 항목 선택",
-      "ru": "Выбрать пункт меню"
+      "ru": "Выбрать пункт меню",
+      "pt-BR": "Selecionar item de menu",
+      "ar": "اختر عنصر القائمة",
+      "it": "Seleziona voce di menu",
+      "hi": "मेनू आइटम चुनें",
+      "id": "Pilih item menu"
     },
     "computer_select_text": {
       "en": "Select on-screen text",
@@ -1353,7 +1933,12 @@
       "fr": "Sélectionner le texte à l’écran",
       "ja": "画面のテキストを選択",
       "ko": "화면 텍스트 선택",
-      "ru": "Выделить текст на экране"
+      "ru": "Выделить текст на экране",
+      "pt-BR": "Selecionar texto na tela",
+      "ar": "اختر النص على الشاشة",
+      "it": "Seleziona il testo sullo schermo",
+      "hi": "स्क्रीन पर मौजूद टेक्स्ट चुनें",
+      "id": "Pilih teks di layar"
     },
     "computer_set_element_value": {
       "en": "Set element value",
@@ -1364,7 +1949,12 @@
       "fr": "Définir la valeur de l’élément",
       "ja": "要素の値を設定",
       "ko": "요소 값 설정",
-      "ru": "Задать значение элемента"
+      "ru": "Задать значение элемента",
+      "pt-BR": "Definir valor do elemento",
+      "ar": "تعيين قيمة العنصر",
+      "it": "Imposta valore elemento",
+      "hi": "एलिमेंट मान सेट करें",
+      "id": "Atur nilai elemen"
     },
     "computer_set_window_bounds": {
       "en": "Resize and position window",
@@ -1375,7 +1965,12 @@
       "fr": "Régler la taille et la position de la fenêtre",
       "ja": "ウインドウのサイズと位置を設定",
       "ko": "창 크기와 위치 설정",
-      "ru": "Задать размер и положение окна"
+      "ru": "Задать размер и положение окна",
+      "pt-BR": "Redimensionar e posicionar janela",
+      "ar": "تغيير حجم النافذة وموضعها",
+      "it": "Ridimensiona e posiziona finestra",
+      "hi": "विंडो का आकार और स्थिति बदलें",
+      "id": "Ubah ukuran dan posisi jendela"
     },
     "computer_status": {
       "en": "Check computer status",
@@ -1386,7 +1981,12 @@
       "fr": "Vérifier l’état de l’ordinateur",
       "ja": "コンピュータの状態を確認",
       "ko": "컴퓨터 상태 확인",
-      "ru": "Проверить состояние компьютера"
+      "ru": "Проверить состояние компьютера",
+      "pt-BR": "Verificar status do computador",
+      "ar": "التحقق من حالة الكمبيوتر",
+      "it": "Verifica stato del computer",
+      "hi": "कंप्यूटर की स्थिति जांचें",
+      "id": "Periksa status komputer"
     },
     "computer_type_at": {
       "en": "Type at coordinates",
@@ -1397,7 +1997,12 @@
       "fr": "Saisir du texte aux coordonnées",
       "ja": "指定座標に入力",
       "ko": "지정 좌표에 입력",
-      "ru": "Ввести текст по координатам"
+      "ru": "Ввести текст по координатам",
+      "pt-BR": "Digitar nas coordenadas",
+      "ar": "اكتب عند الإحداثيات",
+      "it": "Digita alle coordinate",
+      "hi": "निर्देशांकों पर टाइप करें",
+      "id": "Ketik pada koordinat"
     },
     "computer_type_element": {
       "en": "Type into element",
@@ -1408,7 +2013,12 @@
       "fr": "Saisir du texte dans l’élément",
       "ja": "要素にテキストを入力",
       "ko": "요소에 텍스트 입력",
-      "ru": "Ввести текст в элемент"
+      "ru": "Ввести текст в элемент",
+      "pt-BR": "Digitar no elemento",
+      "ar": "اكتب داخل العنصر",
+      "it": "Digita nell’elemento",
+      "hi": "तत्व में टाइप करें",
+      "id": "Ketik ke dalam elemen"
     },
     "computer_type_text": {
       "en": "Type text",
@@ -1419,7 +2029,12 @@
       "fr": "Saisir du texte",
       "ja": "テキストを入力",
       "ko": "텍스트 입력",
-      "ru": "Ввести текст"
+      "ru": "Ввести текст",
+      "pt-BR": "Digitar texto",
+      "ar": "اكتب نصاً",
+      "it": "Digita testo",
+      "hi": "टेक्स्ट टाइप करें",
+      "id": "Ketik teks"
     },
     "computer_wait": {
       "en": "Wait for desktop",
@@ -1430,7 +2045,12 @@
       "fr": "Attendre le bureau",
       "ja": "デスクトップの応答を待つ",
       "ko": "데스크톱 대기",
-      "ru": "Подождать на рабочем столе"
+      "ru": "Подождать на рабочем столе",
+      "pt-BR": "Aguardar área de trabalho",
+      "ar": "انتظار سطح المكتب",
+      "it": "Attendi desktop",
+      "hi": "डेस्कटॉप की प्रतीक्षा करें",
+      "id": "Tunggu desktop"
     },
     "computer_wait_for_app": {
       "en": "Wait for application",
@@ -1441,7 +2061,12 @@
       "fr": "Attendre l’application",
       "ja": "アプリを待つ",
       "ko": "앱 대기",
-      "ru": "Дождаться приложения"
+      "ru": "Дождаться приложения",
+      "pt-BR": "Aguardar aplicativo",
+      "ar": "انتظار التطبيق",
+      "it": "Attendi applicazione",
+      "hi": "ऐप की प्रतीक्षा करें",
+      "id": "Tunggu aplikasi"
     },
     "computer_wait_for_clipboard": {
       "en": "Wait for clipboard contents",
@@ -1452,7 +2077,12 @@
       "fr": "Attendre le contenu du presse-papiers",
       "ja": "クリップボードの変更を待つ",
       "ko": "클립보드 변경 대기",
-      "ru": "Дождаться содержимого буфера обмена"
+      "ru": "Дождаться содержимого буфера обмена",
+      "pt-BR": "Aguardar conteúdo da área de transferência",
+      "ar": "انتظار محتوى الحافظة",
+      "it": "Attendi contenuto appunti",
+      "hi": "क्लिपबोर्ड सामग्री की प्रतीक्षा करें",
+      "id": "Tunggu konten papan klip"
     },
     "computer_wait_for_element": {
       "en": "Wait for interface element",
@@ -1463,7 +2093,12 @@
       "fr": "Attendre l’élément",
       "ja": "要素を待つ",
       "ko": "요소 대기",
-      "ru": "Дождаться элемента"
+      "ru": "Дождаться элемента",
+      "pt-BR": "Aguardar elemento da interface",
+      "ar": "انتظار عنصر الواجهة",
+      "it": "Attendi elemento dell'interfaccia",
+      "hi": "इंटरफ़ेस एलिमेंट की प्रतीक्षा करें",
+      "id": "Tunggu elemen antarmuka"
     },
     "computer_wait_for_text": {
       "en": "Wait for on-screen text",
@@ -1474,7 +2109,12 @@
       "fr": "Attendre le texte à l’écran",
       "ja": "画面のテキストを待つ",
       "ko": "화면 텍스트 대기",
-      "ru": "Дождаться текста на экране"
+      "ru": "Дождаться текста на экране",
+      "pt-BR": "Aguardar texto na tela",
+      "ar": "انتظار النص على الشاشة",
+      "it": "Attendi testo sullo schermo",
+      "hi": "स्क्रीन पर टेक्स्ट की प्रतीक्षा करें",
+      "id": "Tunggu teks di layar"
     },
     "computer_wait_for_window": {
       "en": "Wait for window",
@@ -1485,7 +2125,12 @@
       "fr": "Attendre la fenêtre",
       "ja": "ウインドウを待つ",
       "ko": "창 대기",
-      "ru": "Дождаться окна"
+      "ru": "Дождаться окна",
+      "pt-BR": "Aguardar janela",
+      "ar": "انتظار النافذة",
+      "it": "Attendi finestra",
+      "hi": "विंडो की प्रतीक्षा करें",
+      "id": "Tunggu jendela"
     },
     "context_pack": {
       "en": "Collect context",
@@ -1496,7 +2141,12 @@
       "fr": "Rassembler le contexte",
       "ja": "コンテキストを収集",
       "ko": "컨텍스트 수집",
-      "ru": "Собрать контекст"
+      "ru": "Собрать контекст",
+      "pt-BR": "Coletar contexto",
+      "ar": "جمع السياق",
+      "it": "Raccogli contesto",
+      "hi": "संदर्भ एकत्र करें",
+      "id": "Kumpulkan konteks"
     },
     "conversation_history": {
       "en": "Read another conversation",
@@ -1507,7 +2157,12 @@
       "fr": "Lire une autre conversation",
       "ja": "別の会話を読む",
       "ko": "다른 대화 읽기",
-      "ru": "Прочитать другой диалог"
+      "ru": "Прочитать другой диалог",
+      "pt-BR": "Ler outra conversa",
+      "ar": "قراءة محادثة أخرى",
+      "it": "Leggi un'altra conversazione",
+      "hi": "अन्य वार्तालाप पढ़ें",
+      "id": "Baca percakapan lain"
     },
     "conversation_recall": {
       "en": "Recall conversation history",
@@ -1518,7 +2173,12 @@
       "fr": "Consulter l’historique de conversation",
       "ja": "会話履歴を参照",
       "ko": "대화 기록 조회",
-      "ru": "Посмотреть историю беседы"
+      "ru": "Посмотреть историю беседы",
+      "pt-BR": "Recordar histórico da conversa",
+      "ar": "استرجاع سجل المحادثة",
+      "it": "Richiama la cronologia della conversazione",
+      "hi": "वार्तालाप इतिहास स्मरण करें",
+      "id": "Ingat kembali riwayat percakapan"
     },
     "create_calendar_event": {
       "en": "Create calendar event",
@@ -1529,7 +2189,12 @@
       "fr": "Créer un événement de calendrier",
       "ja": "カレンダーの予定を作成",
       "ko": "캘린더 일정 만들기",
-      "ru": "Создать событие календаря"
+      "ru": "Создать событие календаря",
+      "pt-BR": "Criar evento no calendário",
+      "ar": "إنشاء حدث في التقويم",
+      "it": "Crea evento nel calendario",
+      "hi": "कैलेंडर इवेंट बनाएं",
+      "id": "Buat acara kalender"
     },
     "create_reminder": {
       "en": "Create reminder",
@@ -1540,7 +2205,12 @@
       "fr": "Créer un rappel",
       "ja": "リマインダーを作成",
       "ko": "미리 알림 만들기",
-      "ru": "Создать напоминание"
+      "ru": "Создать напоминание",
+      "pt-BR": "Criar lembrete",
+      "ar": "إنشاء تذكير",
+      "it": "Crea promemoria",
+      "hi": "रिमाइंडर बनाएं",
+      "id": "Buat pengingat"
     },
     "data_source_manage": {
       "en": "Manage data sources",
@@ -1551,7 +2221,12 @@
       "fr": "Gérer les sources de données",
       "ja": "データソースを管理",
       "ko": "데이터 소스 관리",
-      "ru": "Управление источниками данных"
+      "ru": "Управление источниками данных",
+      "pt-BR": "Gerenciar fontes de dados",
+      "ar": "إدارة مصادر البيانات",
+      "it": "Gestisci origini dati",
+      "hi": "डेटा स्रोत प्रबंधित करें",
+      "id": "Kelola sumber data"
     },
     "delegate_expert": {
       "en": "Delegate to an expert",
@@ -1562,7 +2237,12 @@
       "fr": "Déléguer à un expert",
       "ja": "専門家に依頼",
       "ko": "전문가에게 위임",
-      "ru": "Поручить эксперту"
+      "ru": "Поручить эксперту",
+      "pt-BR": "Delegar a um especialista",
+      "ar": "التفويض إلى خبير",
+      "it": "Delega a un esperto",
+      "hi": "विशेषज्ञ को सौंपें",
+      "id": "Delegasikan ke pakar"
     },
     "delete_file": {
       "en": "Delete file",
@@ -1573,7 +2253,12 @@
       "fr": "Supprimer le fichier",
       "ja": "ファイルを削除",
       "ko": "파일 삭제",
-      "ru": "Удалить файл"
+      "ru": "Удалить файл",
+      "pt-BR": "Excluir arquivo",
+      "ar": "حذف الملف",
+      "it": "Elimina file",
+      "hi": "फ़ाइल हटाएं",
+      "id": "Hapus file"
     },
     "delete_ui_surface": {
       "en": "Remove interactive panel",
@@ -1584,7 +2269,12 @@
       "fr": "Supprimer le panneau interactif",
       "ja": "対話パネルを削除",
       "ko": "대화형 패널 제거",
-      "ru": "Удалить интерактивную панель"
+      "ru": "Удалить интерактивную панель",
+      "pt-BR": "Remover painel interativo",
+      "ar": "إزالة اللوحة التفاعلية",
+      "it": "Rimuovi pannello interattivo",
+      "hi": "इंटरैक्टिव पैनल हटाएं",
+      "id": "Hapus panel interaktif"
     },
     "device_clipboard_read": {
       "en": "Read clipboard",
@@ -1595,7 +2285,12 @@
       "fr": "Lire le presse-papiers",
       "ja": "クリップボードを読む",
       "ko": "클립보드 읽기",
-      "ru": "Прочитать буфер обмена"
+      "ru": "Прочитать буфер обмена",
+      "pt-BR": "Ler área de transferência",
+      "ar": "قراءة الحافظة",
+      "it": "Leggi appunti",
+      "hi": "क्लिपबोर्ड पढ़ें",
+      "id": "Baca papan klip"
     },
     "device_clipboard_write": {
       "en": "Write to clipboard",
@@ -1606,7 +2301,12 @@
       "fr": "Écrire dans le presse-papiers",
       "ja": "クリップボードに書き込む",
       "ko": "클립보드에 쓰기",
-      "ru": "Записать в буфер обмена"
+      "ru": "Записать в буфер обмена",
+      "pt-BR": "Gravar na área de transferência",
+      "ar": "كتابة إلى الحافظة",
+      "it": "Scrivi negli appunti",
+      "hi": "क्लिपबोर्ड में लिखें",
+      "id": "Tulis ke papan klip"
     },
     "device_get_location": {
       "en": "Read device location",
@@ -1617,7 +2317,12 @@
       "fr": "Lire la position de l’appareil",
       "ja": "端末の位置情報を取得",
       "ko": "기기 위치 확인",
-      "ru": "Определить местоположение устройства"
+      "ru": "Определить местоположение устройства",
+      "pt-BR": "Ler localização do dispositivo",
+      "ar": "قراءة موقع الجهاز",
+      "it": "Leggi posizione dispositivo",
+      "hi": "डिवाइस लोकेशन पढ़ें",
+      "id": "Baca lokasi perangkat"
     },
     "device_skill_read_resource": {
       "en": "Read skill resource",
@@ -1628,7 +2333,12 @@
       "fr": "Lire la ressource de la compétence",
       "ja": "スキルのリソースを読む",
       "ko": "스킬 리소스 읽기",
-      "ru": "Прочитать ресурс навыка"
+      "ru": "Прочитать ресурс навыка",
+      "pt-BR": "Ler recurso da habilidade",
+      "ar": "قراءة مورد المهارة",
+      "it": "Leggi risorsa abilità",
+      "hi": "स्किल संसाधन पढ़ें",
+      "id": "Baca sumber daya keahlian"
     },
     "diff_review": {
       "en": "Review diff",
@@ -1639,7 +2349,12 @@
       "fr": "Examiner les différences",
       "ja": "差分をレビュー",
       "ko": "차이 검토",
-      "ru": "Проверить различия"
+      "ru": "Проверить различия",
+      "pt-BR": "Revisar diff",
+      "ar": "مراجعة الفروقات",
+      "it": "Rivedi diff",
+      "hi": "diff की समीक्षा करें",
+      "id": "Tinjau diff"
     },
     "dispatch_external_work": {
       "en": "Delegate tasks",
@@ -1650,7 +2365,12 @@
       "fr": "Déléguer des tâches",
       "ja": "タスクを委任",
       "ko": "작업 위임",
-      "ru": "Делегировать задачи"
+      "ru": "Делегировать задачи",
+      "pt-BR": "Delegar tarefas",
+      "ar": "تفويض المهام",
+      "it": "Delega attività",
+      "hi": "कार्य सौंपें",
+      "id": "Delegasikan tugas"
     },
     "document_search": {
       "en": "Search documents",
@@ -1661,7 +2381,12 @@
       "fr": "Rechercher des documents",
       "ja": "文書を検索",
       "ko": "문서 검색",
-      "ru": "Найти документы"
+      "ru": "Найти документы",
+      "pt-BR": "Pesquisar documentos",
+      "ar": "البحث في المستندات",
+      "it": "Cerca documenti",
+      "hi": "दस्तावेज़ खोजें",
+      "id": "Cari dokumen"
     },
     "edit_file": {
       "en": "Edit file",
@@ -1672,7 +2397,12 @@
       "fr": "Modifier le fichier",
       "ja": "ファイルを編集",
       "ko": "파일 편집",
-      "ru": "Изменить файл"
+      "ru": "Изменить файл",
+      "pt-BR": "Editar arquivo",
+      "ar": "تعديل الملف",
+      "it": "Modifica file",
+      "hi": "फ़ाइल संपादित करें",
+      "id": "Edit file"
     },
     "edit_file_lines": {
       "en": "Edit file lines",
@@ -1683,7 +2413,12 @@
       "fr": "Modifier des lignes du fichier",
       "ja": "ファイルを行単位で編集",
       "ko": "파일 줄 편집",
-      "ru": "Изменить строки файла"
+      "ru": "Изменить строки файла",
+      "pt-BR": "Editar linhas do arquivo",
+      "ar": "تعديل أسطر الملف",
+      "it": "Modifica righe del file",
+      "hi": "फ़ाइल की पंक्तियाँ संपादित करें",
+      "id": "Edit baris file"
     },
     "environment_probe": {
       "en": "Check the environment",
@@ -1694,7 +2429,12 @@
       "fr": "Vérifier l’environnement",
       "ja": "実行環境を確認",
       "ko": "실행 환경 확인",
-      "ru": "Проверить окружение"
+      "ru": "Проверить окружение",
+      "pt-BR": "Verificar ambiente",
+      "ar": "التحقق من البيئة",
+      "it": "Verifica l'ambiente",
+      "hi": "पर्यावरण जांचें",
+      "id": "Periksa lingkungan"
     },
     "expert_exchange": {
       "en": "Send an expert message",
@@ -1705,7 +2445,12 @@
       "fr": "Écrire à un expert",
       "ja": "専門家にメッセージを送信",
       "ko": "전문가에게 메시지 보내기",
-      "ru": "Написать эксперту"
+      "ru": "Написать эксперту",
+      "pt-BR": "Enviar mensagem de especialista",
+      "ar": "إرسال رسالة خبير",
+      "it": "Invia un messaggio esperto",
+      "hi": "विशेषज्ञ संदेश भेजें",
+      "id": "Kirim pesan pakar"
     },
     "failure_context": {
       "en": "Inspect failure context",
@@ -1716,7 +2461,12 @@
       "fr": "Consulter le contexte de l’échec",
       "ja": "障害の状況を確認",
       "ko": "오류 발생 상황 보기",
-      "ru": "Посмотреть контекст ошибки"
+      "ru": "Посмотреть контекст ошибки",
+      "pt-BR": "Inspecionar contexto da falha",
+      "ar": "فحص سياق الفشل",
+      "it": "Ispeziona contesto dell'errore",
+      "hi": "विफलता संदर्भ की जांच करें",
+      "id": "Periksa konteks kegagalan"
     },
     "failure_triage": {
       "en": "Analyze failure",
@@ -1727,7 +2477,12 @@
       "fr": "Analyser l’échec",
       "ja": "障害を分析",
       "ko": "오류 분석",
-      "ru": "Разобрать ошибку"
+      "ru": "Разобрать ошибку",
+      "pt-BR": "Analisar falha",
+      "ar": "تحليل الفشل",
+      "it": "Analizza errore",
+      "hi": "विफलता का विश्लेषण करें",
+      "id": "Analisis kegagalan"
     },
     "file_dependencies": {
       "en": "Inspect file dependencies",
@@ -1738,7 +2493,12 @@
       "fr": "Examiner les dépendances du fichier",
       "ja": "ファイルの依存関係を確認",
       "ko": "파일 의존성 확인",
-      "ru": "Проверить зависимости файла"
+      "ru": "Проверить зависимости файла",
+      "pt-BR": "Inspecionar dependências de arquivo",
+      "ar": "فحص تبعيات الملف",
+      "it": "Ispeziona dipendenze dei file",
+      "hi": "फ़ाइल निर्भरताओं की जांच करें",
+      "id": "Periksa dependensi file"
     },
     "file_outline": {
       "en": "Read file outline",
@@ -1749,7 +2509,12 @@
       "fr": "Voir la structure du fichier",
       "ja": "ファイル構成を表示",
       "ko": "파일 구조 보기",
-      "ru": "Посмотреть структуру файла"
+      "ru": "Посмотреть структуру файла",
+      "pt-BR": "Ler estrutura do arquivo",
+      "ar": "قراءة مخطط الملف",
+      "it": "Leggi struttura file",
+      "hi": "फ़ाइल रूपरेखा पढ़ें",
+      "id": "Baca kerangka file"
     },
     "file_tree": {
       "en": "Show file tree",
@@ -1760,7 +2525,12 @@
       "fr": "Afficher l’arborescence",
       "ja": "ファイルツリーを表示",
       "ko": "파일 트리 보기",
-      "ru": "Показать дерево файлов"
+      "ru": "Показать дерево файлов",
+      "pt-BR": "Mostrar árvore de arquivos",
+      "ar": "إظهار شجرة الملفات",
+      "it": "Mostra albero dei file",
+      "hi": "फ़ाइल ट्री दिखाएं",
+      "id": "Tampilkan pohon file"
     },
     "find_files": {
       "en": "Find files",
@@ -1771,7 +2541,12 @@
       "fr": "Rechercher des fichiers",
       "ja": "ファイルを探す",
       "ko": "파일 찾기",
-      "ru": "Найти файлы"
+      "ru": "Найти файлы",
+      "pt-BR": "Encontrar arquivos",
+      "ar": "البحث عن ملفات",
+      "it": "Trova file",
+      "hi": "फ़ाइलें खोजें",
+      "id": "Temukan file"
     },
     "find_up": {
       "en": "Find file in parent folders",
@@ -1782,7 +2557,12 @@
       "fr": "Rechercher dans les dossiers parents",
       "ja": "親フォルダから検索",
       "ko": "상위 폴더에서 찾기",
-      "ru": "Найти в родительских папках"
+      "ru": "Найти в родительских папках",
+      "pt-BR": "Encontrar arquivo nas pastas pai",
+      "ar": "البحث عن ملف في المجلدات الأب",
+      "it": "Trova file nelle cartelle superiori",
+      "hi": "पैरेंट फ़ोल्डरों में फ़ाइल खोजें",
+      "id": "Temukan file di folder induk"
     },
     "focused_context": {
       "en": "Read focused context",
@@ -1793,7 +2573,12 @@
       "fr": "Lire le contexte pertinent",
       "ja": "関連コンテキストを読む",
       "ko": "관련 컨텍스트 읽기",
-      "ru": "Прочитать относящийся к задаче контекст"
+      "ru": "Прочитать относящийся к задаче контекст",
+      "pt-BR": "Ler contexto em foco",
+      "ar": "قراءة السياق المركّز",
+      "it": "Leggi contesto mirato",
+      "hi": "केंद्रित संदर्भ पढ़ें",
+      "id": "Baca konteks terfokus"
     },
     "format_files": {
       "en": "Format files",
@@ -1804,7 +2589,12 @@
       "fr": "Formater les fichiers",
       "ja": "ファイルを整形",
       "ko": "파일 서식 정리",
-      "ru": "Отформатировать файлы"
+      "ru": "Отформатировать файлы",
+      "pt-BR": "Formatar arquivos",
+      "ar": "تنسيق الملفات",
+      "it": "Formatta file",
+      "hi": "फ़ाइलें फ़ॉर्मेट करें",
+      "id": "Format file"
     },
     "format_plan": {
       "en": "Plan formatting",
@@ -1815,7 +2605,12 @@
       "fr": "Planifier le formatage",
       "ja": "整形を計画",
       "ko": "서식 변경 계획",
-      "ru": "Спланировать форматирование"
+      "ru": "Спланировать форматирование",
+      "pt-BR": "Formatação do plano",
+      "ar": "تنسيق الخطة",
+      "it": "Formattazione del piano",
+      "hi": "योजना स्वरूपण",
+      "id": "Pemformatan rencana"
     },
     "generate_image": {
       "en": "Generate or edit images",
@@ -1826,7 +2621,12 @@
       "fr": "Générer ou modifier des images",
       "ja": "画像を生成または編集",
       "ko": "이미지 생성 또는 편집",
-      "ru": "Создать или изменить изображения"
+      "ru": "Создать или изменить изображения",
+      "pt-BR": "Gerar ou editar imagens",
+      "ar": "إنشاء الصور أو تعديلها",
+      "it": "Genera o modifica immagini",
+      "hi": "इमेज जनरेट या संपादित करें",
+      "id": "Buat atau edit gambar"
     },
     "generate_video": {
       "en": "Generate video",
@@ -1837,7 +2637,12 @@
       "fr": "Générer une vidéo",
       "ja": "動画を生成",
       "ko": "동영상 생성",
-      "ru": "Создать видео"
+      "ru": "Создать видео",
+      "pt-BR": "Gerar vídeo",
+      "ar": "إنشاء فيديو",
+      "it": "Genera video",
+      "hi": "वीडियो जनरेट करें",
+      "id": "Buat video"
     },
     "git": {
       "en": "Run Git operation",
@@ -1848,7 +2653,12 @@
       "fr": "Exécuter une opération Git",
       "ja": "Git操作を実行",
       "ko": "Git 작업 실행",
-      "ru": "Выполнить операцию Git"
+      "ru": "Выполнить операцию Git",
+      "pt-BR": "Executar operação Git",
+      "ar": "تشغيل عملية Git",
+      "it": "Esegui operazione Git",
+      "hi": "Git ऑपरेशन चलाएँ",
+      "id": "Jalankan operasi Git"
     },
     "git_blame": {
       "en": "Show line history",
@@ -1859,7 +2669,12 @@
       "fr": "Voir l’historique des lignes",
       "ja": "行の変更履歴を表示",
       "ko": "줄별 수정 기록 보기",
-      "ru": "Показать историю строк"
+      "ru": "Показать историю строк",
+      "pt-BR": "Mostrar histórico de linhas",
+      "ar": "إظهار سجل الأسطر",
+      "it": "Mostra cronologia righe",
+      "hi": "लाइन इतिहास दिखाएं",
+      "id": "Tampilkan riwayat baris"
     },
     "git_commit": {
       "en": "Commit changes",
@@ -1870,7 +2685,12 @@
       "fr": "Créer un commit",
       "ja": "変更をコミット",
       "ko": "변경 사항 커밋",
-      "ru": "Создать коммит"
+      "ru": "Создать коммит",
+      "pt-BR": "Fazer commit das alterações",
+      "ar": "اعتماد التغييرات",
+      "it": "Esegui commit delle modifiche",
+      "hi": "बदलाव कमिट करें",
+      "id": "Commit perubahan"
     },
     "git_diff": {
       "en": "Show Git diff",
@@ -1881,7 +2701,12 @@
       "fr": "Afficher les différences Git",
       "ja": "Git の差分を表示",
       "ko": "Git 차이 보기",
-      "ru": "Показать различия Git"
+      "ru": "Показать различия Git",
+      "pt-BR": "Mostrar diff do Git",
+      "ar": "إظهار فروق Git",
+      "it": "Mostra diff Git",
+      "hi": "Git diff दिखाएँ",
+      "id": "Tampilkan diff Git"
     },
     "git_history": {
       "en": "Show Git history",
@@ -1892,7 +2717,12 @@
       "fr": "Afficher l’historique Git",
       "ja": "Git 履歴を表示",
       "ko": "Git 기록 보기",
-      "ru": "Показать историю Git"
+      "ru": "Показать историю Git",
+      "pt-BR": "Mostrar histórico do Git",
+      "ar": "إظهار سجل Git",
+      "it": "Mostra cronologia Git",
+      "hi": "Git इतिहास दिखाएँ",
+      "id": "Tampilkan riwayat Git"
     },
     "git_show": {
       "en": "Show Git object",
@@ -1903,7 +2733,12 @@
       "fr": "Afficher l’objet Git",
       "ja": "Git オブジェクトを表示",
       "ko": "Git 객체 보기",
-      "ru": "Показать объект Git"
+      "ru": "Показать объект Git",
+      "pt-BR": "Mostrar objeto Git",
+      "ar": "إظهار كائن Git",
+      "it": "Mostra oggetto Git",
+      "hi": "Git ऑब्जेक्ट दिखाएँ",
+      "id": "Tampilkan objek Git"
     },
     "git_worktree_create": {
       "en": "Create Git worktree",
@@ -1914,7 +2749,12 @@
       "fr": "Créer un arbre de travail Git",
       "ja": "Git ワークツリーを作成",
       "ko": "Git 작업 트리 만들기",
-      "ru": "Создать рабочее дерево Git"
+      "ru": "Создать рабочее дерево Git",
+      "pt-BR": "Criar worktree Git",
+      "ar": "إنشاء Git worktree",
+      "it": "Crea worktree Git",
+      "hi": "Git worktree बनाएं",
+      "id": "Buat Git worktree"
     },
     "git_worktree_integrate": {
       "en": "Integrate Git worktree",
@@ -1925,7 +2765,12 @@
       "fr": "Intégrer l’arbre de travail Git",
       "ja": "Git ワークツリーを統合",
       "ko": "Git 작업 트리 통합",
-      "ru": "Интегрировать рабочее дерево Git"
+      "ru": "Интегрировать рабочее дерево Git",
+      "pt-BR": "Integrar worktree do Git",
+      "ar": "دمج شجرة عمل Git",
+      "it": "Integra worktree Git",
+      "hi": "Git worktree एकीकृत करें",
+      "id": "Integrasikan worktree Git"
     },
     "git_worktree_list": {
       "en": "List Git worktrees",
@@ -1936,7 +2781,12 @@
       "fr": "Lister les arbres de travail Git",
       "ja": "Git ワークツリーを一覧表示",
       "ko": "Git 작업 트리 목록 보기",
-      "ru": "Показать рабочие деревья Git"
+      "ru": "Показать рабочие деревья Git",
+      "pt-BR": "Listar worktrees do Git",
+      "ar": "عرض أشجار عمل Git",
+      "it": "Elenca worktree Git",
+      "hi": "Git worktrees की सूची दिखाएँ",
+      "id": "Daftar worktree Git"
     },
     "github_skill": {
       "en": "Manage GitHub skills",
@@ -1947,7 +2797,12 @@
       "fr": "Gérer les compétences GitHub",
       "ja": "GitHubスキルを管理",
       "ko": "GitHub 스킬 관리",
-      "ru": "Управление навыками GitHub"
+      "ru": "Управление навыками GitHub",
+      "pt-BR": "Gerenciar habilidades do GitHub",
+      "ar": "إدارة مهارات GitHub",
+      "it": "Gestisci competenze GitHub",
+      "hi": "GitHub स्किल्स प्रबंधित करें",
+      "id": "Kelola skill GitHub"
     },
     "github_skill_find": {
       "en": "Find a GitHub skill",
@@ -1958,7 +2813,12 @@
       "fr": "Rechercher une compétence sur GitHub",
       "ja": "GitHub でスキルを検索",
       "ko": "GitHub 스킬 찾기",
-      "ru": "Найти навык на GitHub"
+      "ru": "Найти навык на GitHub",
+      "pt-BR": "Encontrar uma skill do GitHub",
+      "ar": "ابحث عن مهارة GitHub",
+      "it": "Trova una skill GitHub",
+      "hi": "GitHub कौशल खोजें",
+      "id": "Temukan skill GitHub"
     },
     "github_skill_install": {
       "en": "Install a GitHub skill",
@@ -1969,7 +2829,12 @@
       "fr": "Installer une compétence depuis GitHub",
       "ja": "GitHub のスキルをインストール",
       "ko": "GitHub 스킬 설치",
-      "ru": "Установить навык с GitHub"
+      "ru": "Установить навык с GitHub",
+      "pt-BR": "Instalar uma skill do GitHub",
+      "ar": "تثبيت مهارة من GitHub",
+      "it": "Installa una skill da GitHub",
+      "hi": "GitHub स्किल इंस्टॉल करें",
+      "id": "Instal skill GitHub"
     },
     "glob": {
       "en": "Match file paths",
@@ -1980,7 +2845,12 @@
       "fr": "Trouver les chemins par motif",
       "ja": "パターンでパスを検索",
       "ko": "패턴으로 경로 찾기",
-      "ru": "Найти пути по шаблону"
+      "ru": "Найти пути по шаблону",
+      "pt-BR": "Corresponder caminhos de arquivo",
+      "ar": "مطابقة مسارات الملفات",
+      "it": "Corrispondenza percorsi file",
+      "hi": "फ़ाइल पथ मिलान करें",
+      "id": "Cocokkan jalur file"
     },
     "goal_complete": {
       "en": "Complete goal",
@@ -1991,7 +2861,12 @@
       "fr": "Achever l’objectif",
       "ja": "目標を完了",
       "ko": "목표 완료",
-      "ru": "Завершить цель"
+      "ru": "Завершить цель",
+      "pt-BR": "Concluir meta",
+      "ar": "إكمال الهدف",
+      "it": "Completa obiettivo",
+      "hi": "लक्ष्य पूर्ण करें",
+      "id": "Selesaikan target"
     },
     "goal_manage": {
       "en": "Manage autonomous goals",
@@ -2002,7 +2877,12 @@
       "fr": "Gérer les objectifs autonomes",
       "ja": "自律目標を管理",
       "ko": "자율 목표 관리",
-      "ru": "Управление автономными целями"
+      "ru": "Управление автономными целями",
+      "pt-BR": "Gerenciar metas autônomas",
+      "ar": "إدارة الأهداف المستقلة",
+      "it": "Gestisci obiettivi autonomi",
+      "hi": "स्वायत्त लक्ष्य प्रबंधित करें",
+      "id": "Kelola target otonom"
     },
     "grep": {
       "en": "Search file contents",
@@ -2013,7 +2893,12 @@
       "fr": "Rechercher dans les fichiers",
       "ja": "ファイルの内容を検索",
       "ko": "파일 내용 검색",
-      "ru": "Поиск по содержимому файлов"
+      "ru": "Поиск по содержимому файлов",
+      "pt-BR": "Pesquisar conteúdo de arquivos",
+      "ar": "البحث في محتوى الملفات",
+      "it": "Cerca nel contenuto dei file",
+      "hi": "फ़ाइल सामग्री खोजें",
+      "id": "Cari isi berkas"
     },
     "handoff_context": {
       "en": "Prepare handoff context",
@@ -2024,7 +2909,12 @@
       "fr": "Préparer la passation",
       "ja": "引き継ぎ情報を準備",
       "ko": "인수인계 정보 준비",
-      "ru": "Подготовить контекст для передачи"
+      "ru": "Подготовить контекст для передачи",
+      "pt-BR": "Preparar contexto de transferência",
+      "ar": "تحضير سياق التسليم",
+      "it": "Prepara contesto di passaggio",
+      "hi": "हैंडऑफ़ संदर्भ तैयार करें",
+      "id": "Siapkan konteks serah terima"
     },
     "impact_analysis": {
       "en": "Analyze change impact",
@@ -2035,7 +2925,12 @@
       "fr": "Analyser l’impact du changement",
       "ja": "変更の影響を分析",
       "ko": "변경 영향 분석",
-      "ru": "Оценить влияние изменений"
+      "ru": "Оценить влияние изменений",
+      "pt-BR": "Analisar impacto da alteração",
+      "ar": "تحليل أثر التغيير",
+      "it": "Analizza l'impatto della modifica",
+      "hi": "बदलाव के प्रभाव का विश्लेषण करें",
+      "id": "Analisis dampak perubahan"
     },
     "implementation_search": {
       "en": "Find implementations",
@@ -2046,7 +2941,12 @@
       "fr": "Rechercher les implémentations",
       "ja": "実装を検索",
       "ko": "구현 찾기",
-      "ru": "Найти реализации"
+      "ru": "Найти реализации",
+      "pt-BR": "Encontrar implementações",
+      "ar": "البحث عن التنفيذات",
+      "it": "Trova implementazioni",
+      "hi": "इम्प्लीमेंटेशन खोजें",
+      "id": "Temukan implementasi"
     },
     "inspect_work_diff": {
       "en": "Review task changes",
@@ -2057,7 +2957,12 @@
       "fr": "Examiner les modifications de la tâche",
       "ja": "タスクの変更を確認",
       "ko": "작업 변경 사항 검토",
-      "ru": "Проверить изменения задачи"
+      "ru": "Проверить изменения задачи",
+      "pt-BR": "Revisar alterações da tarefa",
+      "ar": "مراجعة تغييرات المهمة",
+      "it": "Rivedi modifiche attività",
+      "hi": "कार्य परिवर्तनों की समीक्षा करें",
+      "id": "Tinjau perubahan tugas"
     },
     "instruction_context": {
       "en": "Read project instructions",
@@ -2068,7 +2973,12 @@
       "fr": "Lire les consignes du projet",
       "ja": "プロジェクトの指示を読む",
       "ko": "프로젝트 지침 읽기",
-      "ru": "Прочитать инструкции проекта"
+      "ru": "Прочитать инструкции проекта",
+      "pt-BR": "Ler instruções do projeto",
+      "ar": "قراءة تعليمات المشروع",
+      "it": "Leggi istruzioni del progetto",
+      "hi": "प्रोजेक्ट निर्देश पढ़ें",
+      "id": "Baca instruksi proyek"
     },
     "language_service_list": {
       "en": "List language services",
@@ -2079,7 +2989,12 @@
       "fr": "Lister les services de langage",
       "ja": "言語サービスを一覧表示",
       "ko": "언어 서비스 목록 보기",
-      "ru": "Показать языковые службы"
+      "ru": "Показать языковые службы",
+      "pt-BR": "Listar serviços de idioma",
+      "ar": "عرض خدمات اللغة",
+      "it": "Elenca servizi linguistici",
+      "hi": "भाषा सेवाओं की सूची दिखाएँ",
+      "id": "Daftar layanan bahasa"
     },
     "language_service_query": {
       "en": "Query language service",
@@ -2090,7 +3005,12 @@
       "fr": "Interroger le service de langage",
       "ja": "言語サービスに問い合わせ",
       "ko": "언어 서비스 조회",
-      "ru": "Запросить языковую службу"
+      "ru": "Запросить языковую службу",
+      "pt-BR": "Consultar serviço de linguagem",
+      "ar": "استعلام خدمة اللغة",
+      "it": "Interroga servizio linguistico",
+      "hi": "लैंग्वेज सेवा क्वेरी करें",
+      "id": "Kueri layanan bahasa"
     },
     "list_dir": {
       "en": "List folder",
@@ -2101,7 +3021,12 @@
       "fr": "Lister le contenu du dossier",
       "ja": "フォルダの内容を表示",
       "ko": "폴더 목록 보기",
-      "ru": "Показать содержимое папки"
+      "ru": "Показать содержимое папки",
+      "pt-BR": "Listar pasta",
+      "ar": "عرض محتويات المجلد",
+      "it": "Elenca cartella",
+      "hi": "फ़ोल्डर की सूची दिखाएँ",
+      "id": "Daftar isi folder"
     },
     "list_experts": {
       "en": "List available experts",
@@ -2112,7 +3037,12 @@
       "fr": "Lister les experts disponibles",
       "ja": "利用可能なエキスパートを一覧表示",
       "ko": "사용 가능한 전문가 목록 조회",
-      "ru": "Список доступных экспертов"
+      "ru": "Список доступных экспертов",
+      "pt-BR": "Listar especialistas disponíveis",
+      "ar": "عرض الخبراء المتاحين",
+      "it": "Elenca esperti disponibili",
+      "hi": "उपलब्ध विशेषज्ञों की सूची दिखाएँ",
+      "id": "Daftar pakar yang tersedia"
     },
     "list_mcp_resources": {
       "en": "List MCP resources",
@@ -2123,7 +3053,12 @@
       "fr": "Lister les ressources MCP",
       "ja": "MCP リソースを一覧表示",
       "ko": "MCP 리소스 목록 보기",
-      "ru": "Показать ресурсы MCP"
+      "ru": "Показать ресурсы MCP",
+      "pt-BR": "Listar recursos MCP",
+      "ar": "عرض موارد MCP",
+      "it": "Elenca risorse MCP",
+      "hi": "MCP संसाधनों की सूची दिखाएँ",
+      "id": "Daftar sumber daya MCP"
     },
     "list_tasks": {
       "en": "List tasks",
@@ -2134,7 +3069,12 @@
       "fr": "Lister les tâches",
       "ja": "タスクを一覧表示",
       "ko": "작업 목록 보기",
-      "ru": "Показать задачи"
+      "ru": "Показать задачи",
+      "pt-BR": "Listar tarefas",
+      "ar": "عرض المهام",
+      "it": "Elenca attività",
+      "hi": "कार्यों की सूची दिखाएँ",
+      "id": "Daftar tugas"
     },
     "local_model_manage": {
       "en": "Manage local models",
@@ -2145,7 +3085,12 @@
       "fr": "Gérer les modèles locaux",
       "ja": "ローカルモデルを管理",
       "ko": "로컬 모델 관리",
-      "ru": "Управление локальными моделями"
+      "ru": "Управление локальными моделями",
+      "pt-BR": "Gerenciar modelos locais",
+      "ar": "إدارة النماذج المحلية",
+      "it": "Gestisci modelli locali",
+      "hi": "स्थानीय मॉडल प्रबंधित करें",
+      "id": "Kelola model lokal"
     },
     "lsp": {
       "en": "Query language server",
@@ -2156,7 +3101,12 @@
       "fr": "Interroger le serveur de langage (LSP)",
       "ja": "言語サーバー (LSP) に照会",
       "ko": "언어 서버(LSP) 조회",
-      "ru": "Запрос к языковому серверу (LSP)"
+      "ru": "Запрос к языковому серверу (LSP)",
+      "pt-BR": "Consultar servidor de linguagem",
+      "ar": "استعلام خادم اللغة",
+      "it": "Interroga server del linguaggio",
+      "hi": "लैंग्वेज सर्वर क्वेरी करें",
+      "id": "Kueri server bahasa"
     },
     "mcp_connect": {
       "en": "Connect MCP server",
@@ -2167,7 +3117,12 @@
       "fr": "Connecter le serveur MCP",
       "ja": "MCP サーバーに接続",
       "ko": "MCP 서버 연결",
-      "ru": "Подключить сервер MCP"
+      "ru": "Подключить сервер MCP",
+      "pt-BR": "Conectar servidor MCP",
+      "ar": "ربط خادم MCP",
+      "it": "Connetti server MCP",
+      "hi": "MCP सर्वर कनेक्ट करें",
+      "id": "Hubungkan server MCP"
     },
     "mcp_prompts_get": {
       "en": "Get MCP prompt",
@@ -2178,7 +3133,12 @@
       "fr": "Obtenir le prompt MCP",
       "ja": "MCP プロンプトを取得",
       "ko": "MCP 프롬프트 가져오기",
-      "ru": "Получить промпт MCP"
+      "ru": "Получить промпт MCP",
+      "pt-BR": "Obter prompt MCP",
+      "ar": "الحصول على موجه MCP",
+      "it": "Ottieni prompt MCP",
+      "hi": "MCP प्रॉम्प्ट प्राप्त करें",
+      "id": "Dapatkan prompt MCP"
     },
     "mcp_prompts_list": {
       "en": "List MCP prompts",
@@ -2189,7 +3149,12 @@
       "fr": "Lister les prompts MCP",
       "ja": "MCP プロンプトを一覧表示",
       "ko": "MCP 프롬프트 목록 보기",
-      "ru": "Показать промпты MCP"
+      "ru": "Показать промпты MCP",
+      "pt-BR": "Listar prompts MCP",
+      "ar": "عرض مطالبات MCP",
+      "it": "Elenca prompt MCP",
+      "hi": "MCP प्रॉम्प्ट की सूची दिखाएँ",
+      "id": "Daftar prompt MCP"
     },
     "mcp_resource_templates_list": {
       "en": "List MCP resource templates",
@@ -2200,7 +3165,12 @@
       "fr": "Lister les modèles de ressources MCP",
       "ja": "MCP リソーステンプレートを一覧表示",
       "ko": "MCP 리소스 템플릿 목록 보기",
-      "ru": "Показать шаблоны ресурсов MCP"
+      "ru": "Показать шаблоны ресурсов MCP",
+      "pt-BR": "Listar modelos de recursos MCP",
+      "ar": "عرض قوالب موارد MCP",
+      "it": "Elenca modelli di risorse MCP",
+      "hi": "MCP संसाधन टेम्पलेट की सूची दिखाएँ",
+      "id": "Daftar templat sumber daya MCP"
     },
     "mcp_resource_templates_read": {
       "en": "Read MCP template resource",
@@ -2211,7 +3181,12 @@
       "fr": "Lire la ressource du modèle MCP",
       "ja": "MCP テンプレートリソースを読む",
       "ko": "MCP 템플릿 리소스 읽기",
-      "ru": "Прочитать ресурс шаблона MCP"
+      "ru": "Прочитать ресурс шаблона MCP",
+      "pt-BR": "Ler recurso de modelo MCP",
+      "ar": "قراءة مورد قالب MCP",
+      "it": "Leggi risorsa modello MCP",
+      "hi": "MCP टेम्पलेट संसाधन पढ़ें",
+      "id": "Baca sumber daya templat MCP"
     },
     "memory_save": {
       "en": "Save memory",
@@ -2222,7 +3197,12 @@
       "fr": "Enregistrer un souvenir",
       "ja": "記憶を保存",
       "ko": "기억 저장",
-      "ru": "Сохранить в памяти"
+      "ru": "Сохранить в памяти",
+      "pt-BR": "Salvar memória",
+      "ar": "حفظ الذاكرة",
+      "it": "Salva memoria",
+      "hi": "मेमोरी सहेजें",
+      "id": "Simpan memori"
     },
     "memory_search": {
       "en": "Search memory",
@@ -2233,7 +3213,12 @@
       "fr": "Rechercher dans la mémoire",
       "ja": "記憶を検索",
       "ko": "기억 검색",
-      "ru": "Поиск в памяти"
+      "ru": "Поиск в памяти",
+      "pt-BR": "Pesquisar memória",
+      "ar": "البحث في الذاكرة",
+      "it": "Cerca nella memoria",
+      "hi": "मेमोरी खोजें",
+      "id": "Cari memori"
     },
     "merge_or_discard_work": {
       "en": "Merge or discard changes",
@@ -2244,7 +3229,12 @@
       "fr": "Fusionner ou abandonner les modifications",
       "ja": "変更をマージまたは破棄",
       "ko": "변경 사항 병합 또는 삭제",
-      "ru": "Объединить или отклонить изменения"
+      "ru": "Объединить или отклонить изменения",
+      "pt-BR": "Mesclar ou descartar alterações",
+      "ar": "دمج التغييرات أو تجاهلها",
+      "it": "Unisci o scarta le modifiche",
+      "hi": "बदलाव मर्ज करें या हटाएँ",
+      "id": "Gabungkan atau buang perubahan"
     },
     "messaging_manage": {
       "en": "Manage messaging channels",
@@ -2255,7 +3245,12 @@
       "fr": "Gérer les canaux de messagerie",
       "ja": "メッセージチャネルを管理",
       "ko": "메시징 채널 관리",
-      "ru": "Управление каналами сообщений"
+      "ru": "Управление каналами сообщений",
+      "pt-BR": "Gerenciar canais de mensagens",
+      "ar": "إدارة قنوات المراسلة",
+      "it": "Gestisci canali di messaggistica",
+      "hi": "मैसेजिंग चैनल प्रबंधित करें",
+      "id": "Kelola saluran perpesanan"
     },
     "move_file": {
       "en": "Move file",
@@ -2266,7 +3261,12 @@
       "fr": "Déplacer le fichier",
       "ja": "ファイルを移動",
       "ko": "파일 이동",
-      "ru": "Переместить файл"
+      "ru": "Переместить файл",
+      "pt-BR": "Mover arquivo",
+      "ar": "نقل الملف",
+      "it": "Sposta file",
+      "hi": "फ़ाइल ले जाएँ",
+      "id": "Pindahkan file"
     },
     "multi_edit_file": {
       "en": "Apply multiple file edits",
@@ -2277,7 +3277,12 @@
       "fr": "Appliquer plusieurs modifications",
       "ja": "複数の編集を適用",
       "ko": "여러 수정 사항 적용",
-      "ru": "Применить несколько правок"
+      "ru": "Применить несколько правок",
+      "pt-BR": "Aplicar várias edições de arquivo",
+      "ar": "تطبيق تعديلات متعددة على الملفات",
+      "it": "Applica più modifiche ai file",
+      "hi": "एकाधिक फ़ाइल संपादन लागू करें",
+      "id": "Terapkan beberapa pengeditan file"
     },
     "nola_orchestrate": {
       "en": "Configure automation",
@@ -2288,7 +3293,12 @@
       "fr": "Configurer l’automatisation",
       "ja": "自動化を設定",
       "ko": "자동화 설정",
-      "ru": "Настроить автоматизацию"
+      "ru": "Настроить автоматизацию",
+      "pt-BR": "Configurar automação",
+      "ar": "إعداد الأتمتة",
+      "it": "Configura automazione",
+      "hi": "ऑटोमेशन कॉन्फ़िगर करें",
+      "id": "Konfigurasikan otomasi"
     },
     "notebook": {
       "en": "Edit notebook",
@@ -2299,7 +3309,12 @@
       "fr": "Modifier le notebook",
       "ja": "ノートブックを編集",
       "ko": "노트북 편집",
-      "ru": "Редактировать ноутбук"
+      "ru": "Редактировать ноутбук",
+      "pt-BR": "Editar notebook",
+      "ar": "تعديل الدفتر",
+      "it": "Modifica notebook",
+      "hi": "नोटबुक संपादित करें",
+      "id": "Edit buku catatan"
     },
     "notebook_edit": {
       "en": "Edit notebook",
@@ -2310,7 +3325,12 @@
       "fr": "Modifier le notebook",
       "ja": "ノートブックを編集",
       "ko": "노트북 편집",
-      "ru": "Изменить блокнот"
+      "ru": "Изменить блокнот",
+      "pt-BR": "Editar notebook",
+      "ar": "تعديل الدفتر",
+      "it": "Modifica notebook",
+      "hi": "नोटबुक संपादित करें",
+      "id": "Edit buku catatan"
     },
     "notebook_read": {
       "en": "Read notebook",
@@ -2321,7 +3341,12 @@
       "fr": "Lire le notebook",
       "ja": "ノートブックを読む",
       "ko": "노트북 읽기",
-      "ru": "Прочитать блокнот"
+      "ru": "Прочитать блокнот",
+      "pt-BR": "Ler notebook",
+      "ar": "قراءة دفتر الملاحظات",
+      "it": "Leggi notebook",
+      "hi": "नोटबुक पढ़ें",
+      "id": "Baca buku catatan"
     },
     "plugin_manage": {
       "en": "Manage plugins",
@@ -2332,7 +3357,12 @@
       "fr": "Gérer les extensions",
       "ja": "プラグインを管理",
       "ko": "플러그인 관리",
-      "ru": "Управление плагинами"
+      "ru": "Управление плагинами",
+      "pt-BR": "Gerenciar plugins",
+      "ar": "إدارة الإضافات",
+      "it": "Gestisci plugin",
+      "hi": "प्लगइन प्रबंधित करें",
+      "id": "Kelola plugin"
     },
     "project_overview": {
       "en": "Inspect project overview",
@@ -2343,7 +3373,12 @@
       "fr": "Voir la vue d’ensemble du projet",
       "ja": "プロジェクト概要を表示",
       "ko": "프로젝트 개요 보기",
-      "ru": "Посмотреть обзор проекта"
+      "ru": "Посмотреть обзор проекта",
+      "pt-BR": "Inspecionar visão geral do projeto",
+      "ar": "فحص نظرة عامة على المشروع",
+      "it": "Ispeziona panoramica del progetto",
+      "hi": "प्रोजेक्ट अवलोकन की जांच करें",
+      "id": "Periksa ringkasan proyek"
     },
     "propose_agent_plan": {
       "en": "Propose a plan",
@@ -2354,7 +3389,12 @@
       "fr": "Proposer un plan",
       "ja": "計画を提案",
       "ko": "계획 제안",
-      "ru": "Предложить план"
+      "ru": "Предложить план",
+      "pt-BR": "Propor um plano",
+      "ar": "اقتراح خطة",
+      "it": "Proponi un piano",
+      "hi": "योजना प्रस्तावित करें",
+      "id": "Usulkan rencana"
     },
     "pty_close": {
       "en": "Close terminal session",
@@ -2365,7 +3405,12 @@
       "fr": "Fermer la session de terminal",
       "ja": "ターミナルセッションを閉じる",
       "ko": "터미널 세션 닫기",
-      "ru": "Закрыть сеанс терминала"
+      "ru": "Закрыть сеанс терминала",
+      "pt-BR": "Fechar sessão do terminal",
+      "ar": "إغلاق جلسة الطرفية",
+      "it": "Chiudi sessione terminale",
+      "hi": "टर्मिनल सत्र बंद करें",
+      "id": "Tutup sesi terminal"
     },
     "pty_exec": {
       "en": "Run in interactive terminal",
@@ -2376,7 +3421,12 @@
       "fr": "Exécuter dans un terminal interactif",
       "ja": "対話型ターミナルで実行",
       "ko": "대화형 터미널에서 실행",
-      "ru": "Выполнить в интерактивном терминале"
+      "ru": "Выполнить в интерактивном терминале",
+      "pt-BR": "Executar em terminal interativo",
+      "ar": "تشغيل في طرفية تفاعلية",
+      "it": "Esegui nel terminale interattivo",
+      "hi": "इंटरैक्टिव टर्मिनल में चलाएँ",
+      "id": "Jalankan di terminal interaktif"
     },
     "pty_screenshot": {
       "en": "Capture terminal screenshot",
@@ -2387,7 +3437,12 @@
       "fr": "Capturer l’écran du terminal",
       "ja": "ターミナル画面を撮影",
       "ko": "터미널 화면 캡처",
-      "ru": "Сделать снимок терминала"
+      "ru": "Сделать снимок терминала",
+      "pt-BR": "Capturar tela do terminal",
+      "ar": "التقاط لقطة شاشة للطرفية",
+      "it": "Cattura schermata del terminale",
+      "hi": "टर्मिनल स्क्रीनशॉट कैप्चर करें",
+      "id": "Tangkap tangkapan layar terminal"
     },
     "pty_write": {
       "en": "Send input to terminal",
@@ -2398,7 +3453,12 @@
       "fr": "Envoyer une entrée au terminal",
       "ja": "ターミナルに入力を送信",
       "ko": "터미널에 입력 보내기",
-      "ru": "Отправить ввод в терминал"
+      "ru": "Отправить ввод в терминал",
+      "pt-BR": "Enviar entrada para o terminal",
+      "ar": "إرسال إدخال إلى الطرفية",
+      "it": "Invia input al terminale",
+      "hi": "टर्मिनल को इनपुट भेजें",
+      "id": "Kirim input ke terminal"
     },
     "read_file": {
       "en": "Read file",
@@ -2409,7 +3469,12 @@
       "fr": "Lire le fichier",
       "ja": "ファイルを読む",
       "ko": "파일 읽기",
-      "ru": "Прочитать файл"
+      "ru": "Прочитать файл",
+      "pt-BR": "Ler arquivo",
+      "ar": "قراءة ملف",
+      "it": "Leggi file",
+      "hi": "फ़ाइल पढ़ें",
+      "id": "Baca file"
     },
     "read_many_files": {
       "en": "Read multiple files",
@@ -2420,7 +3485,12 @@
       "fr": "Lire plusieurs fichiers",
       "ja": "複数のファイルを読む",
       "ko": "여러 파일 읽기",
-      "ru": "Прочитать несколько файлов"
+      "ru": "Прочитать несколько файлов",
+      "pt-BR": "Ler vários arquivos",
+      "ar": "قراءة عدة ملفات",
+      "it": "Leggi più file",
+      "hi": "एकाधिक फ़ाइलें पढ़ें",
+      "id": "Baca beberapa file"
     },
     "read_mcp_resource": {
       "en": "Read MCP resource",
@@ -2431,7 +3501,12 @@
       "fr": "Lire la ressource MCP",
       "ja": "MCP リソースを読む",
       "ko": "MCP 리소스 읽기",
-      "ru": "Прочитать ресурс MCP"
+      "ru": "Прочитать ресурс MCP",
+      "pt-BR": "Ler recurso MCP",
+      "ar": "قراءة مورد MCP",
+      "it": "Leggi risorsa MCP",
+      "hi": "MCP संसाधन पढ़ें",
+      "id": "Baca sumber daya MCP"
     },
     "read_symbol": {
       "en": "Read symbol definition",
@@ -2442,7 +3517,12 @@
       "fr": "Lire la définition du symbole",
       "ja": "シンボル定義を読む",
       "ko": "심볼 정의 읽기",
-      "ru": "Прочитать определение символа"
+      "ru": "Прочитать определение символа",
+      "pt-BR": "Ler definição do símbolo",
+      "ar": "قراءة تعريف الرمز",
+      "it": "Leggi definizione simbolo",
+      "hi": "सिंबल परिभाषा पढ़ें",
+      "id": "Baca definisi simbol"
     },
     "read_task": {
       "en": "Read task",
@@ -2453,7 +3533,12 @@
       "fr": "Consulter la tâche",
       "ja": "タスクを表示",
       "ko": "작업 보기",
-      "ru": "Посмотреть задачу"
+      "ru": "Посмотреть задачу",
+      "pt-BR": "Ler tarefa",
+      "ar": "قراءة المهمة",
+      "it": "Leggi attività",
+      "hi": "कार्य पढ़ें",
+      "id": "Baca tugas"
     },
     "related_files": {
       "en": "Find related files",
@@ -2464,7 +3549,12 @@
       "fr": "Trouver les fichiers associés",
       "ja": "関連ファイルを検索",
       "ko": "관련 파일 찾기",
-      "ru": "Найти связанные файлы"
+      "ru": "Найти связанные файлы",
+      "pt-BR": "Encontrar arquivos relacionados",
+      "ar": "البحث عن ملفات ذات صلة",
+      "it": "Trova file correlati",
+      "hi": "संबंधित फ़ाइलें खोजें",
+      "id": "Temukan file terkait"
     },
     "rename_symbol": {
       "en": "Rename symbol",
@@ -2475,7 +3565,12 @@
       "fr": "Renommer le symbole",
       "ja": "シンボル名を変更",
       "ko": "심볼 이름 바꾸기",
-      "ru": "Переименовать символ"
+      "ru": "Переименовать символ",
+      "pt-BR": "Renomear símbolo",
+      "ar": "إعادة تسمية الرمز",
+      "it": "Rinomina simbolo",
+      "hi": "सिंबल का नाम बदलें",
+      "id": "Ubah nama simbol"
     },
     "render_ui": {
       "en": "Show interactive interface",
@@ -2486,7 +3581,12 @@
       "fr": "Afficher l’interface interactive",
       "ja": "対話型画面を表示",
       "ko": "대화형 화면 표시",
-      "ru": "Показать интерактивный интерфейс"
+      "ru": "Показать интерактивный интерфейс",
+      "pt-BR": "Mostrar interface interativa",
+      "ar": "إظهار الواجهة التفاعلية",
+      "it": "Mostra interfaccia interattiva",
+      "hi": "इंटरैक्टिव इंटरफ़ेस दिखाएं",
+      "id": "Tampilkan antarmuka interaktif"
     },
     "render_ui_surface": {
       "en": "Render interactive panel",
@@ -2497,7 +3597,12 @@
       "fr": "Afficher le panneau interactif",
       "ja": "対話パネルを表示",
       "ko": "대화형 패널 렌더링",
-      "ru": "Отобразить интерактивную панель"
+      "ru": "Отобразить интерактивную панель",
+      "pt-BR": "Renderizar painel interativo",
+      "ar": "عرض اللوحة التفاعلية",
+      "it": "Renderizza pannello interattivo",
+      "hi": "इंटरैक्टिव पैनल रेंडर करें",
+      "id": "Render panel interaktif"
     },
     "replace_in_files": {
       "en": "Replace text across files",
@@ -2508,7 +3613,12 @@
       "fr": "Remplacer du texte dans les fichiers",
       "ja": "複数ファイルのテキストを置換",
       "ko": "여러 파일의 텍스트 바꾸기",
-      "ru": "Заменить текст в файлах"
+      "ru": "Заменить текст в файлах",
+      "pt-BR": "Substituir texto entre arquivos",
+      "ar": "استبدال النص عبر الملفات",
+      "it": "Sostituisci testo nei file",
+      "hi": "फ़ाइलों में टेक्स्ट बदलें",
+      "id": "Ganti teks di seluruh file"
     },
     "replace_symbol_body": {
       "en": "Replace symbol body",
@@ -2519,7 +3629,12 @@
       "fr": "Remplacer le corps du symbole",
       "ja": "シンボルの実装を置換",
       "ko": "심볼 구현 교체",
-      "ru": "Заменить реализацию символа"
+      "ru": "Заменить реализацию символа",
+      "pt-BR": "Substituir corpo do símbolo",
+      "ar": "استبدال نص الرمز",
+      "it": "Sostituisci corpo del simbolo",
+      "hi": "सिंबल बॉडी बदलें",
+      "id": "Ganti isi simbol"
     },
     "repo_map": {
       "en": "Map repository",
@@ -2530,7 +3645,12 @@
       "fr": "Voir la structure du dépôt",
       "ja": "リポジトリ構成を表示",
       "ko": "저장소 구조 보기",
-      "ru": "Посмотреть структуру репозитория"
+      "ru": "Посмотреть структуру репозитория",
+      "pt-BR": "Mapear repositório",
+      "ar": "تخطيط المستودع",
+      "it": "Mappa repository",
+      "hi": "रिपॉज़िटरी मैप करें",
+      "id": "Petakan repositori"
     },
     "request_user_input": {
       "en": "Ask for user input",
@@ -2541,7 +3661,12 @@
       "fr": "Demander une réponse à l’utilisateur",
       "ja": "ユーザーに入力を依頼",
       "ko": "사용자에게 입력 요청",
-      "ru": "Запросить ответ пользователя"
+      "ru": "Запросить ответ пользователя",
+      "pt-BR": "Solicitar entrada do usuário",
+      "ar": "اطلب إدخال المستخدم",
+      "it": "Richiedi input all'utente",
+      "hi": "उपयोगकर्ता से इनपुट माँगें",
+      "id": "Minta masukan pengguna"
     },
     "room_manage": {
       "en": "Manage agent rooms",
@@ -2552,7 +3677,12 @@
       "fr": "Gérer les salons d’agents",
       "ja": "エージェントルームを管理",
       "ko": "에이전트 룸 관리",
-      "ru": "Управление комнатами агентов"
+      "ru": "Управление комнатами агентов",
+      "pt-BR": "Gerenciar salas de agentes",
+      "ar": "إدارة غرف الوكلاء",
+      "it": "Gestisci stanze degli agenti",
+      "hi": "एजेंट रूम प्रबंधित करें",
+      "id": "Kelola ruang agen"
     },
     "search_calendar_events": {
       "en": "Search calendar events",
@@ -2563,7 +3693,12 @@
       "fr": "Rechercher des événements du calendrier",
       "ja": "カレンダーの予定を検索",
       "ko": "캘린더 일정 검색",
-      "ru": "Найти события календаря"
+      "ru": "Найти события календаря",
+      "pt-BR": "Pesquisar eventos do calendário",
+      "ar": "البحث في أحداث التقويم",
+      "it": "Cerca eventi del calendario",
+      "hi": "कैलेंडर ईवेंट खोजें",
+      "id": "Cari acara kalender"
     },
     "search_reminders": {
       "en": "Search reminders",
@@ -2574,7 +3709,12 @@
       "fr": "Rechercher des rappels",
       "ja": "リマインダーを検索",
       "ko": "미리 알림 검색",
-      "ru": "Найти напоминания"
+      "ru": "Найти напоминания",
+      "pt-BR": "Pesquisar lembretes",
+      "ar": "البحث في التذكيرات",
+      "it": "Cerca promemoria",
+      "hi": "रिमाइंडर खोजें",
+      "id": "Cari pengingat"
     },
     "send_agent_message": {
       "en": "Send message to agent",
@@ -2585,7 +3725,12 @@
       "fr": "Écrire à l’agent",
       "ja": "エージェントに送信",
       "ko": "에이전트에게 메시지 보내기",
-      "ru": "Написать агенту"
+      "ru": "Написать агенту",
+      "pt-BR": "Enviar mensagem ao agente",
+      "ar": "إرسال رسالة إلى الوكيل",
+      "it": "Invia messaggio all'agente",
+      "hi": "एजेंट को संदेश भेजें",
+      "id": "Kirim pesan ke agen"
     },
     "send_external_followup": {
       "en": "Send follow-up instructions",
@@ -2596,7 +3741,12 @@
       "fr": "Envoyer des instructions complémentaires",
       "ja": "追加の指示を送信",
       "ko": "추가 지시 보내기",
-      "ru": "Отправить дополнительные инструкции"
+      "ru": "Отправить дополнительные инструкции",
+      "pt-BR": "Enviar instruções de acompanhamento",
+      "ar": "إرسال تعليمات متابعة",
+      "it": "Invia istruzioni successive",
+      "hi": "अनुवर्ती निर्देश भेजें",
+      "id": "Kirim instruksi tindak lanjut"
     },
     "set_thinking_mode": {
       "en": "Set reasoning mode",
@@ -2607,7 +3757,12 @@
       "fr": "Régler le mode de raisonnement",
       "ja": "推論モードを設定",
       "ko": "추론 모드 설정",
-      "ru": "Настроить режим рассуждения"
+      "ru": "Настроить режим рассуждения",
+      "pt-BR": "Definir modo de raciocínio",
+      "ar": "تعيين وضع الاستدلال",
+      "it": "Imposta modalità di ragionamento",
+      "hi": "रीज़निंग मोड सेट करें",
+      "id": "Atur mode penalaran"
     },
     "set_workspace": {
       "en": "Set workspace",
@@ -2618,7 +3773,12 @@
       "fr": "Définir l’espace de travail",
       "ja": "ワークスペースを設定",
       "ko": "작업 공간 설정",
-      "ru": "Задать рабочую область"
+      "ru": "Задать рабочую область",
+      "pt-BR": "Definir espaço de trabalho",
+      "ar": "تعيين مساحة العمل",
+      "it": "Imposta spazio di lavoro",
+      "hi": "वर्कस्पेस सेट करें",
+      "id": "Atur ruang kerja"
     },
     "skill": {
       "en": "Use skill",
@@ -2629,7 +3789,12 @@
       "fr": "Utiliser la compétence",
       "ja": "スキルを使用",
       "ko": "스킬 사용",
-      "ru": "Использовать навык"
+      "ru": "Использовать навык",
+      "pt-BR": "Usar habilidade",
+      "ar": "استخدام المهارة",
+      "it": "Usa competenza",
+      "hi": "कौशल का उपयोग करें",
+      "id": "Gunakan keahlian"
     },
     "skill_context": {
       "en": "Read skill instructions",
@@ -2640,7 +3805,12 @@
       "fr": "Lire les consignes de la compétence",
       "ja": "スキルの指示を読む",
       "ko": "스킬 지침 읽기",
-      "ru": "Прочитать инструкции навыка"
+      "ru": "Прочитать инструкции навыка",
+      "pt-BR": "Ler instruções da habilidade",
+      "ar": "قراءة تعليمات المهارة",
+      "it": "Leggi istruzioni abilità",
+      "hi": "स्किल निर्देश पढ़ें",
+      "id": "Baca instruksi keahlian"
     },
     "skill_load": {
       "en": "Load skill instructions",
@@ -2651,7 +3821,12 @@
       "fr": "Charger les instructions de compétence",
       "ja": "スキル手順を読み込む",
       "ko": "스킬 지침 불러오기",
-      "ru": "Загрузить инструкции навыка"
+      "ru": "Загрузить инструкции навыка",
+      "pt-BR": "Carregar instruções da habilidade",
+      "ar": "تحميل تعليمات المهارة",
+      "it": "Carica istruzioni della competenza",
+      "hi": "कौशल निर्देश लोड करें",
+      "id": "Muat instruksi keahlian"
     },
     "skill_skip": {
       "en": "Skip skill",
@@ -2662,7 +3837,12 @@
       "fr": "Ignorer la compétence",
       "ja": "スキルをスキップ",
       "ko": "스킬 건너뛰기",
-      "ru": "Пропустить навык"
+      "ru": "Пропустить навык",
+      "pt-BR": "Pular habilidade",
+      "ar": "تخطي المهارة",
+      "it": "Salta abilità",
+      "hi": "स्किल छोड़ें",
+      "id": "Lewati skill"
     },
     "sop": {
       "en": "Run procedure",
@@ -2673,7 +3853,12 @@
       "fr": "Exécuter la procédure",
       "ja": "手順を実行",
       "ko": "절차 실행",
-      "ru": "Выполнить процедуру"
+      "ru": "Выполнить процедуру",
+      "pt-BR": "Executar procedimento",
+      "ar": "تشغيل الإجراء",
+      "it": "Esegui procedura",
+      "hi": "प्रक्रिया चलाएँ",
+      "id": "Jalankan prosedur"
     },
     "sop_manage": {
       "en": "Manage SOP workflows",
@@ -2684,7 +3869,12 @@
       "fr": "Gérer les procédures SOP",
       "ja": "SOPワークフローを管理",
       "ko": "SOP 워크플로 관리",
-      "ru": "Управление процессами SOP"
+      "ru": "Управление процессами SOP",
+      "pt-BR": "Gerenciar fluxos de SOP",
+      "ar": "إدارة مسارات عمل SOP",
+      "it": "Gestisci flussi di lavoro SOP",
+      "hi": "SOP वर्कफ़्लो प्रबंधित करें",
+      "id": "Kelola alur kerja SOP"
     },
     "sop_run_update": {
       "en": "Update procedure progress",
@@ -2695,7 +3885,12 @@
       "fr": "Actualiser l’avancement de la procédure",
       "ja": "手順の進捗を更新",
       "ko": "절차 진행 상태 갱신",
-      "ru": "Обновить ход процедуры"
+      "ru": "Обновить ход процедуры",
+      "pt-BR": "Atualizar progresso do procedimento",
+      "ar": "تحديث تقدم الإجراء",
+      "it": "Aggiorna avanzamento della procedura",
+      "hi": "प्रक्रिया की प्रगति अपडेट करें",
+      "id": "Perbarui progres prosedur"
     },
     "spawn_agent": {
       "en": "Start subagent",
@@ -2706,7 +3901,12 @@
       "fr": "Lancer un sous-agent",
       "ja": "サブエージェントを起動",
       "ko": "하위 에이전트 시작",
-      "ru": "Запустить субагента"
+      "ru": "Запустить субагента",
+      "pt-BR": "Iniciar subagente",
+      "ar": "بدء وكيل فرعي",
+      "it": "Avvia subagente",
+      "hi": "सब-एजेंट शुरू करें",
+      "id": "Mulai subagen"
     },
     "stop_task": {
       "en": "Stop task",
@@ -2717,7 +3917,12 @@
       "fr": "Arrêter la tâche",
       "ja": "タスクを停止",
       "ko": "작업 중지",
-      "ru": "Остановить задачу"
+      "ru": "Остановить задачу",
+      "pt-BR": "Parar tarefa",
+      "ar": "إيقاف المهمة",
+      "it": "Interrompi attività",
+      "hi": "कार्य रोकें",
+      "id": "Hentikan tugas"
     },
     "symbol_search": {
       "en": "Find symbols",
@@ -2728,7 +3933,12 @@
       "fr": "Rechercher des symboles",
       "ja": "シンボルを検索",
       "ko": "심볼 찾기",
-      "ru": "Найти символы"
+      "ru": "Найти символы",
+      "pt-BR": "Encontrar símbolos",
+      "ar": "البحث عن الرموز",
+      "it": "Trova simboli",
+      "hi": "प्रतीक खोजें",
+      "id": "Temukan simbol"
     },
     "system_time": {
       "en": "Read system time",
@@ -2739,7 +3949,12 @@
       "fr": "Lire l’heure système",
       "ja": "システム時刻を確認",
       "ko": "시스템 시간 확인",
-      "ru": "Узнать системное время"
+      "ru": "Узнать системное время",
+      "pt-BR": "Ler hora do sistema",
+      "ar": "قراءة وقت النظام",
+      "it": "Leggi ora di sistema",
+      "hi": "सिस्टम समय पढ़ें",
+      "id": "Baca waktu sistem"
     },
     "task_create": {
       "en": "Create task",
@@ -2750,7 +3965,12 @@
       "fr": "Créer une tâche",
       "ja": "タスクを作成",
       "ko": "작업 만들기",
-      "ru": "Создать задачу"
+      "ru": "Создать задачу",
+      "pt-BR": "Criar tarefa",
+      "ar": "إنشاء مهمة",
+      "it": "Crea attività",
+      "hi": "कार्य बनाएं",
+      "id": "Buat tugas"
     },
     "task_update": {
       "en": "Update task",
@@ -2761,7 +3981,12 @@
       "fr": "Actualiser la tâche",
       "ja": "タスクを更新",
       "ko": "작업 갱신",
-      "ru": "Обновить задачу"
+      "ru": "Обновить задачу",
+      "pt-BR": "Atualizar tarefa",
+      "ar": "تحديث المهمة",
+      "it": "Aggiorna attività",
+      "hi": "कार्य अपडेट करें",
+      "id": "Perbarui tugas"
     },
     "task_watch": {
       "en": "Watch task progress",
@@ -2772,7 +3997,12 @@
       "fr": "Suivre l’avancement de la tâche",
       "ja": "タスクの進捗を追跡",
       "ko": "작업 진행 상황 확인",
-      "ru": "Следить за ходом задачи"
+      "ru": "Следить за ходом задачи",
+      "pt-BR": "Acompanhar progresso da tarefa",
+      "ar": "متابعة تقدم المهمة",
+      "it": "Monitora avanzamento attività",
+      "hi": "कार्य प्रगति देखें",
+      "id": "Pantau progres tugas"
     },
     "terminal_input": {
       "en": "Send terminal input",
@@ -2783,7 +4013,12 @@
       "fr": "Envoyer une saisie au terminal",
       "ja": "ターミナルに入力",
       "ko": "터미널 입력 보내기",
-      "ru": "Отправить ввод в терминал"
+      "ru": "Отправить ввод в терминал",
+      "pt-BR": "Enviar entrada do terminal",
+      "ar": "إرسال إدخال الطرفية",
+      "it": "Invia input al terminale",
+      "hi": "टर्मिनल इनपुट भेजें",
+      "id": "Kirim input terminal"
     },
     "test_context": {
       "en": "Inspect test context",
@@ -2794,7 +4029,12 @@
       "fr": "Examiner le contexte des tests",
       "ja": "テストのコンテキストを確認",
       "ko": "테스트 컨텍스트 확인",
-      "ru": "Проверить контекст тестов"
+      "ru": "Проверить контекст тестов",
+      "pt-BR": "Inspecionar contexto do teste",
+      "ar": "فحص سياق الاختبار",
+      "it": "Ispeziona contesto del test",
+      "hi": "टेस्ट संदर्भ की जांच करें",
+      "id": "Periksa konteks pengujian"
     },
     "tool_output": {
       "en": "Read spilled tool output",
@@ -2805,7 +4045,12 @@
       "fr": "Lire la sortie complète de l’outil",
       "ja": "ツールの完全な出力を読む",
       "ko": "전체 도구 출력 읽기",
-      "ru": "Прочитать полный вывод инструмента"
+      "ru": "Прочитать полный вывод инструмента",
+      "pt-BR": "Ler saída estendida da ferramenta",
+      "ar": "قراءة مخرجات الأداة المُخزّنة مؤقتاً",
+      "it": "Leggi output strumento esteso",
+      "hi": "स्पिल किया गया टूल आउटपुट पढ़ें",
+      "id": "Baca output alat yang disimpan sementara"
     },
     "tool_output_find": {
       "en": "Find tool output",
@@ -2816,7 +4061,12 @@
       "fr": "Trouver une sortie d’outil",
       "ja": "ツールの出力を探す",
       "ko": "도구 출력 찾기",
-      "ru": "Найти результат инструмента"
+      "ru": "Найти результат инструмента",
+      "pt-BR": "Encontrar saída da ferramenta",
+      "ar": "البحث عن مخرجات الأداة",
+      "it": "Trova output dello strumento",
+      "hi": "टूल आउटपुट खोजें",
+      "id": "Temukan output alat"
     },
     "tool_output_list": {
       "en": "List tool outputs",
@@ -2827,7 +4077,12 @@
       "fr": "Lister les sorties des outils",
       "ja": "ツール出力を一覧表示",
       "ko": "도구 출력 목록 보기",
-      "ru": "Показать результаты инструментов"
+      "ru": "Показать результаты инструментов",
+      "pt-BR": "Listar saídas de ferramentas",
+      "ar": "عرض مخرجات الأدوات",
+      "it": "Elenca output degli strumenti",
+      "hi": "टूल आउटपुट की सूची दिखाएँ",
+      "id": "Daftar output alat"
     },
     "tool_output_read": {
       "en": "Read tool output",
@@ -2838,7 +4093,12 @@
       "fr": "Lire la sortie de l’outil",
       "ja": "ツールの出力を読む",
       "ko": "도구 출력 읽기",
-      "ru": "Прочитать результат инструмента"
+      "ru": "Прочитать результат инструмента",
+      "pt-BR": "Ler saída da ferramenta",
+      "ar": "قراءة مخرجات الأداة",
+      "it": "Leggi output strumento",
+      "hi": "टूल आउटपुट पढ़ें",
+      "id": "Baca output alat"
     },
     "tool_output_search": {
       "en": "Search tool outputs",
@@ -2849,7 +4109,12 @@
       "fr": "Rechercher dans les sorties des outils",
       "ja": "ツール出力を検索",
       "ko": "도구 출력 검색",
-      "ru": "Искать в результатах инструментов"
+      "ru": "Искать в результатах инструментов",
+      "pt-BR": "Pesquisar saídas de ferramentas",
+      "ar": "البحث في مخرجات الأدوات",
+      "it": "Cerca negli output degli strumenti",
+      "hi": "टूल आउटपुट खोजें",
+      "id": "Cari output alat"
     },
     "tool_search": {
       "en": "Search tools",
@@ -2860,7 +4125,12 @@
       "fr": "Rechercher des outils",
       "ja": "ツールを検索",
       "ko": "도구 검색",
-      "ru": "Найти инструменты"
+      "ru": "Найти инструменты",
+      "pt-BR": "Pesquisar ferramentas",
+      "ar": "البحث في الأدوات",
+      "it": "Cerca strumenti",
+      "hi": "टूल खोजें",
+      "id": "Cari alat"
     },
     "update_agent_todos": {
       "en": "Update task list",
@@ -2871,7 +4141,12 @@
       "fr": "Actualiser la liste des tâches",
       "ja": "タスクリストを更新",
       "ko": "할 일 목록 갱신",
-      "ru": "Обновить список задач"
+      "ru": "Обновить список задач",
+      "pt-BR": "Atualizar lista de tarefas",
+      "ar": "تحديث قائمة المهام",
+      "it": "Aggiorna elenco attività",
+      "hi": "कार्य सूची अपडेट करें",
+      "id": "Perbarui daftar tugas"
     },
     "update_reminder": {
       "en": "Update reminder",
@@ -2882,7 +4157,12 @@
       "fr": "Modifier le rappel",
       "ja": "リマインダーを更新",
       "ko": "미리 알림 갱신",
-      "ru": "Обновить напоминание"
+      "ru": "Обновить напоминание",
+      "pt-BR": "Atualizar lembrete",
+      "ar": "تحديث التذكير",
+      "it": "Aggiorna promemoria",
+      "hi": "रिमाइंडर अपडेट करें",
+      "id": "Perbarui pengingat"
     },
     "validation_plan": {
       "en": "Plan validation",
@@ -2893,7 +4173,12 @@
       "fr": "Planifier la validation",
       "ja": "検証を計画",
       "ko": "검증 계획 수립",
-      "ru": "Спланировать проверку"
+      "ru": "Спланировать проверку",
+      "pt-BR": "Validação do plano",
+      "ar": "التحقق من صحة الخطة",
+      "it": "Validazione del piano",
+      "hi": "योजना सत्यापन",
+      "id": "Validasi rencana"
     },
     "verification_review": {
       "en": "Review verification results",
@@ -2904,7 +4189,12 @@
       "fr": "Examiner les résultats de vérification",
       "ja": "検証結果を確認",
       "ko": "검증 결과 검토",
-      "ru": "Проверить результаты верификации"
+      "ru": "Проверить результаты верификации",
+      "pt-BR": "Revisar resultados da verificação",
+      "ar": "مراجعة نتائج التحقق",
+      "it": "Esamina i risultati della verifica",
+      "hi": "सत्यापन परिणामों की समीक्षा करें",
+      "id": "Tinjau hasil verifikasi"
     },
     "verify_work": {
       "en": "Run cross-device checks",
@@ -2915,7 +4205,12 @@
       "fr": "Vérifier sur plusieurs appareils",
       "ja": "複数デバイスで検証",
       "ko": "기기 간 검증 실행",
-      "ru": "Проверить на разных устройствах"
+      "ru": "Проверить на разных устройствах",
+      "pt-BR": "Executar verificações entre dispositivos",
+      "ar": "تشغيل فحوصات عبر الأجهزة",
+      "it": "Esegui controlli tra dispositivi",
+      "hi": "क्रॉस-डिवाइस जाँच चलाएँ",
+      "id": "Jalankan pemeriksaan lintas perangkat"
     },
     "wait_task": {
       "en": "Wait for task",
@@ -2926,7 +4221,12 @@
       "fr": "Attendre la tâche",
       "ja": "タスクを待機",
       "ko": "작업 대기",
-      "ru": "Дождаться задачи"
+      "ru": "Дождаться задачи",
+      "pt-BR": "Aguardar tarefa",
+      "ar": "انتظار المهمة",
+      "it": "Attendi attività",
+      "hi": "कार्य की प्रतीक्षा करें",
+      "id": "Tunggu tugas"
     },
     "web_fetch": {
       "en": "Read webpage",
@@ -2937,7 +4237,12 @@
       "fr": "Lire la page web",
       "ja": "ウェブページを読む",
       "ko": "웹페이지 읽기",
-      "ru": "Прочитать веб-страницу"
+      "ru": "Прочитать веб-страницу",
+      "pt-BR": "Ler página da web",
+      "ar": "قراءة صفحة الويب",
+      "it": "Leggi pagina web",
+      "hi": "वेबपेज पढ़ें",
+      "id": "Baca halaman web"
     },
     "web_search": {
       "en": "Search the web",
@@ -2948,7 +4253,12 @@
       "fr": "Rechercher sur le Web",
       "ja": "ウェブを検索",
       "ko": "웹 검색",
-      "ru": "Искать в интернете"
+      "ru": "Искать в интернете",
+      "pt-BR": "Pesquisar na web",
+      "ar": "البحث في الويب",
+      "it": "Cerca sul web",
+      "hi": "वेब पर खोजें",
+      "id": "Cari di web"
     },
     "workspace_access": {
       "en": "Authorize folder access",
@@ -2959,7 +4269,12 @@
       "fr": "Autoriser l’accès au dossier",
       "ja": "フォルダへのアクセスを許可",
       "ko": "폴더 접근 허용",
-      "ru": "Разрешить доступ к папке"
+      "ru": "Разрешить доступ к папке",
+      "pt-BR": "Autorizar acesso à pasta",
+      "ar": "تفويض الوصول إلى المجلد",
+      "it": "Autorizza accesso alla cartella",
+      "hi": "फ़ोल्डर पहुंच ऑथराइज़ करें",
+      "id": "Otorisasi akses folder"
     },
     "workspace_checkpoint": {
       "en": "Manage workspace checkpoints",
@@ -2970,7 +4285,12 @@
       "fr": "Gérer les points de contrôle",
       "ja": "チェックポイントを管理",
       "ko": "체크포인트 관리",
-      "ru": "Управлять контрольными точками"
+      "ru": "Управлять контрольными точками",
+      "pt-BR": "Gerenciar pontos de verificação do espaço de trabalho",
+      "ar": "إدارة نقاط التحقق لمساحة العمل",
+      "it": "Gestisci checkpoint dell'area di lavoro",
+      "hi": "वर्कस्पेस चेकपॉइंट प्रबंधित करें",
+      "id": "Kelola titik pemeriksaan ruang kerja"
     },
     "workspace_status": {
       "en": "Check workspace status",
@@ -2981,7 +4301,12 @@
       "fr": "Vérifier l’état de l’espace de travail",
       "ja": "ワークスペースの状態を確認",
       "ko": "작업 공간 상태 확인",
-      "ru": "Проверить состояние рабочей области"
+      "ru": "Проверить состояние рабочей области",
+      "pt-BR": "Verificar status do espaço de trabalho",
+      "ar": "التحقق من حالة مساحة العمل",
+      "it": "Verifica stato dell'area di lavoro",
+      "hi": "वर्कस्पेस स्थिति जांचें",
+      "id": "Periksa status ruang kerja"
     },
     "workspace_symbols": {
       "en": "List workspace symbols",
@@ -2992,7 +4317,12 @@
       "fr": "Lister les symboles de l’espace de travail",
       "ja": "ワークスペースのシンボルを一覧表示",
       "ko": "작업 공간 심볼 목록 보기",
-      "ru": "Показать символы рабочей области"
+      "ru": "Показать символы рабочей области",
+      "pt-BR": "Listar símbolos do espaço de trabalho",
+      "ar": "عرض رموز مساحة العمل",
+      "it": "Elenca simboli dell'area di lavoro",
+      "hi": "वर्कस्पेस प्रतीकों की सूची दिखाएँ",
+      "id": "Daftar simbol ruang kerja"
     },
     "write_file": {
       "en": "Write file",
@@ -3003,7 +4333,12 @@
       "fr": "Écrire dans le fichier",
       "ja": "ファイルに書き込む",
       "ko": "파일 쓰기",
-      "ru": "Записать файл"
+      "ru": "Записать файл",
+      "pt-BR": "Gravar arquivo",
+      "ar": "كتابة ملف",
+      "it": "Scrivi file",
+      "hi": "फ़ाइल लिखें",
+      "id": "Tulis file"
     },
     "search_notes": {
       "en": "Search notes",
@@ -3014,7 +4349,12 @@
       "fr": "Rechercher dans les notes",
       "ja": "メモを検索",
       "ko": "메모 검색",
-      "ru": "Поиск заметок"
+      "ru": "Поиск заметок",
+      "pt-BR": "Pesquisar notas",
+      "ar": "البحث في الملاحظات",
+      "it": "Cerca note",
+      "hi": "नोट्स खोजें",
+      "id": "Cari catatan"
     },
     "create_note": {
       "en": "Create note",
@@ -3025,7 +4365,12 @@
       "fr": "Créer une note",
       "ja": "メモを作成",
       "ko": "메모 작성",
-      "ru": "Создать заметку"
+      "ru": "Создать заметку",
+      "pt-BR": "Criar nota",
+      "ar": "إنشاء ملاحظة",
+      "it": "Crea nota",
+      "hi": "नोट बनाएं",
+      "id": "Buat catatan"
     },
     "append_note": {
       "en": "Append to note",
@@ -3036,7 +4381,12 @@
       "fr": "Ajouter à la note",
       "ja": "メモに追記",
       "ko": "메모에 추가",
-      "ru": "Дополнить заметку"
+      "ru": "Дополнить заметку",
+      "pt-BR": "Anexar à nota",
+      "ar": "إلحاق بالملاحظة",
+      "it": "Aggiungi alla nota",
+      "hi": "नोट में जोड़ें",
+      "id": "Tambahkan ke catatan"
     },
     "agent_message": {
       "en": "Message agent",
@@ -3047,7 +4397,12 @@
       "fr": "Message à l’agent",
       "ja": "エージェント間通信",
       "ko": "에이전트 메시지 전송",
-      "ru": "Сообщение агенту"
+      "ru": "Сообщение агенту",
+      "pt-BR": "Enviar mensagem ao agente",
+      "ar": "مراسلة الوكيل",
+      "it": "Scrivi all'agente",
+      "hi": "एजेंट को संदेश भेजें",
+      "id": "Kirim pesan ke agen"
     },
     "cluster_blackboard": {
       "en": "Sync blackboard state",
@@ -3058,7 +4413,12 @@
       "fr": "Synchroniser le tableau partagé",
       "ja": "共有ブラックボードを同期",
       "ko": "공유 블랙보드 동기화",
-      "ru": "Синхронизация общей доски"
+      "ru": "Синхронизация общей доски",
+      "pt-BR": "Sincronizar estado do quadro",
+      "ar": "مزامنة حالة اللوحة المشتركة",
+      "it": "Sincronizza stato della lavagna",
+      "hi": "ब्लैकबोर्ड स्थिति सिंक करें",
+      "id": "Sinkronkan status blackboard"
     },
     "task_control": {
       "en": "Manage delegated tasks",
@@ -3069,7 +4429,12 @@
       "fr": "Gérer les sous-tâches",
       "ja": "サブタスクを管理",
       "ko": "하위 작업 관리",
-      "ru": "Управление подзадачами"
+      "ru": "Управление подзадачами",
+      "pt-BR": "Gerenciar tarefas delegadas",
+      "ar": "إدارة المهام المفوّضة",
+      "it": "Gestisci attività delegate",
+      "hi": "सौंपे गए कार्य प्रबंधित करें",
+      "id": "Kelola tugas yang didelegasikan"
     },
     "list_execution_targets": {
       "en": "List execution devices",
@@ -3080,7 +4445,12 @@
       "fr": "Lister les appareils d’exécution",
       "ja": "実行デバイスを一覧表示",
       "ko": "실행 기기 목록 보기",
-      "ru": "Показать устройства выполнения"
+      "ru": "Показать устройства выполнения",
+      "pt-BR": "Listar dispositivos de execução",
+      "ar": "عرض أجهزة التنفيذ",
+      "it": "Elenca dispositivi di esecuzione",
+      "hi": "निष्पादन डिवाइस की सूची दिखाएँ",
+      "id": "Daftar perangkat eksekusi"
     }
   }
 }

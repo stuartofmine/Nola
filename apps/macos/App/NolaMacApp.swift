@@ -42,6 +42,11 @@ private func macL9(_ t: [String]) -> String {
     else if lang.hasPrefix("es") { idx = 6 }
     else if lang.hasPrefix("fr") { idx = 7 }
     else if lang.hasPrefix("ru") { idx = 8 }
+    else if lang.hasPrefix("pt") { idx = 9 }
+    else if lang.hasPrefix("ar") { idx = 10 }
+    else if lang.hasPrefix("it") { idx = 11 }
+    else if lang.hasPrefix("hi") { idx = 12 }
+    else if lang.hasPrefix("id") || lang.hasPrefix("in") { idx = 13 }
     else { idx = 2 }
     return idx < t.count ? t[idx] : (t.first ?? "")
 }
@@ -298,12 +303,12 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "Nola"
         }
         let menu = NSMenu()
-        let openTitle = macL9(["打开 Nola", "開啟 Nola", "Open Nola", "Nola を開く", "Nola 열기", "Nola öffnen", "Abrir Nola", "Ouvrir Nola", "Открыть Nola"])
+        let openTitle = macL9(["打开 Nola", "開啟 Nola", "Open Nola", "Nola を開く", "Nola 열기", "Nola öffnen", "Abrir Nola", "Ouvrir Nola", "Открыть Nola", "Abrir Nola", "افتح Nola", "Apri Nola", "Nola खोलें", "Buka Nola"])
         let openItem = NSMenuItem(title: openTitle, action: #selector(handleStatusItemOpen), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
         menu.addItem(.separator())
-        let quitTitle = macL9(["退出 Nola", "結束 Nola", "Quit Nola", "Nola を終了", "Nola 종료", "Nola beenden", "Salir de Nola", "Quitter Nola", "Завершить Nola"])
+        let quitTitle = macL9(["退出 Nola", "結束 Nola", "Quit Nola", "Nola を終了", "Nola 종료", "Nola beenden", "Salir de Nola", "Quitter Nola", "Завершить Nola", "Encerrar o Nola", "إنهاء Nola", "Esci da Nola", "Nola बंद करें", "Keluar dari Nola"])
         let quitItem = NSMenuItem(title: quitTitle, action: #selector(handleStatusItemQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -705,14 +710,14 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: macSettingsText("mac.settings.category.general", "General")
         case .providers: macSettingsText("mac.settings.category.providers", "Providers")
         case .agent: macSettingsText("mac.settings.category.agent", "Agent")
-        case .hooks: macL9(["生命周期 Hook", "生命週期 Hook", "Lifecycle Hooks", "ライフサイクル Hook", "라이프사이클 Hook", "Lebenszyklus-Hooks", "Hooks de ciclo de vida", "Hooks de cycle de vie", "Хуки жизненного цикла"])
+        case .hooks: macL9(["生命周期 Hook", "生命週期 Hook", "Lifecycle Hooks", "ライフサイクル Hook", "라이프사이클 Hook", "Lebenszyklus-Hooks", "Hooks de ciclo de vida", "Hooks de cycle de vie", "Хуки жизненного цикла", "Hooks de ciclo de vida", "خطافات دورة الحياة", "Hook del ciclo di vita", "लाइफ़साइकल हुक", "Hook Siklus Hidup"])
         case .permissions: macSettingsText("mac.settings.category.permissions", "Permissions & Data")
         case .connections: macSettingsText("mac.settings.category.connections", "Connections")
         case .messaging: macSettingsText("mac.settings.messaging.title", "Messaging channels")
         case .data: macSettingsText("mac.settings.category.data", "Data")
         case .diagnostics: macSettingsText("mac.settings.category.diagnostics", "Diagnostics")
         case .notifications: macSettingsText("mac.settings.category.notifications", "Notifications")
-        case .about: macL9(["关于", "關於", "About", "このアプリについて", "정보", "Über", "Acerca de", "À propos", "О приложении"])
+        case .about: macL9(["关于", "關於", "About", "このアプリについて", "정보", "Über", "Acerca de", "À propos", "О приложении", "Sobre", "حول", "Informazioni", "परिचय", "Tentang"])
         }
     }
     var concept: NolaConcept {
@@ -737,7 +742,7 @@ private enum MacSettingsGroup: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .application: macL9(["应用", "應用", "Application", "アプリ", "앱", "App", "Aplicación", "Application", "Приложение"])
+        case .application: macL9(["应用", "應用", "Application", "アプリ", "앱", "App", "Aplicación", "Application", "Приложение", "Aplicativo", "التطبيق", "Applicazione", "एप्लिकेशन", "Aplikasi"])
         case .intelligence: String(localized: "Models"); case .workspace: String(localized: "Workspace"); case .system: String(localized: "System")
         }
     }
@@ -883,11 +888,11 @@ struct MacSettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     settingsCard {
                         VStack(spacing: 12) {
-                            LabeledContent(macL9(["GitHub 仓库", "GitHub 儲存庫", "GitHub Repository", "GitHub リポジトリ", "GitHub 저장소", "GitHub-Repository", "Repositorio de GitHub", "Dépôt GitHub", "Репозиторий GitHub"])) {
+                            LabeledContent(macL9(["GitHub 仓库", "GitHub 儲存庫", "GitHub Repository", "GitHub リポジトリ", "GitHub 저장소", "GitHub-Repository", "Repositorio de GitHub", "Dépôt GitHub", "Репозиторий GitHub", "Repositório do GitHub", "مستودع GitHub", "Repository GitHub", "GitHub रिपॉजिटरी", "Repositori GitHub"])) {
                                 Link(destination: URL(string: "https://github.com/stuartofmine/Nola")!) { Text(verbatim: "https://github.com/stuartofmine/Nola") }.textSelection(.enabled)
                             }
                             Divider()
-                            LabeledContent(macL9(["当前平台", "目前平台", "Platform", "プラットフォーム", "플랫폼", "Plattform", "Plataforma", "Plateforme", "Платформа"])) {
+                            LabeledContent(macL9(["当前平台", "目前平台", "Platform", "プラットフォーム", "플랫폼", "Plattform", "Plataforma", "Plateforme", "Платформа", "Plataforma", "المنصة", "Piattaforma", "प्लेटफ़ॉर्म", "Platform"])) {
                                 #if arch(arm64)
                                 Text(verbatim: "macOS (arm64)").foregroundStyle(.secondary)
                                 #else
@@ -895,7 +900,7 @@ struct MacSettingsView: View {
                                 #endif
                             }
                             Divider()
-                            LabeledContent(macL9(["版本号", "版本號", "Version", "バージョン", "버전", "Version", "Versión", "Version", "Версия"])) {
+                            LabeledContent(macL9(["版本号", "版本號", "Version", "バージョン", "버전", "Version", "Versión", "Version", "Версия", "Versão", "الإصدار", "Versione", "संस्करण", "Versi"])) {
                                 let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
                                 let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
                                 Text(verbatim: (buildVer != nil && buildVer != shortVer) ? "\(shortVer) (\(buildVer!))" : shortVer)
@@ -904,10 +909,10 @@ struct MacSettingsView: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(macL9(["关于我", "關於我", "About Me", "制作者について", "제작자 소개", "Über mich", "Sobre mí", "À propos de moi", "Обо мне"]))
+                        Text(macL9(["关于我", "關於我", "About Me", "制作者について", "제작자 소개", "Über mich", "Sobre mí", "À propos de moi", "Обо мне", "Sobre Mim", "نبذة عني", "Su di me", "मेरे बारे में", "Tentang Saya"]))
                             .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 4)
                         settingsCard {
-                            Text(macL9(["由 Gao 创造。", "由 Gao 創造。", "Created by Gao.", "Gao によって制作されました。", "Gao가 만들었습니다.", "Erstellt von Gao.", "Creado por Gao.", "Créé par Gao.", "Создано Gao."]))
+                            Text(macL9(["由 Gao 创造。", "由 Gao 創造。", "Created by Gao.", "Gao によって制作されました。", "Gao가 만들었습니다.", "Erstellt von Gao.", "Creado por Gao.", "Créé par Gao.", "Создано Gao.", "Criado por Gao.", "من إنشاء Gao.", "Creato da Gao.", "Gao द्वारा निर्मित।", "Dibuat oleh Gao."]))
                                 .font(.body).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -2068,16 +2073,16 @@ struct MacSettingsView: View {
                     Text(macSettingsText("mac.settings.messaging.title", "Messaging channels")).font(.callout.weight(.semibold))
                     switch managedServer.state {
                     case .ready(let info):
-                        Text(macL9(["本地 Nola Server 运行中 · \(info.origin.absoluteString)", "本機 Nola Server 執行中 · \(info.origin.absoluteString)", "Local Nola Server running · \(info.origin.absoluteString)", "ローカル Nola Server 実行中 · \(info.origin.absoluteString)", "로컬 Nola Server 실행 중 · \(info.origin.absoluteString)", "Lokaler Nola Server aktiv · \(info.origin.absoluteString)", "Nola Server local en ejecución · \(info.origin.absoluteString)", "Nola Server local actif · \(info.origin.absoluteString)", "Локальный Nola Server запущен · \(info.origin.absoluteString)"])).font(.caption).foregroundStyle(.secondary)
+                        Text(macL9(["本地 Nola Server 运行中 · \(info.origin.absoluteString)", "本機 Nola Server 執行中 · \(info.origin.absoluteString)", "Local Nola Server running · \(info.origin.absoluteString)", "ローカル Nola Server 実行中 · \(info.origin.absoluteString)", "로컬 Nola Server 실행 중 · \(info.origin.absoluteString)", "Lokaler Nola Server aktiv · \(info.origin.absoluteString)", "Nola Server local en ejecución · \(info.origin.absoluteString)", "Nola Server local actif · \(info.origin.absoluteString)", "Локальный Nola Server запущен · \(info.origin.absoluteString)", "Servidor local do Nola em execução · \(info.origin.absoluteString)", "خادم Nola المحلي قيد التشغيل · \(info.origin.absoluteString)", "Server locale Nola in esecuzione · \(info.origin.absoluteString)", "स्थानीय Nola सर्वर चल रहा है · \(info.origin.absoluteString)", "Server Nola lokal berjalan · \(info.origin.absoluteString)"])).font(.caption).foregroundStyle(.secondary)
                     case .starting:
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
-                            Text(macL9(["正在启动本地 Nola Server…", "正在啟動本機 Nola Server…", "Starting local Nola Server…", "ローカル Nola Server を起動しています…", "로컬 Nola Server를 시작하는 중…", "Lokaler Nola Server wird gestartet…", "Iniciando Nola Server local…", "Démarrage du Nola Server local…", "Запуск локального Nola Server…"])).font(.caption).foregroundStyle(.secondary)
+                            Text(macL9(["正在启动本地 Nola Server…", "正在啟動本機 Nola Server…", "Starting local Nola Server…", "ローカル Nola Server を起動しています…", "로컬 Nola Server를 시작하는 중…", "Lokaler Nola Server wird gestartet…", "Iniciando Nola Server local…", "Démarrage du Nola Server local…", "Запуск локального Nola Server…", "Iniciando Nola Server local…", "جارٍ بدء خادم Nola Server المحلي…", "Avvio del Nola Server locale…", "स्थानीय Nola Server शुरू हो रहा है…", "Memulai Nola Server lokal…"])).font(.caption).foregroundStyle(.secondary)
                         }
                     case .failed(let message):
                         Text(message).font(.caption).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                     case .stopped:
-                        Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений.", "Inicie o Nola Server local (ou conecte-se a um host remoto) para configurar e gerenciar canais de mensagens.", "شغّل خادم Nola المحلي (أو اتصل بمضيف بعيد) لتهيئة قنوات المراسلة وإدارتها.", "Avvia il Nola Server locale (o connettiti a un host remoto) per configurare e gestire i canali di messaggistica.", "मैसेजिंग चैनल कॉन्फ़िगर और प्रबंधित करने के लिए स्थानीय Nola Server शुरू करें (या किसी रिमोट Host से कनेक्ट करें)।", "Jalankan Nola Server lokal (atau hubungkan ke host jarak jauh) untuk mengonfigurasi dan mengelola saluran perpesanan."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Text(macSettingsText("mac.settings.messaging.providers", "Telegram · Feishu / Lark · WeChat iLink · WeCom")).font(.caption2.weight(.medium)).foregroundStyle(MacDesignColor.brand)
                 }
@@ -2085,14 +2090,14 @@ struct MacSettingsView: View {
                 switch managedServer.state {
                 case .ready:
                     Button { isShowingMessagingChannelsSheet = true } label: {
-                        Text(macL9(["管理消息渠道", "管理訊息管道", "Configure", "チャネルを管理", "채널 관리", "Kanäle verwalten", "Configurar", "Configurer", "Настроить"]))
+                        Text(macL9(["管理消息渠道", "管理訊息管道", "Configure", "チャネルを管理", "채널 관리", "Kanäle verwalten", "Configurar", "Configurer", "Настроить", "Configurar", "إعداد", "Configura", "कॉन्फ़िगर करें", "Konfigurasikan"]))
                     }.buttonStyle(.nolaProminent)
                 case .starting: ProgressView().controlSize(.small)
                 case .stopped, .failed:
                     Button {
                         managedServerEnabled = true; UserDefaults.standard.set(true, forKey: MacManagedNolaServer.enabledKey); Task { await managedServer.start() }
                     } label: {
-                        Label(macL9(["启动本地 Nola Server", "啟動本機 Nola Server", "Start Local Nola Server", "ローカル Nola Server を起動", "로컬 Nola Server 시작", "Lokalen Nola Server starten", "Iniciar Nola Server local", "Démarrer le Nola Server local", "Запустить локальный Nola Server"]), systemImage: "play.fill")
+                        Label(macL9(["启动本地 Nola Server", "啟動本機 Nola Server", "Start Local Nola Server", "ローカル Nola Server を起動", "로컬 Nola Server 시작", "Lokalen Nola Server starten", "Iniciar Nola Server local", "Démarrer le Nola Server local", "Запустить локальный Nola Server", "Iniciar servidor Nola local", "بدء خادم Nola المحلي", "Avvia server Nola locale", "स्थानीय Nola सर्वर शुरू करें", "Mulai Server Nola Lokal"]), systemImage: "play.fill")
                     }.buttonStyle(.nolaProminent)
                 }
             }.animation(MacDesignTokens.Motion.reveal, value: managedServer.state)
@@ -2664,7 +2669,7 @@ struct MacSettingsView: View {
                             "Externen Agenten Nola-Tools erlauben",
                             "Permitir que agentes externos usen herramientas de Nola",
                             "Autoriser les agents externes à utiliser les outils Nola",
-                            "Разрешить внешним агентам инструменты Nola",
+                            "Разрешить внешним агентам инструменты Nola", "Permitir que agentes externos usem ferramentas do Nola", "السماح للوكلاء الخارجيين باستخدام أدوات Nola", "Consenti agli agenti esterni di usare gli strumenti di Nola", "बाहरी एजेंटों को Nola टूल्स का उपयोग करने की अनुमति दें", "Izinkan agen eksternal menggunakan alat Nola",
                         ]))
                         Text(macL9([
                             "开启后，所有外部 CLI 代理将自动挂载本地 Nola MCP 桥接，可调用自动化定时提醒、长期记忆、数据源、浏览器、日历/提醒/备忘录及已配置的第三方 MCP 工具。",
@@ -2675,7 +2680,7 @@ struct MacSettingsView: View {
                             "Wenn aktiviert, verbinden sich alle externen CLI-Agenten automatisch mit der lokalen Nola-MCP-Brücke für Automationen, Speicher, Datenquellen, Browser, Kalender/Erinnerungen/Notizen und konfigurierte MCP-Tools.",
                             "Al activarse, todos los agentes CLI externos se conectan automáticamente al puente MCP local de Nola para automatizaciones, memoria, fuentes de datos, navegador, Calendario/Recordatorios/Notas y herramientas MCP configuradas.",
                             "Si activé, tous les agents CLI externes se connectent automatiquement au pont MCP local de Nola pour les automatisations, la mémoire, les sources de données, le navigateur, Calendrier/Rappels/Notes et les outils MCP configurés.",
-                            "При включении все внешние CLI-агенты автоматически подключаются к локальному MCP-мосту Nola для автоматизаций, памяти, источников данных, браузера, Календаря/Напоминаний/Заметок и сторонних MCP-инструментов.",
+                            "При включении все внешние CLI-агенты автоматически подключаются к локальному MCP-мосту Nola для автоматизаций, памяти, источников данных, браузера, Календаря/Напоминаний/Заметок и сторонних MCP-инструментов.", "Quando ativado, todos os agentes CLI externos se conectam automaticamente à ponte local Nola MCP para automações, memória, fontes de dados, navegador, Calendário/Lembretes/Notas e ferramentas MCP de terceiros configuradas.", "عند التمكين، تتصل جميع وكلاء CLI الخارجيين تلقائياً بجسر Nola MCP المحلي للأتمتة والذاكرة ومصادر البيانات والمتصفح والتقويم/التذكيرات/الملاحظات وأدوات MCP الخارجية المُكوّنة.", "Quando abilitato, tutti gli agenti CLI esterni si connettono automaticamente al bridge locale Nola MCP per automazioni, memoria, origini dati, browser, Calendario/Promemoria/Note e strumenti MCP di terze parti configurati.", "सक्षम होने पर, सभी बाहरी CLI एजेंट स्वचालित रूप से ऑटोमेशन, मेमोरी, डेटा स्रोत, ब्राउज़र, कैलेंडर/रिमाइंडर/नोट्स और कॉन्फ़िगर किए गए तृतीय-पक्ष MCP टूल्स के लिए लोकल Nola MCP ब्रिज से जुड़ जाते हैं।", "Saat diaktifkan, semua agen CLI eksternal otomatis terhubung ke bridge Nola MCP lokal untuk automasi, memori, sumber data, browser, Kalender/Pengingat/Catatan, serta alat MCP pihak ketiga yang dikonfigurasi.",
                         ])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.external_agent_mcp_bridge_enabled")
@@ -2782,15 +2787,15 @@ struct MacSettingsView: View {
             Section {
                 Toggle(isOn: persistedBinding($hooksEnabled) { MacAssistantPreferences.setHooksEnabled($0) }) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(macL9(["启用生命周期 Hook", "啟用生命週期 Hook", "Enable lifecycle hooks", "ライフサイクル Hook を有効にする", "라이프사이클 Hook 활성화", "Lebenszyklus-Hooks aktivieren", "Activar hooks de ciclo de vida", "Activer les hooks de cycle de vie", "Включить хуки жизненного цикла"]))
-                        Text(macL9(["允许在工具调用前后及会话起止时执行 ~/.nola/hooks.json 与受信任工作区的 .nola/hooks.json。默认关闭以保障安全。", "允許執行 ~/.nola/hooks.json 與受信任工作區的 .nola/hooks.json。預設關閉以保障安全。", "Run hooks from ~/.nola/hooks.json and trusted workspace .nola/hooks.json on PreToolUse, PostToolUse, SessionStart, and Stop. Off by default.", "~/.nola/hooks.json および信頼されたワークスペースの Hook を実行します（既定オフ）。", "~/.nola/hooks.json 및 신뢰된 작업 공간의 Hook을 실행합니다. 기본적으로 꺼져 있습니다.", "Führt Hooks aus ~/.nola/hooks.json und vertrauenswürdigen Workspaces aus. Standardmäßig deaktiviert.", "Ejecuta hooks de ~/.nola/hooks.json y espacios de trabajo de confianza. Desactivado por defecto.", "Exécute les hooks de ~/.nola/hooks.json et des espaces de travail approuvés. Désactivé par défaut.", "Выполняет хуки из ~/.nola/hooks.json и доверенных рабочих пространств. По умолчанию выключено."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(macL9(["启用生命周期 Hook", "啟用生命週期 Hook", "Enable lifecycle hooks", "ライフサイクル Hook を有効にする", "라이프사이클 Hook 활성화", "Lebenszyklus-Hooks aktivieren", "Activar hooks de ciclo de vida", "Activer les hooks de cycle de vie", "Включить хуки жизненного цикла", "Ativar hooks de ciclo de vida", "تفعيل خطافات دورة الحياة", "Attiva hook del ciclo di vita", "लाइफसाइकल हुक सक्षम करें", "Aktifkan hook siklus hidup"]))
+                        Text(macL9(["允许在工具调用前后及会话起止时执行 ~/.nola/hooks.json 与受信任工作区的 .nola/hooks.json。默认关闭以保障安全。", "允許執行 ~/.nola/hooks.json 與受信任工作區的 .nola/hooks.json。預設關閉以保障安全。", "Run hooks from ~/.nola/hooks.json and trusted workspace .nola/hooks.json on PreToolUse, PostToolUse, SessionStart, and Stop. Off by default.", "~/.nola/hooks.json および信頼されたワークスペースの Hook を実行します（既定オフ）。", "~/.nola/hooks.json 및 신뢰된 작업 공간의 Hook을 실행합니다. 기본적으로 꺼져 있습니다.", "Führt Hooks aus ~/.nola/hooks.json und vertrauenswürdigen Workspaces aus. Standardmäßig deaktiviert.", "Ejecuta hooks de ~/.nola/hooks.json y espacios de trabajo de confianza. Desactivado por defecto.", "Exécute les hooks de ~/.nola/hooks.json et des espaces de travail approuvés. Désactivé par défaut.", "Выполняет хуки из ~/.nola/hooks.json и доверенных рабочих пространств. По умолчанию выключено.", "Execute hooks de ~/.nola/hooks.json e do arquivo confiável .nola/hooks.json do espaço de trabalho em PreToolUse, PostToolUse, SessionStart e Stop. Desativado por padrão.", "تشغيل الخطافات من ~/.nola/hooks.json و.nola/hooks.json في مساحة العمل الموثوقة عند PreToolUse وPostToolUse وSessionStart وStop. معطّل افتراضيًا.", "Esegui gli hook da ~/.nola/hooks.json e da .nola/hooks.json dell'area di lavoro attendibile su PreToolUse, PostToolUse, SessionStart e Stop. Disattivato per impostazione predefinita.", "PreToolUse, PostToolUse, SessionStart और Stop पर ~/.nola/hooks.json और विश्वसनीय वर्कस्पेस .nola/hooks.json से हुक चलाएँ। डिफ़ॉल्ट रूप से बंद।", "Jalankan hook dari ~/.nola/hooks.json dan .nola/hooks.json ruang kerja tepercaya pada PreToolUse, PostToolUse, SessionStart, dan Stop. Nonaktif secara default."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.hooks_enabled")
                 if hooksEnabled {
                     Toggle(isOn: persistedBinding($pluginHooksEnabled) { MacAssistantPreferences.setPluginHooksEnabled($0) }) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(macL9(["允许已安装插件的 Hook", "允許已安裝外掛的 Hook", "Allow hooks from installed plugins", "インストール済みプラグインの Hook を許可", "설치된 플러그인의 Hook 허용", "Hooks installierter Plugins erlauben", "Permitir hooks de complementos instalados", "Autoriser les hooks des plugins installés", "Разрешить хуки установленных плагинов"]))
-                            Text(macL9(["开启后，已启用的插件目录中的 hooks.json 也会随生命周期事件触发。", "開啟後，已啟用外掛目錄中的 hooks.json 也會隨事件觸發。", "When enabled, hooks.json shipped inside enabled plugins will also run on lifecycle events.", "有効にすると、有効なプラグイン内の hooks.json も実行されます。", "활성화하면 사용 중인 플러그인의 hooks.json도 함께 실행됩니다.", "Wenn aktiviert, werden auch hooks.json aus aktivierten Plugins ausgeführt.", "Al activarse, también se ejecutarán los hooks.json de complementos habilitados.", "Si activé, les hooks.json des plugins activés seront également exécutés.", "При включении также будут выполняться hooks.json из включённых плагинов."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(macL9(["允许已安装插件的 Hook", "允許已安裝外掛的 Hook", "Allow hooks from installed plugins", "インストール済みプラグインの Hook を許可", "설치된 플러그인의 Hook 허용", "Hooks installierter Plugins erlauben", "Permitir hooks de complementos instalados", "Autoriser les hooks des plugins installés", "Разрешить хуки установленных плагинов", "Permitir hooks de plugins instalados", "السماح بالخطافات من الإضافات المثبّتة", "Consenti hook dai plugin installati", "इंस्टॉल किए गए प्लगइन्स से हुक्स की अनुमति दें", "Izinkan hook dari plugin terpasang"]))
+                            Text(macL9(["开启后，已启用的插件目录中的 hooks.json 也会随生命周期事件触发。", "開啟後，已啟用外掛目錄中的 hooks.json 也會隨事件觸發。", "When enabled, hooks.json shipped inside enabled plugins will also run on lifecycle events.", "有効にすると、有効なプラグイン内の hooks.json も実行されます。", "활성화하면 사용 중인 플러그인의 hooks.json도 함께 실행됩니다.", "Wenn aktiviert, werden auch hooks.json aus aktivierten Plugins ausgeführt.", "Al activarse, también se ejecutarán los hooks.json de complementos habilitados.", "Si activé, les hooks.json des plugins activés seront également exécutés.", "При включении также будут выполняться hooks.json из включённых плагинов.", "Quando ativado, o hooks.json incluído nos plugins ativados também será executado em eventos do ciclo de vida.", "عند التمكين، ستعمل ملفات hooks.json المضمّنة داخل الإضافات الممكّنة أيضًا عند أحداث دورة الحياة.", "Se abilitato, anche i file hooks.json inclusi nei plugin abilitati verranno eseguiti agli eventi del ciclo di vita.", "सक्षम होने पर, सक्षम प्लगइन्स के अंदर मौजूद hooks.json भी लाइफसाइकल इवेंट्स पर चलेंगे।", "Saat diaktifkan, hooks.json yang disertakan dalam plugin aktif juga akan berjalan pada peristiwa siklus hidup."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.plugin_hooks_enabled")
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -2799,7 +2804,7 @@ struct MacSettingsView: View {
             .animation(.spring(response: 0.24, dampingFraction: 0.86), value: hooksEnabled)
             Section {
                 if userHooks.isEmpty {
-                    Text(macL9(["暂无自定义 Hook，可在下方添加或导入 JSON。", "尚無自訂 Hook，可在下方新增或匯入 JSON。", "No custom hooks yet. Add one below or import JSON.", "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。", "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.", "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.", "Aún no hay hooks personalizados. Añade uno o importa JSON.", "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.", "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON."])).font(.callout).foregroundStyle(.secondary)
+                    Text(macL9(["暂无自定义 Hook，可在下方添加或导入 JSON。", "尚無自訂 Hook，可在下方新增或匯入 JSON。", "No custom hooks yet. Add one below or import JSON.", "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。", "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.", "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.", "Aún no hay hooks personalizados. Añade uno o importa JSON.", "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.", "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON.", "Ainda não há hooks personalizados. Adicione um abaixo ou importe JSON.", "لا توجد خطافات مخصصة بعد. أضف واحدًا أدناه أو استورد JSON.", "Nessun hook personalizzato. Aggiungine uno sotto o importa JSON.", "अभी तक कोई कस्टम हुक नहीं है। नीचे एक जोड़ें या JSON आयात करें।", "Belum ada hook kustom. Tambahkan di bawah atau impor JSON."])).font(.callout).foregroundStyle(.secondary)
                 } else {
                     let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", idx: $0.offset, hook: $0.element) }
                     ForEach(hookRows, id: \.id) { row in
@@ -2820,7 +2825,7 @@ struct MacSettingsView: View {
                         }.padding(.vertical, 2)
                     }
                     .confirmationDialog(
-                        macL9(["删除该 Hook？", "刪除此 Hook？", "Delete this hook?", "この Hook を削除しますか？", "이 Hook을 삭제할까요?", "Diesen Hook löschen?", "¿Eliminar este hook?", "Supprimer ce hook ?", "Удалить этот хук?"]),
+                        macL9(["删除该 Hook？", "刪除此 Hook？", "Delete this hook?", "この Hook を削除しますか？", "이 Hook을 삭제할까요?", "Diesen Hook löschen?", "¿Eliminar este hook?", "Supprimer ce hook ?", "Удалить этот хук?", "Excluir este hook?", "هل تريد حذف هذا الـ Hook؟", "Eliminare questo hook?", "क्या यह Hook हटाएं?", "Hapus hook ini?"]),
                         isPresented: Binding(
                             get: { pendingDeleteHookIndex != nil },
                             set: { if !$0 { pendingDeleteHookIndex = nil } }
@@ -2843,15 +2848,15 @@ struct MacSettingsView: View {
                 }
             } header: {
                 HStack {
-                    Text(macL9(["已配置的 Hook", "已設定的 Hook", "Configured Hooks", "設定済み Hook", "구성된 Hook", "Konfigurierte Hooks", "Hooks configurados", "Hooks configurés", "Настроенные хуки"]))
+                    Text(macL9(["已配置的 Hook", "已設定的 Hook", "Configured Hooks", "設定済み Hook", "구성된 Hook", "Konfigurierte Hooks", "Hooks configurados", "Hooks configurés", "Настроенные хуки", "Hooks configurados", "الخطافات المُعدّة (Hooks)", "Hook configurati", "कॉन्फ़िगर किए गए Hooks", "Hook Terkonfigurasi"]))
                     Spacer()
-                    Button(macL9(["导入 JSON…", "匯入 JSON…", "Import JSON…", "JSON をインポート…", "JSON 가져오기…", "JSON importieren…", "Importar JSON…", "Importer JSON…", "Импорт JSON…"])) {
+                    Button(macL9(["导入 JSON…", "匯入 JSON…", "Import JSON…", "JSON をインポート…", "JSON 가져오기…", "JSON importieren…", "Importar JSON…", "Importer JSON…", "Импорт JSON…", "Importar JSON…", "استيراد JSON…", "Importa JSON…", "JSON आयात करें…", "Impor JSON…"])) {
                         let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.allowsMultipleSelection = false
                         if panel.runModal() == .OK, let url = panel.url {
                             do { userHooks = try MacHooksStore.importUserHooks(from: try Data(contentsOf: url)) } catch { settingsError = error.localizedDescription }
                         }
                     }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
-                    Button(macL9(["导出 JSON…", "匯出 JSON…", "Export JSON…", "JSON をエクスポート…", "JSON 내보내기…", "JSON exportieren…", "Exportar JSON…", "Exporter JSON…", "Экспорт JSON…"])) {
+                    Button(macL9(["导出 JSON…", "匯出 JSON…", "Export JSON…", "JSON をエクスポート…", "JSON 내보내기…", "JSON exportieren…", "Exportar JSON…", "Exporter JSON…", "Экспорт JSON…", "Exportar JSON…", "تصدير JSON…", "Esporta JSON…", "JSON निर्यात करें…", "Ekspor JSON…"])) {
                         let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.nameFieldStringValue = "hooks.json"
                         if panel.runModal() == .OK, let url = panel.url {
                             do {
@@ -2862,20 +2867,20 @@ struct MacSettingsView: View {
                     }.buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(userHooks.isEmpty)
                 }
             }
-            Section(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук"])) {
-                Picker(macL9(["触发时机", "觸發時機", "Event", "イベント", "이벤트", "Ereignis", "Evento", "Événement", "Событие"]), selection: $newHookEvent) {
+            Section(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук", "Adicionar hook personalizado", "إضافة Hook مخصّص", "Aggiungi hook personalizzato", "कस्टम Hook जोड़ें", "Tambah Hook Kustom"])) {
+                Picker(macL9(["触发时机", "觸發時機", "Event", "イベント", "이벤트", "Ereignis", "Evento", "Événement", "Событие", "Evento", "الحدث", "Evento", "इवेंट", "Acara"]), selection: $newHookEvent) {
                     ForEach(MacHooksStore.validEvents, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
-                LabeledContent(macL9(["工具匹配", "工具比對", "Tool matcher", "ツール一致パターン", "도구 매처", "Tool-Muster", "Filtro de herramientas", "Filtre d’outils", "Фильтр инструментов"])) {
+                LabeledContent(macL9(["工具匹配", "工具比對", "Tool matcher", "ツール一致パターン", "도구 매처", "Tool-Muster", "Filtro de herramientas", "Filtre d’outils", "Фильтр инструментов", "Correspondência de ferramenta", "مطابق الأدوات", "Corrispondenza strumento", "टूल मैचर", "Pencocok alat"])) {
                     TextField(String(), text: $newHookMatcher, prompt: Text(verbatim: "*  /  bash|write_file")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
-                LabeledContent(macL9(["执行命令", "執行命令", "Command", "コマンド", "명령어", "Befehl", "Comando", "Commande", "Команда"])) {
+                LabeledContent(macL9(["执行命令", "執行命令", "Command", "コマンド", "명령어", "Befehl", "Comando", "Commande", "Команда", "Comando", "الأمر", "Comando", "कमांड", "Perintah"])) {
                     TextField(String(), text: $newHookCommand, prompt: Text(verbatim: "echo ok")).labelsHidden().textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 320)
                 }
-                Toggle(macL9(["失败时阻断", "失敗時阻斷", "Block on failure", "失敗時にブロック", "실패 시 차단", "Bei Fehler blockieren", "Bloquear si falla", "Bloquer en cas d’échec", "Блокировать при ошибке"]), isOn: $newHookFailClosed).toggleStyle(.macSwitch)
+                Toggle(macL9(["失败时阻断", "失敗時阻斷", "Block on failure", "失敗時にブロック", "실패 시 차단", "Bei Fehler blockieren", "Bloquear si falla", "Bloquer en cas d’échec", "Блокировать при ошибке", "Bloquear em caso de falha", "الحظر عند الفشل", "Blocca in caso di errore", "विफलता पर ब्लॉक करें", "Blokir saat gagal"]), isOn: $newHookFailClosed).toggleStyle(.macSwitch)
                 HStack {
                     Spacer()
-                    Button(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук"])) {
+                    Button(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук", "Adicionar hook personalizado", "إضافة Hook مخصّص", "Aggiungi hook personalizzato", "कस्टम Hook जोड़ें", "Tambah Hook Kustom"])) {
                         let cmd = newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines); guard !cmd.isEmpty else { return }
                         var next = userHooks; next.append(MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed))
                         do { try MacHooksStore.saveUserHooks(next); userHooks = next; newHookCommand = ""; newHookMatcher = "*"; newHookFailClosed = false }
@@ -3249,7 +3254,7 @@ struct MacApplicationStartupLoadingView: View {
                         "Lokaler Arbeitsbereich wird gestartet…",
                         "Iniciando espacio de trabajo local…",
                         "Démarrage de l’espace de travail local…",
-                        "Запуск локального рабочего пространства…",
+                        "Запуск локального рабочего пространства…", "Iniciando workspace local…", "جارٍ بدء مساحة العمل المحلية…", "Avvio dell'area di lavoro locale…", "स्थानीय वर्कस्पेस शुरू हो रहा है…", "Memulai ruang kerja lokal…",
                     ])
                 )
                 .font(.subheadline)
@@ -3926,13 +3931,13 @@ private struct MacMessagingChannelsSettingsPage: View {
     private var detailTabHeader: some View {
         HStack(spacing: 12) {
             Picker(String(), selection: $detailTab) {
-                Text(macL9(["配置与配对", "設定與配對", "Config & Pairing", "設定とペアリング", "설정 및 페어링", "Konfiguration & Kopplung", "Configuración y emparejamiento", "Configuration et appairage", "Настройка и сопряжение"])).tag(MacMessagingDetailTab.config)
-                Text(macL9(["会话与历史记录", "對話與歷史紀錄", "Conversations & History", "会話と履歴", "대화 및 기록", "Gespräche & Verlauf", "Conversaciones e historial", "Conversations et historique", "Диалоги и история"])).tag(MacMessagingDetailTab.history)
+                Text(macL9(["配置与配对", "設定與配對", "Config & Pairing", "設定とペアリング", "설정 및 페어링", "Konfiguration & Kopplung", "Configuración y emparejamiento", "Configuration et appairage", "Настройка и сопряжение", "Configuração e pareamento", "الإعداد والاقتران", "Configurazione e abbinamento", "कॉन्फ़िगरेशन और पेयरिंग", "Konfigurasi & Pemasangan"])).tag(MacMessagingDetailTab.config)
+                Text(macL9(["会话与历史记录", "對話與歷史紀錄", "Conversations & History", "会話と履歴", "대화 및 기록", "Gespräche & Verlauf", "Conversaciones e historial", "Conversations et historique", "Диалоги и история", "Conversas e histórico", "المحادثات والسجل", "Conversazioni e cronologia", "बातचीत और इतिहास", "Percakapan & Riwayat"])).tag(MacMessagingDetailTab.history)
             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
             Spacer()
             if detailTab == .history {
                 Button { if let cid = selectedChannelId { scheduleLoadConversations(for: cid) } } label: {
-                    Label(macL9(["刷新", "重新整理", "Refresh", "更新", "새로고침", "Aktualisieren", "Actualizar", "Actualiser", "Обновить"]), systemImage: "arrow.clockwise")
+                    Label(macL9(["刷新", "重新整理", "Refresh", "更新", "새로고침", "Aktualisieren", "Actualizar", "Actualiser", "Обновить", "Atualizar", "تحديث", "Aggiorna", "रीफ़्रेश करें", "Segarkan"]), systemImage: "arrow.clockwise")
                 }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize().disabled(isLoadingConversations)
             }
         }.padding(.horizontal, 20).padding(.vertical, 10)
@@ -3942,19 +3947,19 @@ private struct MacMessagingChannelsSettingsPage: View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: "server.rack").font(.title3).foregroundStyle(MacDesignColor.brand)
             VStack(alignment: .leading, spacing: 4) {
-                Text(macL9(["本地 Nola Server 未运行", "本機 Nola Server 未執行", "Local Nola Server is stopped", "ローカル Nola Server が停止しています", "로컬 Nola Server가 중지되어 있습니다", "Lokaler Nola Server ist gestoppt", "El Nola Server local está detenido", "Le Nola Server local est arrêté", "Локальный Nola Server остановлен"]))
+                Text(macL9(["本地 Nola Server 未运行", "本機 Nola Server 未執行", "Local Nola Server is stopped", "ローカル Nola Server が停止しています", "로컬 Nola Server가 중지되어 있습니다", "Lokaler Nola Server ist gestoppt", "El Nola Server local está detenido", "Le Nola Server local est arrêté", "Локальный Nola Server остановлен", "O servidor local Nola está parado", "خادم Nola المحلي متوقف", "Il server Nola locale è arrestato", "लोकल Nola सर्वर रुका हुआ है", "Server Nola Lokal dihentikan"]))
                     .font(.headline).foregroundStyle(primaryText)
                 switch managedServer.state {
                 case .starting:
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.regular)
-                        Text(macL9(["正在启动本地 Nola Server…", "正在啟動本機 Nola Server…", "Starting local Nola Server…", "ローカル Nola Server を起動しています…", "로컬 Nola Server를 시작하는 중…", "Lokaler Nola Server wird gestartet…", "Iniciando Nola Server local…", "Démarrage du Nola Server local…", "Запуск локального Nola Server…"]))
+                        Text(macL9(["正在启动本地 Nola Server…", "正在啟動本機 Nola Server…", "Starting local Nola Server…", "ローカル Nola Server を起動しています…", "로컬 Nola Server를 시작하는 중…", "Lokaler Nola Server wird gestartet…", "Iniciando Nola Server local…", "Démarrage du Nola Server local…", "Запуск локального Nola Server…", "Iniciando Nola Server local…", "جارٍ بدء خادم Nola Server المحلي…", "Avvio del Nola Server locale…", "स्थानीय Nola Server शुरू हो रहा है…", "Memulai Nola Server lokal…"]))
                             .font(.callout).foregroundStyle(secondaryText)
                     }
                 case .failed(let message):
                     Text(message).font(.callout).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                 case .stopped, .ready:
-                    Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений."]))
+                    Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений.", "Inicie o Nola Server local (ou conecte-se a um host remoto) para configurar e gerenciar canais de mensagens.", "شغّل خادم Nola المحلي (أو اتصل بمضيف بعيد) لتهيئة قنوات المراسلة وإدارتها.", "Avvia il Nola Server locale (o connettiti a un host remoto) per configurare e gestire i canali di messaggistica.", "मैसेजिंग चैनल कॉन्फ़िगर और प्रबंधित करने के लिए स्थानीय Nola Server शुरू करें (या किसी रिमोट Host से कनेक्ट करें)।", "Jalankan Nola Server lokal (atau hubungkan ke host jarak jauh) untuk mengonfigurasi dan mengelola saluran perpesanan."]))
                         .font(.callout).foregroundStyle(secondaryText).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -3963,7 +3968,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                 ProgressView().controlSize(.regular)
             } else {
                 Button { onStartLocalServer() } label: {
-                    Label(macL9(["启动本地 Nola Server", "啟動本機 Nola Server", "Start Local Nola Server", "ローカル Nola Server を起動", "로컬 Nola Server 시작", "Lokalen Nola Server starten", "Iniciar Nola Server local", "Démarrer le Nola Server local", "Запустить локальный Nola Server"]), systemImage: "play.fill")
+                    Label(macL9(["启动本地 Nola Server", "啟動本機 Nola Server", "Start Local Nola Server", "ローカル Nola Server を起動", "로컬 Nola Server 시작", "Lokalen Nola Server starten", "Iniciar Nola Server local", "Démarrer le Nola Server local", "Запустить локальный Nola Server", "Iniciar servidor Nola local", "بدء خادم Nola المحلي", "Avvia server Nola locale", "स्थानीय Nola सर्वर शुरू करें", "Mulai Server Nola Lokal"]), systemImage: "play.fill")
                 }.buttonStyle(.nolaProminent).controlSize(.regular)
             }
         }
@@ -4127,7 +4132,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             MacMessagingDmPairingToggleRow(
                 isBlocking: $draftBlockUnknownDm, primaryText: primaryText, secondaryText: secondaryText,
                 disabled: isLoadingAccess || isSavingAccess || !isServerAvailable,
-                caption: macL9(["开启后，陌生用户发送私信时会自动拦截并回复 6 位配对码，需在下方批准后才能与 Nola 对话；关闭则允许所有人直接私聊。", "開啟後，陌生使用者傳送私訊時會自動攔截並回覆 6 位配對碼，須在下方核准後才能與 Nola 對話；關閉則允許所有人直接私訊。", "When enabled, unknown senders are blocked and receive a 6-digit pairing code to approve below. Turn off to allow all DMs directly.", "有効にすると、未知の送信者はブロックされ、下で承認する 6 桁のペアリングコードが返信されます。オフにするとすべての DM を許可します。", "활성화하면 알 수 없는 발신자가 차단되고 아래에서 승인할 6자리 페어링 코드가 회신됩니다. 끄면 모든 DM을 직접 허용합니다.", "Wenn aktiviert, werden unbekannte Absender blockiert und erhalten einen 6-stelligen Kopplungscode zur Genehmigung unten.", "Cuando está activado, los remitentes desconocidos se bloquean y reciben un código de 6 dígitos para aprobar abajo.", "Une fois activé, les expéditeurs inconnus sont bloqués et reçoivent un code à 6 chiffres à approuver ci-dessous.", "При включении незнакомые отправители блокируются и получают 6-значный код сопряжения для одобрения ниже."]))
+                caption: macL9(["开启后，陌生用户发送私信时会自动拦截并回复 6 位配对码，需在下方批准后才能与 Nola 对话；关闭则允许所有人直接私聊。", "開啟後，陌生使用者傳送私訊時會自動攔截並回覆 6 位配對碼，須在下方核准後才能與 Nola 對話；關閉則允許所有人直接私訊。", "When enabled, unknown senders are blocked and receive a 6-digit pairing code to approve below. Turn off to allow all DMs directly.", "有効にすると、未知の送信者はブロックされ、下で承認する 6 桁のペアリングコードが返信されます。オフにするとすべての DM を許可します。", "활성화하면 알 수 없는 발신자가 차단되고 아래에서 승인할 6자리 페어링 코드가 회신됩니다. 끄면 모든 DM을 직접 허용합니다.", "Wenn aktiviert, werden unbekannte Absender blockiert und erhalten einen 6-stelligen Kopplungscode zur Genehmigung unten.", "Cuando está activado, los remitentes desconocidos se bloquean y reciben un código de 6 dígitos para aprobar abajo.", "Une fois activé, les expéditeurs inconnus sont bloqués et reçoivent un code à 6 chiffres à approuver ci-dessous.", "При включении незнакомые отправители блокируются и получают 6-значный код сопряжения для одобрения ниже.", "Quando ativado, remetentes desconhecidos são bloqueados e recebem um código de pareamento de 6 dígitos para aprovar abaixo. Desative para permitir todas as DMs diretamente.", "عند التمكين، يُحظر المرسلون غير المعروفين ويتلقون رمز اقتران من 6 أرقام للموافقة عليه أدناه. أوقف التشغيل للسماح بجميع الرسائل المباشرة مباشرةً.", "Quando abilitato, i mittenti sconosciuti vengono bloccati e ricevono un codice di abbinamento a 6 cifre da approvare qui sotto. Disattiva per consentire direttamente tutti i DM.", "सक्षम होने पर, अज्ञात प्रेषक ब्लॉक कर दिए जाते हैं और उन्हें नीचे स्वीकृत करने के लिए 6-अंकीय पेयरिंग कोड मिलता है। सभी DM को सीधे अनुमति देने के लिए इसे बंद करें।", "Saat diaktifkan, pengirim tak dikenal akan diblokir dan menerima kode penyandingan 6 digit untuk disetujui di bawah. Matikan untuk langsung mengizinkan semua DM."]))
             MacMessagingLabeledField(label: macSettingsText("mac.im.access.allowed_users", "Allowed Sender IDs (comma-separated)"), placeholder: "user_1, user_2", text: $draftAllowedUsers, secondaryText: secondaryText)
             if !pendingPairings.isEmpty {
                 Divider()
@@ -4156,7 +4161,7 @@ private struct MacMessagingChannelsSettingsPage: View {
     }
 
     private var openInChatLabel: String {
-        macL9(["在主对话中打开", "在主對話中開啟", "Open in Chat", "チャットで開く", "채팅에서 열기", "Im Chat öffnen", "Abrir en el chat", "Ouvrir dans le chat", "Открыть в чате"])
+        macL9(["在主对话中打开", "在主對話中開啟", "Open in Chat", "チャットで開く", "채팅에서 열기", "Im Chat öffnen", "Abrir en el chat", "Ouvrir dans le chat", "Открыть в чате", "Abrir no Chat", "فتح في الدردشة", "Apri nella Chat", "चैट में खोलें", "Buka di Obrolan"])
     }
 
     private var historyDetailView: some View {
@@ -4165,13 +4170,13 @@ private struct MacMessagingChannelsSettingsPage: View {
             if isLoadingConversations && conversations.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView().controlSize(.regular)
-                    Text(macL9(["正在加载会话记录…", "正在載入對話紀錄…", "Loading conversations…", "会話を読み込んでいます…", "대화를 불러오는 중…", "Gespräche werden geladen…", "Cargando conversaciones…", "Chargement des conversations…", "Загрузка диалогов…"])).font(.callout).foregroundStyle(secondaryText)
+                    Text(macL9(["正在加载会话记录…", "正在載入對話紀錄…", "Loading conversations…", "会話を読み込んでいます…", "대화를 불러오는 중…", "Gespräche werden geladen…", "Cargando conversaciones…", "Chargement des conversations…", "Загрузка диалогов…", "Carregando conversas…", "جارٍ تحميل المحادثات…", "Caricamento conversazioni…", "बातचीत सूची लोड हो रही है…", "Memuat percakapan…"])).font(.callout).foregroundStyle(secondaryText)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if conversations.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "bubble.left.and.bubble.right").font(.largeTitle).foregroundStyle(.tertiary)
-                    Text(macL9(["该渠道暂无会话记录", "此管道尚無對話紀錄", "No conversations on this channel yet", "このチャネルにはまだ会話がありません", "이 채널에는 아직 대화가 없습니다", "Noch keine Gespräche in diesem Kanal", "Aún no hay conversaciones en este canal", "Aucune conversation sur ce canal pour le moment", "В этом канале пока нет диалогов"])).font(.headline).foregroundStyle(primaryText)
-                    Text(macL9(["当用户通过此渠道向 Nola 发送消息后，完整会话和历史消息将显示在这里。", "當使用者透過此管道向 Nola 傳送訊息後，完整對話與歷史訊息將顯示於此。", "Once users message Nola through this channel, their conversations and message history will appear here.", "ユーザーがこのチャネル経由で Nola にメッセージを送ると、会話と履歴がここに表示されます。", "사용자가 이 채널을 통해 Nola에 메시지를 보내면 대화와 기록이 여기에 표시됩니다.", "Sobald Nutzer über diesen Kanal Nachrichten senden, erscheinen Gespräche und Verlauf hier.", "Cuando los usuarios envíen mensajes por este canal, sus conversaciones aparecerán aquí.", "Dès que des utilisateurs écriront via ce canal, leurs conversations apparaîtront ici.", "Когда пользователи напишут через этот канал, диалоги и история появятся здесь."]))
+                    Text(macL9(["该渠道暂无会话记录", "此管道尚無對話紀錄", "No conversations on this channel yet", "このチャネルにはまだ会話がありません", "이 채널에는 아직 대화가 없습니다", "Noch keine Gespräche in diesem Kanal", "Aún no hay conversaciones en este canal", "Aucune conversation sur ce canal pour le moment", "В этом канале пока нет диалогов", "Nenhuma conversa neste canal ainda", "لا توجد محادثات على هذه القناة بعد", "Nessuna conversazione su questo canale ancora", "इस चैनल पर अभी कोई बातचीत नहीं है", "Belum ada percakapan di saluran ini"])).font(.headline).foregroundStyle(primaryText)
+                    Text(macL9(["当用户通过此渠道向 Nola 发送消息后，完整会话和历史消息将显示在这里。", "當使用者透過此管道向 Nola 傳送訊息後，完整對話與歷史訊息將顯示於此。", "Once users message Nola through this channel, their conversations and message history will appear here.", "ユーザーがこのチャネル経由で Nola にメッセージを送ると、会話と履歴がここに表示されます。", "사용자가 이 채널을 통해 Nola에 메시지를 보내면 대화와 기록이 여기에 표시됩니다.", "Sobald Nutzer über diesen Kanal Nachrichten senden, erscheinen Gespräche und Verlauf hier.", "Cuando los usuarios envíen mensajes por este canal, sus conversaciones aparecerán aquí.", "Dès que des utilisateurs écriront via ce canal, leurs conversations apparaîtront ici.", "Когда пользователи напишут через этот канал, диалоги и история появятся здесь.", "Assim que os usuários enviarem mensagens ao Nola por este canal, suas conversas e o histórico de mensagens aparecerão aqui.", "بمجرد أن يراسل المستخدمون Nola عبر هذه القناة، ستظهر محادثاتهم وسجل رسائلهم هنا.", "Quando gli utenti invieranno messaggi a Nola tramite questo canale, le loro conversazioni e la cronologia dei messaggi appariranno qui.", "जब उपयोगकर्ता इस चैनल के माध्यम से Nola को संदेश भेजेंगे, तो उनकी बातचीत और संदेश इतिहास यहाँ दिखाई देगा।", "Setelah pengguna mengirim pesan ke Nola melalui saluran ini, percakapan dan riwayat pesan mereka akan muncul di sini."]))
                         .font(.callout).foregroundStyle(secondaryText).multilineTextAlignment(.center).frame(maxWidth: 420)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
             } else if let activeConv = conversations.first(where: { $0.session_id == selectedSessionId }) {
@@ -4187,14 +4192,14 @@ private struct MacMessagingChannelsSettingsPage: View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 Button { selectedSessionId = nil; messages = []; messagesError = nil } label: {
-                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад"]), systemImage: "chevron.left")
+                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]), systemImage: "chevron.left")
                 }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(activeConv.title.isEmpty ? (senderMeta.isEmpty ? activeConv.session_id : senderMeta) : activeConv.title)
                         .font(.headline).foregroundStyle(primaryText).lineLimit(1)
                     if !senderMeta.isEmpty { Text(senderMeta).font(.caption).foregroundStyle(secondaryText).lineLimit(1) }
                 }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Text(String(format: macL9(["%lld 条消息", "%lld 則訊息", "%lld messages", "%lld 件のメッセージ", "%lld개 메시지", "%lld Nachrichten", "%lld mensajes", "%lld messages", "%lld сообщ."]), Int64(activeConv.message_count)))
+                Text(String(format: macL9(["%lld 条消息", "%lld 則訊息", "%lld messages", "%lld 件のメッセージ", "%lld개 메시지", "%lld Nachrichten", "%lld mensajes", "%lld messages", "%lld сообщ.", "%lld mensagens", "%lld رسالة", "%lld messaggi", "%lld संदेश", "%lld pesan"]), Int64(activeConv.message_count)))
                     .font(.callout).foregroundStyle(secondaryText).lineLimit(1).fixedSize()
                 Button { openSessionInMainChat(activeConv.session_id) } label: {
                     Label(openInChatLabel, systemImage: "arrow.up.forward.app").lineLimit(1)
@@ -4206,7 +4211,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             } else if isLoadingMessages {
                 ProgressView().controlSize(.regular).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if messages.isEmpty {
-                Text(macL9(["该会话暂无消息内容。", "此對話尚無訊息內容。", "No messages in this conversation yet.", "この会話にはまだメッセージがありません。", "이 대화에는 아직 메시지가 없습니다.", "Noch keine Nachrichten in diesem Gespräch.", "Aún no hay mensajes en esta conversación.", "Aucun message dans cette conversation.", "В этом диалоге пока нет сообщений."]))
+                Text(macL9(["该会话暂无消息内容。", "此對話尚無訊息內容。", "No messages in this conversation yet.", "この会話にはまだメッセージがありません。", "이 대화에는 아직 메시지가 없습니다.", "Noch keine Nachrichten in diesem Gespräch.", "Aún no hay mensajes en esta conversación.", "Aucun message dans cette conversation.", "В этом диалоге пока нет сообщений.", "Ainda não há mensagens nesta conversa.", "لا توجد رسائل في هذه المحادثة بعد.", "Ancora nessun messaggio in questa conversazione.", "इस बातचीत में अभी तक कोई संदेश नहीं है।", "Belum ada pesan dalam percakapan ini."]))
                     .font(.callout).foregroundStyle(secondaryText).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -4220,7 +4225,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                                     if !ts.isEmpty { Text(ts).font(.caption).foregroundStyle(secondaryText.opacity(0.8)).lineLimit(1) }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             } else {
-                                let senderLabel = msg.sender.isEmpty ? macL9(["用户", "使用者", "User", "ユーザー", "사용자", "Benutzer", "Usuario", "Utilisateur", "Пользователь"]) : msg.sender
+                                let senderLabel = msg.sender.isEmpty ? macL9(["用户", "使用者", "User", "ユーザー", "사용자", "Benutzer", "Usuario", "Utilisateur", "Пользователь", "Usuário", "المستخدم", "Utente", "उपयोगकर्ता", "Pengguna"]) : msg.sender
                                 let bubbleShape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18, style: .continuous)
                                 HStack(alignment: .top, spacing: 0) {
                                     Spacer(minLength: 80)
@@ -4436,8 +4441,8 @@ private struct MacMessagingPairingStatusPill: View {
         HStack(spacing: 5) {
             Circle().fill(tint).frame(width: 6, height: 6)
             Text(isBlocking
-                 ? macL9(["已开启 · 默认拦截", "已開啟 · 預設攔截", "ON · Blocking Unknown DMs", "オン · 未知の DM をブロック", "켜짐 · 기본 차단", "EIN · Standardmäßig blockiert", "ACTIVO · Bloqueo predeterminado", "ACTIVÉ · Blocage par défaut", "ВКЛ · Блокировка по умолчанию"])
-                 : macL9(["已关闭 · 允许直接私信", "已關閉 · 允許直接私訊", "OFF · Allowing All DMs", "オフ · すべての DM を許可", "꺼짐 · 모든 DM 허용", "AUS · Alle DMs erlaubt", "INACTIVO · Todos los DM permitidos", "DÉSACTIVÉ · Tous les DM autorisés", "ВЫКЛ · Все ЛС разрешены"]))
+                 ? macL9(["已开启 · 默认拦截", "已開啟 · 預設攔截", "ON · Blocking Unknown DMs", "オン · 未知の DM をブロック", "켜짐 · 기본 차단", "EIN · Standardmäßig blockiert", "ACTIVO · Bloqueo predeterminado", "ACTIVÉ · Blocage par défaut", "ВКЛ · Блокировка по умолчанию", "ATIVADO · Bloqueando DMs desconhecidas", "تشغيل · حظر الرسائل المباشرة المجهولة", "ON · DM sconosciuti bloccati", "चालू · अज्ञात DM अवरुद्ध हैं", "AKTIF · Blokir DM Tak Dikenal"])
+                 : macL9(["已关闭 · 允许直接私信", "已關閉 · 允許直接私訊", "OFF · Allowing All DMs", "オフ · すべての DM を許可", "꺼짐 · 모든 DM 허용", "AUS · Alle DMs erlaubt", "INACTIVO · Todos los DM permitidos", "DÉSACTIVÉ · Tous les DM autorisés", "ВЫКЛ · Все ЛС разрешены", "DESATIVADO · Permitindo todas as DMs", "إيقاف · السماح بكل الرسائل المباشرة", "OFF · Tutti i DM consentiti", "बंद · सभी DM की अनुमति है", "NONAKTIF · Izinkan Semua DM"]))
                 .font(.caption.weight(.semibold)).foregroundStyle(tint)
         }.padding(.horizontal, 9).padding(.vertical, 4).background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
     }
@@ -4449,7 +4454,7 @@ private struct MacMessagingDmPairingToggleRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 Toggle(isOn: $isBlocking) {
-                    Text(macL9(["默认拦截所有私信并生成配对码", "預設攔截所有私訊並產生配對碼", "Block unknown DMs & require pairing code", "未知の DM をブロックしてペアリングコードを生成", "알 수 없는 DM 차단 및 페어링 코드 생성", "Unbekannte DMs blockieren & Kopplungscode erzeugen", "Bloquear DM desconocidos y generar código de emparejamiento", "Bloquer les DM inconnus et générer un code d’appairage", "Блокировать незнакомые ЛС и создавать код сопряжения"]))
+                    Text(macL9(["默认拦截所有私信并生成配对码", "預設攔截所有私訊並產生配對碼", "Block unknown DMs & require pairing code", "未知の DM をブロックしてペアリングコードを生成", "알 수 없는 DM 차단 및 페어링 코드 생성", "Unbekannte DMs blockieren & Kopplungscode erzeugen", "Bloquear DM desconocidos y generar código de emparejamiento", "Bloquer les DM inconnus et générer un code d’appairage", "Блокировать незнакомые ЛС и создавать код сопряжения", "Bloquear DMs desconhecidas e exigir código de pareamento", "حظر الرسائل المباشرة غير المعروفة وطلب رمز الاقتران", "Blocca i DM sconosciuti e richiedi il codice di abbinamento", "अज्ञात DM ब्लॉक करें और पेयरिंग कोड आवश्यक करें", "Blokir DM tak dikenal & wajibkan kode penyandingan"]))
                         .font(.body.weight(.medium)).foregroundStyle(primaryText)
                 }.toggleStyle(.switch).controlSize(.regular).disabled(disabled)
                 MacMessagingPairingStatusPill(isBlocking: isBlocking)
@@ -4772,7 +4777,7 @@ private struct MacMessagingChannelWizardSheet: View {
     private var wizardDmPairingCard: some View {
         MacMessagingDmPairingToggleRow(
             isBlocking: $draftBlockUnknownDm, primaryText: primaryText, secondaryText: secondaryText,
-            caption: macL9(["开启后，陌生私信会自动拦截并返回 6 位配对码，在设置中批准后方可对话。", "開啟後，陌生私訊會自動攔截並回傳 6 位配對碼，在設定中核准後方可對話。", "When enabled, unknown DMs are blocked and receive a 6-digit pairing code to approve in Settings.", "有効にすると、未知の DM はブロックされ、設定で承認する 6 桁のペアリングコードが返信されます。", "활성화하면 알 수 없는 DM이 차단되고 설정에서 승인할 6자리 페어링 코드가 회신됩니다.", "Wenn aktiviert, werden unbekannte DMs blockiert und erhalten einen 6-stelligen Kopplungscode.", "Al activarlo, los DM desconocidos se bloquean y reciben un código de 6 dígitos para aprobar en Ajustes.", "Une fois activé, les DM inconnus sont bloqués et reçoivent un code à 6 chiffres à approuver.", "При включении незнакомые ЛС блокируются и получают 6-значный код для одобрения в настройках."]))
+            caption: macL9(["开启后，陌生私信会自动拦截并返回 6 位配对码，在设置中批准后方可对话。", "開啟後，陌生私訊會自動攔截並回傳 6 位配對碼，在設定中核准後方可對話。", "When enabled, unknown DMs are blocked and receive a 6-digit pairing code to approve in Settings.", "有効にすると、未知の DM はブロックされ、設定で承認する 6 桁のペアリングコードが返信されます。", "활성화하면 알 수 없는 DM이 차단되고 설정에서 승인할 6자리 페어링 코드가 회신됩니다.", "Wenn aktiviert, werden unbekannte DMs blockiert und erhalten einen 6-stelligen Kopplungscode.", "Al activarlo, los DM desconocidos se bloquean y reciben un código de 6 dígitos para aprobar en Ajustes.", "Une fois activé, les DM inconnus sont bloqués et reçoivent un code à 6 chiffres à approuver.", "При включении незнакомые ЛС блокируются и получают 6-значный код для одобрения в настройках.", "Quando ativado, DMs desconhecidas são bloqueadas e recebem um código de pareamento de 6 dígitos para aprovar nas Configurações.", "عند التمكين، تُحظر الرسائل المباشرة من المرسلين غير المعروفين ويتلقون رمز اقتران من 6 أرقام للموافقة عليه في الإعدادات.", "Quando abilitato, i DM sconosciuti vengono bloccati e ricevono un codice di abbinamento a 6 cifre da approvare nelle Impostazioni.", "सक्षम होने पर, अज्ञात DM ब्लॉक कर दिए जाते हैं और उन्हें सेटिंग्स में स्वीकृत करने के लिए 6-अंकीय पेयरिंग कोड मिलता है।", "Saat diaktifkan, DM dari pengirim tak dikenal akan diblokir dan menerima kode penyandingan 6 digit untuk disetujui di Pengaturan."]))
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))

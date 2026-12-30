@@ -9,4 +9,9 @@
     <locale android:name="es" />
     <locale android:name="fr" />
     <locale android:name="ru" />
+    <locale android:name="pt-BR" />
+    <locale android:name="ar" />
+    <locale android:name="it" />
+    <locale android:name="hi" />
+    <locale android:name="id" />
 </locale-config>

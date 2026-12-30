@@ -1,0 +1,13 @@
+/* ar Localizations for Nola */
+"reasoning.effort.title" = "جهد التفكير";
+"reasoning.effort.automatic" = "افتراضي المزوّد";
+"reasoning.effort.none" = "لا شيء";
+"reasoning.effort.minimal" = "بسيط";
+"reasoning.effort.low" = "منخفض";
+"reasoning.effort.medium" = "متوسط";
+"reasoning.effort.high" = "مرتفع";
+"reasoning.effort.xhigh" = "مرتفع جدًا";
+"reasoning.effort.max" = "الحد الأقصى";
+"reasoning.effort.fast" = "سريع";
+"reasoning.effort.balanced" = "متوازن";
+"reasoning.effort.detailed" = "مفصّل";

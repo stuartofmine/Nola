@@ -570,3 +570,31 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 
 /* A saved model choice that Core can no longer route to. */
 .model-missing { margin: 0; color: var(--warning); font-size: var(--text-panel); line-height: 1.45; }
+
+/* Multilingual script & RTL (Arabic) layout polish */
+:root:lang(ar), :root[dir="rtl"] {
+    --font-sans-default: 'SF Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Segoe UI', 'Noto Sans Arabic', 'Tahoma', system-ui, sans-serif;
+    --font-display: 'SF Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Nola Inter', 'Segoe UI', 'Noto Sans Arabic', system-ui, sans-serif;
+}
+:root:lang(hi) {
+    --font-sans-default: 'Kohinoor Devanagari', 'Devanagari Sangam MN', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Nirmala UI', 'Noto Sans Devanagari', system-ui, sans-serif;
+}
+:root[dir="rtl"] select,
+:root[dir="rtl"] .preferences-card > label select,
+:root[dir="rtl"] .row-list > li > select {
+    background-position: left 8px center;
+    padding-inline: 9px 28px;
+}
+:root[dir="rtl"] pre,
+:root[dir="rtl"] code,
+:root[dir="rtl"] .code-block,
+:root[dir="rtl"] .monospaced,
+:root[dir="rtl"] input[type="url"],
+:root[dir="rtl"] input[type="email"] {
+    direction: ltr;
+    unicode-bidi: isolate;
+}
+:root[dir="rtl"] pre,
+:root[dir="rtl"] .code-block {
+    text-align: left;
+}

@@ -121,7 +121,7 @@ actor MacRunNotificationService {
         }
     }
 
-    /// 9-locale notification title table aligned with Rust Core `nola_modules::notifications`.
+    /// 14-locale notification title table aligned with Rust Core `nola_modules::notifications`.
     private static func localizedStatusTitle(_ status: MacRunCompletionStatus) -> String {
         let lang = (Locale.preferredLanguages.first ?? "en").lowercased()
         let idx: Int
@@ -141,22 +141,32 @@ actor MacRunNotificationService {
             idx = 7
         } else if lang.hasPrefix("ru") {
             idx = 8
+        } else if lang.hasPrefix("pt") {
+            idx = 9
+        } else if lang.hasPrefix("ar") {
+            idx = 10
+        } else if lang.hasPrefix("it") {
+            idx = 11
+        } else if lang.hasPrefix("hi") {
+            idx = 12
+        } else if lang.hasPrefix("id") || lang.hasPrefix("in") {
+            idx = 13
         } else {
             idx = 2
         }
         let table: [String] = switch status {
         case .answered, .actionCompleted:
-            ["后台任务已完成", "背景任務已完成", "Background task completed", "バックグラウンドタスクが完了しました", "백그라운드 작업이 완료되었습니다", "Hintergrundaufgabe abgeschlossen", "Tarea en segundo plano completada", "Tâche en arrière-plan terminée", "Фоновая задача завершена"]
+            ["后台任务已完成", "背景任務已完成", "Background task completed", "バックグラウンドタスクが完了しました", "백그라운드 작업이 완료되었습니다", "Hintergrundaufgabe abgeschlossen", "Tarea en segundo plano completada", "Tâche en arrière-plan terminée", "Фоновая задача завершена", "Tarefa em segundo plano concluída", "اكتملت المهمة في الخلفية", "Attività in background completata", "बैकग्राउंड कार्य पूरा हुआ", "Tugas latar belakang selesai"]
         case .delegationAccepted:
-            ["任务已分派", "任務已指派", "Task delegated", "タスクが割り当てられました", "작업이 배정되었습니다", "Aufgabe zugewiesen", "Tarea delegada", "Tâche déléguée", "Задача назначена"]
+            ["任务已分派", "任務已指派", "Task delegated", "タスクが割り当てられました", "작업이 배정되었습니다", "Aufgabe zugewiesen", "Tarea delegada", "Tâche déléguée", "Задача назначена", "Tarefa delegada", "تم تفويض المهمة", "Attività delegata", "कार्य सौंपा गया", "Tugas didelegasikan"]
         case .incomplete:
-            ["任务有未完成事项", "任務有未完成事項", "Task has unfinished work", "未完了の作業があります", "완료되지 않은 작업이 있습니다", "Aufgabe noch unvollständig", "Tarea incompleta", "Tâche incomplète", "Есть незавершённые задачи"]
+            ["任务有未完成事项", "任務有未完成事項", "Task has unfinished work", "未完了の作業があります", "완료되지 않은 작업이 있습니다", "Aufgabe noch unvollständig", "Tarea incompleta", "Tâche incomplète", "Есть незавершённые задачи", "A tarefa tem trabalho inacabado", "تحتوي المهمة على عمل غير مكتمل", "L'attività ha lavoro incompiuto", "कार्य में अधूरा काम है", "Tugas memiliki pekerjaan yang belum selesai"]
         case .blocked:
-            ["任务已阻塞，需要处理", "任務已阻塞，需要處理", "Task is blocked and needs attention", "タスクが停止しています（対応が必要）", "작업이 차단되어 확인이 필요합니다", "Aufgabe blockiert – Eingriff erforderlich", "Tarea bloqueada: requiere atención", "Tâche bloquée : action requise", "Задача заблокирована и требует внимания"]
+            ["任务已阻塞，需要处理", "任務已阻塞，需要處理", "Task is blocked and needs attention", "タスクが停止しています（対応が必要）", "작업이 차단되어 확인이 필요합니다", "Aufgabe blockiert – Eingriff erforderlich", "Tarea bloqueada: requiere atención", "Tâche bloquée : action requise", "Задача заблокирована и требует внимания", "Tarefa bloqueada e precisa de atenção", "المهمة متوقفة وتحتاج إلى انتباه", "Attività bloccata e richiede attenzione", "कार्य अवरुद्ध है और ध्यान देने की आवश्यकता है", "Tugas terblokir dan memerlukan perhatian"]
         case .failed:
-            ["后台任务执行失败", "背景任務執行失敗", "Background task failed", "バックグラウンドタスクが失敗しました", "백그라운드 작업이 실패했습니다", "Hintergrundaufgabe fehlgeschlagen", "Error en tarea en segundo plano", "Échec d’une tâche en arrière-plan", "Ошибка фоновой задачи"]
+            ["后台任务执行失败", "背景任務執行失敗", "Background task failed", "バックグラウンドタスクが失敗しました", "백그라운드 작업이 실패했습니다", "Hintergrundaufgabe fehlgeschlagen", "Error en tarea en segundo plano", "Échec d’une tâche en arrière-plan", "Ошибка фоновой задачи", "Falha na tarefa em segundo plano", "فشلت المهمة في الخلفية", "Attività in background non riuscita", "बैकग्राउंड कार्य विफल रहा", "Tugas latar belakang gagal"]
         case .cancelled:
-            ["已取消", "已取消", "Cancelled", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено"]
+            ["已取消", "已取消", "Cancelled", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено", "Cancelado", "تم الإلغاء", "Annullato", "रद्द किया गया", "Dibatalkan"]
         }
         return table[idx]
     }

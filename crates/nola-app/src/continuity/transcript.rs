@@ -55,7 +55,7 @@ fn label(lang: TuiLocale, role: &str) -> &'static str {
             "Du",
             "Tú",
             "Vous",
-            "Вы",
+            "Вы", "Você", "أنت", "Tu", "आप", "Anda",
         ])
     } else {
         "Nola"
@@ -349,7 +349,7 @@ impl ToolHandler for ConversationHistory {
                     "Chatverlauf",
                     "Historial de la conversación",
                     "Historique de la conversation",
-                    "История беседы",
+                    "История беседы", "Histórico da conversa", "سجل المحادثة", "Cronologia conversazione", "बातचीत का इतिहास", "Riwayat percakapan",
                 ]),
             ),
             Err((code, _)) => ToolExecutionResult::err_structured(
@@ -363,7 +363,7 @@ impl ToolHandler for ConversationHistory {
                     "Prüfe Chat-ID und Zugriff und lies erneut ab dem Anfang.",
                     "Comprueba el ID y el acceso y vuelve a leer desde el inicio.",
                     "Vérifiez l’ID et les droits d’accès, puis reprenez depuis le début.",
-                    "Проверьте ID и доступ, затем прочитайте беседу с начала.",
+                    "Проверьте ID и доступ, затем прочитайте беседу с начала.", "Verifique o ID da conversa e o acesso, e leia novamente desde o início.", "تحقّق من معرّف المحادثة وصلاحية الوصول، ثم اقرأ مجددًا من البداية.", "Verifica l'ID della conversazione e l'accesso, poi leggi di nuovo dall'inizio.", "बातचीत ID और पहुँच की जांच करें, फिर शुरुआत से दोबारा पढ़ें।", "Periksa ID percakapan dan akses, lalu baca kembali dari awal.",
                 ]),
                 None,
             ),

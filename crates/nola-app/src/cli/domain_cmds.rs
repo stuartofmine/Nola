@@ -439,10 +439,10 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             } else if sessions.is_empty() {
                 println!("{}", if search_query.is_some() || workspace_filter.is_some() {
                     locale.pick(["No sessions matched the filter.", "没有符合条件的会话。", "沒有符合條件的工作階段。", "条件に合う会話はありません。", "조건에 맞는 대화가 없습니다.",
-                        "Keine passenden Chats.", "Ningún chat coincide.", "Aucune discussion ne correspond.", "Подходящих чатов нет."])
+                        "Keine passenden Chats.", "Ningún chat coincide.", "Aucune discussion ne correspond.", "Подходящих чатов нет.", "Nenhuma sessão correspondeu ao filtro.", "لم تتطابق أي جلسات مع عامل التصفية.", "Nessuna sessione corrisponde al filtro.", "फ़िल्टर से कोई सत्र मेल नहीं खाया।", "Tidak ada sesi yang cocok dengan filter."])
                 } else {
                     locale.pick(["No sessions recorded yet.", "还没有会话。", "還沒有工作階段。", "会話はまだありません。", "아직 대화가 없습니다.",
-                        "Noch keine Chats.", "Aún no hay chats.", "Aucune discussion pour l’instant.", "Чатов пока нет."])
+                        "Noch keine Chats.", "Aún no hay chats.", "Aucune discussion pour l’instant.", "Чатов пока нет.", "Ainda não há sessões registradas.", "لا توجد جلسات مسجلة بعد.", "Ancora nessuna sessione registrata.", "अभी तक कोई सत्र रिकॉर्ड नहीं किया गया है।", "Belum ada sesi yang tercatat."])
                 });
             } else {
                 // A pipe keeps the English table that scripts already read.
@@ -452,7 +452,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 let head: Vec<&str> = locale.pick([
                     "ID\tUPDATED\tMSGS\tMODEL\tWORKSPACE\tTITLE", "ID\t更新\t消息\t模型\t目录\t标题", "ID\t更新\t訊息\t模型\t目錄\t標題",
                     "ID\t更新\t件数\tモデル\tフォルダー\tタイトル", "ID\t수정\t메시지\t모델\t폴더\t제목", "ID\tGEÄNDERT\tNACHR.\tMODELL\tORDNER\tTITEL",
-                    "ID\tCAMBIO\tMSJS\tMODELO\tCARPETA\tTÍTULO", "ID\tMODIFIÉ\tMSGS\tMODÈLE\tDOSSIER\tTITRE", "ID\tИЗМЕНЁН\tСООБЩ.\tМОДЕЛЬ\tПАПКА\tНАЗВАНИЕ",
+                    "ID\tCAMBIO\tMSJS\tMODELO\tCARPETA\tTÍTULO", "ID\tMODIFIÉ\tMSGS\tMODÈLE\tDOSSIER\tTITRE", "ID\tИЗМЕНЁН\tСООБЩ.\tМОДЕЛЬ\tПАПКА\tНАЗВАНИЕ", "ID\tATUALIZADA\tMSGS\tMODELO\tWORKSPACE\tTÍTULO", "ID\tمحدّث\tالرسائل\tالنموذج\tمساحة العمل\tالعنوان", "ID\tAGGIORNATA\tMSG\tMODELLO\tWORKSPACE\tTITOLO", "ID\tअपडेट किया गया\tसंदेश\tमॉडल\tवर्कस्पेस\tशीर्षक", "ID\tDIPERBARUI\tPESAN\tMODEL\tWORKSPACE\tJUDUL",
                 ]).split('\t').collect();
                 let count_width = crate::tui::str_display_width(head[2]).max(4);
                 let count = |text: &str| format!("{}{text}", " ".repeat(count_width.saturating_sub(crate::tui::str_display_width(text))));

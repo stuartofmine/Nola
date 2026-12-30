@@ -2159,7 +2159,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let message = try XCTUnwrap(pendingMessage)
         XCTAssertFalse(message.contains(requestID))
         let pendingKey = "The result is still unconfirmed. Refresh before trying again."
-        for language in ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"] {
+        for language in ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru", "pt-BR", "ar", "it", "hi", "id"] {
             let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
             let localized = try XCTUnwrap(Bundle(path: path))
             let text = localized.localizedString(forKey: pendingKey, value: "__missing__", table: nil)

@@ -479,12 +479,19 @@ a.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:
     "es":ok?["Inicio de sesión en ChatGPT completado","Volviendo a Nola automáticamente. Si no cambia, pulsa abajo.","Volver a Nola"]:["Autorización de ChatGPT incompleta","Vuelve a Nola para revisar o reintentar.","Volver a Nola"],
     "fr":ok?["Connexion ChatGPT terminée","Retour automatique vers Nola. Sinon, cliquez ci-dessous.","Retourner à Nola"]:["Autorisation ChatGPT incomplète","Revenez dans Nola pour réessayer.","Retourner à Nola"],
     "ru":ok?["Вход в ChatGPT завершён","Автоматический возврат в Nola. Если окно не открылось, нажмите ниже.","Вернуться в Nola"]:["Авторизация ChatGPT не завершена","Вернитесь в Nola и попробуйте снова.","Вернуться в Nola"],
+    "pt-BR":ok?["Login no ChatGPT concluído","Voltando para o Nola automaticamente. Se não abrir, clique abaixo.","Voltar ao Nola"]:["Login no ChatGPT incompleto","Volte ao Nola para revisar ou tentar novamente.","Voltar ao Nola"],
+    "ar":ok?["اكتمل تسجيل الدخول إلى ChatGPT","جارٍ العودة إلى Nola تلقائيًا. إذا لم يُفتح Nola، فانقر أدناه.","العودة إلى Nola"]:["تسجيل الدخول إلى ChatGPT غير مكتمل","عُد إلى Nola للمراجعة أو المحاولة مرة أخرى.","العودة إلى Nola"],
+    "it":ok?["Accesso a ChatGPT completato","Ritorno automatico a Nola. Se non si apre, fai clic qui sotto.","Torna a Nola"]:["Accesso a ChatGPT incompleto","Torna a Nola per controllare o riprovare.","Torna a Nola"],
+    "hi":ok?["ChatGPT साइन-इन पूरा हुआ","स्वतः Nola पर वापस जा रहे हैं। यदि Nola नहीं खुलता है, तो नीचे क्लिक करें।","Nola पर लौटें"]:["ChatGPT साइन-इन अधूरा है","जांचने या फिर से प्रयास करने के लिए Nola पर लौटें।","Nola पर लौटें"],
+    "id":ok?["Masuk ChatGPT selesai","Kembali ke Nola secara otomatis. Jika Nola tidak terbuka, klik di bawah.","Kembali ke Nola"]:["Masuk ChatGPT belum selesai","Kembali ke Nola untuk meninjau atau mencoba lagi.","Kembali ke Nola"],
     "en":ok?["ChatGPT sign-in complete","Returning to Nola automatically. If Nola does not open, click below.","Return to Nola"]:["ChatGPT sign-in incomplete","Return to Nola to review or try again.","Return to Nola"]
   }};
   var lang=(navigator.language||"en").toLowerCase();
-  var key=lang.indexOf("zh")===0?(/hant|tw|hk|mo/.test(lang)?"zh-Hant":"zh-Hans"):(copy[lang.split("-")[0]]?lang.split("-")[0]:"en");
+  var base=lang.split("-")[0];
+  var key=lang.indexOf("zh")===0?(/hant|tw|hk|mo/.test(lang)?"zh-Hant":"zh-Hans"):(base==="pt"?"pt-BR":(base==="in"?"id":(copy[base]?base:"en")));
   var c=copy[key]||copy.en;
   document.documentElement.lang=key;
+  document.documentElement.dir=key==="ar"?"rtl":"ltr";
   document.getElementById("t").textContent=c[0];
   document.getElementById("d").textContent=c[1];
   var btn=document.getElementById("b");

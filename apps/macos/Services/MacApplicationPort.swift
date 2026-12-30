@@ -76,6 +76,8 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
         let lower = normalized.lowercased()
         let zhKey = (lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo")) ? "zh-Hant" : (lower.hasPrefix("zh") ? "zh-Hans" : nil)
         if let zhKey, let value = titleI18n[zhKey], !value.isEmpty { return value }
+        if lower.hasPrefix("pt"), let value = titleI18n["pt-BR"], !value.isEmpty { return value }
+        if lower.hasPrefix("in"), let value = titleI18n["id"], !value.isEmpty { return value }
         if let base = normalized.split(separator: "-").first.map(String.init),
            let value = titleI18n[base] ?? titleI18n[base.lowercased()], !value.isEmpty { return value }
         return titleI18n["en"].flatMap { $0.isEmpty ? nil : $0 } ?? title

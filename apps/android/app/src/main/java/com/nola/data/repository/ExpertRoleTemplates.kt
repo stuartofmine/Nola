@@ -33,6 +33,8 @@ fun expertRoleText(value: Map<String, String>, languageTag: String): String {
     val scriptFallback = when {
         lower.startsWith("zh-hant") || lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" -> "zh-Hant"
         lower.startsWith("zh-hans") || lower == "zh-cn" || lower == "zh-sg" -> "zh-Hans"
+        lower == "pt" || lower.startsWith("pt-") -> "pt-BR"
+        lower == "in" || lower.startsWith("in-") -> "id"
         else -> null
     }
     return value[normalized]

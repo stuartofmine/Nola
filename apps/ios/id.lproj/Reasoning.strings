@@ -1,0 +1,13 @@
+/* id Localizations for Nola */
+"reasoning.effort.title" = "Upaya berpikir";
+"reasoning.effort.automatic" = "Default penyedia";
+"reasoning.effort.none" = "Tidak ada";
+"reasoning.effort.minimal" = "Minimal";
+"reasoning.effort.low" = "Rendah";
+"reasoning.effort.medium" = "Sedang";
+"reasoning.effort.high" = "Tinggi";
+"reasoning.effort.xhigh" = "Ekstra tinggi";
+"reasoning.effort.max" = "Maksimum";
+"reasoning.effort.fast" = "Cepat";
+"reasoning.effort.balanced" = "Seimbang";
+"reasoning.effort.detailed" = "Terperinci";

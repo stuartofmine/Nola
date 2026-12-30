@@ -115,13 +115,13 @@ fn read(patch: &str) -> Vec<Patch> {
 
 fn state(mark: char, locale: TuiLocale) -> (&'static str, &'static str) {
     let (tone, words) = match mark {
-        'A' => ("added", ["Added", "已新增", "已新增", "追加", "추가됨", "Hinzugefügt", "Añadido", "Ajouté", "Добавлен"]),
-        'D' => ("deleted", ["Deleted", "已删除", "已刪除", "削除", "삭제됨", "Gelöscht", "Eliminado", "Supprimé", "Удалён"]),
-        'R' => ("renamed", ["Renamed", "已重命名", "已重新命名", "名前変更", "이름 변경됨", "Umbenannt", "Renombrado", "Renommé", "Переименован"]),
-        'C' => ("renamed", ["Copied", "已复制", "已複製", "コピー", "복사됨", "Kopiert", "Copiado", "Copié", "Скопирован"]),
-        'U' => ("added", ["Untracked", "未跟踪", "未追蹤", "未追跡", "추적 안 됨", "Unverfolgt", "Sin seguimiento", "Non suivi", "Неотслеживаемый"]),
-        '!' => ("conflicted", ["Conflict", "冲突", "衝突", "競合", "충돌", "Konflikt", "En conflicto", "En conflit", "Конфликт"]),
-        _ => ("modified", ["Modified", "已修改", "已修改", "変更", "수정됨", "Geändert", "Modificado", "Modifié", "Изменён"]),
+        'A' => ("added", ["Added", "已新增", "已新增", "追加", "추가됨", "Hinzugefügt", "Añadido", "Ajouté", "Добавлен", "Adicionado", "تمت الإضافة", "Aggiunto", "जोड़ा गया", "Ditambahkan"]),
+        'D' => ("deleted", ["Deleted", "已删除", "已刪除", "削除", "삭제됨", "Gelöscht", "Eliminado", "Supprimé", "Удалён", "Excluído", "تم الحذف", "Eliminato", "हटाया गया", "Dihapus"]),
+        'R' => ("renamed", ["Renamed", "已重命名", "已重新命名", "名前変更", "이름 변경됨", "Umbenannt", "Renombrado", "Renommé", "Переименован", "Renomeado", "تمت إعادة التسمية", "Rinominato", "नाम बदला गया", "Nama diubah"]),
+        'C' => ("renamed", ["Copied", "已复制", "已複製", "コピー", "복사됨", "Kopiert", "Copiado", "Copié", "Скопирован", "Copiado", "تم النسخ", "Copiato", "कॉपी किया गया", "Disalin"]),
+        'U' => ("added", ["Untracked", "未跟踪", "未追蹤", "未追跡", "추적 안 됨", "Unverfolgt", "Sin seguimiento", "Non suivi", "Неотслеживаемый", "Não rastreado", "غير متتبّع", "Non tracciato", "अनट्रैक्ड", "Tidak dilacak"]),
+        '!' => ("conflicted", ["Conflict", "冲突", "衝突", "競合", "충돌", "Konflikt", "En conflicto", "En conflit", "Конфликт", "Conflito", "تعارض", "Conflitto", "विरोध", "Konflik"]),
+        _ => ("modified", ["Modified", "已修改", "已修改", "変更", "수정됨", "Geändert", "Modificado", "Modifié", "Изменён", "Modificado", "معدّل", "Modificato", "संशोधित", "Diubah"]),
     };
     (tone, locale.pick(words))
 }
@@ -135,24 +135,24 @@ fn row(group: &str, path: &str, mark: char, patch: Option<&Patch>, locale: TuiLo
             "This is a binary file. There is no text to show.", "这是二进制文件，没有可显示的文字。", "這是二進位檔案，沒有可顯示的文字。",
             "バイナリファイルのため、表示できるテキストはありません。", "바이너리 파일이라 표시할 텍스트가 없습니다.",
             "Dies ist eine Binärdatei. Es gibt keinen Text zum Anzeigen.", "Es un archivo binario. No hay texto que mostrar.",
-            "Ce fichier est binaire. Il n’y a pas de texte à afficher.", "Это двоичный файл, текста для показа нет."],
+            "Ce fichier est binaire. Il n’y a pas de texte à afficher.", "Это двоичный файл, текста для показа нет.", "Este é um arquivo binário. Não há texto para exibir.", "هذا ملف ثنائي. لا يوجد نص لعرضه.", "Questo è un file binario. Non c'è testo da mostrare.", "यह एक बाइनरी फ़ाइल है। दिखाने के लिए कोई टेक्स्ट नहीं है।", "Ini adalah file biner. Tidak ada teks yang dapat ditampilkan."],
         Some(patch) if patch.from.is_some() => [
             "Only the name or the place changed.", "只改了名称或位置。", "只改了名稱或位置。", "名前または場所だけが変わりました。", "이름이나 위치만 바뀌었습니다.",
-            "Nur der Name oder der Ort hat sich geändert.", "Solo cambió el nombre o la ubicación.", "Seul le nom ou l’emplacement a changé.", "Изменилось только имя или расположение."],
+            "Nur der Name oder der Ort hat sich geändert.", "Solo cambió el nombre o la ubicación.", "Seul le nom ou l’emplacement a changé.", "Изменилось только имя или расположение.", "Apenas o nome ou o local foi alterado.", "تغيّر الاسم أو المكان فقط.", "È cambiato solo il nome o il luogo.", "केवल नाम या स्थान बदला है।", "Hanya nama atau tempat yang berubah."],
         Some(patch) if patch.mark == 'A' => [
             "The new file is empty.", "新文件是空的。", "新檔案是空的。", "新しいファイルは空です。", "새 파일이 비어 있습니다.",
-            "Die neue Datei ist leer.", "El archivo nuevo está vacío.", "Le nouveau fichier est vide.", "Новый файл пуст."],
+            "Die neue Datei ist leer.", "El archivo nuevo está vacío.", "Le nouveau fichier est vide.", "Новый файл пуст.", "O novo arquivo está vazio.", "الملف الجديد فارغ.", "Il nuovo file è vuoto.", "नई फ़ाइल खाली है।", "File baru kosong."],
         Some(_) => [
             "The text did not change.", "文字内容没有变化。", "文字內容沒有變化。", "テキストの変更はありません。", "텍스트는 바뀌지 않았습니다.",
-            "Der Text hat sich nicht geändert.", "El texto no cambió.", "Le texte n’a pas changé.", "Текст не изменился."],
+            "Der Text hat sich nicht geändert.", "El texto no cambió.", "Le texte n’a pas changé.", "Текст не изменился.", "O texto não foi alterado.", "لم يتغير النص.", "Il testo non è cambiato.", "टेक्स्ट में कोई बदलाव नहीं हुआ।", "Teks tidak berubah."],
         // Git lists each new file. Only a folder with a repository of its own stays a folder.
         None if path.ends_with('/') => [
             "This folder is a Git repository of its own.", "这个文件夹是一个独立的 Git 仓库。", "這個資料夾是一個獨立的 Git 儲存庫。", "このフォルダーは独立した Git リポジトリです。",
             "이 폴더는 별도의 Git 저장소입니다.", "Dieser Ordner ist ein eigenes Git-Repository.", "Esta carpeta es un repositorio Git independiente.",
-            "Ce dossier est un dépôt Git à part entière.", "Эта папка — отдельный репозиторий Git."],
+            "Ce dossier est un dépôt Git à part entière.", "Эта папка — отдельный репозиторий Git.", "Esta pasta é um repositório Git próprio.", "هذا المجلد مستودع Git مستقل بذاته.", "Questa cartella è un repository Git indipendente.", "यह फ़ोल्डर अपने आप में एक अलग Git रिपॉज़िटरी है।", "Folder ini adalah repositori Git tersendiri."],
         None => [
             "Too much to show here.", "内容太多，这里没有显示。", "內容太多，這裡沒有顯示。", "量が多いため、ここには表示していません。", "내용이 많아 여기에 표시하지 않았습니다.",
-            "Zu umfangreich, um es hier anzuzeigen.", "Es demasiado para mostrarlo aquí.", "Trop volumineux pour être affiché ici.", "Слишком много, чтобы показать здесь."],
+            "Zu umfangreich, um es hier anzuzeigen.", "Es demasiado para mostrarlo aquí.", "Trop volumineux pour être affiché ici.", "Слишком много, чтобы показать здесь.", "Conteúdo grande demais para exibir aqui.", "المحتوى أكبر من أن يُعرض هنا.", "Troppo contenuto da mostrare qui.", "यहाँ दिखाने के लिए बहुत अधिक है।", "Terlalu banyak untuk ditampilkan di sini."],
     }));
     json!({
         "id": format!("{group}:{path}"), "path": path, "name": name, "folder": folder, "from": patch.and_then(|patch| patch.from.as_deref()),
@@ -183,11 +183,11 @@ pub(crate) fn workspace(status: &[Value], staged: &str, unstaged: &str, locale: 
     let by_path = |files: &'_ [Patch]| files.iter().enumerate().map(|(at, file)| (file.path.clone(), at)).collect::<HashMap<_, _>>();
     let (staged_at, unstaged_at) = (by_path(&staged), by_path(&unstaged));
     let mut seen = std::collections::HashSet::new();
-    let mut groups: [(&str, [&str; 9], Vec<Value>); 4] = [
-        ("conflicted", ["Conflicts", "冲突", "衝突", "競合", "충돌", "Konflikte", "En conflicto", "En conflit", "Конфликты"], vec![]),
-        ("staged", ["Staged", "已暂存", "已暫存", "ステージ済み", "스테이징됨", "Vorgemerkt", "Preparados", "Indexés", "Подготовленные"], vec![]),
-        ("unstaged", ["Unstaged", "未暂存", "未暫存", "未ステージ", "스테이징 안 됨", "Nicht vorgemerkt", "Sin preparar", "Non indexés", "Неподготовленные"], vec![]),
-        ("untracked", ["Untracked", "未跟踪", "未追蹤", "未追跡", "추적 안 됨", "Unverfolgt", "Sin seguimiento", "Non suivis", "Неотслеживаемые"], vec![]),
+    let mut groups: [(&str, [&str; 14], Vec<Value>); 4] = [
+        ("conflicted", ["Conflicts", "冲突", "衝突", "競合", "충돌", "Konflikte", "En conflicto", "En conflit", "Конфликты", "Conflitos", "التعارضات", "Conflitti", "टकराव", "Konflik"], vec![]),
+        ("staged", ["Staged", "已暂存", "已暫存", "ステージ済み", "스테이징됨", "Vorgemerkt", "Preparados", "Indexés", "Подготовленные", "Preparado", "مجهّز", "Preparato", "स्टेज किया गया", "Di-stage"], vec![]),
+        ("unstaged", ["Unstaged", "未暂存", "未暫存", "未ステージ", "스테이징 안 됨", "Nicht vorgemerkt", "Sin preparar", "Non indexés", "Неподготовленные", "Não preparado", "غير مُعدّ", "Non in stage", "अनस्टेज्ड", "Belum di-stage"], vec![]),
+        ("untracked", ["Untracked", "未跟踪", "未追蹤", "未追跡", "추적 안 됨", "Unverfolgt", "Sin seguimiento", "Non suivis", "Неотслеживаемые", "Não rastreado", "غير متتبّع", "Non tracciato", "अनट्रैक्ड", "Tidak dilacak"], vec![]),
     ];
     let mut put = |group: usize, path: &str, mark: char, patch: Option<&Patch>| {
         let name = groups[group].0;
@@ -218,7 +218,7 @@ pub(crate) fn workspace(status: &[Value], staged: &str, unstaged: &str, locale: 
     json!({
         "count": count, "added": sum("added"), "removed": sum("removed"),
         "summary": locale.pick(["Files changed: {}", "{} 个变更文件", "{} 個變更檔案", "{} 件の変更ファイル", "변경된 파일 {}개",
-            "Geänderte Dateien: {}", "Archivos modificados: {}", "Fichiers modifiés : {}", "Изменено файлов: {}"]).replace("{}", &count.to_string()),
+            "Geänderte Dateien: {}", "Archivos modificados: {}", "Fichiers modifiés : {}", "Изменено файлов: {}", "Arquivos alterados: {}", "الملفات المعدّلة: {}", "File modificati: {}", "बदली गई फ़ाइलें: {}", "File yang diubah: {}"]).replace("{}", &count.to_string()),
         "groups": groups.iter().filter(|group| !group.2.is_empty())
             .map(|(id, label, files)| json!({"id": id, "label": locale.pick(*label), "files": files})).collect::<Vec<_>>(),
     })

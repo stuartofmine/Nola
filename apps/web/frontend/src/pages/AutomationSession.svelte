@@ -20,6 +20,11 @@
         es: 'Continuar en el chat',
         fr: 'Continuer dans le chat',
         ru: 'Продолжить в чате',
+        'pt-BR': 'Continuar no chat',
+        ar: 'المتابعة في المحادثة',
+        it: 'Continua nella chat',
+        hi: 'चैट में जारी रखें',
+        id: 'Lanjutkan di Obrolan',
     };
 
     const api = workspacePageApi(base);

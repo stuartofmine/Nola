@@ -191,7 +191,8 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
             key: "reading_font.title",
             zhHans: "正文字体", zhHant: "正文字體", en: "Reading Font",
             ja: "本文フォント", ko: "본문 글꼴", de: "Leseschrift",
-            es: "Fuente de lectura", fr: "Police de lecture", ru: "Шрифт текста"
+            es: "Fuente de lectura", fr: "Police de lecture", ru: "Шрифт текста",
+            ptBR: "Fonte de leitura", ar: "خط القراءة", it: "Font di lettura", hi: "पठन फ़ॉन्ट", id: "Font Bacaan"
         )
     }
 
@@ -200,7 +201,8 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
             key: "ui_font.title",
             zhHans: "界面字体", zhHant: "介面字體", en: "Interface Font",
             ja: "UIフォント", ko: "인터페이스 글꼴", de: "Oberflächenschrift",
-            es: "Fuente de interfaz", fr: "Police d'interface", ru: "Шрифт интерфейса"
+            es: "Fuente de interfaz", fr: "Police d'interface", ru: "Шрифт интерфейса",
+            ptBR: "Fonte da interface", ar: "خط الواجهة", it: "Font interfaccia", hi: "इंटरफ़ेस फ़ॉन्ट", id: "Font Antarmuka"
         )
     }
 
@@ -211,21 +213,24 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
                 key: "reading_font.system",
                 zhHans: "跟随系统（默认）", zhHant: "跟隨系統（預設）", en: "System (Default)",
                 ja: "システム（デフォルト）", ko: "시스템(기본값)", de: "System (Standard)",
-                es: "Sistema (predeterminado)", fr: "Système (par défaut)", ru: "Системный (по умолчанию)"
+                es: "Sistema (predeterminado)", fr: "Système (par défaut)", ru: "Системный (по умолчанию)",
+                ptBR: "Sistema (Padrão)", ar: "النظام (افتراضي)", it: "Sistema (Predefinito)", hi: "सिस्टम (डिफ़ॉल्ट)", id: "Sistem (Default)"
             )
         case .serif:
             Self.localizedText(
                 key: "reading_font.serif",
                 zhHans: "衬线体", zhHant: "襯線體", en: "Serif",
                 ja: "明朝・セリフ", ko: "세리프", de: "Serifen",
-                es: "Serif", fr: "Serif", ru: "С засечками"
+                es: "Serif", fr: "Serif", ru: "С засечками",
+                ptBR: "Serifa", ar: "سيريف", it: "Serif", hi: "सेरिफ़", id: "Serif"
             )
         case .mono:
             Self.localizedText(
                 key: "reading_font.mono",
                 zhHans: "等宽字体", zhHant: "等寬字體", en: "Monospace",
                 ja: "等幅", ko: "고정폭", de: "Monospace",
-                es: "Monoespaciada", fr: "Chasse fixe", ru: "Моноширинный"
+                es: "Monoespaciada", fr: "Chasse fixe", ru: "Моноширинный",
+                ptBR: "Monoespaçada", ar: "أحادي العرض", it: "Monospazio", hi: "मोनोस्पेस", id: "Monospace"
             )
         }
     }
@@ -233,7 +238,8 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
     private static func localizedText(
         key: String,
         zhHans: String, zhHant: String, en: String,
-        ja: String, ko: String, de: String, es: String, fr: String, ru: String
+        ja: String, ko: String, de: String, es: String, fr: String, ru: String,
+        ptBR: String, ar: String, it: String, hi: String, id: String
     ) -> String {
         let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
         let fallback: String
@@ -253,6 +259,16 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
             fallback = fr
         } else if lang.hasPrefix("ru") {
             fallback = ru
+        } else if lang.hasPrefix("pt") {
+            fallback = ptBR
+        } else if lang.hasPrefix("ar") {
+            fallback = ar
+        } else if lang.hasPrefix("it") {
+            fallback = it
+        } else if lang.hasPrefix("hi") {
+            fallback = hi
+        } else if lang.hasPrefix("id") || lang.hasPrefix("in") {
+            fallback = id
         } else {
             fallback = en
         }
@@ -331,6 +347,11 @@ nonisolated enum AppleRemoteHostTimeoutPreference {
         if lang.hasPrefix("es") { return "Tiempo de espera del Host" }
         if lang.hasPrefix("fr") { return "Délai de connexion à l’hôte" }
         if lang.hasPrefix("ru") { return "Таймаут подключения к хосту" }
+        if lang.hasPrefix("pt") { return "Tempo limite de conexão do Host" }
+        if lang.hasPrefix("ar") { return "مهلة اتصال المضيف" }
+        if lang.hasPrefix("it") { return "Timeout connessione host" }
+        if lang.hasPrefix("hi") { return "होस्ट कनेक्शन टाइमआउट" }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Batas Waktu Koneksi Host" }
         return "Host Connection Timeout"
     }
 }
@@ -375,6 +396,11 @@ nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
         if lang.hasPrefix("es") { return "Tamaño de fuente" }
         if lang.hasPrefix("fr") { return "Taille de police" }
         if lang.hasPrefix("ru") { return "Размер шрифта" }
+        if lang.hasPrefix("pt") { return "Tamanho da fonte" }
+        if lang.hasPrefix("ar") { return "حجم الخط" }
+        if lang.hasPrefix("it") { return "Dimensione carattere" }
+        if lang.hasPrefix("hi") { return "फ़ॉन्ट आकार" }
+        if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Ukuran Font" }
         return "Font Size"
     }
 
@@ -392,6 +418,11 @@ nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
             if lang.hasPrefix("es") { return "Pequeño" }
             if lang.hasPrefix("fr") { return "Petite" }
             if lang.hasPrefix("ru") { return "Мелкий" }
+            if lang.hasPrefix("pt") { return "Pequena" }
+            if lang.hasPrefix("ar") { return "صغير" }
+            if lang.hasPrefix("it") { return "Piccolo" }
+            if lang.hasPrefix("hi") { return "छोटा" }
+            if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Kecil" }
             return "Small"
         case .standard:
             if isZhHant { return "標準（預設）" }
@@ -402,6 +433,11 @@ nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
             if lang.hasPrefix("es") { return "Estándar" }
             if lang.hasPrefix("fr") { return "Standard" }
             if lang.hasPrefix("ru") { return "Обычный" }
+            if lang.hasPrefix("pt") { return "Padrão" }
+            if lang.hasPrefix("ar") { return "قياسي" }
+            if lang.hasPrefix("it") { return "Standard" }
+            if lang.hasPrefix("hi") { return "मानक" }
+            if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Standar" }
             return "Standard"
         case .large:
             if isZhHant { return "大" }
@@ -412,6 +448,11 @@ nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
             if lang.hasPrefix("es") { return "Grande" }
             if lang.hasPrefix("fr") { return "Grande" }
             if lang.hasPrefix("ru") { return "Крупный" }
+            if lang.hasPrefix("pt") { return "Grande" }
+            if lang.hasPrefix("ar") { return "كبير" }
+            if lang.hasPrefix("it") { return "Grande" }
+            if lang.hasPrefix("hi") { return "बड़ा" }
+            if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Besar" }
             return "Large"
         case .extraLarge:
             if isZhHant { return "特大" }
@@ -422,6 +463,11 @@ nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
             if lang.hasPrefix("es") { return "Muy grande" }
             if lang.hasPrefix("fr") { return "Très grande" }
             if lang.hasPrefix("ru") { return "Очень крупный" }
+            if lang.hasPrefix("pt") { return "Extra grande" }
+            if lang.hasPrefix("ar") { return "كبير جدًا" }
+            if lang.hasPrefix("it") { return "Molto grande" }
+            if lang.hasPrefix("hi") { return "अतिरिक्त बड़ा" }
+            if lang.hasPrefix("id") || lang.hasPrefix("in") { return "Sangat Besar" }
             return "Extra Large"
         }
     }
