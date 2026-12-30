@@ -42,6 +42,7 @@ import com.nola.R
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
+import kotlinx.coroutines.delay
 
 // Design Tokens — matching iOS DesignSystem.swift
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
@@ -274,10 +275,12 @@ fun NolaTopAppBar(
     }
 }
 
-/** "Just now", then the platform's relative time. */
+/** "Just now", then the platform's relative time. It moves on while the page stays open. */
 @Composable
 internal fun nolaRelativeTime(timestampMs: Long): String {
-    val now = System.currentTimeMillis()
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(DateUtils.MINUTE_IN_MILLIS); minute++ } }
+    val now = remember(timestampMs, minute) { System.currentTimeMillis() }
     return if (now - timestampMs in 0 until DateUtils.MINUTE_IN_MILLIS) stringResource(R.string.host_time_just_now)
     else DateUtils.getRelativeTimeSpanString(timestampMs, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }

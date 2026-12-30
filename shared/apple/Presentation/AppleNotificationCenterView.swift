@@ -355,7 +355,9 @@ struct AppleNotificationCenterView: View {
                 HStack(spacing: 5) {
                     deliveryStatusLabel(item, colorForDelivered: .secondary)
                     Spacer(minLength: 4)
-                    Text(AppleNotificationDateFormat.relative(item.date)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    TimelineView(.everyMinute) { _ in
+                        Text(AppleNotificationDateFormat.relative(item.date)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
                 }
             }
             if item.conversationID != nil {
@@ -690,7 +692,9 @@ struct AppleNotificationCenterView: View {
                     if let body = entity.body, !body.isEmpty {
                         Text(NSLocalizedString(body, value: body, comment: "Notification body")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    Text("\(source.label) · \(AppleNotificationDateFormat.relative(entity.createdAt))").font(.caption).foregroundStyle(.secondary)
+                    TimelineView(.everyMinute) { _ in
+                        Text("\(source.label) · \(AppleNotificationDateFormat.relative(entity.createdAt))").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.vertical, 4)

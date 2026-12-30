@@ -274,7 +274,8 @@ private struct AppleActivityRow: View {
                             Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         }
                         HStack(spacing: 6) {
-                            if !origin.isEmpty { Text(origin).lineLimit(1) }
+                            // "Now" moves on while the page stays open.
+                            if !origin.isEmpty { TimelineView(.everyMinute) { _ in Text(origin).lineLimit(1) } }
                             if running { Text(entry.date, style: .timer).monospacedDigit() }
                         }
                         .font(.caption).foregroundStyle(.secondary)

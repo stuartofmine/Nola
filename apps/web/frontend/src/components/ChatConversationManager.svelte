@@ -26,6 +26,7 @@
     import { avatarInitial } from '../lib/avatarInitial';
     import { identitySolid } from '../lib/identityColors';
     import { locale, t } from '../lib/i18n';
+    import { followDay } from '../lib/relativeTime';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { listV2Conversations } from '../lib/v2Chat';
@@ -174,14 +175,14 @@
     }
     function conversationTime(value: string): string {
         const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—';
-        ensureFormatters($locale); const today = new Date();
+        ensureFormatters($locale); followDay(); const today = new Date();
         return date.toDateString() === today.toDateString() ? fmtTodayTime!.format(date) : date.getFullYear() !== today.getFullYear() ? fmtMonthDayYear!.format(date) : fmtMonthDay!.format(date);
     }
     function conversationFullTime(value: string): string { const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—'; ensureFormatters($locale); return fmtFullDateTime!.format(date); }
     function conversationGroup(conversation: ChatConversation): string {
         if (conversation.isPinned) return t($locale, 'chatConversations.pinned');
         if (layout === 'sidebar') return t($locale, 'chatConversations.recent');
-        ensureFormatters($locale);
+        ensureFormatters($locale); followDay();
         const date = new Date(conversation.updatedAt), today = new Date(), yesterday = new Date(); yesterday.setDate(today.getDate() - 1);
         if (date.toDateString() === today.toDateString()) return fmtRelDay!.format(0, 'day');
         if (date.toDateString() === yesterday.toDateString()) return fmtRelDay!.format(-1, 'day');
