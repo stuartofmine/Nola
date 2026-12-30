@@ -6,10 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -452,13 +451,14 @@ internal fun ExpertManagementPanel(
                         onSearch = { focusManager.clearFocus() }, onClear = { searchQuery = "" }, modifier = Modifier.padding(bottom = 12.dp))
                 }
                 if (unaddedRoles.isNotEmpty() && catalogReady && directory != null) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 20.dp),
-                        modifier = Modifier.nolaBleed(20.dp).fillMaxWidth().padding(bottom = 14.dp)) {
-                        items(unaddedRoles, key = { it.id }, contentType = { "starter_role_card" }) { role ->
+                    // All cards are as tall as the tallest one.
+                    Row(Modifier.nolaBleed(20.dp).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 14.dp)
+                        .height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (role in unaddedRoles) key(role.id) {
                             val roleTitle = expertRoleText(role.name, language)
                             Surface(
                                 shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.width(224.dp).clickable(enabled = !busy) { beginCreate(role) }.testTag("expert.starter.${role.id}"),
+                                modifier = Modifier.width(224.dp).fillMaxHeight().clickable(enabled = !busy) { beginCreate(role) }.testTag("expert.starter.${role.id}"),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

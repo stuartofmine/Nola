@@ -83,7 +83,7 @@ internal fun PermissionsAndDataSection(
     val words = rememberPermissionStrings()
     var tab by rememberSaveable { mutableStateOf(permissionTabs.first()) }
     LaunchedEffect(Unit) { reload() }
-    NolaSlidingTabs(permissionTabs, tab, title = { words("tab.$it") }, tag = { "permissions.tab.$it" }) { tab = it }
+    NolaSlidingTabs(permissionTabs, tab, title = { words("tab.$it") }, tag = { "permissions.tab.$it" }, modifier = Modifier.padding(top = NolaSpacing.sm)) { tab = it }
     if (failed) Row(Modifier.padding(start = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
         Text(words(if (policy == null) "loadError" else "saveError"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         TextButton(reload) { Text(words("reload")) }

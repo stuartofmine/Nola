@@ -396,7 +396,7 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
         },
-        modifier = Modifier.padding(top = 6.dp),
+        modifier = Modifier.padding(top = NolaSpacing.sm),
         onSelect = onSelect,
     )
 }
