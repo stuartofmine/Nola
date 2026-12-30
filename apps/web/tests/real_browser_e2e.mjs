@@ -9701,18 +9701,18 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         // A new activity filter cannot expose the previous query's clickable cards.
         const rows = "document.querySelectorAll('.activity-list.full .act-card-main, .activity-list.full .act-briefing-row').length";
         assert.ok(await cdp.waitFor(rows, count => count > 0, 10000) > 0, "Core notification should populate the activity list");
-        let activityPaused = false;
+        let paused = 0;
         const watchActivity = ev => {
-            if (JSON.parse(String(ev.data)).method === 'Fetch.requestPaused') activityPaused = true;
+            if (JSON.parse(String(ev.data)).method === 'Fetch.requestPaused') paused++;
         };
         cdp.ws.addEventListener('message', watchActivity);
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/activity', requestStage: 'Response' }] });
         try {
             await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:last-child').click(); true");
-            assert.equal(await cdp.waitFor(rows, count => activityPaused && count === 0, 6000), 0);
-            assert.ok(activityPaused);
+            assert.equal(await cdp.waitFor(rows, count => paused === 1 && count === 0, 6000), 0);
             await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:first-child').click(); true");
-            assert.ok(await cdp.waitFor(rows, count => count > 0, 3000) > 0);
+            // Chrome never answers a request that is on its way to being held when the holding ends.
+            assert.ok(await cdp.waitFor(rows, count => paused === 2 && count > 0, 3000) > 0);
         } finally {
             await cdp.send('Fetch.disable');
             cdp.ws.removeEventListener('message', watchActivity);
@@ -9792,7 +9792,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const card = cards.find((c) => c.innerText.includes('E2E Telegram Channel'));
                 if (!card) return false;
                 const btns = Array.from(card.querySelectorAll('.im-channel-actions button'));
-                if (btns.length < 2) return false;
+                if (btns.length < 2 || btns[1].disabled) return false;
                 btns[1].click();
                 return true;
             })()`,

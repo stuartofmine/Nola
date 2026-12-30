@@ -498,7 +498,7 @@
     }
 
     async function open(channel?: Channel, preferredKind?: string, initialTab: 'config' | 'history' = 'config') {
-        if (busy || editing || workerLoading) return;
+        if (busy || editing) return;
         const snapshot = channel ? $state.snapshot(channel) : undefined;
         baseline = snapshot ? structuredClone(snapshot) : undefined;
         editing = snapshot ? channelDraft(snapshot) : defaultChannelDraft(preferredKind ?? 'telegram');
@@ -640,7 +640,7 @@
         finally { if (!disposed) saving = false; }
     }
     async function testChannel(channel: Channel) {
-        if (busy || workerLoading || testingId) return;
+        if (busy || testingId) return;
         testingId = channel.connection_id;
         connectionError = '';
         connectionNotice = '';
@@ -722,8 +722,8 @@
 {/snippet}
 
 {#snippet actions()}
-    <RefreshButton loading={channelsLoading} disabled={busy || workerLoading} refresh={loadChannels} />
-    <PageAction primary disabled={busy || workerLoading} onclick={() => open()} label={t($locale, 'messaging.add')} />
+    <RefreshButton loading={channelsLoading} disabled={busy} refresh={loadChannels} />
+    <PageAction primary disabled={busy} onclick={() => open()} label={t($locale, 'messaging.add')} />
 {/snippet}
 
 <section class="im-section" id="channels">
@@ -736,7 +736,7 @@
         <span class="im-eyebrow">{t($locale, 'messaging.quickConnect')}</span>
         <div class="im-quick-grid">
             {#each quickPlatforms as p (p.kind)}
-                <button type="button" class="im-quick-card" disabled={busy || workerLoading} onclick={() => open(undefined, p.kind)}>
+                <button type="button" class="im-quick-card" disabled={busy} onclick={() => open(undefined, p.kind)}>
                     {@render providerIcon(p.kind, 18)}
                     <strong>{t($locale, p.labelKey)}</strong>
                     <span class="im-quick-plus" aria-hidden="true"><PrototypeIcon name="plus" size={15} /></span>
@@ -781,9 +781,9 @@
                         </div>
                     </div>
                     <div class="im-channel-actions">
-                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => open(channel, undefined, 'config')}>{t($locale, 'messaging.configure')}</button>
-                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => open(channel, undefined, 'history')}>{t($locale, 'messaging.tabHistory')}</button>
-                        <button type="button" disabled={busy || workerLoading || !!testingId} onclick={() => void testChannel(channel)}>{t($locale, testingId === channel.connection_id ? 'messaging.testing' : 'messaging.test')}</button>
+                        <button type="button" disabled={busy || !!testingId} onclick={() => open(channel, undefined, 'config')}>{t($locale, 'messaging.configure')}</button>
+                        <button type="button" disabled={busy || !!testingId} onclick={() => open(channel, undefined, 'history')}>{t($locale, 'messaging.tabHistory')}</button>
+                        <button type="button" disabled={busy || !!testingId} onclick={() => void testChannel(channel)}>{t($locale, testingId === channel.connection_id ? 'messaging.testing' : 'messaging.test')}</button>
                     </div>
                 </article>
             {:else}
