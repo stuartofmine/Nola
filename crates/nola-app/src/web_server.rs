@@ -251,7 +251,7 @@ struct WebServerState {
     tailcat_leases: Arc<TailcatLeaseManager>,
     relay_bridge: Arc<crate::relay::desktop_bridge::DesktopRelayBridge>,
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
+    lan_host: Option<crate::lan_discovery::LanHostAnnouncement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,23 +594,12 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     // Start messaging channel worker if enabled in persisted KV settings.
     let _ = reconcile_messaging_worker(&messaging_worker, &store, &suite.workspace_root);
 
-    let (self_lan_host, lan_advertiser) = if !loopback {
-        let advertised_ip = if is_wildcard_bind_host(&host) {
-            crate::lan_discovery::select_best_lan_ipv4()
-        } else {
-            host.parse::<std::net::Ipv4Addr>().ok().filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
-                .or_else(crate::lan_discovery::select_best_lan_ipv4)
-        };
-        if let Some(ip) = advertised_ip {
-            let announcement = crate::lan_discovery::LanHostAnnouncement {
-                host_id: host_id.clone(), name: crate::lan_discovery::local_host_display_name(), ip, port: bound_port,
-                version: env!("CARGO_PKG_VERSION").to_string(), tailcat: tailcat.ingress,
-            };
-            let self_host = announcement.to_discovered_host();
-            let advertiser = crate::lan_discovery::LanDiscoveryAdvertiser::start(announcement);
-            (Some(self_host), Some(advertiser))
-        } else { (None, None) }
-    } else { (None, None) };
+    let lan_host = (!loopback).then(|| crate::lan_discovery::LanHostAnnouncement {
+        host_id: host_id.clone(), name: crate::lan_discovery::local_host_display_name(), port: bound_port,
+        bound: host.parse::<std::net::Ipv4Addr>().ok().filter(|ip| !ip.is_unspecified() && !ip.is_loopback()),
+        version: env!("CARGO_PKG_VERSION").to_string(), tailcat: tailcat.ingress,
+    });
+    let lan_advertiser = lan_host.clone().map(crate::lan_discovery::LanDiscoveryAdvertiser::start);
 
     let (reconciled_runs, reconciled_tasks) = crate::daemon::reconcile_orphaned_runs_on_startup(&store);
     if reconciled_runs > 0 || reconciled_tasks > 0 {
@@ -666,7 +655,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let _ = relay_bridge.reconcile();
 
     let state = Arc::new(WebServerState {
-        worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, self_lan_host.as_ref().map(|h|h.host.clone()), shutdown_flag.clone(), &store),
+        worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, lan_host.clone(), shutdown_flag.clone(), &store),
         store,
         suite,
         ui_dir,
@@ -690,7 +679,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         tailcat_leases: Arc::clone(&tailcat_leases),
         relay_bridge: Arc::clone(&relay_bridge),
         messaging_worker: Arc::clone(&messaging_worker),
-        self_lan_host,
+        lan_host,
     });
     queue_runner::take_over(&state);
     let request_limiter = RequestLimiter::default_limits();
@@ -1105,7 +1094,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/lan/hosts") => {
             let hosts = crate::lan_discovery::merge_discovered_hosts(
                 crate::lan_discovery::discover_lan_hosts(350),
-                state.self_lan_host.clone(),
+                state.lan_host.as_ref().and_then(|host| host.to_discovered_host()),
             );
             reply(req, 200, &json!({"ok": true, "hosts": hosts}));
         }

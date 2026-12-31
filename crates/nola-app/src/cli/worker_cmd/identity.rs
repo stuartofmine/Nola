@@ -33,6 +33,40 @@ pub(super) struct Pin {
     pub(super) address: std::net::SocketAddr,
 }
 
+/// Where hosts answer that have another address than at pairing, by certificate.
+static MOVED: Mutex<BTreeMap<String, std::net::SocketAddr>> = Mutex::new(BTreeMap::new());
+
+impl Pin {
+    /// The same trust with the address that works now, for a process of its own.
+    pub(super) fn now(&self) -> Self {
+        let moved = MOVED.lock().unwrap_or_else(|e| e.into_inner()).get(&self.certificate).copied();
+        Self { certificate: self.certificate.clone(), address: moved.unwrap_or(self.address) }
+    }
+}
+
+/// Every new connection asks for the address, so running tasks follow the host as well.
+struct CurrentAddress(Pin);
+impl reqwest::dns::Resolve for CurrentAddress {
+    fn resolve(&self, _: hyper::client::connect::dns::Name) -> reqwest::dns::Resolving {
+        let address = self.0.now().address;
+        Box::pin(async move { Ok(Box::new(std::iter::once(address)) as reqwest::dns::Addrs) })
+    }
+}
+
+/// The host does not answer. Look for it on this network, where it can have got another
+/// address. Only the paired certificate counts, whatever a device there says about itself.
+pub(super) fn find_host(pin: &Pin) -> bool {
+    let current = pin.now().address;
+    let found = crate::lan_discovery::discover_lan_hosts(1_000).into_iter()
+        .filter_map(|host| Some(std::net::SocketAddr::new(host.host.parse().ok()?, pin.address.port())));
+    let Some(address) = std::iter::once(pin.address).chain(found).filter(|address| *address != current).find(|address| {
+        client(Some(&Pin { certificate: pin.certificate.clone(), address: *address }), Duration::from_secs(3))
+            .and_then(|client| client.get(format!("https://worker.nola.invalid:{}/", address.port())).send().map_err(|e| e.to_string())).is_ok()
+    }) else { return false };
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).insert(pin.certificate.clone(), address);
+    true
+}
+
 pub(super) fn pin(host: &mut String, certificate: String) -> Result<Pin, String> {
     let url = url::Url::parse(host).map_err(|_| "Invalid worker host")?;
     if url.scheme() != "https"
@@ -55,7 +89,10 @@ pub(super) fn pin(host: &mut String, certificate: String) -> Result<Pin, String>
 }
 
 pub(super) fn client(pin: Option<&Pin>, timeout: Duration) -> Result<Client, String> {
-    let mut builder = Client::builder()
+    let mut builder = match pin {
+        Some(pin) => reqwest::blocking::ClientBuilder::from(reqwest::Client::builder().dns_resolver(Arc::new(CurrentAddress(pin.clone())))),
+        None => Client::builder(),
+    }
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
@@ -79,8 +116,7 @@ pub(super) fn client(pin: Option<&Pin>, timeout: Duration) -> Result<Client, Str
             .with_no_client_auth();
         builder = builder
             .use_preconfigured_tls(config)
-            .https_only(true)
-            .resolve("worker.nola.invalid", pin.address);
+            .https_only(true);
     }
     builder
         .build()
@@ -130,13 +166,16 @@ pub(super) fn authenticate(client: &Client, cfg: &mut WorkerCliConfig) -> Result
             .map_err(|_| "Invalid worker identity")?,
     );
     let key = Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_| "Invalid worker identity")?;
-    let exchange = |sig: Option<String>| -> Result<Value, String> {
+    let refused = "Worker authentication failed. Verify the paired host, identity and model source.";
+    let exchange = |sig: Option<String>| -> Result<Value, reqwest::Error> {
         client.post(format!("{}/api/workers/session",cfg.host)).bearer_auth(&cfg.token)
             .json(&json!({"source":cfg.model_source,"key":hex::encode(key.public_key()),"signature":sig}))
             .send().and_then(|r|r.error_for_status()).and_then(|r|r.json::<Value>())
-            .map_err(|_|"Worker authentication failed. Verify the paired host, identity and model source.".into())
     };
-    let challenge = exchange(None)?;
+    let challenge = match exchange(None) {
+        Err(error) if error.status().is_none() && find_host(pin) => exchange(None),
+        answer => answer,
+    }.map_err(|_| refused)?;
     let nonce = challenge["challenge"]
         .as_str()
         .filter(|s| s.len() == 64)
@@ -148,7 +187,7 @@ pub(super) fn authenticate(client: &Client, cfg: &mut WorkerCliConfig) -> Result
         nonce,
     );
     let signature = key.sign(challenge.as_bytes());
-    let response = exchange(Some(hex::encode(signature)))?;
+    let response = exchange(Some(hex::encode(signature))).map_err(|_| refused)?;
     let session = response["session"]
         .as_str()
         .filter(|s| s.len() == 64)

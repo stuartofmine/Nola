@@ -262,17 +262,17 @@ fn read_service_file(dir: &Path, name: &str) -> Option<fs::File> {
     f.metadata().ok()?.is_file().then_some(f)
 }
 
-fn recent_busy_slots(dir: &Path) -> Option<u64> {
+fn recent_health(dir: &Path) -> Option<Value> {
     let heartbeat = read_service_file(dir, "heartbeat.json")?;
     let health: Value = serde_json::from_reader(heartbeat.take(1024)).ok()?;
     let age = nola_types::now_ms().checked_sub(health["at"].as_i64()?)?;
-    (0..30_000).contains(&age).then(|| health["busy"].as_u64().unwrap_or_default())
+    (0..30_000).contains(&age).then_some(health)
 }
 
 pub(crate) fn desktop_worker_slots() -> Option<u64> {
     let dir = home().ok()?.join(".nola/worker-service");
     if !dir.symlink_metadata().ok()?.is_dir() { return None; }
-    let slots = recent_busy_slots(&dir)?;
+    let slots = recent_health(&dir)?["busy"].as_u64().unwrap_or_default();
     let lock = read_service_file(&dir, "supervisor.lock")?;
     if !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) { return None; }
     Some(slots)
@@ -284,9 +284,10 @@ fn summary(p: &Profile, live: bool) -> Result<Value, String> {
     let cert = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(&pin.certificate)
         .map_err(|_| "Invalid certificate")?;
+    let health = if live { recent_health(&dir()?) } else { None };
     // Report the validated target, never an untrusted earlier --host argument.
-    let host = format!("https://{}", pin.address);
-    let slots = if live { recent_busy_slots(&dir()?) } else { None };
+    let host = health.as_ref().and_then(|health| health["host"].as_str()).map_or_else(|| format!("https://{}", pin.address), str::to_owned);
+    let slots = health.map(|health| health["busy"].as_u64().unwrap_or_default());
     let connected = slots.is_some();
     Ok(
         json!({"installed":true,"enabled":p.enabled,"running":live,"connected":connected,"busy":slots.unwrap_or_default(),

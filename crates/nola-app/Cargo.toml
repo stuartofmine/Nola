@@ -37,6 +37,8 @@ hex = { workspace = true }
 libc = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
+# Only names the type in reqwest's resolver trait.
+hyper = { version = "0.14", default-features = false, features = ["client", "http1", "tcp"] }
 ring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
