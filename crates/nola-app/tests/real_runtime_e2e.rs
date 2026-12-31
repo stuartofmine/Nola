@@ -19,6 +19,8 @@ mod worker_assignment;
 mod worker_dialogue;
 #[path = "real_runtime_e2e/worker_lease.rs"]
 mod worker_lease;
+#[path = "real_runtime_e2e/relay_outages.rs"]
+mod relay_outages;
 #[path = "real_runtime_e2e/data_sources.rs"]
 mod data_sources;
 #[path = "real_runtime_e2e/tool_activity.rs"]

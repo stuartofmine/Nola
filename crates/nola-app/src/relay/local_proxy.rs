@@ -22,11 +22,10 @@ use super::crypto::{
     base64url_decode, base64url_encode, build_peer_auth_token, derive_session_key, generate_x25519_keypair,
     open_relay_frame, random_bytes, seal_relay_frame, verify_cap_ticket, RelayEncryptedFrame,
 };
-use super::nats_ws::{relay_ws_to_http_origin, NatsEvent, NatsWsClient};
+use super::nats_ws::{relay_ws_to_http_origin, Gone, NatsEvent, NatsWsClient};
 use super::ParsedRelayPairing;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const ACTIVE_PING_INTERVAL: Duration = Duration::from_secs(25);
 const DEFAULT_FAILBACK_PROBE_MS: u64 = 5 * 60 * 1000;
 
 struct OutboundFrame {
@@ -47,6 +46,25 @@ enum ReplySink {
 struct PendingReply {
     sink: ReplySink,
     chunks: Option<ReplyChunks>,
+    sent: Option<SentFrame>,
+}
+
+/// A relay drops what nobody receives, so a request sent while the computer was reconnecting
+/// is lost without a word. The same sealed frame can go out again: its sequence number
+/// makes the computer carry it out once.
+struct SentFrame {
+    subject: String,
+    wire: Vec<u8>,
+    at: Instant,
+    repeats: u32,
+}
+
+const MAX_REPEATED_FRAME_BYTES: usize = 256 * 1024;
+
+impl PendingReply {
+    fn unanswered(&self) -> bool {
+        self.chunks.is_none() && !matches!(self.sink, ReplySink::Stream { meta_tx: None, .. })
+    }
 }
 
 struct ReplyChunks {
@@ -151,6 +169,7 @@ pub struct RelayPeerSession {
     active_relay_idx: Arc<AtomicUsize>,
     connected: Arc<AtomicBool>,
     force_failover: Arc<AtomicBool>,
+    last_reply: Mutex<Instant>,
     tx_seq: Arc<AtomicU64>,
     inbound_dedup: Mutex<super::desktop_bridge::SeqDedupWindow>,
     response_cache: Mutex<super::blocks::Cache>,
@@ -257,6 +276,7 @@ impl RelayPeerSession {
             active_relay_idx,
             connected,
             force_failover,
+            last_reply: Mutex::new(Instant::now()),
             tx_seq,
             inbound_dedup: Mutex::new(super::desktop_bridge::SeqDedupWindow::new()),
             response_cache: Mutex::default(),
@@ -350,7 +370,7 @@ impl RelayPeerSession {
             if self.stop.load(Ordering::Acquire) {
                 return Err("relay peer session closed".into());
             }
-            pending.insert(id.clone(), PendingReply { sink, chunks: None });
+            pending.insert(id.clone(), PendingReply { sink, chunks: None, sent: None });
         }
         let request = PendingRequest {
             id,
@@ -400,8 +420,11 @@ impl RelayPeerSession {
             return Err("relay request timed out".into());
         }
         let started = Instant::now();
-        let (tx, rx) = mpsc::channel();
-        let _request = self.enqueue_request(subject, payload, ReplySink::Unary(tx))?;
+        // A read that a dropped connection cut off is asked once more on the next one.
+        // Anything else may have been carried out already.
+        let mut again = (payload["method"] == "GET").then(|| (subject.clone(), payload.clone()));
+        let (tx, mut rx) = mpsc::channel();
+        let mut _request = self.enqueue_request(subject, payload, ReplySink::Unary(tx))?;
         loop {
             let left = timeout.saturating_sub(started.elapsed());
             if left.is_zero() {
@@ -415,7 +438,11 @@ impl RelayPeerSession {
             match reply {
                 Ok(result) => return result,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("relay peer session closed".into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let (subject, payload) = again.take().ok_or("relay peer session closed")?;
+                    let (tx, next) = mpsc::channel();
+                    (_request, rx) = (self.enqueue_request(subject, payload, ReplySink::Unary(tx))?, next);
+                }
             }
         }
     }
@@ -645,8 +672,7 @@ impl RelayPeerSession {
                 let _ = tx.send(Ok(()));
             }
 
-            let mut last_ping = Instant::now();
-            let mut last_probe = Instant::now();
+            let (mut last_probe, mut last_repeat) = (Instant::now(), Instant::now());
             let mut prefer_next_relay = false;
 
             while !self.stop.load(Ordering::Acquire) {
@@ -687,15 +713,29 @@ impl RelayPeerSession {
                         write_failed = true;
                         break;
                     }
+                    if out.payload["kind"] != "http.abort" && wire.len() <= MAX_REPEATED_FRAME_BYTES {
+                        let id = out.payload["req_id"].as_str().unwrap_or_default();
+                        if let Some(entry) = self.pending.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
+                            entry.sent = Some(SentFrame { subject: out.subject, wire, at: Instant::now(), repeats: 0 });
+                        }
+                    }
+                }
+                if last_repeat.elapsed() >= Duration::from_secs(1) {
+                    last_repeat = Instant::now();
+                    let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    for entry in pending.values_mut().filter(|entry| entry.unanswered()) {
+                        // After 5, 10, 20 and 40 seconds.
+                        let Some(sent) = entry.sent.as_mut().filter(|s| s.repeats < 4 && s.at.elapsed().as_secs() >= 5 << s.repeats) else { continue };
+                        sent.repeats += 1;
+                        write_failed |= client.publish(&sent.subject, &sent.wire).is_err();
+                    }
                 }
                 if write_failed {
                     break;
                 }
-                if last_ping.elapsed() >= ACTIVE_PING_INTERVAL {
-                    if client.send_ping().is_err() {
-                        break;
-                    }
-                    last_ping = Instant::now();
+                if let Err(gone) = client.check_alive() {
+                    prefer_next_relay = gone == Gone::Silent;
+                    break;
                 }
                 // Background probe of higher-priority relays when degraded (r2/r3) and idle.
                 if idx > 0 && last_probe.elapsed() >= probe_interval {
@@ -771,6 +811,7 @@ impl RelayPeerSession {
         {
             return;
         }
+        *self.last_reply.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let Ok(msg) = serde_json::from_slice::<Value>(&plain) else {
             return;
         };
@@ -820,7 +861,7 @@ impl RelayPeerSession {
                 }
                 chunks.parts.insert(idx, data);
                 if chunks.parts.len() == total {
-                    let Some(PendingReply { sink, chunks: Some(chunks) }) = pending.remove(req_id) else { return };
+                    let Some(PendingReply { sink, chunks: Some(chunks), .. }) = pending.remove(req_id) else { return };
                     drop(pending);
                     let mut full = Vec::with_capacity(chunks.parts.values().map(Vec::len).sum());
                     for i in 0..total {
@@ -1103,6 +1144,7 @@ fn handle_proxy_http(
         return;
     }
 
+    let asked_at = Instant::now();
     match session.request_unary(subject, payload, Duration::from_secs(60)) {
         Ok(val) => {
             let status = val["status"].as_u64().unwrap_or(200) as u16;
@@ -1124,7 +1166,9 @@ fn handle_proxy_http(
             respond_regular(req, status, &val["headers"], data, crypto_token);
         }
         Err(e) => {
-            if e.contains("timed out") && session.pairing.relays.len() > 1 {
+            // One slow answer is no reason to break off every other request on this relay.
+            let silent = *session.last_reply.lock().unwrap_or_else(|e| e.into_inner()) < asked_at;
+            if silent && e.contains("timed out") && session.pairing.relays.len() > 1 {
                 session.force_failover.store(true, Ordering::Release);
             }
             let _ = req.respond(

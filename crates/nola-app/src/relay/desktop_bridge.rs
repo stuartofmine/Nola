@@ -37,7 +37,6 @@ use super::{
 };
 
 pub(super) const DESKTOP_DEVICE_ID: &str = "desktop";
-const IDLE_PING_INTERVAL: Duration = Duration::from_secs(60);
 const SSE_BATCH_WINDOW: Duration = Duration::from_millis(180);
 const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_HTTP_CHUNK_BYTES: usize = 512 * 1024;
@@ -432,6 +431,8 @@ impl DesktopRelayBridge {
         gen: Arc<BridgeGeneration>,
     ) {
         let mut backoff_ms = 500u64;
+        // Taken from the queue when the connection broke. It goes out first on the next one.
+        let mut unsent: Option<OutboundNatsMsg> = None;
         while !gen.stop.load(Ordering::Acquire) {
             let auth_token = match build_desktop_nats_auth_token(&gen.identity, DESKTOP_DEVICE_ID) {
                 Ok(t) => t,
@@ -460,15 +461,14 @@ impl DesktopRelayBridge {
                     }
                     client.set_read_timeout(Some(Duration::from_millis(30)));
                     self.set_health(&gen, idx, true, None);
-                    let mut last_ping = Instant::now();
 
                     while !gen.stop.load(Ordering::Acquire) {
                         // Drain all pending outbound frames immediately with 0ms delay.
                         let mut write_err = None;
-                        while let Ok(out) = rx.try_recv() {
+                        while let Some(out) = unsent.take().or_else(|| rx.try_recv().ok()) {
                             let bytes = out.payload.len() as u64;
                             if let Err(e) = client.publish(&out.subject, &out.payload) {
-                                write_err = Some(e);
+                                (write_err, unsent) = (Some(e), Some(out));
                                 break;
                             }
                             self.record_tx_bytes(bytes);
@@ -477,12 +477,9 @@ impl DesktopRelayBridge {
                             self.set_health(&gen, idx, false, Some(e));
                             break;
                         }
-                        if last_ping.elapsed() >= IDLE_PING_INTERVAL {
-                            if let Err(e) = client.send_ping() {
-                                self.set_health(&gen, idx, false, Some(e));
-                                break;
-                            }
-                            last_ping = Instant::now();
+                        if let Err(gone) = client.check_alive() {
+                            self.set_health(&gen, idx, false, Some(gone.to_string()));
+                            break;
                         }
                         match client.poll_event() {
                             Ok(Some(NatsEvent::Msg { subject, payload })) => {
