@@ -385,6 +385,23 @@ pub(crate) fn decode_document_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
     (!text.bytes().any(|b| matches!(b, 0..=8 | 14..=26 | 28..=31))).then_some(text)
 }
 
+/// Notes and tables from older programs, such as GBK files from Windows. Only names that say
+/// "text" are read this way: almost any bytes are writing in some old encoding.
+pub(crate) fn decode_older_text(name: &str, bytes: &[u8]) -> Option<String> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "txt" | "text" | "md" | "markdown" | "csv" | "tsv" | "log" | "ini" | "conf" | "cfg" | "srt" | "ass" | "lrc" | "tex" | "rst" | "nfo" | "sql")
+        || bytes.iter().any(|b| matches!(b, 0..=8 | 14..=26 | 28..=31))
+    { return None; }
+    // UTF-8 with a few damaged characters stays UTF-8.
+    let utf8 = String::from_utf8_lossy(bytes);
+    let (damaged, foreign) = utf8.chars().filter(|c| !c.is_ascii()).fold((0, 0), |(d, f), c| if c == '\u{fffd}' { (d + 1, f) } else { (d, f + 1) });
+    if damaged * 10 < foreign { return Some(utf8.into_owned()); }
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    detector.feed(&bytes[..bytes.len().min(1024 * 1024)], bytes.len() <= 1024 * 1024);
+    let (text, _, failed) = detector.guess(None, chardetng::Utf8Detection::Deny).decode(bytes);
+    (!failed).then(|| text.into_owned())
+}
+
 // Recover individual Office parts when the main package index is damaged.
 fn recover_office_parts(bytes: &[u8], format: &str, max_rows: usize) -> Option<String> {
     if !is_zip_magic(bytes) {
@@ -506,6 +523,7 @@ pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtractio
         return DocumentExtraction::empty(if bytes.is_empty() { "empty" } else { "too_large" });
     }
     let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let content_type = mime;
     let mime = mime.split(';').next().unwrap_or_default().trim();
     let mut partial = false;
     // Default assets exclude Word headers/footers and never insert markers in real text.
@@ -519,10 +537,10 @@ pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtractio
         Some(BinaryFormat::RichDocument) => ("rich_text", extract_rich_document_text_from_bytes(name, bytes).ok()),
         Some(BinaryFormat::Image(_) | BinaryFormat::Audio(_) | BinaryFormat::Video(_)) => return DocumentExtraction::empty("media"),
         None => {
-            let Some(decoded) = decode_document_text(bytes) else {
-                return DocumentExtraction::empty("unsupported");
-            };
-            if matches!(ext.as_str(), "html" | "htm" | "xhtml") || mime.eq_ignore_ascii_case("text/html") {
+            let html = matches!(ext.as_str(), "html" | "htm" | "xhtml") || mime.eq_ignore_ascii_case("text/html");
+            let decoded = if html { Some(crate::web::decode_web_text(bytes, content_type)) } else { decode_document_text(bytes).or_else(|| decode_older_text(name, bytes).map(Cow::Owned)) };
+            let Some(decoded) = decoded else { return DocumentExtraction::empty("unsupported") };
+            if html {
                 ("html", Some(crate::web::extract_html_text(&decoded)))
             } else {
                 ("text", Some(decoded.into_owned()))

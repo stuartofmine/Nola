@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::{ToolContext, ToolHandler};
 
-const MAX_FETCH_BODY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FETCH_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 pub use nola_types::net::is_forbidden_ip;
 
@@ -64,9 +64,10 @@ fn pinned_web_fetch_client(
         }
     }
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(host, addrs)
+        // Some sites refuse requests that do not name a program.
+        .user_agent("Nola/2.0")
         .build()
         .map_err(|e| e.to_string())?;
     {
@@ -95,13 +96,16 @@ enum FetchOutcome {
 fn send_and_read_hop(
     client: &reqwest::blocking::Client,
     url: &Url,
+    headers: &[(String, String)],
+    max_bytes: u64,
     cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
 ) -> FetchOutcome {
-    let execute = |client: reqwest::blocking::Client,
-                   url: Url,
+    let mut request = client.get(url.clone()).timeout(Duration::from_secs(20 + max_bytes / (1024 * 1024)));
+    for (name, value) in headers { request = request.header(name, value); }
+    let execute = move |request: reqwest::blocking::RequestBuilder,
                    cancel: Option<Arc<std::sync::atomic::AtomicBool>>|
      -> FetchOutcome {
-        let resp = match client.get(url.clone()).send() {
+        let resp = match request.send() {
             Ok(r) => r,
             Err(e) => {
                 return FetchOutcome::Error {
@@ -123,13 +127,13 @@ fn send_and_read_hop(
             .unwrap_or("")
             .to_string();
         let mut buf = Vec::new();
-        let mut reader = resp.take(MAX_FETCH_BODY_BYTES);
+        let mut reader = resp.take(max_bytes);
         let mut chunk = [0u8; 16 * 1024];
         loop {
             if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return FetchOutcome::Error {
                     code: "cancelled",
-                    message: "web_fetch cancelled by user".into(),
+                    message: CANCELLED.into(),
                 };
             }
             match reader.read(&mut chunk) {
@@ -151,21 +155,19 @@ fn send_and_read_hop(
     };
 
     let Some(cancel_flag) = cancel else {
-        return execute(client.clone(), url.clone(), None);
+        return execute(request, None);
     };
     if cancel_flag.load(Ordering::Relaxed) {
         return FetchOutcome::Error {
             code: "cancelled",
-            message: "web_fetch cancelled by user".into(),
+            message: CANCELLED.into(),
         };
     }
 
     let (tx, rx) = mpsc::sync_channel(1);
-    let client_owned = client.clone();
-    let url_owned = url.clone();
     let cancel_worker = Arc::clone(cancel_flag);
     std::thread::spawn(move || {
-        let outcome = execute(client_owned, url_owned, Some(cancel_worker));
+        let outcome = execute(request, Some(cancel_worker));
         let _ = tx.send(outcome);
     });
 
@@ -176,7 +178,7 @@ fn send_and_read_hop(
                 if cancel_flag.load(Ordering::Relaxed) {
                     return FetchOutcome::Error {
                         code: "cancelled",
-                        message: "web_fetch cancelled by user".into(),
+                        message: CANCELLED.into(),
                     };
                 }
             }
@@ -187,6 +189,86 @@ fn send_and_read_hop(
                 };
             }
         }
+    }
+}
+
+const CANCELLED: &str = "web_fetch cancelled by user";
+
+pub struct FetchedPage {
+    /// Where the redirects ended.
+    pub url: Url,
+    pub status: u16,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct FetchError { pub code: &'static str, pub message: String, pub url: String }
+
+/// Resolve a host off this thread, so that a stop or a slow name server never holds it.
+fn resolve_with_deadline(url: &str, cancel: Option<&Arc<std::sync::atomic::AtomicBool>>) -> Result<(Url, String, Vec<SocketAddr>), (&'static str, String)> {
+    use std::sync::atomic::AtomicUsize;
+    const MAX_INFLIGHT_DNS_LOOKUPS: usize = 16;
+    static INFLIGHT_DNS: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot { fn drop(&mut self) { INFLIGHT_DNS.fetch_sub(1, Ordering::AcqRel); } }
+    let (taken, slot) = (INFLIGHT_DNS.fetch_add(1, Ordering::AcqRel), Slot);
+    if taken >= MAX_INFLIGHT_DNS_LOOKUPS { return Err(("fetch_error", format!("too many concurrent DNS lookups in flight for {url}"))); }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let target = url.to_owned();
+    std::thread::spawn(move || {
+        let _slot = slot;
+        let _ = tx.send(resolve_and_validate_public_url(&target));
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { return Err(("cancelled", CANCELLED.into())); }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(found) => return found.map_err(|e| ("ssrf_blocked", e)),
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err(("fetch_error", format!("DNS resolution timed out for {url}"))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(("fetch_error", format!("DNS worker exited unexpectedly for {url}"))),
+        }
+    }
+}
+
+/// Read a public address and follow up to five redirects. Every hop is checked and then
+/// pinned to the addresses that were checked. `headers` can hold a credential, so they
+/// stay with the origin that they were given for.
+pub fn fetch_public(
+    raw_url: &str, headers: &[(String, String)], max_bytes: u64, cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<FetchedPage, FetchError> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut at = raw_url.to_owned();
+    let mut asked_origin = None;
+    for _ in 0..=MAX_REDIRECTS {
+        let fail = |code, message| FetchError { code, message, url: at.clone() };
+        let (url, host, addrs) = resolve_with_deadline(&at, cancel).map_err(|(code, message)| fail(code, message))?;
+        let client = pinned_web_fetch_client(&host, &addrs).map_err(|e| fail("http_client_error", e))?;
+        let own = *asked_origin.get_or_insert_with(|| url.origin()) == url.origin();
+        match send_and_read_hop(&client, &url, if own { headers } else { &[] }, max_bytes, cancel) {
+            FetchOutcome::Redirect(location) => {
+                let next = url.join(&location).map_err(|e| fail("invalid_redirect", format!("invalid redirect Location '{location}': {e}")))?;
+                at = next.to_string();
+            }
+            FetchOutcome::Body { status, content_type, bytes } => return Ok(FetchedPage { url, status, content_type, bytes }),
+            FetchOutcome::Error { code, message } => return Err(fail(code, message)),
+        }
+    }
+    Err(FetchError { code: "too_many_redirects", message: format!("exceeded {MAX_REDIRECTS} redirects fetching {raw_url}"), url: at })
+}
+
+/// Text of a page or feed in the encoding that it names, as browsers read it.
+pub fn decode_web_text<'a>(bytes: &'a [u8], content_type: &str) -> std::borrow::Cow<'a, str> {
+    if let Some(text) = crate::binary_docs::decode_document_text(bytes) { return text; }
+    fn label(text: &str) -> Option<&'static encoding_rs::Encoding> {
+        static NAMED: OnceLock<regex::Regex> = OnceLock::new();
+        let named = NAMED.get_or_init(|| regex::Regex::new(r#"(?i)(?:charset|encoding)\s*=\s*["']?([\w.:-]+)"#).expect("static pattern"));
+        encoding_rs::Encoding::for_label(named.captures(text)?.get(1)?.as_str().as_bytes())
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    match label(content_type).or_else(|| label(&head)) {
+        Some(encoding) => encoding.decode(bytes).0,
+        None => String::from_utf8_lossy(bytes),
     }
 }
 
@@ -255,136 +337,12 @@ impl ToolHandler for WebFetchTool {
             .unwrap_or(20_000)
             .clamp(256, 200_000) as usize;
 
-        // Safely follow up to 5 HTTP redirects by re-validating & DNS-pinning EVERY hop
-        // while reusing cached DNS-pinned HTTP clients per `(host, addrs)`.
-        const MAX_REDIRECTS: usize = 5;
-        let mut current_url_str = raw_url.to_string();
-        let mut fetched: Option<(u16, String, Vec<u8>)> = None;
-        for hop in 0..=MAX_REDIRECTS {
-            if ctx
-                .cancel
-                .as_ref()
-                .is_some_and(|c| c.load(Ordering::Relaxed))
-            {
-                return ToolExecutionResult::err_structured(
-                    "cancelled",
-                    "web_fetch cancelled by user",
-                    Some(json!({"url": current_url_str})),
-                );
-            }
-            let resolve_res = {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                const MAX_INFLIGHT_DNS_LOOKUPS: usize = 16;
-                static INFLIGHT_DNS: AtomicUsize = AtomicUsize::new(0);
-                struct DnsSlotGuard;
-                impl Drop for DnsSlotGuard {
-                    fn drop(&mut self) {
-                        INFLIGHT_DNS.fetch_sub(1, Ordering::AcqRel);
-                    }
-                }
-                let prev = INFLIGHT_DNS.fetch_add(1, Ordering::AcqRel);
-                if prev >= MAX_INFLIGHT_DNS_LOOKUPS {
-                    INFLIGHT_DNS.fetch_sub(1, Ordering::AcqRel);
-                    Err((
-                        "fetch_error",
-                        format!("too many concurrent DNS lookups in flight for {current_url_str}"),
-                    ))
-                } else {
-                    let target_url = current_url_str.clone();
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    std::thread::spawn(move || {
-                        let _slot = DnsSlotGuard;
-                        let _ = tx.send(resolve_and_validate_public_url(&target_url));
-                    });
-                    let dns_deadline = Instant::now() + Duration::from_secs(15);
-                    loop {
-                        if ctx
-                            .cancel
-                            .as_ref()
-                            .is_some_and(|c| c.load(Ordering::Relaxed))
-                        {
-                            break Err(("cancelled", "web_fetch cancelled by user".to_string()));
-                        }
-                        match rx.recv_timeout(Duration::from_millis(50)) {
-                            Ok(Ok(v)) => break Ok(v),
-                            Ok(Err(e)) => break Err(("ssrf_blocked", e)),
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                if Instant::now() >= dns_deadline {
-                                    break Err((
-                                        "fetch_error",
-                                        format!("DNS resolution timed out for {current_url_str}"),
-                                    ));
-                                }
-                            }
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                break Err((
-                                    "fetch_error",
-                                    format!("DNS worker exited unexpectedly for {current_url_str}"),
-                                ));
-                            }
-                        }
-                    }
-                }
-            };
-            let (url, host, addrs) = match resolve_res {
-                Ok(v) => v,
-                Err((code, e)) => {
-                    return ToolExecutionResult::err_structured(
-                        code,
-                        e,
-                        Some(json!({"url": current_url_str})),
-                    )
-                }
-            };
-            let client = match pinned_web_fetch_client(&host, &addrs) {
-                Ok(c) => c,
-                Err(e) => {
-                    return ToolExecutionResult::err_structured("http_client_error", e, None);
-                }
-            };
-            match send_and_read_hop(&client, &url, ctx.cancel.as_ref()) {
-                FetchOutcome::Redirect(loc) => {
-                    if hop == MAX_REDIRECTS {
-                        return ToolExecutionResult::err_structured(
-                            "too_many_redirects",
-                            format!("exceeded {MAX_REDIRECTS} redirects fetching {raw_url}"),
-                            None,
-                        );
-                    }
-                    match url.join(&loc) {
-                        Ok(next) => {
-                            current_url_str = next.to_string();
-                            continue;
-                        }
-                        Err(e) => {
-                            return ToolExecutionResult::err_structured(
-                                "invalid_redirect",
-                                format!("invalid redirect Location '{loc}': {e}"),
-                                None,
-                            );
-                        }
-                    }
-                }
-                FetchOutcome::Body {
-                    status,
-                    content_type,
-                    bytes,
-                } => {
-                    fetched = Some((status, content_type, bytes));
-                    break;
-                }
-                FetchOutcome::Error { code, message } => {
-                    let details = if matches!(code, "cancelled" | "fetch_error") {
-                        Some(json!({"url": current_url_str}))
-                    } else {
-                        None
-                    };
-                    return ToolExecutionResult::err_structured(code, message, details);
-                }
-            }
-        }
-        let (status, content_type, buf) = fetched.unwrap();
-        let body = String::from_utf8_lossy(&buf).into_owned();
+        let page = match fetch_public(raw_url, &[], MAX_FETCH_BODY_BYTES, ctx.cancel.as_ref()) {
+            Ok(page) => page,
+            Err(e) => return ToolExecutionResult::err_structured(e.code, e.message, Some(json!({"url": e.url}))),
+        };
+        let (status, content_type, current_url_str) = (page.status, page.content_type, page.url.to_string());
+        let body = decode_web_text(&page.bytes, &content_type).into_owned();
         if status >= 400 {
             let preview: String = body.chars().take(2_000).collect();
             return ToolExecutionResult::err_structured(
@@ -394,13 +352,22 @@ impl ToolHandler for WebFetchTool {
             );
         }
 
-        let base_url = Url::parse(&current_url_str).ok();
         let ct_lower = content_type.to_ascii_lowercase();
         let is_html = ct_lower.contains("text/html")
             || ct_lower.contains("application/xhtml+xml")
             || (ct_lower.is_empty() && body.trim_start().starts_with('<'));
-        let extracted = if is_html {
-            extract_html_text_with_base(&body, base_url.as_ref())
+        // PDF and Office files are read as documents. Their bytes are no text.
+        let document = (!is_html).then(|| crate::binary_docs::parse_document(page.url.path(), &content_type, &page.bytes)).filter(|read| read.format != "text");
+        if let Some(read) = document.as_ref().filter(|read| read.status != "ok" && read.status != "empty" && crate::file_pipeline::looks_binary(&page.bytes)) {
+            return ToolExecutionResult::err_structured(
+                "unreadable_content", format!("{current_url_str} holds a file without text that can be read ({}, {} bytes)", read.status, page.bytes.len()),
+                Some(json!({"url": current_url_str, "content_type": content_type})),
+            );
+        }
+        let extracted = if let Some(read) = document.filter(|read| read.status == "ok") {
+            read.text
+        } else if is_html {
+            extract_html_text_with_base(&body, Some(&page.url))
         } else {
             body
         };
@@ -442,7 +409,7 @@ impl ToolHandler for WebFetchTool {
     }
 }
 
-pub(crate) fn extract_html_text(html: &str) -> String {
+pub fn extract_html_text(html: &str) -> String {
     extract_html_text_with_base(html, None)
 }
 
@@ -450,7 +417,7 @@ pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) ->
     const MAX_DOM_DEPTH: usize = 64;
     const MAX_LINK_URL_CHARS: usize = 240;
     let doc = Html::parse_document(html);
-    let mut chunks = Vec::new();
+    let mut text = String::new();
     fn resolve_href(raw: &str, base_url: Option<&Url>) -> Option<String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -496,7 +463,7 @@ pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) ->
             }
         }
     }
-    fn visit(node: scraper::ElementRef<'_>, base_url: Option<&Url>, out: &mut Vec<String>, depth: usize) {
+    fn visit(node: scraper::ElementRef<'_>, base_url: Option<&Url>, out: &mut String, depth: usize, verbatim: bool) {
         if depth >= MAX_DOM_DEPTH {
             return;
         }
@@ -504,6 +471,14 @@ pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) ->
         if matches!(tag, "script" | "style" | "noscript" | "svg") {
             return;
         }
+        // Words marked up inside a sentence stay in it. Everything else begins a line.
+        let inline = matches!(
+            tag,
+            "a" | "abbr" | "b" | "bdi" | "bdo" | "big" | "cite" | "code" | "data" | "del" | "dfn" | "em" | "font" | "i" | "ins" | "kbd" | "label" | "mark"
+                | "q" | "rb" | "rp" | "rt" | "ruby" | "s" | "samp" | "small" | "span" | "strike" | "strong" | "sub" | "sup" | "time" | "tt" | "u" | "var" | "wbr"
+        );
+        if !inline { out.push('\n'); }
+        let verbatim = verbatim || tag == "pre";
         if tag == "a" {
             if let Some(href) = node.value().attr("href").and_then(|h| resolve_href(h, base_url)) {
                 let mut label_parts = Vec::new();
@@ -517,11 +492,11 @@ pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) ->
                 let label = label.trim();
                 if !label.is_empty() {
                     if label == href {
-                        out.push(href);
+                        out.push_str(&href);
                     } else {
                         let safe_label = label.replace('[', "\\[").replace(']', "\\]");
                         let safe_href = href.replace('(', "%28").replace(')', "%29");
-                        out.push(format!("[{safe_label}]({safe_href})"));
+                        out.push_str(&format!("[{safe_label}]({safe_href})"));
                     }
                     return;
                 }
@@ -529,21 +504,25 @@ pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) ->
         }
         for child in node.children() {
             match child.value() {
+                Node::Text(t) if verbatim => out.push_str(t),
                 Node::Text(t) => {
-                    let s = t.trim();
-                    if !s.is_empty() {
-                        out.push(s.to_string());
+                    // One space at most, and none at the start of a line.
+                    for (index, word) in t.split_whitespace().enumerate() {
+                        if (index > 0 || t.starts_with(char::is_whitespace)) && !out.ends_with(char::is_whitespace) { out.push(' '); }
+                        out.push_str(word);
                     }
+                    if t.ends_with(char::is_whitespace) && !out.ends_with(char::is_whitespace) { out.push(' '); }
                 }
                 Node::Element(_) => {
                     if let Some(el) = scraper::ElementRef::wrap(child) {
-                        visit(el, base_url, out, depth + 1);
+                        visit(el, base_url, out, depth + 1, verbatim);
                     }
                 }
                 _ => {}
             }
         }
+        if !inline { out.push('\n'); }
     }
-    visit(doc.root_element(), base_url, &mut chunks, 0);
-    chunks.join("\n")
+    visit(doc.root_element(), base_url, &mut text, 0, false);
+    text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }

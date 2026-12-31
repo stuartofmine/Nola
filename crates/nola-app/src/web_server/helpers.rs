@@ -146,7 +146,10 @@ pub(super) fn collect_conversation_context_blocks(
 
 pub(super) fn execute_documents_search(store: &Store, workspace_root: &Path, raw_query: &str, source_ids: Option<&[String]>, limit: usize) -> Value {
     let q = raw_query.trim();
-    let doc_hits: Vec<Value> = store.search_doc_chunks(source_ids, q, limit).unwrap_or_default().into_iter().map(|h| json!({
+    let mut sources = nola_modules::data_sources::searchable_sources(store).unwrap_or_default();
+    sources.retain(|record| source_ids.is_none_or(|ids| ids.iter().any(|id| record["id"] == **id)));
+    let found = nola_modules::data_sources::search_sources(store, &sources, q, limit, true, None).unwrap_or_default();
+    let doc_hits: Vec<Value> = found.hits.into_iter().map(|h| json!({
         "kind": "document_chunk", "id": h.id, "sourceId": h.source_id, "source_id": h.source_id,
         "path": h.path, "chunkIndex": h.chunk_index, "content": h.content,
         "snippet": h.content.chars().take(400).collect::<String>(),

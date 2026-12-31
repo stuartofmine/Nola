@@ -4206,7 +4206,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(items) => items,
                 Err(_) => return reply(req, 500, &json!({"error":"storage_error"})),
             };
-            let items = raw_items.iter().filter(|r| r["deleted_at_ms"].is_null()).map(normalize_data_source_record).collect::<Vec<_>>();
+            let locale = reader_locale(&req);
+            let items = raw_items.iter().filter(|r| r["deleted_at_ms"].is_null()).map(|raw| {
+                let mut item = normalize_data_source_record(raw);
+                item["indexReport"] = json!(crate::reasons::index_report(&raw["metadata"], locale));
+                item
+            }).collect::<Vec<_>>();
             reply(req, 200, &json!({"data_sources":items}));
         }
         (Method::Post, "/api/data-sources") => save_source(req, SourceWrite::Create),
@@ -4225,7 +4230,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {
             let id = strip_id(p, "/api/data-sources/", "/index");
             match nola_modules::data_sources::index_source_revision(&store, &id, body["expected_revision"].as_u64()) {
-                Ok(chunks) => reply(req, 200, &json!({"ok": true, "sourceId": id, "indexedChunks": chunks})),
+                Ok(chunks) => {
+                    let record = suite.get_record::<Value>("data_source", &id).ok().flatten().unwrap_or_default();
+                    let report = crate::reasons::index_report(&record["metadata"], reader_locale(&req)).unwrap_or_default();
+                    let message = format!("{}: {report}", record.str_non_empty(&["name", "title"]).unwrap_or(&id));
+                    reply(req, 200, &json!({"ok": true, "sourceId": id, "indexedChunks": chunks, "message": message}))
+                }
                 Err(e) => reply(req, if e == "revision_conflict" { 409 } else { 400 }, &json!({"ok": false, "sourceId": id, "error": e})),
             }
         }

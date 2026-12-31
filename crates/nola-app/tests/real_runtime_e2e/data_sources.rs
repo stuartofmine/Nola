@@ -164,3 +164,77 @@ fn a_new_source_is_found_by_its_first_search_e2e() {
     assert_eq!(hits["count"], 1, "{hits}");
     assert_eq!(hits["searched_sources"], 1, "{hits}");
 }
+
+#[test]
+fn a_large_folder_is_searched_in_chinese_and_only_changes_are_read_again_e2e() {
+    let app = App::new();
+    let (model, found) = searching_model();
+    app.models_at(&model, [64_000, 64_000]);
+    let folder = app.suite.workspace_root.join("制度");
+    std::fs::create_dir_all(folder.join("财务")).unwrap();
+    let write = |name: &str, content: &[u8]| std::fs::write(folder.join(name), content).unwrap();
+    write("财务/报销制度.md", "# 报销制度\n\n员工出差回来以后，请在三十天内提交报销单，由部门经理审批。\n酒店每晚不超过六百元。\n".as_bytes());
+    write("vpn.md", "连接公司网络需要先安装客户端，VPN账号就是工号。".as_bytes());
+    // 会议改到周四下午三点，请提前准备季度预算。(Windows Notepad of a Chinese system)
+    write("旧笔记.txt", &BASE64.decode("u+HS6bjEtb3W3MvEz8LO58j9teOjrMfrzOHHsNe8sbi8vrbI1KTL46GjDQo=").unwrap());
+    write("长文.txt", "灯塔计划说明 ".repeat(40_000).as_bytes());
+    write("camera.log", &vec![b'x'; (24 << 20) + 1]);
+    for n in 0..2_100 { write(&format!("note-{n:04}.md"), format!("Item number{n}end").as_bytes()); }
+    app.web(Method::POST, "/api/data-sources", json!({"id": "rules", "name": "制度", "kind": "localFolder", "location": folder, "accessPolicy": "defaultEnabled", "privacy": "allow-cloud-context"}));
+
+    let top = |query: &str| {
+        let hits = search(&app, &found, query);
+        (hits["hits"][0]["path"].as_str().unwrap_or_default().to_owned(), hits)
+    };
+    for (question, path) in [
+        ("报销单要在多少天内提交", "财务/报销制度.md"), ("出差 报销 期限", "财务/报销制度.md"), ("酒店标准", "财务/报销制度.md"),
+        ("VPN账号是什么", "vpn.md"), ("季度预算什么时候准备", "旧笔记.txt"), ("number2099end", "note-2099.md"),
+    ] {
+        let (first, hits) = top(question);
+        assert_eq!(first, path, "{question}: {hits}");
+        let missing = hits["indexed_in_part"][0]["missing"].as_str().unwrap_or_default();
+        assert!(missing.contains("1 file(s) larger than 24 MB") && missing.contains("only a part is indexed"), "{hits}");
+    }
+    let listed = app.http.get(format!("{}/api/data-sources", app.base)).header("Origin", &app.base).header("Accept-Language", "zh-CN").send().unwrap().json::<Value>().unwrap();
+    assert_eq!(listed["data_sources"][0]["indexReport"], "已收录 2104 个文档。超过 24 MB 未收录：1 个。内容过长，只收录了一部分：1 个。", "{listed}");
+
+    // One file is written again, one goes. Nothing else is read a second time.
+    let read_at = |query: &str| app.store.search_doc_chunks(Some(&["rules".into()]), query, 1).unwrap()[0].updated_at_ms;
+    let before = read_at("number7end");
+    write("vpn.md", "企鹅计划在三月启动。".as_bytes());
+    std::fs::remove_file(folder.join("note-2099.md")).unwrap();
+    let (first, hits) = top("企鹅计划");
+    assert_eq!(first, "vpn.md", "{hits}");
+    assert_eq!(search(&app, &found, "number2099end")["count"], 0);
+    assert_eq!(search(&app, &found, "工号")["count"], 0);
+    assert_eq!(read_at("number7end"), before);
+    assert!(read_at("企鹅计划") > before);
+
+    // An older Nola on the same data writes the whole index and keeps no list of files.
+    let kind = nola_modules::data_sources::KIND_DATA_SOURCE;
+    let mut record: Value = app.store.get_module_record(kind, "rules").unwrap().unwrap();
+    record["metadata"]["indexed_at_ms"] = json!(record["metadata"]["indexed_at_ms"].as_i64().unwrap() + 1);
+    app.store.put_module_record(kind, "rules", &record).unwrap();
+    assert_eq!(top("酒店标准").0, "财务/报销制度.md");
+    assert!(read_at("number7end") > before, "an index of another version is built anew");
+}
+
+#[test]
+fn a_database_source_holds_its_newest_rows_e2e() {
+    let app = App::new();
+    let (model, found) = searching_model();
+    app.models_at(&model, [64_000, 64_000]);
+    let file = app.suite.workspace_root.join("orders.sqlite");
+    let made = std::process::Command::new("python3").args(["-c", "import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, note TEXT)')
+c.executemany('INSERT INTO orders (note) VALUES (?)', ((f'order{n}end ' + ('很长的备注' * 60) + f' tail{n}end',) for n in range(1200)))
+c.execute('CREATE VIEW latest AS SELECT note FROM orders WHERE id = 1200')
+c.commit()"]).arg(&file).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    app.web(Method::POST, "/api/data-sources", json!({"id": "orders", "name": "Orders", "kind": "sqlite", "location": file, "accessPolicy": "defaultEnabled", "privacy": "allow-cloud-context"}));
+    let hits = search(&app, &found, "tail1199end");
+    assert!(hits["count"].as_u64().unwrap() >= 1, "{hits}");
+    assert!(hits["indexed_in_part"][0]["missing"].as_str().is_some_and(|text| text.starts_with("1 document(s) or table(s)")), "{hits}");
+    assert_eq!(search(&app, &found, "order3end")["count"], 0);
+}

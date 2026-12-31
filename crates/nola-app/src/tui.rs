@@ -4110,18 +4110,17 @@ impl TuiApp {
             "index" => {
                 if body.is_empty() { return self.push_usage("/sources"); }
                 match index_data_source(&self.store, body) {
-                    Ok(chunks) => self.push_system(self.locale.fmt(
-                        ["Indexed data source {0}: {1} chunk(s).", "已索引数据源 {0}：共 {1} 个片段。", "已索引資料來源 {0}：共 {1} 個片段。",
-                         "データソース {0} をインデックス化しました：{1} チャンク。", "데이터 소스 {0} 인덱싱 완료: {1}개 청크.", "Datenquelle {0} indexiert: {1} Abschnitt(e).",
-                         "Fuente de datos {0} indexada: {1} fragmento(s).", "Source de données {0} indexée : {1} fragment(s).", "Источник {0} проиндексирован: {1} фрагм.", "Fonte de dados {0} indexada: {1} bloco(s).", "تمت فهرسة مصدر البيانات {0}: {1} مقطع (مقاطع).", "Origine dati {0} indicizzata: {1} frammenti.", "डेटा स्रोत {0} इंडेक्स किया गया: {1} चंक।", "Sumber data {0} diindeks: {1} bagian."],
-                        &[("{0}", body), ("{1}", &chunks.to_string())],
-                    )),
+                    Ok(_) => {
+                        let record = self.store.get_module_record::<Value>("data_source", body).ok().flatten().unwrap_or_default();
+                        self.push_system(format!("{body}: {}", crate::reasons::index_report(&record["metadata"], self.locale).unwrap_or_default()));
+                    }
                     Err(e) => self.push_err_t("sources index error", "索引数据源失败", e),
                 }
             }
             "search" => {
                 if body.is_empty() { return self.push_usage("/sources"); }
-                match self.store.search_doc_chunks(None, body, 8) {
+                use nola_modules::data_sources::{search_sources, searchable_sources};
+                match searchable_sources(&self.store).and_then(|sources| Ok(search_sources(&self.store, &sources, body, 8, true, None)?.hits)) {
                     Ok(hits) if !hits.is_empty() => self.push_system(hits.into_iter().map(|h| {
                         format!("  [{}#{}] {}: {}", h.source_id, h.chunk_index, h.path, h.content.replace('\n', " ").chars().take(160).collect::<String>())
                     }).collect::<Vec<_>>().join("\n")),

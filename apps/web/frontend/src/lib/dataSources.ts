@@ -31,6 +31,8 @@ export type DataSource = {
     /** Core always says who may receive it. */
     privacy: 'local-only' | 'allow-cloud-context';
     validationContract?: DataSourceContract | null; lastError?: string; updatedAt?: string;
+    /** What the search index holds and leaves out, in the reader's language. */
+    indexReport?: string;
     metadata?: Record<string, unknown>;
 };
 export type SourceUsage = {

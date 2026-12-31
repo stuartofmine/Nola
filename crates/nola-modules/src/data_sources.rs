@@ -4,13 +4,14 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
-use nola_store::{DocChunkRecord, Store};
-use nola_tools::web::resolve_and_validate_public_url;
-use nola_tools::{extract_document_text_from_bytes, ToolContext, ToolHandler, ToolRegistry};
+use nola_store::{DocChunkRecord, SourceDocument, Store};
+use nola_tools::web::{decode_web_text, extract_html_text, fetch_public, FetchedPage};
+use nola_tools::{parse_document, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, CapabilityDomain, DataSourceRecord, ToolExecutionResult, ToolSpec,
 };
@@ -23,14 +24,18 @@ pub const KIND_DATA_SOURCE: &str = "data_source";
 pub const KIND_DATA_SOURCE_USAGE: &str = "data_source_usage";
 
 const MAX_HTTP_PROBE_BYTES: u64 = 64 * 1024;
-const MAX_HTTP_INDEX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_HTTP_INDEX_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_LOCAL_PREVIEW_BYTES: usize = 4 * 1024;
 const MAX_DIR_ENTRIES_SCAN: usize = 200;
-const MAX_INDEX_FILES: usize = 2_000;
-const MAX_INDEX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_INDEX_FILES: usize = 10_000;
+pub const MAX_INDEX_FILE_BYTES: u64 = 24 * 1024 * 1024;
+/// About 25,000 pages.
+const MAX_INDEX_CHUNKS: i64 = 50_000;
 const MAX_SQLITE_TABLES_SCAN: usize = 100;
 const MAX_SQLITE_INDEX_TABLES: usize = 50;
-const MAX_SQLITE_INDEX_ROWS_PER_TABLE: usize = 50;
+const MAX_SQLITE_INDEX_ROWS_PER_TABLE: usize = 1_000;
+const MAX_SQLITE_INDEX_CELL_CHARS: usize = 2_000;
+const MAX_SQLITE_INDEX_TABLE_CHARS: usize = 400_000;
 const MAX_RSS_INDEX_ITEMS: usize = 100;
 const DEFAULT_CHUNK_CHARS: usize = 1_200;
 const DEFAULT_CHUNK_OVERLAP_CHARS: usize = 200;
@@ -112,16 +117,6 @@ fn load_data_source_secret_from_store(store: &Store, source_id: &str) -> Option<
     nola_store::Vault::open(vault_path).ok()?.get_secret(&data_source_vault_key(source_id)).ok().flatten().filter(|s| !s.trim().is_empty())
 }
 
-fn build_pinned_http_client(host: &str, addrs: &[std::net::SocketAddr], timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, addrs)
-        .user_agent("Nola/2.0")
-        .build()
-        .map_err(|e| e.to_string())
-}
-
 // A packaged source can be replaced between installation and a later validation
 // or index pass. Recheck its canonical location before either read.
 fn packaged_file_allowed(record: &Value, path: &Path) -> bool {
@@ -191,36 +186,22 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
             }
         }
         "http" => {
-            let headers = extract_custom_http_headers(record);
-            let (parsed, host, addrs) = match resolve_and_validate_public_url(location) { Ok(v) => v, Err(e) => return fail(e) };
-            let client = match build_pinned_http_client(&host, &addrs, 10) { Ok(c) => c, Err(e) => return fail(e) };
-            let apply_hdrs = |mut req: reqwest::blocking::RequestBuilder| {
-                for (k, v) in &headers { req = req.header(k.as_str(), v.as_str()); }
-                req
-            };
-            let resp = match apply_hdrs(client.head(parsed.clone())).send() {
-                Ok(r) if matches!(r.status().as_u16(), 405 | 501) => apply_hdrs(client.get(parsed)).send(),
-                other => other,
-            };
-            match resp {
-                Ok(r) => {
-                    let (status_code, ok) = (r.status().as_u16(), r.status().is_success());
-                    let content_type = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-                    let mut body = Vec::new();
-                    let _ = r.take(MAX_HTTP_PROBE_BYTES).read_to_end(&mut body);
+            match fetch_public(location, &extract_custom_http_headers(record), MAX_HTTP_PROBE_BYTES, None) {
+                Ok(page) => {
+                    let ok = (200..300).contains(&page.status);
                     json!({
                         "status": if ok { "verified" } else { "failed" }, "ok": ok, "kind": kind_raw, "location": location,
-                        "httpStatus": status_code, "contentType": content_type, "bytesRead": body.len(),
+                        "httpStatus": page.status, "contentType": page.content_type, "bytesRead": page.bytes.len(),
                         "latencyMs": start.elapsed().as_millis() as u64,
-                        "error": if ok { Value::Null } else { json!(format!("HTTP {status_code}")) }
+                        "error": if ok { Value::Null } else { json!(format!("HTTP {}", page.status)) }
                     })
                 }
-                Err(e) => fail(e.to_string()),
+                Err(e) => fail(e.message),
             }
         }
-        "rss" => match fetch_http_body_bounded(location, &extract_custom_http_headers(record), MAX_HTTP_INDEX_BYTES) {
-            Ok((status_code, _, body)) => {
-                let xml = String::from_utf8_lossy(&body);
+        "rss" => match read_public_page(location, record, None) {
+            Ok(page) => {
+                let xml = decode_web_text(&page.bytes, &page.content_type);
                 let items = parse_feed_items(&xml, MAX_RSS_INDEX_ITEMS);
                 if items.is_empty() && !xml.contains("<rss") && !xml.contains("<feed") {
                     return fail("response does not appear to be a valid RSS or Atom feed".into());
@@ -228,7 +209,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 let sample_titles: Vec<_> = items.iter().take(10).map(|i| i.title.clone()).collect();
                 json!({
                     "status": "verified", "ok": true, "kind": kind_raw, "location": location,
-                    "httpStatus": status_code, "itemCount": items.len(), "sampleTitles": sample_titles,
+                    "httpStatus": page.status, "itemCount": items.len(), "sampleTitles": sample_titles,
                     "latencyMs": start.elapsed().as_millis() as u64
                 })
             }
@@ -292,40 +273,24 @@ fn extract_custom_http_headers(record: &Value) -> Vec<(String, String)> {
     }).collect()
 }
 
-fn fetch_http_body_bounded(location: &str, headers: &[(String, String)], max_bytes: u64) -> Result<(u16, String, Vec<u8>), String> {
-    let (parsed, host, addrs) = resolve_and_validate_public_url(location)?;
-    let client = build_pinned_http_client(&host, &addrs, 15)?;
-    let mut req = client.get(parsed);
-    for (k, v) in headers { req = req.header(k.as_str(), v.as_str()); }
-    let resp = req.send().map_err(|e| e.to_string())?;
-    let status = resp.status();
-    if !status.is_success() { return Err(format!("HTTP {}", status.as_u16())); }
-    let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let mut body = Vec::new();
-    resp.take(max_bytes).read_to_end(&mut body).map_err(|e| e.to_string())?;
-    Ok((status.as_u16(), content_type, body))
+fn read_public_page(location: &str, record: &Value, cancel: Option<&Arc<AtomicBool>>) -> Result<FetchedPage, String> {
+    let page = fetch_public(location, &extract_custom_http_headers(record), MAX_HTTP_INDEX_BYTES + 1, cancel).map_err(|e| e.message)?;
+    if !(200..300).contains(&page.status) { return Err(format!("HTTP {}", page.status)); }
+    if page.bytes.len() as u64 > MAX_HTTP_INDEX_BYTES { return Err(format!("the page is larger than {} MB", MAX_HTTP_INDEX_BYTES >> 20)); }
+    Ok(page)
 }
 
 struct FeedItem { title: String, link: String, published: String, summary: String }
 
-fn strip_html_tags_basic(input: &str) -> String {
-    let without_scripts = regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<noscript\b[^>]*>.*?</noscript>")
-        .map(|re| re.replace_all(input, " ").into_owned()).unwrap_or_else(|_| input.to_string());
-    let without_tags = regex::Regex::new(r"(?s)<[^>]+>")
-        .map(|re| re.replace_all(&without_scripts, " ").into_owned()).unwrap_or(without_scripts);
-    let unescaped = without_tags
-        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
-    regex::Regex::new(r"[ \t\r]+").map(|re| re.replace_all(&unescaped, " ").into_owned()).unwrap_or(unescaped)
-        .lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
-}
-
+/// Feeds carry HTML inside XML, either in CDATA or with its signs escaped.
 fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
-    let re = regex::Regex::new(&format!(r"(?is)<{tag}\b[^>]*>(.*?)</{tag}>")).ok()?;
+    let re = regex::Regex::new(&format!(r"(?is)<{tag}(?:\s[^>]*)?>(.*?)</{tag}>")).ok()?;
     let raw = re.captures(block)?.get(1)?.as_str().trim();
-    let cleaned = raw.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")).unwrap_or(raw);
-    let text = strip_html_tags_basic(cleaned);
-    (!text.is_empty()).then_some(text)
+    let html = match raw.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")) {
+        Some(html) => html.to_owned(),
+        None => raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"),
+    };
+    Some(extract_html_text(&html)).filter(|text| !text.is_empty())
 }
 
 fn extract_atom_link(block: &str) -> Option<String> {
@@ -340,7 +305,7 @@ fn parse_feed_items(xml: &str, limit: usize) -> Vec<FeedItem> {
         let title = extract_xml_tag(body, "title").unwrap_or_default();
         let link = extract_xml_tag(body, "link").or_else(|| extract_atom_link(body)).unwrap_or_default();
         let published = extract_xml_tag(body, "pubDate").or_else(|| extract_xml_tag(body, "published")).or_else(|| extract_xml_tag(body, "updated")).unwrap_or_default();
-        let summary = extract_xml_tag(body, "description").or_else(|| extract_xml_tag(body, "summary")).or_else(|| extract_xml_tag(body, "content")).unwrap_or_default();
+        let summary = ["content:encoded", "content", "description", "summary"].iter().find_map(|tag| extract_xml_tag(body, tag)).unwrap_or_default();
         (!title.is_empty() || !summary.is_empty()).then_some(FeedItem { title, link, published, summary })
     }).collect()
 }
@@ -359,39 +324,48 @@ fn probe_sqlite_readonly(path: &Path) -> Result<Vec<String>, String> {
     Ok(rows.flatten().collect())
 }
 
-fn extract_sqlite_documents(path: &Path) -> Result<Vec<(String, String)>, String> {
+/// The tables as text, each with whether rows or cells of it are left out.
+fn extract_sqlite_documents(path: &Path) -> Result<Vec<(String, String, bool)>, String> {
     let conn = open_sqlite_readonly(path)?;
     let mut stmt = conn.prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT ?1")
         .map_err(|e| format!("failed to query sqlite_master: {e}"))?;
     let tables: Vec<(String, String)> = stmt.query_map([MAX_SQLITE_INDEX_TABLES as i64], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| format!("failed to read sqlite schema: {e}"))?.flatten().collect();
+    Ok(tables.into_iter().map(|(name, schema)| {
+        let mut content = format!("# Table: {name}\n\nSchema:\n{schema}\n\n");
+        let cut = append_sqlite_rows(&conn, &name, &mut content).unwrap_or(false);
+        (format!("sqlite/{name}.md"), content, cut)
+    }).collect())
+}
 
-    let mut docs = Vec::new();
-    for (table_name, schema_sql) in tables {
-        let query = format!("SELECT * FROM \"{}\" LIMIT {MAX_SQLITE_INDEX_ROWS_PER_TABLE}", table_name.replace('"', "\"\""));
-        let mut content = format!("# Table: {table_name}\n\nSchema:\n{schema_sql}\n\n");
-        if let Ok(mut q) = conn.prepare(&query) {
-            let col_names: Vec<String> = q.column_names().iter().map(|s| s.to_string()).collect();
-            if !col_names.is_empty() { content.push_str(&format!("Columns: {}\n", col_names.join(" | "))); }
-            if let Ok(mut rows) = q.query([]) {
-                let mut row_idx = 0usize;
-                while let Ok(Some(row)) = rows.next() {
-                    row_idx += 1;
-                    let cells: Vec<String> = (0..col_names.len()).map(|i| match row.get_ref(i) {
-                        Ok(rusqlite::types::ValueRef::Null) => "NULL".into(),
-                        Ok(rusqlite::types::ValueRef::Integer(n)) => n.to_string(),
-                        Ok(rusqlite::types::ValueRef::Real(f)) => f.to_string(),
-                        Ok(rusqlite::types::ValueRef::Text(b)) => String::from_utf8_lossy(b).chars().take(240).collect(),
-                        Ok(rusqlite::types::ValueRef::Blob(b)) => format!("<blob {}B>", b.len()),
-                        Err(_) => String::new(),
-                    }).collect();
-                    content.push_str(&format!("Row {row_idx}: {}\n", cells.join(" | ")));
-                }
+fn append_sqlite_rows(conn: &rusqlite::Connection, table: &str, content: &mut String) -> rusqlite::Result<bool> {
+    let from = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
+    let limit = MAX_SQLITE_INDEX_ROWS_PER_TABLE + 1;
+    // The newest rows count most. Views and some tables have no rowid.
+    let mut query = conn.prepare(&format!("{from} ORDER BY rowid DESC LIMIT {limit}")).or_else(|_| conn.prepare(&format!("{from} LIMIT {limit}")))?;
+    let columns: Vec<String> = query.column_names().iter().map(|s| s.to_string()).collect();
+    if !columns.is_empty() { content.push_str(&format!("Columns: {}\n", columns.join(" | "))); }
+    let (mut rows, mut read, mut size, mut cut) = (query.query([])?, 0usize, 0usize, false);
+    while let Some(row) = rows.next()? {
+        if read == MAX_SQLITE_INDEX_ROWS_PER_TABLE || size >= MAX_SQLITE_INDEX_TABLE_CHARS { return Ok(true); }
+        read += 1;
+        let cells: Vec<String> = (0..columns.len()).map(|i| match row.get_ref(i) {
+            Ok(rusqlite::types::ValueRef::Null) => "NULL".into(),
+            Ok(rusqlite::types::ValueRef::Integer(n)) => n.to_string(),
+            Ok(rusqlite::types::ValueRef::Real(f)) => f.to_string(),
+            Ok(rusqlite::types::ValueRef::Text(b)) => {
+                let mut text = String::from_utf8_lossy(b).into_owned();
+                if let Some((end, _)) = text.char_indices().nth(MAX_SQLITE_INDEX_CELL_CHARS) { text.truncate(end); cut = true; }
+                text
             }
-        }
-        docs.push((format!("sqlite/{table_name}.md"), content));
+            Ok(rusqlite::types::ValueRef::Blob(b)) => format!("<blob {}B>", b.len()),
+            Err(_) => String::new(),
+        }).collect();
+        let line = format!("Row {read}: {}\n", cells.join(" | "));
+        size += line.len();
+        content.push_str(&line);
     }
-    Ok(docs)
+    Ok(cut)
 }
 
 fn git_output(path: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
@@ -498,62 +472,57 @@ pub fn split_text_into_chunks(text: &str, chunk_chars: usize, overlap_chars: usi
     chunks
 }
 
-fn should_skip_index_path(rel_path: &Path) -> bool {
-    rel_path.components().any(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(|s| SKIP_INDEX_DIRS.contains(&s))))
+struct LocalFile { rel: String, path: PathBuf, stamp: String, size: u64 }
+
+fn file_stamp(meta: &fs::Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    format!("{}:{modified}", meta.len())
 }
 
-fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    match kind {
-        "localFile" => {
-            if is_sensitive_local_path(location) { return Err(format!("refused to index sensitive local path: {}", location.display())); }
-            if !location.is_file() { return Err(format!("data source file does not exist or is not a file: {}", location.display())); }
-            let name = location.file_name().and_then(|s| s.to_str()).unwrap_or("document").to_string();
-            Ok(vec![(name, location.to_path_buf())])
-        }
-        "localFolder" => {
-            if is_sensitive_local_path(location) { return Err(format!("refused to index sensitive local path: {}", location.display())); }
-            if !location.is_dir() { return Err(format!("data source folder does not exist or is not a directory: {}", location.display())); }
-            let mut out = Vec::new();
-            let mut builder = WalkBuilder::new(location);
-            builder.hidden(false).git_ignore(true).git_global(false).git_exclude(true).follow_links(false);
-            for entry in builder.build().flatten() {
-                if out.len() >= MAX_INDEX_FILES { break; }
-                let path = entry.path();
-                if entry.file_type().is_some_and(|ft| ft.is_symlink()) || !path.is_file() || is_sensitive_local_path(path) { continue; }
-                let rel = path.strip_prefix(location).unwrap_or(path);
-                if should_skip_index_path(rel) { continue; }
-                out.push((rel.to_string_lossy().replace('\\', "/"), path.to_path_buf()));
-            }
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-            Ok(out)
-        }
-        other => Err(format!("data source kind '{other}' does not support local RAG indexing")),
+/// The files of a source, and whether there are more than the index takes.
+fn local_files(kind: &str, location: &Path) -> Result<(Vec<LocalFile>, bool), String> {
+    if is_sensitive_local_path(location) { return Err(format!("refused to index sensitive local path: {}", location.display())); }
+    let mut files = Vec::new();
+    if kind == "localFile" {
+        let meta = fs::symlink_metadata(location).ok().filter(fs::Metadata::is_file)
+            .ok_or_else(|| format!("data source file does not exist or is not a file: {}", location.display()))?;
+        let rel = location.file_name().and_then(|s| s.to_str()).unwrap_or("document").to_string();
+        files.push(LocalFile { rel, path: location.to_path_buf(), stamp: file_stamp(&meta), size: meta.len() });
+        return Ok((files, false));
     }
+    if !location.is_dir() { return Err(format!("data source folder does not exist or is not a directory: {}", location.display())); }
+    // Links are not followed, so with the folder itself resolved every name below it is the real one.
+    let root = fs::canonicalize(location).map_err(|e| e.to_string())?;
+    let mut walk = WalkBuilder::new(&root);
+    walk.hidden(false).git_ignore(true).git_global(false).git_exclude(true).follow_links(false).sort_by_file_name(std::cmp::Ord::cmp);
+    walk.filter_entry(|entry| entry.depth() == 0 || !entry.file_type().is_some_and(|t| t.is_dir())
+        || !entry.file_name().to_str().is_some_and(|name| SKIP_INDEX_DIRS.contains(&name)));
+    for entry in walk.build().flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) || check_single_path_sensitive(entry.path()) { continue; }
+        if files.len() == MAX_INDEX_FILES { return Ok((files, true)); }
+        let Ok(meta) = entry.metadata() else { continue };
+        let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
+        files.push(LocalFile { rel, stamp: file_stamp(&meta), size: meta.len(), path: entry.into_path() });
+    }
+    Ok((files, false))
 }
 
 /// Identifies what a local source holds now, from file metadata alone.
 fn local_source_version(kind: &str, location: &Path) -> Option<String> {
     let mut seen = String::new();
-    let mut stat = |name: &str, path: &Path| {
-        let Ok(meta) = fs::symlink_metadata(path) else { return };
-        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-        seen.push_str(&format!("{name}\0{}\0{modified}\n", meta.len()));
-    };
     match kind {
         "localFile" | "localFolder" | "git" => {
-            let walk = if kind == "git" { "localFolder" } else { kind };
-            for (rel, path) in collect_source_files(walk, location).ok()? { stat(&rel, &path); }
+            for file in local_files(kind, location).ok()?.0 { seen.push_str(&format!("{}\0{}\n", file.rel, file.stamp)); }
             if kind == "git" {
                 if let Ok(head) = git_output(location, &["rev-parse", "HEAD"]) { seen.push_str(&String::from_utf8_lossy(&head.stdout)); }
             }
         }
         "sqlite" => {
-            if !location.is_file() { return None; }
-            stat("db", location);
+            seen = file_stamp(&fs::metadata(location).ok().filter(fs::Metadata::is_file)?);
             // Commits stay in the WAL until a checkpoint.
             let mut wal = location.as_os_str().to_owned();
             wal.push("-wal");
-            stat("wal", Path::new(&wal));
+            if let Ok(meta) = fs::metadata(Path::new(&wal)) { seen.push_str(&file_stamp(&meta)); }
         }
         _ => return None,
     }
@@ -562,8 +531,15 @@ fn local_source_version(kind: &str, location: &Path) -> Option<String> {
 
 const REMOTE_REFRESH_RETRY: Duration = Duration::from_secs(60);
 
-/// Mails indexed by an older reader can hold sign-in codes that it could not see.
-const MAIL_INDEX_FORMAT: u64 = 2;
+/// Raise it when documents are read or stored in another way: every index is then built
+/// anew. Before 3, mails could hold sign-in codes and Chinese words were not found.
+const INDEX_FORMAT: u32 = 3;
+
+fn index_mark(built_at: &Value) -> String { format!("{INDEX_FORMAT}:{built_at}") }
+
+/// Whether the index is one that this version wrote. An older Nola on the same data keeps
+/// the mark but sets another time.
+fn index_is_ours(metadata: &Value) -> bool { metadata["index_mark"] == index_mark(&metadata["indexed_at_ms"]) }
 
 pub fn is_indexable_kind(kind: &str) -> bool {
     is_local_source_kind(kind) || matches!(connector_kind(kind), "http" | "rss" | "imap")
@@ -572,21 +548,21 @@ pub fn is_indexable_kind(kind: &str) -> bool {
 /// Bring an index up to date before it is read, or build the first one. Local sources
 /// are compared with their files; remote ones follow their freshness policy.
 /// `Ok(Some(reason))` means the older index is still usable, but is not current.
-fn refresh_index(store: &Store, record: &Value, network_allowed: bool) -> Result<Option<String>, String> {
+fn refresh_index(store: &Store, record: &Value, network_allowed: bool, cancel: Option<&Arc<AtomicBool>>) -> Result<Option<String>, String> {
     static FAILED: std::sync::Mutex<std::collections::BTreeMap<(u64, String), (Instant, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let Some(id) = record["id"].as_str() else { return Ok(None) };
     let kind = connector_kind(record["kind"].as_str().unwrap_or_default());
     if !is_indexable_kind(kind) { return Err("this kind of source has no searchable index".into()); }
-    let indexed_at = record["metadata"]["indexed_at_ms"].as_i64()
-        .filter(|_| kind != "imap" || record["metadata"]["mail_index_format"].as_u64() == Some(MAIL_INDEX_FORMAT));
+    let ours = index_is_ours(&record["metadata"]);
+    let indexed_at = record["metadata"]["indexed_at_ms"].as_i64().filter(|_| ours || kind != "imap");
     let policy = &record["freshness_policy"];
     let outcome = if is_local_source_kind(kind) {
         let current = local_source_version(kind, Path::new(source_location(record)));
-        if indexed_at.is_some() && current.is_some() && current.as_deref() == record["metadata"]["index_version"].as_str() { return Ok(None); }
-        index_data_source(store, id)
+        if ours && current.is_some() && current.as_deref() == record["metadata"]["index_version"].as_str() { return Ok(None); }
+        build_index(store, id, None, false, cancel)
     } else {
         let age = policy["maximum_age_minutes"].as_i64().unwrap_or(60).max(1);
-        if indexed_at.is_some_and(|at| now_ms().saturating_sub(at) <= age.saturating_mul(60_000)) { return Ok(None); }
+        if ours && indexed_at.is_some_and(|at| now_ms().saturating_sub(at) <= age.saturating_mul(60_000)) { return Ok(None); }
         let key = (store.instance_id(), id.to_owned());
         let recent = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
             .filter(|(at, _)| at.elapsed() < REMOTE_REFRESH_RETRY).map(|(_, error)| error.clone());
@@ -595,10 +571,10 @@ fn refresh_index(store: &Store, record: &Value, network_allowed: bool) -> Result
         } else if let Some(error) = recent {
             Err(error)
         } else {
-            let result = index_data_source(store, id);
+            let result = build_index(store, id, None, false, cancel);
             let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
             match &result {
-                Err(error) if error != "revision_conflict" => { failed.insert(key, (Instant::now(), error.clone())); }
+                Err(error) if error != "revision_conflict" && error != STOPPED => { failed.insert(key, (Instant::now(), error.clone())); }
                 _ => { failed.remove(&key); }
             }
             result
@@ -628,11 +604,138 @@ pub fn refresh_for_automation(store: &Store, conversation: &str, source_id: &str
 }
 
 pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String> {
-    index_source_revision(store, source_id, None)
+    build_index(store, source_id, None, false, None)
+}
+
+/// Read everything again, also what looks unchanged. For people who ask for it.
+pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u64>) -> Result<usize, String> {
+    build_index(store, source_id, expected, true, None)
+}
+
+const STOPPED: &str = "stopped";
+
+/// Writes an index in steps, so that nobody waits long for the database and a first run
+/// that was stopped goes on where it was.
+struct IndexRun<'a> {
+    store: &'a Store,
+    raw: &'a Value,
+    source_id: &'a str,
+    cancel: Option<&'a Arc<AtomicBool>>,
+    now: i64,
+    /// What the index has already. `None` means that it is cleared with the first step.
+    known: Option<std::collections::HashMap<String, SourceDocument>>,
+    seen: std::collections::HashSet<String>,
+    batch: Vec<(SourceDocument, Vec<DocChunkRecord>)>,
+    batch_bytes: usize,
+    files: usize,
+    chunks: i64,
+    limits: std::collections::BTreeMap<String, u64>,
+}
+
+impl IndexRun<'_> {
+    fn stopped(&self) -> bool { self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) }
+
+    /// Whether this document has to be read. The index keeps one with the same stamp.
+    fn wants(&mut self, path: &str, stamp: &str) -> Result<bool, String> {
+        if self.stopped() { return Err(STOPPED.into()); }
+        if self.seen.contains(path) { return Ok(false); }
+        if self.chunks >= MAX_INDEX_CHUNKS {
+            self.limit("left_out");
+            return Ok(false);
+        }
+        let Some(known) = self.known.as_ref().and_then(|known| known.get(path)).filter(|known| known.stamp == stamp).cloned() else { return Ok(true) };
+        self.count(&known);
+        Ok(false)
+    }
+
+    fn limit(&mut self, reason: &str) { *self.limits.entry(reason.to_owned()).or_default() += 1; }
+
+    fn count(&mut self, document: &SourceDocument) {
+        self.seen.insert(document.path.clone());
+        self.files += usize::from(document.chunks > 0);
+        self.chunks += document.chunks;
+        if let Some(note) = &document.note { self.limit(note); }
+    }
+
+    fn put(&mut self, path: &str, stamp: &str, text: &str, note: Option<&str>) -> Result<(), String> {
+        let parts = split_text_into_chunks(text, DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP_CHARS);
+        if self.chunks + parts.len() as i64 > MAX_INDEX_CHUNKS {
+            self.limit("left_out");
+            return Ok(());
+        }
+        let chunks: Vec<_> = parts.into_iter().enumerate().map(|(index, content)| DocChunkRecord {
+            id: format!("{}:{path}:{index}", self.source_id), source_id: self.source_id.to_owned(), path: path.to_owned(),
+            chunk_index: index as i64, sha256: sha256_hex(content.as_bytes()), content, updated_at_ms: self.now,
+        }).collect();
+        let document = SourceDocument { path: path.to_owned(), stamp: stamp.to_owned(), chunks: chunks.len() as i64, note: note.map(str::to_owned) };
+        self.count(&document);
+        self.batch_bytes += text.len();
+        self.batch.push((document, chunks));
+        if self.batch_bytes >= 1024 * 1024 || self.batch.len() >= 500 { self.write(None)?; }
+        Ok(())
+    }
+
+    /// A document that has no file times: its text tells whether it changed.
+    fn put_text(&mut self, path: &str, text: &str, note: Option<&str>) -> Result<(), String> {
+        let stamp = sha256_hex(text.as_bytes());
+        if self.wants(path, &stamp)? { self.put(path, &stamp, text, note)?; }
+        Ok(())
+    }
+
+    /// Commit what was read. With `metadata` the index is complete: what the source no longer has goes.
+    fn write(&mut self, metadata: Option<serde_json::Map<String, Value>>) -> Result<(), String> {
+        let gone: Vec<&str> = match (&metadata, &self.known) {
+            (Some(_), Some(known)) => known.keys().map(String::as_str).filter(|path| !self.seen.contains(*path)).collect(),
+            _ => Vec::new(),
+        };
+        let written = self.store.with_write_tx(|tx| {
+            let Some(mut record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, self.source_id)? else { return Ok(false) };
+            if !record["deleted_at_ms"].is_null() || record["deleted"] == true
+                || ["revision", "created_at_ms", "kind", "configuration", "location", "metadata"].iter().any(|k| record[*k] != self.raw[*k])
+            {
+                return Ok(false);
+            }
+            if self.known.is_none() { tx.delete_source_chunks(self.source_id)?; }
+            tx.put_source_documents(self.source_id, &self.batch)?;
+            let Some(metadata) = metadata else { return Ok(true) };
+            tx.delete_source_documents(self.source_id, &gone)?;
+            match record["metadata"].as_object_mut() {
+                Some(kept) => kept.extend(metadata),
+                None => record["metadata"] = Value::Object(metadata),
+            }
+            tx.put_module_record(KIND_DATA_SOURCE, self.source_id, &record)?;
+            // Another process can have built the same index at the same time.
+            if tx.source_document_count(self.source_id)? != self.seen.len() { return Err(nola_store::StoreError::Other("revision_conflict".into())); }
+            Ok(true)
+        });
+        match written {
+            Ok(true) => {}
+            Ok(false) => return Err("revision_conflict".into()),
+            Err(nola_store::StoreError::Other(reason)) => return Err(reason),
+            Err(e) => return Err(e.to_string()),
+        }
+        self.known.get_or_insert_default();
+        self.batch.clear();
+        self.batch_bytes = 0;
+        Ok(())
+    }
+}
+
+/// What the index leaves out, for the model. `None` when it has everything.
+pub fn index_gaps(metadata: &Value) -> Option<String> {
+    let limits = metadata["index_limits"].as_object()?;
+    let gaps: Vec<String> = [
+        ("more_files", format!("only the first {MAX_INDEX_FILES} files are indexed")),
+        ("too_large", format!("{{n}} file(s) larger than {} MB are left out", MAX_INDEX_FILE_BYTES >> 20)),
+        ("cut", "{n} document(s) or table(s) are so long that only a part is indexed".into()),
+        ("unreadable", "{n} file(s) have no text that could be read".into()),
+        ("left_out", "{n} document(s) are left out because the index of this source is full".into()),
+    ].into_iter().filter_map(|(key, text)| Some(text.replace("{n}", &limits.get(key)?.as_u64()?.to_string()))).collect();
+    (!gaps.is_empty()).then(|| gaps.join("; "))
 }
 
 /// One reader at a time per source. Whoever waited takes over the index that was built meanwhile.
-pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u64>) -> Result<usize, String> {
+fn build_index(store: &Store, source_id: &str, expected: Option<u64>, everything: bool, cancel: Option<&Arc<AtomicBool>>) -> Result<usize, String> {
     type Turns = std::collections::BTreeMap<(u64, String), std::sync::Weak<std::sync::Mutex<()>>>;
     static TURNS: std::sync::Mutex<Turns> = std::sync::Mutex::new(Turns::new());
     let turn = {
@@ -642,10 +745,14 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
         slot.upgrade().unwrap_or_else(|| { let turn = Arc::default(); *slot = Arc::downgrade(&turn); turn })
     };
     let asked_at = now_ms();
-    let (_turn, waited) = match turn.try_lock() {
-        Ok(guard) => (guard, false),
-        Err(std::sync::TryLockError::Poisoned(e)) => (e.into_inner(), false),
-        Err(std::sync::TryLockError::WouldBlock) => (turn.lock().unwrap_or_else(|e| e.into_inner()), true),
+    let mut waited = false;
+    let _turn = loop {
+        match turn.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => return Err(STOPPED.into()),
+            Err(std::sync::TryLockError::WouldBlock) => { waited = true; std::thread::sleep(Duration::from_millis(50)); }
+        }
     };
     let raw = store.get_module_record::<Value>(KIND_DATA_SOURCE, source_id)
         .map_err(|e| e.to_string())?.ok_or_else(|| format!("data source '{source_id}' not found"))?;
@@ -666,62 +773,59 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
     if is_local_source_kind(kind_norm) && !packaged_file_allowed(&raw, location) {
         return Err("invalid_source_location".into());
     }
-    let (ts, mut chunks, mut indexed_files) = (now_ms(), Vec::new(), 0usize);
     // Taken before reading: an edit made during indexing triggers another pass.
     if let Some(version) = local_source_version(kind_norm, location) { stats.insert("index_version".into(), json!(version)); }
-
-    let mut push_doc_chunks = |rel_path: String, text: &str| {
-        let parts = split_text_into_chunks(text, DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP_CHARS);
-        if parts.is_empty() { return; }
-        indexed_files += 1;
-        for (idx, content) in parts.into_iter().enumerate() {
-            let chunk_sha = sha256_hex(content.as_bytes());
-            chunks.push(DocChunkRecord {
-                id: format!("{source_id}:{rel_path}:{idx}"), source_id: source_id.to_string(),
-                path: rel_path.clone(), chunk_index: idx as i64, content, sha256: chunk_sha, updated_at_ms: ts,
-            });
-        }
+    let metadata = &raw["metadata"];
+    let known = if everything || !(index_is_ours(metadata) || metadata["indexed_at_ms"].is_null()) { None } else {
+        store.source_documents(source_id).map_err(|e| e.to_string())?
+            .map(|documents| documents.into_iter().map(|document| (document.path.clone(), document)).collect())
+    };
+    let mut run = IndexRun {
+        store, raw: &raw, source_id, cancel, now: now_ms(), known, seen: Default::default(), batch: Vec::new(), batch_bytes: 0,
+        files: 0, chunks: 0, limits: Default::default(),
     };
 
     match kind_norm {
         "localFile" | "localFolder" | "git" => {
-            let walk_kind = if kind_norm == "git" {
-                if !location.join(".git").exists() { return Err(format!("directory is not a git repository (missing .git): {location_str}")); }
-                "localFolder"
-            } else { kind_norm };
-            for (rel_path, abs_path) in collect_source_files(walk_kind, location)? {
-                if is_sensitive_local_path(&abs_path) { continue; }
-                let Ok(meta) = fs::symlink_metadata(&abs_path) else { continue };
-                if meta.file_type().is_symlink() || !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INDEX_FILE_BYTES { continue; }
-                let Ok(bytes) = fs::read(&abs_path) else { continue };
-                let file_name = abs_path.file_name().and_then(|s| s.to_str()).unwrap_or(&rel_path);
-                if let Some(text) = extract_document_text_from_bytes(file_name, "", &bytes) { push_doc_chunks(rel_path, &text); }
+            if kind_norm == "git" && !location.join(".git").exists() {
+                return Err(format!("directory is not a git repository (missing .git): {location_str}"));
+            }
+            let (files, more) = local_files(kind_norm, location)?;
+            if more { run.limit("more_files"); }
+            for file in files {
+                let stamp = format!("{INDEX_FORMAT}:{}", file.stamp);
+                if !run.wants(&file.rel, &stamp)? { continue; }
+                if file.size > MAX_INDEX_FILE_BYTES { run.put(&file.rel, &stamp, "", Some("too_large"))?; continue; }
+                // A file that is locked now is tried again next time.
+                let Ok(bytes) = fs::read(&file.path) else { run.limit("unreadable"); continue };
+                let name = file.path.file_name().and_then(|s| s.to_str()).unwrap_or(&file.rel);
+                let read = parse_document(name, "", &bytes);
+                let note = match read.status {
+                    "ok" => read.truncated.then_some("cut"),
+                    "empty" | "media" | "unsupported" => None,
+                    _ => Some("unreadable"),
+                };
+                run.put(&file.rel, &stamp, if read.status == "ok" { &read.text } else { "" }, note)?;
             }
             if kind_norm == "git" {
-                if let Some((rel, doc)) = extract_git_history_doc(location) { push_doc_chunks(rel, &doc); }
+                if let Some((rel, doc)) = extract_git_history_doc(location) { run.put_text(&rel, &doc, None)?; }
             }
         }
         "sqlite" => {
-            if is_sensitive_local_path(location) { return Err(format!("refused to index sensitive local path: {location_str}")); }
             if !location.is_file() { return Err(format!("SQLite database file does not exist or is not a file: {location_str}")); }
-            for (rel, doc) in extract_sqlite_documents(location)? { push_doc_chunks(rel, &doc); }
+            for (rel, doc, cut) in extract_sqlite_documents(location)? { run.put_text(&rel, &doc, cut.then_some("cut"))?; }
         }
         "rss" => {
-            let (_, _, body) = fetch_http_body_bounded(location_str, &extract_custom_http_headers(&raw), MAX_HTTP_INDEX_BYTES)?;
-            for (idx, item) in parse_feed_items(&String::from_utf8_lossy(&body), MAX_RSS_INDEX_ITEMS).into_iter().enumerate() {
-                push_doc_chunks(format!("feed/item-{idx}.md"), &format!("# {}\nPublished: {}\nLink: {}\n\n{}", item.title, item.published, item.link, item.summary));
+            let page = read_public_page(location_str, &raw, cancel)?;
+            for (idx, item) in parse_feed_items(&decode_web_text(&page.bytes, &page.content_type), MAX_RSS_INDEX_ITEMS).into_iter().enumerate() {
+                run.put_text(&format!("feed/item-{idx}.md"), &format!("# {}\nPublished: {}\nLink: {}\n\n{}", item.title, item.published, item.link, item.summary), None)?;
             }
         }
         "http" => {
-            let (_, content_type, body) = fetch_http_body_bounded(location_str, &extract_custom_http_headers(&raw), MAX_HTTP_INDEX_BYTES)?;
-            let ct_lower = content_type.to_ascii_lowercase();
-            let raw_text = String::from_utf8_lossy(&body);
-            let text = if ct_lower.contains("html") || raw_text.trim_start().starts_with('<') {
-                strip_html_tags_basic(&raw_text)
-            } else if ct_lower.contains("json") {
-                serde_json::from_str::<Value>(&raw_text).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| raw_text.into_owned())
-            } else { raw_text.into_owned() };
-            push_doc_chunks(location_str.to_string(), &text);
+            let page = read_public_page(location_str, &raw, cancel)?;
+            let (text, cut) = web_page_text(&page);
+            if text.trim().is_empty() { return Err("the page has no text that can be read".into()); }
+            run.put_text(location_str, &text, cut.then_some("cut"))?;
         }
         "imap" => {
             let secret = load_data_source_secret_from_store(store, source_id);
@@ -734,38 +838,92 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
             let fetched = crate::imap_source::fetch_recent_imap_messages(&spec)?;
             for msg in &fetched.messages {
                 let doc = format!("# {}\nFrom: {}\nTo: {}\nDate: {}\nMailbox: {}\n\n{}", msg.subject, msg.from, msg.to, msg.date, fetched.mailbox, msg.body);
-                push_doc_chunks(format!("email/msg-{}.md", msg.seq), &doc);
+                run.put_text(&format!("email/msg-{}.md", msg.seq), &doc, None)?;
             }
-            stats.insert("mail_index_format".into(), json!(MAIL_INDEX_FORMAT));
             stats.insert("redacted_security_emails".into(), json!(fetched.redacted_security_emails));
             stats.insert("total_messages".into(), json!(fetched.total_messages));
         }
         other => return Err(format!("data source kind '{other}' does not support RAG indexing")),
     }
 
-    store.with_write_tx(|tx| {
-        let Some(mut record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, source_id)? else { return Ok(None) };
-        if !record["deleted_at_ms"].is_null() || record["deleted"] == true
-            || ["revision", "created_at_ms", "kind", "configuration", "location", "metadata"].iter().any(|k| record[*k] != raw[*k])
-        {
-            return Ok(None);
-        }
-        let count = tx.replace_source_chunks(source_id, &chunks)?;
-        stats.insert("indexed_files".into(), json!(indexed_files));
-        stats.insert("indexed_chunks".into(), json!(count));
-        stats.insert("indexed_at_ms".into(), json!(ts));
-        match record["metadata"].as_object_mut() {
-            Some(metadata) => metadata.extend(stats),
-            None => record["metadata"] = Value::Object(stats),
-        }
-        tx.put_module_record(KIND_DATA_SOURCE, source_id, &record)?;
-        Ok(Some(count))
-    }).map_err(|e| e.to_string())?.ok_or_else(|| "revision_conflict".to_owned())
+    let built_at = json!(run.now);
+    stats.insert("indexed_files".into(), json!(run.files));
+    stats.insert("indexed_chunks".into(), json!(run.chunks));
+    stats.insert("index_limits".into(), json!(run.limits));
+    stats.insert("index_mark".into(), json!(index_mark(&built_at)));
+    stats.insert("indexed_at_ms".into(), built_at);
+    run.write(Some(stats))?;
+    Ok(run.chunks as usize)
+}
+
+/// The text of a web page, PDF or data file, and whether it was cut.
+fn web_page_text(page: &FetchedPage) -> (String, bool) {
+    let kind = page.content_type.to_ascii_lowercase();
+    if kind.contains("json") {
+        let text = decode_web_text(&page.bytes, &page.content_type);
+        let pretty = serde_json::from_str::<Value>(&text).ok().and_then(|v| serde_json::to_string_pretty(&v).ok());
+        return (pretty.unwrap_or_else(|| text.into_owned()), false);
+    }
+    let read = parse_document(page.url.path(), &page.content_type, &page.bytes);
+    if read.status == "ok" && read.format != "text" { return (read.text, read.truncated); }
+    let text = decode_web_text(&page.bytes, &page.content_type);
+    if read.status != "ok" && !kind.starts_with("text/") { return (String::new(), false); }
+    // Some servers send pages without saying that they are HTML.
+    if text.trim_start().starts_with('<') { (extract_html_text(&text), false) } else { (text.into_owned(), false) }
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
     registry.register(Arc::new(DataSourceManageTool { suite: Arc::clone(suite) }));
     registry.register(Arc::new(DocumentSearchTool { suite: Arc::clone(suite) }));
+}
+
+#[derive(Default)]
+pub struct SourceSearch {
+    pub hits: Vec<nola_store::DocChunkHit>,
+    pub searched: usize,
+    /// Sources whose index could not be brought up to date, and why.
+    pub not_current: Vec<Value>,
+    pub in_part: Vec<Value>,
+}
+
+/// Bring the index of these sources up to date and search it. Chats, the panel of the
+/// Web app and the terminal all search this way.
+pub fn search_sources(
+    store: &Store, sources: &[Value], query: &str, limit: usize, network_allowed: bool, cancel: Option<&Arc<AtomicBool>>,
+) -> Result<SourceSearch, String> {
+    let (mut found, mut current) = (SourceSearch::default(), Vec::new());
+    for source in sources {
+        let Some(id) = source["id"].as_str() else { continue };
+        let refreshed = refresh_index(store, source, network_allowed, cancel);
+        if let Ok(Some(reason)) | Err(reason) = &refreshed {
+            found.not_current.push(json!({"source_id": id, "searched": refreshed.is_ok(), "reason": reason}));
+        }
+        if refreshed.is_err() { continue; }
+        current.push(id.to_owned());
+        let record = store.get_module_record::<Value>(KIND_DATA_SOURCE, id).map_err(|e| e.to_string())?.unwrap_or_default();
+        if let Some(missing) = index_gaps(&record["metadata"]) { found.in_part.push(json!({"source_id": id, "missing": missing})); }
+    }
+    found.searched = current.len();
+    // One long document must not hide the others.
+    const HITS_PER_DOCUMENT: usize = 3;
+    let mut per_document = std::collections::HashMap::new();
+    let (mut hits, rest): (Vec<_>, Vec<_>) = store.search_doc_chunks(Some(&current), query, limit * 4).map_err(|e| e.to_string())?.into_iter().partition(|hit| {
+        let seen = per_document.entry((hit.source_id.clone(), hit.path.clone())).or_insert(0);
+        *seen += 1;
+        *seen <= HITS_PER_DOCUMENT
+    });
+    hits.extend(rest);
+    hits.truncate(limit);
+    found.hits = hits;
+    Ok(found)
+}
+
+/// Every source that a person can search, for the places where they search themselves.
+pub fn searchable_sources(store: &Store) -> Result<Vec<Value>, String> {
+    let mut sources = store.list_module_records::<Value>(KIND_DATA_SOURCE).map_err(|e| e.to_string())?;
+    sources.retain(|record| record["deleted_at_ms"].is_null() && is_indexable_kind(record["kind"].as_str().unwrap_or_default())
+        && crate::source_access::source_validation_ready(record));
+    Ok(sources)
 }
 
 pub struct DocumentSearchTool { suite: Arc<ModulesSuite> }
@@ -804,44 +962,41 @@ impl ToolHandler for DocumentSearchTool {
         }
         let explicit = args.get("source_ids").is_some() || args.get("source_id").is_some();
         let search = || -> Result<_, String> {
-            if ctx.session_id.is_empty() { return Ok((Vec::new(), Vec::new(), 0)); }
+            if ctx.session_id.is_empty() { return Ok(SourceSearch::default()); }
             let access = crate::source_access::SourceAccess::load(&self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally())
                 .map_err(|(_, m)| m)?;
             let records = self.suite.list_records::<Value>(KIND_DATA_SOURCE).map_err(|e| e.to_string())?;
-            let (mut eligible, mut outdated) = (Vec::new(), Vec::new());
-            for record in &records {
-                let Some(id) = record["id"].as_str() else { continue };
-                let kind = record["kind"].as_str().unwrap_or_default();
-                if (if explicit { source_ids.iter().any(|r| r == id) } else { is_indexable_kind(kind) })
-                    && crate::source_access::source_validation_ready(record)
-                    && access.disabled_reason(record).map_err(|(_, m)| m)?.is_none()
-                {
-                    match refresh_index(&self.suite.store, record, ctx.network_allowed) {
-                        Ok(stale) => {
-                            eligible.push(id.to_owned());
-                            if let Some(reason) = stale { outdated.push(json!({"source_id": id, "searched": true, "reason": reason})); }
-                        }
-                        Err(reason) => outdated.push(json!({"source_id": id, "searched": false, "reason": reason})),
-                    }
+            let mut chosen = Vec::new();
+            for record in records {
+                let wanted = if explicit { source_ids.iter().any(|id| record["id"] == **id) } else { is_indexable_kind(record["kind"].as_str().unwrap_or_default()) };
+                if wanted && crate::source_access::source_validation_ready(&record) && access.disabled_reason(&record).map_err(|(_, m)| m)?.is_none() {
+                    chosen.push(record);
                 }
             }
-            let hits = self.suite.store.search_doc_chunks(Some(&eligible), query, limit).map_err(|e| e.to_string())?;
-            for id in hits.iter().map(|hit| hit.source_id.as_str()).collect::<std::collections::BTreeSet<_>>() {
+            let found = search_sources(&self.suite.store, &chosen, query, limit, ctx.network_allowed, ctx.cancel.as_ref())?;
+            for id in found.hits.iter().map(|hit| hit.source_id.as_str()).collect::<std::collections::BTreeSet<_>>() {
                 record_data_source_usage(&self.suite.store, id, None, Some(&ctx.session_id), ctx.model_discloses_externally()).map_err(|e| e.to_string())?;
             }
-            Ok((hits, outdated, eligible.len()))
+            Ok(found)
         };
         match search() {
-            Ok((hits, outdated, searched)) => {
-                let count = hits.len();
-                let results: Vec<Value> = hits.into_iter().map(|h| json!({
-                    "id": h.id, "source_id": h.source_id, "path": h.path, "chunk_index": h.chunk_index,
-                    "score": h.score, "snippet": h.content.chars().take(400).collect::<String>(),
-                    "content": h.content, "sha256": h.sha256, "updated_at_ms": h.updated_at_ms
+            Ok(found) => {
+                let (all, mut room) = (found.hits.len(), nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES * 3 / 4);
+                // A longer answer would be cut in the middle before the model reads it.
+                let hits: Vec<Value> = found.hits.into_iter().take_while(|h| {
+                    let fits = h.content.len() + 300 <= room;
+                    room = room.saturating_sub(h.content.len() + 300);
+                    fits
+                }).map(|h| json!({
+                    "source_id": h.source_id, "path": h.path, "chunk_index": h.chunk_index, "content": h.content,
+                    "score": h.score, "updated_at_ms": h.updated_at_ms,
                 })).collect();
-                let mut out = json!({"query": query, "count": count, "searched_sources": searched, "hits": results});
-                if searched == 0 && outdated.is_empty() { out["note"] = json!("No data source is turned on for this conversation, so nothing was searched."); }
-                if !outdated.is_empty() { out["not_current"] = json!(outdated); }
+                let count = hits.len();
+                let mut out = json!({"query": query, "count": count, "searched_sources": found.searched, "hits": hits});
+                if all > count { out["more"] = json!(format!("{} weaker match(es) left out for length. Ask something narrower to see them.", all - count)); }
+                if found.searched == 0 && found.not_current.is_empty() { out["note"] = json!("No data source is turned on for this conversation, so nothing was searched."); }
+                if !found.not_current.is_empty() { out["not_current"] = json!(found.not_current); }
+                if !found.in_part.is_empty() { out["indexed_in_part"] = json!(found.in_part); }
                 ok_json(out, format!("Found {count} matching document chunk(s) for '{query}'"))
             }
             Err(e) => err_tool("ds_search_error", e),
@@ -986,7 +1141,7 @@ impl ToolHandler for DataSourceManageTool {
                         return err_tool("network_denied", "Network access is disabled for this conversation; cannot index remote data source.");
                     }
                 }
-                match index_data_source(&self.suite.store, id) {
+                match build_index(&self.suite.store, id, None, false, ctx.cancel.as_ref()) {
                     Ok(n) => ok_json(json!({"id": id, "indexed": true, "chunk_count": n}), format!("Indexed data source '{id}' ({n} chunk(s))")),
                     Err(e) => err_tool("ds_index_error", e),
                 }
