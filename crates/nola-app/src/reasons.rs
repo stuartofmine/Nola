@@ -11,6 +11,26 @@ const NO_MODEL: [&str; 14] = [
     "Nenhum modelo está configurado para esta conversa.", "لم يُعَد أي نموذج لهذه المحادثة.", "Nessun modello è configurato per questa conversazione.", "इस बातचीत के लिए कोई मॉडल सेट नहीं है।", "Belum ada model yang disiapkan untuk percakapan ini.",
 ];
 
+pub(crate) const BUSY: [&str; 14] = [
+    "The chat is changing. Wait for the current task to finish and try again.",
+    "会话正在更新，请等当前任务结束后重试。", "對話正在更新，請等目前的工作結束後再試。",
+    "会話を更新中です。タスクの完了後にもう一度お試しください。", "대화가 업데이트 중입니다. 현재 작업이 끝난 후 다시 시도하세요.",
+    "Der Chat wird aktualisiert. Versuche es nach der aktuellen Aufgabe erneut.",
+    "El chat se está actualizando. Vuelve a intentarlo al terminar la tarea.",
+    "La discussion est en cours de mise à jour. Réessayez une fois la tâche terminée.",
+    "Чат обновляется. Повторите попытку после завершения задачи.", "O chat está mudando. Aguarde a tarefa atual terminar e tente novamente.", "المحادثة قيد التحديث. انتظر انتهاء المهمة الحالية وحاول مرة أخرى.", "La chat è in aggiornamento. Attendi la fine dell'attività corrente e riprova.", "चैट अपडेट हो रही है। वर्तमान कार्य समाप्त होने की प्रतीक्षा करें और फिर प्रयास करें।", "Obrolan sedang berubah. Tunggu tugas saat ini selesai lalu coba lagi.",
+];
+
+const PAUSED: [&str; 14] = [
+    "This Bot is paused. Turn it on to continue the chat.", "这个 Bot 已暂停。启用后即可继续对话。", "這個 Bot 已暫停。啟用後即可繼續對話。",
+    "この Bot は一時停止中です。有効にすると会話を続けられます。", "이 Bot은 일시 중지되었습니다. 다시 켜면 대화를 계속할 수 있습니다.",
+    "Dieser Bot ist pausiert. Aktiviere ihn, um weiterzuchatten.", "Este Bot está en pausa. Actívalo para seguir con el chat.",
+    "Ce Bot est en pause. Activez-le pour poursuivre la discussion.", "Этот бот приостановлен. Включите его, чтобы продолжить чат.",
+    "Este Bot está pausado. Ative-o para continuar a conversa.", "هذا الـ Bot متوقف مؤقتًا. فعّله لمتابعة المحادثة.",
+    "Questo Bot è in pausa. Attivalo per continuare la chat.", "यह Bot रुका हुआ है। चैट जारी रखने के लिए इसे चालू करें।",
+    "Bot ini dijeda. Aktifkan untuk melanjutkan obrolan.",
+];
+
 /// Reasons as Core writes them, with the words around one inserted name, path or number.
 const REASONS: &[(&str, [&str; 14])] = &[
     ("Nola was closed while this task was running. Send a follow-up to continue it.", [
@@ -347,6 +367,7 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Este modelo usa seu plano do ChatGPT e só responde no próprio computador.", "يستخدم هذا النموذج خطة ChatGPT لديك ولا يجيب إلا على الكمبيوتر نفسه.", "Questo modello usa il tuo piano ChatGPT e risponde solo sul computer stesso.", "यह मॉडल आपका ChatGPT प्लान इस्तेमाल करता है और सिर्फ़ कंप्यूटर पर ही जवाब देता है।", "Model ini memakai paket ChatGPT Anda dan hanya menjawab di komputer itu sendiri.",
     ]),
     ("model_not_configured", NO_MODEL), ("no model configured{}", NO_MODEL),
+    ("conversation_busy", BUSY), ("bot_paused", PAUSED),
 ];
 
 /// What went wrong at the model provider, and what to do about it. The code and the provider's own words stand between.

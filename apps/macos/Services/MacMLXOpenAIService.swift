@@ -70,14 +70,6 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
             self.contextWindowTokens = contextWindowTokens
             self.profileRevision = profileRevision
         }
-
-        func nativeRoute() throws -> [String: Any] {
-            guard let revision = profileRevision, revision > 0 else {
-                throw MacLocalAgentResumeError.credentialUnavailable
-            }
-            return ["adapter": engine.adapter, "adapter_contract_revision": 1, "model_id": modelID,
-                    "profile_ref": ["profile_id": modelID, "admitted_revision": revision]]
-        }
     }
 
     private struct RuntimeConfiguration: Encodable {
@@ -152,10 +144,9 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
         }
     }
 
-    func start(_ profile: MacLocalModelProfile, expectedRevision: Int64? = nil,
-               applicationPort: MacApplicationPort = .shared) async throws -> Endpoint {
+    func start(_ profile: MacLocalModelProfile, applicationPort: MacApplicationPort = .shared) async throws -> Endpoint {
         if let endpoint = try? endpoint(for: profile) {
-            try validate(endpoint, applicationPort: applicationPort, expectedRevision: expectedRevision)
+            try validate(endpoint, applicationPort: applicationPort)
             return endpoint
         }
         let startup: (id: UUID, task: Task<Endpoint, Error>) = try lock.withLock {
@@ -166,13 +157,13 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
                 return (current.id, current.task)
             }
             let id = UUID()
-            let task = Task { [self] in try await startOnce(profile, expectedRevision: expectedRevision, applicationPort: applicationPort) }
+            let task = Task { [self] in try await startOnce(profile, applicationPort: applicationPort) }
             startupTask = (id, profile.id, task)
             return (id, task)
         }
         do {
             let endpoint = try await startup.task.value
-            try validate(endpoint, applicationPort: applicationPort, expectedRevision: expectedRevision)
+            try validate(endpoint, applicationPort: applicationPort)
             clearStartupTask(id: startup.id)
             return endpoint
         } catch {
@@ -217,22 +208,19 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
         setStatus(.idle)
     }
 
-    func validate(_ endpoint: Endpoint, applicationPort: MacApplicationPort,
-                  expectedRevision: Int64? = nil) throws {
+    func validate(_ endpoint: Endpoint, applicationPort: MacApplicationPort) throws {
         guard let revision = endpoint.profileRevision,
-              expectedRevision == nil || expectedRevision == revision,
               let record = try applicationPort.modelProfile(endpoint.modelID),
               record.enabled, record.deletedAtMs == nil, record.provider == "local",
               record.runtime == endpoint.engine.rawValue, record.modelName == endpoint.modelID,
               record.revision == revision,
               lock.withLock({ endpointValue == endpoint && process?.isRunning == true
                   && activeApplicationPort?.databaseURL == applicationPort.databaseURL }) else {
-            throw MacLocalAgentResumeError.credentialUnavailable
+            throw MacLocalCredentialError.unavailable
         }
     }
 
-    private func startOnce(_ profile: MacLocalModelProfile, expectedRevision: Int64?,
-                           applicationPort: MacApplicationPort) async throws -> Endpoint {
+    private func startOnce(_ profile: MacLocalModelProfile, applicationPort: MacApplicationPort) async throws -> Endpoint {
         let startedAt = Date()
         guard let engine = profile.engine else { throw CocoaError(.fileReadCorruptFile) }
         let (parameters, installedDirectory, profileRevision) = try await MainActor.run {
@@ -240,20 +228,18 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
             // Existing canonical profiles are authority. Starting an execution
             // channel must not rewrite their revision, selection or parameters.
             if try applicationPort.modelProfile(profile.id) == nil {
-                guard expectedRevision == nil else { throw MacLocalAgentResumeError.credentialUnavailable }
                 try store.persist(profile: profile, selected: store.selectedModelID == profile.id)
             }
             guard let record = try applicationPort.modelProfile(profile.id),
                   record.enabled, record.deletedAtMs == nil, record.runtime == profile.runtime,
                   record.provider == "local", record.modelName == profile.id,
-                  expectedRevision == nil || record.revision == expectedRevision,
                   let parameterData = record.parametersJSON.data(using: .utf8),
                   let sourceData = record.sourceJSON.data(using: .utf8),
                   let source = try JSONSerialization.jsonObject(with: sourceData) as? [String: Any],
                   source["modelID"] as? String == profile.id,
                   source["format"] as? String == profile.format,
                   source["installedDirectory"] as? String == profile.installedDirectory?.path else {
-                throw MacLocalAgentResumeError.credentialUnavailable
+                throw MacLocalCredentialError.unavailable
             }
             let parameters = try JSONDecoder().decode(ModelParameters.self, from: parameterData)
             let directory = profile.installedDirectory ?? ModelDownloader.ModelType(rawValue: profile.id)

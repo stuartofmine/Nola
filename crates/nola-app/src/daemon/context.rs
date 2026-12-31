@@ -308,64 +308,7 @@ pub(super) fn dispatch_context_command(
                 json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}),
             )
         }
-        "commit_checkpoint" => {
-            let cp_id = input.str_any(&["checkpoint_id", "id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let key = format!("ctx_checkpoints:{conv_id}");
-            let mut list = store
-                .get_kv(&key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let cp = json!({
-                "checkpoint_id": cp_id,
-                "conversation_id": conv_id,
-                "payload": input,
-                "created_at_ms": now_ms()
-            });
-            list.push(cp.clone());
-            store
-                .set_kv(&key, &Value::Array(list.clone()))
-                .storage_err()?;
-            Ok(json!({
-                "ok": true,
-                "conversation_id": conv_id,
-                "checkpoint_id": cp_id,
-                "checkpoint": cp,
-                "count": list.len()
-            }))
-        }
-        "count_checkpoints" => {
-            let count = store
-                .get_kv(&format!("ctx_checkpoints:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().map(Vec::len))
-                .unwrap_or(0);
-            Ok(json!(count))
-        }
-        "load_checkpoint" => {
-            let cp_id = input.str_any(&["checkpoint_id", "id"]);
-            let list = store
-                .get_kv(&format!("ctx_checkpoints:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let found = if let Some(cid) = cp_id {
-                list.into_iter()
-                    .find(|c| c.str_any(&["checkpoint_id"]) == Some(cid))
-            } else {
-                list.into_iter().last()
-            };
-            Ok(json!({
-                "conversation_id": conv_id,
-                "checkpoint": found.unwrap_or(Value::Null)
-            }))
-        }
+        "count_checkpoints" => Ok(json!(store.count_summaries(conv_id).storage_err()?)),
         other => Err((
             "unsupported_command",
             format!("unsupported context operation '{other}'"),
@@ -617,20 +560,22 @@ pub(super) fn build_conversation_projection_response(
     limit: Option<usize>,
     before_ordinal: Option<i64>,
     strict_projection_v1: bool,
+    locale: Option<&str>,
 ) -> Value {
-    projection_response(store, sess, offset, limit, before_ordinal, strict_projection_v1, false)
+    projection_response(store, sess, offset, limit, before_ordinal, strict_projection_v1, false, locale)
 }
 
 pub(super) fn conversation_window_response(
     store: &Store, sess: &Session, limit: Option<usize>, before_ordinal: Option<i64>,
-    projected: bool,
+    projected: bool, locale: Option<&str>,
 ) -> Value {
-    projection_response(store, sess, 0, limit, before_ordinal, projected, true)
+    projection_response(store, sess, 0, limit, before_ordinal, projected, true, locale)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn projection_response(
     store: &Store, sess: &Session, offset: usize, limit: Option<usize>,
-    before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool,
+    before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool, locale: Option<&str>,
 ) -> Value {
     // Read both monotonic cursors before the transcript so a racing append cannot
     // stamp an older snapshot with a newer cursor. A rewind also advances this cursor.
@@ -792,12 +737,15 @@ fn projection_response(
                 .unwrap_or_default();
             let ordinal = (start + idx + 1) as i64;
             let state = match m["status"].as_str() {
-                Some("failed") => "failed",
+                // A reply that stopped early is no finished answer. It says why.
+                Some("failed" | "incomplete") => "failed",
                 Some("cancelled") => "cancelled",
                 _ => "completed",
             };
-            let failure = m["error"].as_str().map(ToOwned::to_owned);
+            let failure = m["error"].as_str().map(ToOwned::to_owned).or_else(|| (m["status"] == "incomplete")
+                .then(|| crate::tui::incomplete_turn_notice(m.str_or(&["stop_reason"], ""), locale).to_owned()));
             if let Some(obj) = m.as_object_mut() {
+                if let Some(detail) = &failure { obj.insert("error".into(), json!(detail)); }
                 obj.insert("id".into(), json!(msg_id));
                 obj.insert("message_id".into(), json!(msg_id));
                 obj.insert("role".into(), json!(role));

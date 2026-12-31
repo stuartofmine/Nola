@@ -5688,21 +5688,6 @@ fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canoni
         })
         .expect("create session");
 
-    for (key, task) in [
-        ("other-child", json!({"parent_session_id":"elsewhere", "session_id":format!("{conv_id}:worker")})),
-        ("similar-session", json!({"session_id":format!("{conv_id}:annex")})),
-        ("capitalized", json!({"parent_session_id":conv_id.to_uppercase()})),
-    ] {
-        let mut task = task;
-        task["task_id"] = json!(key);
-        task["status"] = json!("running");
-        store.put_module_record("durable_task", key, &task).unwrap();
-    }
-    let recovery = nola_app::daemon::dispatch_command(
-        &store, &suite, "inspect_run_recovery", &json!({"conversation_id":conv_id})
-    ).unwrap();
-    assert_eq!(recovery["recoverable"], false, "{recovery}");
-
     let task_id = "task_subagent_e2e_01";
     store
         .put_module_record(
@@ -6448,10 +6433,7 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         let revision = store.latest_event_sequence(&projection).unwrap();
         assert_eq!(command("begin_receive_assistant_run_terminal", terminal.clone()), committed);
         assert_eq!(command("commit_received_assistant_run_terminal", terminal), committed);
-        let recovery = command("inspect_run_recovery", json!({"conversation_id":conv}));
-        assert_eq!(recovery["state"], "idle", "{recovery}");
-        assert!(recovery["pending_intent"].is_null());
-        assert_eq!(recovery["recoverable"], false);
+        assert!(command("active_run", json!({"conversation_id":conv})).is_null());
         assert_eq!(seq,store.latest_event_sequence(conv).unwrap());
         assert_eq!(revision,store.latest_event_sequence(&projection).unwrap());
         assert!(store.get_kv(&format!("current_run:{conv}")).unwrap().is_none_or(|v| v.is_null()));
@@ -13009,7 +12991,6 @@ fn real_conversation_goal_control_and_inspector_e2e() {
         .iter().any(|g| g.id == id));
     assert!(nola_modules::goal_worker::GoalWorker::try_acquire_lease(&store, id, 60_000, now).unwrap().is_none());
     assert!(command("step_goal", json!({"goal_id":id,"action":"complete"})).is_err());
-    assert!(command("prepare_goal_execution", json!({"conversation_id":owner,"goal_id":id})).is_err());
     assert_eq!(local(&device)["goal_projection"],*device_goal);
     assert_eq!(step(&device,&intent).unwrap()["instruction"]["type"],"idle");
     assert_eq!(local(&wire)["goal_projection"],cancelled["goalProjection"]);
@@ -13222,8 +13203,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
         assert!(Instant::now() < deadline, "{}", progress(&owner));
         std::thread::sleep(Duration::from_millis(3));
     }
-    let receipt = command("load_goal_execution_owner",json!({"conversation_id":owner,"run_id":"phone-1",
-        "goal_id":first["instruction"]["goal_id"]})).unwrap();
+    let receipt = store.get_kv(&format!("goal_exec_owner_run:{owner}:{}:phone-1", first["instruction"]["goal_id"].as_str().unwrap())).unwrap().unwrap();
     assert_eq!(receipt["assistant_message_id"],"phone-1:reply");
     assert!(!receipt.to_string().contains(&key));
     let paused = step(&control("first-pause","pause",&first["goal_projection"]));

@@ -897,12 +897,6 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return ownedProcesses[socketURL.path]?.isRunning == true
     }
 
-    func ownedProcessIdentifier(socketURL: URL) -> Int32? {
-        lock.lock(); defer { lock.unlock() }
-        guard let process = ownedProcesses[socketURL.path], process.isRunning else { return nil }
-        return process.processIdentifier
-    }
-
     #if DEBUG
     func queryTimingsForTesting(databaseURL: URL) -> String {
         let socket = MacApplicationServiceClient.serviceSocketURL(for: databaseURL)

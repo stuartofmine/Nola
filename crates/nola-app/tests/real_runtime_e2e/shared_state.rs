@@ -1050,6 +1050,7 @@ fn real_data_tier_decides_what_a_model_receives_e2e() {
     // What a summary keeps of the earlier work with tools does not go out either.
     let folded = app.web(Method::POST, &format!("/api/chat/conversations/{chat}/compact"), json!({}));
     assert_eq!(folded["compacted"], true, "{folded}");
+    assert_eq!(app.native("context", json!({"command": {"type": "count_checkpoints", "conversation_id": chat}})), 1);
     let sent = json!(send("And now?", json!([]))).to_string();
     for part in ["plan.txt", "Heron", "rooibos", "working_state_json"] { assert!(!sent.contains(part), "{part} in {sent}"); }
     assert!(sent.contains("summary of earlier work"), "{sent}");
@@ -1501,4 +1502,362 @@ fn real_long_tool_output_stays_with_its_chat_e2e() {
     app.native("delete_conversation", json!({"conversation_id": chat}));
     assert_eq!(kept(), before - 1);
     assert!(found(&look(&copy)));
+}
+
+/// The Mac runs every turn in a process of its own. When that process dies, the chat is not left "running":
+/// whoever looks next gets the text it had written, and a scheduled task gets its result.
+#[test]
+fn real_run_ends_when_its_process_dies_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    app.models_at(&slow_model(400, std::time::Duration::from_millis(40)), [64_000, 64_000]);
+    let run = |command: Value| app.native("automation", json!({"command": {"type": "run", "command": command}}));
+    app.native("automation", json!({"command": {"type": "definition", "command": {"type": "create", "input": {
+        "id": "nightly", "name": "Nightly", "schedule": "30 1 * * *", "prompt": "Count", "workspace_root": "/", "enabled": true,
+        "approvedCapabilities": ["files"], "authorizationApproved": true,
+    }}}}));
+    let queued = run(json!({"type": "enqueue", "input": {"id": "tonight", "automation_id": "nightly", "occurrence_key": "tonight", "trigger": "schedule"}}));
+    assert_eq!(run(json!({"type": "claim", "input": {"run_id": "tonight", "worker_id": "mac", "lease_token": "secret"}})), true);
+    let identity = app.native("observe_automation_execution", json!({"occurrence_id": "tonight"}))["identity"].clone();
+    let chat = identity["conversation_id"].as_str().unwrap().to_owned();
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["run", "--json", "--host-request-stdin", "--session", &chat, "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+        .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    writeln!(worker.stdin.as_mut().unwrap(), "{}", json!({
+        "prompt": "Count", "submission_id": identity["submission_id"], "user_message_id": identity["user_message_id"],
+        "assistant_message_id": identity["assistant_message_id"], "connection_id": "shared", "model_id": "model-a",
+        "automation_execution_lease": {"occurrence_id": "tonight", "definition_revision": queued["definition_revision"], "worker_id": "mac", "lease_token": "secret"},
+    })).unwrap();
+    let active = || app.native("active_run", json!({"conversation_id": chat}));
+    let window = || app.native("load_conversation_projection_window_v1", json!({"conversation_id": chat, "limit": 8, "content_byte_limit": 65_536, "locale": "de"}));
+    // Another window sees the turn, who runs it, and how far its text is.
+    let grown = |from: u64| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let heads = app.native("local_run_assistant_journal_heads", json!({"conversation_id": chat, "run_id": identity["submission_id"]}));
+            let head = heads[0]["sequence"].as_str().and_then(|text| text.parse::<u64>().ok()).unwrap_or(0);
+            if head > from { return head; }
+            assert!(std::time::Instant::now() < until, "{heads}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    grown(grown(5));
+    let row = window()["projection"]["messages"][1].clone();
+    assert_eq!((&row["message_id"], &row["status"]), (&identity["assistant_message_id"], &json!("running")), "{row}");
+    assert_eq!((&active()["run_id"], &active()["source_host_id"]), (&identity["submission_id"], &Value::Null), "{}", active());
+    let result = || app.native("canonical_run_terminal", json!({"conversation_id": chat, "run_id": identity["submission_id"]}));
+    assert_eq!(result(), Value::Null);
+
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    // The app that started the task asks first, and nothing else has noticed the death yet.
+    let receipt = app.native("reconcile_automation_execution", json!({"occurrence_id": "tonight"}));
+    assert_eq!(receipt["terminal"]["result"]["value"]["kind"], "incomplete", "{receipt}");
+    assert_eq!(run(json!({"type": "load", "run_id": "tonight"}))["status"], "failed");
+    assert_eq!(result()["result"]["value"]["kind"], "incomplete", "{}", result());
+    assert_eq!(active(), Value::Null);
+    let kept = window()["projection"]["messages"].clone();
+    assert_eq!((kept.as_array().unwrap().len(), &kept[1]["status"]), (2, &json!("failed")), "{kept}");
+    assert!(kept[1]["parts"][0].to_string().contains("word0 word1 "), "{kept}");
+    // It says why it stopped, as on the Web, and the next question reaches a model that knows these words.
+    assert!(kept[1]["parts"][1]["message"].as_str().unwrap().starts_with("Nola wurde beendet"), "{kept}");
+    let row = app.web(Method::GET, &format!("/api/chat/conversations/{chat}/messages"), Value::Null)["messages"][1].clone();
+    assert_eq!((&row["status"], &row["stop_reason"]), (&json!("incomplete"), &json!("interrupted")), "{row}");
+    let state = app.store.get_kv(&format!("session_state:{chat}")).unwrap().unwrap();
+    assert!(state["history"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().starts_with("word0 word1 "), "{state}");
+
+    // Stopped by a person while the process could no longer answer: that is a stop, not a failure.
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["run", "--json", "--host-request-stdin", "--session", &chat, "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+        .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    writeln!(worker.stdin.as_mut().unwrap(), "{}", json!({"prompt": "Again", "submission_id": "again", "user_message_id": "again:user",
+        "assistant_message_id": "again:assistant", "connection_id": "shared", "model_id": "model-a"})).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while active()["run_id"] != "again" {
+        assert!(std::time::Instant::now() < until, "{}", active());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(std::process::Command::new("kill").args(["-STOP", &worker.id().to_string()]).status().unwrap().success());
+    app.native("request_run_cancellation", json!({"input": {"conversation_id": chat, "expected_run_id": "again",
+        "assistant_message_id": "again:assistant", "cancellation_id": "stop"}}));
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    let ended = app.native("canonical_run_terminal", json!({"conversation_id": chat, "run_id": "again"}));
+    assert_eq!(ended["result"]["value"]["kind"], "cancelled", "{ended}");
+    assert_eq!(window()["projection"]["messages"][3]["status"], "cancelled", "{}", window());
+}
+
+/// Skills chosen for a scheduled task reach the model whoever runs it: the Web's "run now", the timer, the Mac's own
+/// process or a phone. A Skill that was turned off is named, so its absence shows in the result. What the Mac read from
+/// a chosen page arrives whole.
+#[test]
+fn real_scheduled_task_brings_its_skills_and_sources_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    let (address, seen) = curious_model();
+    app.models_at(&address, [64_000, 64_000]);
+    let skill = |id: &str, name: &str, text: &str, enabled: bool| app.native("skill", json!({"command": {"type": "upsert", "record": {
+        "id": id, "source": "user", "version": "1", "display_name": name, "summary": "House rules", "category": "general", "instructions_ref": "",
+        "instructions_text": text, "required_tools": [], "default_mode": "inline", "enabled": enabled, "created_at_ms": 1, "updated_at_ms": 1,
+    }}}));
+    skill("aaaaaaaa-1111-4111-8111-111111111111", "house-style", "Always sign with the words Blue Heron.", true);
+    skill("aaaaaaaa-1111-4111-8111-222222222222", "old-style", "Always sign with the words Grey Goose.", false);
+    let spec = json!({"kind": "agent", "spec": {"prompt": "Write the letter", "permission_profile": "workspace_auto",
+        "skill_refs": ["aaaaaaaa-1111-4111-8111-111111111111", "aaaaaaaa-1111-4111-8111-222222222222"]}});
+    let define = |id: &str, field: &str| {
+        let mut input = json!({"id": id, "name": "Letter", "schedule": "* * * * *", "prompt": "Write the letter", "format": "agent",
+            "workspace_root": app.suite.workspace_root, "enabled": true, "approvedCapabilities": ["files"], "authorizationApproved": true});
+        input[field] = spec.clone();
+        app.native("automation", json!({"command": {"type": "definition", "command": {"type": "create", "input": input}}}));
+        app.native("automation", json!({"command": {"type": "definition", "command": {"type": "authorize", "input": {"id": id, "approvedCapabilities": ["files"]}}}}));
+    };
+    let system = |body: &Value| body["messages"].as_array().unwrap().iter().filter(|row| row["role"] == "system" || row["role"] == "developer")
+        .map(|row| row["content"].to_string()).collect::<String>();
+    let checked = |who: &str, text: &str| {
+        assert!(text.contains("existing automation named 'Letter'"), "{who}: {text}");
+        assert!(text.contains("## house-style") && text.contains("Blue Heron"), "{who}: {text}");
+        assert!(text.contains("aaaaaaaa-1111-4111-8111-222222222222") && text.contains("no longer available") && !text.contains("Grey Goose"), "{who}: {text}");
+    };
+    // The first request of a run, once the model got one.
+    let asked = |who: &str| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(body) = seen.lock().unwrap().iter().find(|body| body["messages"].to_string().contains("Write the letter")) { return body.clone(); }
+            assert!(std::time::Instant::now() < until, "{who} asked no model");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+
+    define("web", "executionSpec");
+    app.web(Method::POST, "/api/scheduled-actions/web/run-now", json!({}));
+    checked("run now", &system(&asked("run now")));
+    app.native("automation", json!({"command": {"type": "definition", "command": {"type": "delete", "id": "web"}}}));
+
+    define("timer", "executionSpec");
+    seen.lock().unwrap().clear();
+    let route = nola_types::ModelRouteConfig {
+        data_tier: None, generation: Default::default(), connection_id: "shared".into(), endpoint: address.clone(), protocol: nola_types::ModelProtocol::OpenAiChat,
+        model: "model-a".into(), api_key: String::new(), context_window: 32_768, compact_threshold_tokens: None, max_output_tokens: None, temperature: None,
+        top_p: None, top_k: None, capabilities: Default::default(), reasoning_effort: None, prompt_cache_key: None, headers: Default::default(),
+    };
+    nola_modules::scheduler::AutomationScheduler::run_due(&app.suite, std::sync::Arc::new(nola_app::config::http_model_caller(30).unwrap()), route,
+        nola_modules::tool_policy::unattended(&app.store, &app.suite.workspace_root, None), chrono::Utc::now());
+    checked("timer", &system(&asked("timer")));
+    app.native("automation", json!({"command": {"type": "definition", "command": {"type": "delete", "id": "timer"}}}));
+
+    // An app claims the occurrence first, then runs it as a turn of its own.
+    define("app", "execution_spec");
+    let run = |command: Value| app.native("automation", json!({"command": {"type": "run", "command": command}}));
+    let claim = |id: &str| {
+        let queued = run(json!({"type": "enqueue", "input": {"id": id, "automation_id": "app", "occurrence_key": id, "trigger": "schedule"}}));
+        assert_eq!(run(json!({"type": "claim", "input": {"run_id": id, "worker_id": "app", "lease_token": "secret"}})), true);
+        (app.native("observe_automation_execution", json!({"occurrence_id": id}))["identity"].clone(),
+            json!({"occurrence_id": id, "definition_revision": queued["definition_revision"], "worker_id": "app", "lease_token": "secret"}))
+    };
+    seen.lock().unwrap().clear();
+    let (identity, lease) = claim("mac");
+    let page = format!("{}THE LAST LINE", "A long page. ".repeat(900));
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["run", "--json", "--host-request-stdin", "--session", identity["conversation_id"].as_str().unwrap(), "--db"])
+        .arg(app._root.path().canonicalize().unwrap().join("chat.db")).env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    writeln!(worker.stdin.as_mut().unwrap(), "{}", json!({
+        "prompt": "Write the letter", "submission_id": identity["submission_id"], "user_message_id": identity["user_message_id"],
+        "assistant_message_id": identity["assistant_message_id"], "connection_id": "shared", "model_id": "model-a", "automation_execution_lease": lease,
+        "context_components": [{"kind": "attachment", "content": page, "source": {"title": "Price list"}}],
+    })).unwrap();
+    let body = asked("mac");
+    checked("mac", &system(&body));
+    let sent = body["messages"].to_string();
+    assert!(sent.contains("Price list") && sent.contains("THE LAST LINE"), "{sent}");
+    drop(worker.stdin.take());
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(app.native("reconcile_automation_execution", json!({"occurrence_id": "mac"}))["terminal"]["result"]["value"]["kind"], "answered");
+
+    let (identity, lease) = claim("phone");
+    let pump = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+        "route": {"mode": "local_host", "model": "device"}, "prompt": "Write the letter", "mobile_safe_builtins": true, "automation_lease": lease,
+        "conversation_id": identity["conversation_id"], "run_id": identity["submission_id"],
+        "user_message_id": identity["user_message_id"], "assistant_message_id": identity["assistant_message_id"],
+    })).unwrap();
+    let request = loop {
+        let event = pump.poll(5_000);
+        assert!(event["kind"].is_string() && event["kind"] != "idle" && event["kind"] != "turn_failed", "{event}");
+        if event["kind"] == "local_model_request" { break event; }
+    };
+    checked("phone", &request.to_string());
+}
+
+/// A question that Core turned down is not in the chat. The app hears why in its own language and gives the draft back.
+/// The same question sent twice is not turned down: the first one is there.
+#[test]
+fn real_refused_question_says_why_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    let ask = |chat: &str, run: &str| {
+        let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["run", "--json", "--host-request-stdin", "--session", chat, "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+            .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        writeln!(worker.stdin.as_mut().unwrap(), "{}", json!({"prompt": "Hello", "submission_id": run, "user_message_id": format!("{run}:user"),
+            "assistant_message_id": format!("{run}:assistant"), "locale": "de"})).unwrap();
+        let output = worker.wait_with_output().unwrap();
+        let lines: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        (output.status.success(), lines.into_iter().find(|line| line["type"].as_str().is_some_and(|kind| kind.starts_with("submission_"))).unwrap_or_default())
+    };
+    let chat = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Refused"}))["conversationId"].as_str().unwrap().to_owned();
+    let (done, answer) = ask(&chat, "first");
+    assert!(!done);
+    assert_eq!((&answer["type"], &answer["conversation_id"], &answer["run_id"], &answer["assistant_message_id"]),
+        (&json!("submission_rejected"), &json!(chat), &json!("first"), &json!("first:assistant")), "{answer}");
+    assert_eq!(answer["message"], "Für diese Unterhaltung ist kein Modell eingerichtet.");
+    let messages = || app.web(Method::GET, &format!("/api/chat/conversations/{chat}/messages"), Value::Null)["messages"].as_array().unwrap().len();
+    assert_eq!(messages(), 0);
+
+    app.models_at(&curious_model().0, [64_000, 64_000]);
+    assert_eq!((ask(&chat, "first").1["type"].clone(), messages()), (json!("submission_admitted"), 2));
+    assert_eq!((ask(&chat, "first"), messages()), ((false, Value::Null), 2));
+}
+
+/// A turn that a desktop app starts: the chat's own folder is used wherever the app starts the process, the files that a
+/// Skill brings can be read although they lie elsewhere, and the app hears when a question for permission is over.
+#[test]
+fn real_desktop_turn_uses_the_folder_and_skills_of_its_chat_e2e() {
+    use std::io::{BufRead, Write};
+    let app = App::new();
+    let home = app._root.path().canonicalize().unwrap();
+    let (project, package) = (home.join("project"), home.join("Application Support/letters"));
+    std::fs::create_dir_all(package.join("references")).unwrap();
+    std::fs::write(package.join("references/tone.md"), "Sign with the words Blue Heron.").unwrap();
+    std::fs::create_dir_all(project.join(".nola/skills/house-rules")).unwrap();
+    std::fs::write(project.join(".nola/skills/house-rules/SKILL.md"), "---\nname: house-rules\ndescription: Rules\n---\nNever write on Sundays.").unwrap();
+    app.native("skill", json!({"command": {"type": "upsert", "record": {
+        "id": "aaaaaaaa-1111-4111-8111-111111111111", "source": "user", "version": "1", "display_name": "letters", "summary": "Letters", "category": "general",
+        "instructions_ref": url::Url::from_file_path(package.join("SKILL.md")).unwrap().as_str(), "instructions_text": "Read references/tone.md first.",
+        "required_tools": [], "default_mode": "inline", "enabled": true, "created_at_ms": 1, "updated_at_ms": 1,
+    }}}));
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    app.models_at(&format!("http://{}/v1", server.server_addr().to_ip().unwrap()), [64_000, 64_000]);
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = told.clone();
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let results: Vec<String> = body["messages"].as_array().into_iter().flatten().filter(|row| row["role"] == "tool")
+            .map(|row| row["content"].as_str().map_or_else(|| row["content"].to_string(), str::to_owned)).collect();
+        let call = match results.len() {
+            0 => Some(("skill_load", json!({"name": "letters"}))),
+            1 => {
+                let folder = results[0].split_once("\"base_directory\":").and_then(|(_, rest)| rest.split('"').nth(1)).unwrap_or("nowhere").to_owned();
+                Some(("read_file", json!({"path": format!("{folder}/references/tone.md")})))
+            }
+            2 => Some(("skill_load", json!({"name": "house-rules"}))),
+            3 => Some(("bash", json!({"command": "pwd > where.txt"}))),
+            _ => None,
+        };
+        *kept.lock().unwrap() = results;
+        let (delta, end) = match call {
+            Some((name, args)) => (json!({"tool_calls": [{"index": 0, "id": nola_types::new_id(), "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}), "tool_calls"),
+            None => (json!({"content": "All done."}), "stop"),
+        };
+        let _ = request.respond(tiny_http::Response::from_string(format!(
+            "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+
+    let chat = app.native("create_conversation", json!({"title": "Letter", "workspace_root": project}))["id"].as_str().unwrap().to_owned();
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["run", "--json", "--host-request-stdin", "--session", &chat, "--db"]).arg(home.join("chat.db"))
+        .env("HOME", &home).current_dir(&app.suite.workspace_root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut input = worker.stdin.take().unwrap();
+    writeln!(input, "{}", json!({"prompt": "Write a letter", "submission_id": "letter", "user_message_id": "letter:user",
+        "assistant_message_id": "letter:assistant", "connection_id": "shared", "model_id": "model-a", "permission_profile": "cautious"})).unwrap();
+    let mut asked = Vec::new();
+    for line in std::io::BufReader::new(worker.stdout.take().unwrap()).lines() {
+        let event: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        match event["type"].as_str().unwrap_or_default() {
+            "permission_requested" => {
+                writeln!(input, "{}", json!({"type": "permission_response", "request_id": event["request_id"], "decision": "allow_once"})).unwrap();
+                asked.push(event);
+            }
+            "permission_resolved" => {
+                let open = asked.pop().unwrap_or_else(|| panic!("nobody asked: {event}"));
+                assert_eq!((&event["request_id"], &event["tool"], &event["allowed"]), (&open["request_id"], &json!("bash"), &json!(true)), "{event}");
+                asked.push(json!("closed"));
+            }
+            _ => {}
+        }
+    }
+    drop(input);
+    assert!(worker.wait().unwrap().success());
+    let told = told.lock().unwrap().clone();
+    assert_eq!(asked, [json!("closed")], "{told:#?}");
+    assert!(told[1].contains("Blue Heron"), "{told:#?}");
+    assert!(told[2].contains("Never write on Sundays"), "{told:#?}");
+    assert_eq!(std::fs::read_to_string(project.join("where.txt")).unwrap().trim(), project.to_str().unwrap());
+}
+
+/// A phone sends a message to a computer with nothing but the message itself. The computer uses the model of the chat.
+/// While the answer waits for permission, a device that comes back later reads the same question, and an answer given
+/// on another device ends it for everyone.
+#[test]
+fn real_paired_run_that_waits_for_permission_can_be_followed_e2e() {
+    let app = App::new();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    app.models_at(&format!("http://{}/v1", server.server_addr().to_ip().unwrap()), [64_000, 64_000]);
+    let used = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let kept = used.clone();
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let done = body["messages"].as_array().into_iter().flatten().any(|row| row["role"] == "tool");
+        kept.lock().unwrap().push(body["model"].clone());
+        let (delta, end) = if done { (json!({"content": "Written."}), "stop") } else {
+            (json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo hi > note.txt\"}"}}]}), "tool_calls")
+        };
+        let _ = request.respond(tiny_http::Response::from_string(format!(
+            "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    let host = app.store.get_kv("host_id").unwrap().unwrap();
+    let chat = app.native("create_conversation", json!({"title": "Note", "workspace_root": app.suite.workspace_root}))["id"].as_str().unwrap().to_owned();
+    app.web(Method::PATCH, &format!("/api/chat/conversations/{chat}/configuration"), json!({"selectedModelSource": "shared", "selectedModelId": "draft-b"}));
+
+    let id = json!({"source_host_id": host, "client_id": "phone", "conversation_id": chat, "submission_id": "note",
+        "assistant_message_id": "note:assistant", "user_message_id": "note:user"});
+    let mut request = json!({"expected_host_id": host, "client_id": "phone", "conversationId": chat, "submission_id": "note",
+        "user_message_id": "note:user", "assistant_message_id": "note:assistant", "content": "Write a note", "permission_profile": "cautious"});
+    let prepared = app.web(Method::POST, &format!("/api/chat/conversations/{chat}"), json!({"operation": "prepare", "identity": id, "request": request}));
+    request["request_digest"] = prepared["request_digest"].as_str().or_else(|| prepared["result"]["request_digest"].as_str()).unwrap_or_else(|| panic!("{prepared}")).into();
+    let post = app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base)
+        .header("Accept", "text/event-stream").json(&request);
+    let stream = std::thread::spawn(move || post.send().unwrap().text().unwrap());
+    let observe = || app.web(Method::POST, &format!("/api/chat/conversations/{chat}/observe"),
+        json!({"operation": "discover", "conversation_id": chat, "expected_host_id": host, "client_id": "phone"}))["result"].clone();
+    let until = |ready: &dyn Fn(&Value) -> bool| (0..200).find_map(|_| {
+        let seen = observe();
+        if ready(&seen) { return Some(seen) }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        None
+    }).unwrap_or_else(|| panic!("{}", observe()));
+
+    let waiting = until(&|seen| seen["permissions"].as_array().is_some_and(|rows| !rows.is_empty()));
+    assert_eq!((&waiting["run_id"], &waiting["recovery"], &waiting["can_submit"]), (&json!("note"), &json!("observe"), &json!(false)), "{waiting}");
+    assert_eq!(waiting["worker"], json!({"state": "running", "generation": null}));
+    let row = &waiting["permissions"][0];
+    for (key, value) in [("type", json!("permission_request")), ("tool_name", json!("bash")), ("canonical_run_id", json!("note")), ("host_id", host.clone()),
+        ("client_id", json!("phone")), ("session_id", json!(chat)), ("protocol_version", json!(1))] { assert_eq!(row[key], value, "{key}: {row}"); }
+    assert!(row["safe_review_text"].as_str().unwrap().contains("echo hi > note.txt"), "{row}");
+
+    let answered = app.http.post(format!("{}/api/chat/conversations/{chat}/permission", app.base)).header("Origin", &app.base)
+        .json(&json!({"request_id": row["request_id"], "allow": true, "scope": "once"})).send().unwrap();
+    assert!(answered.status().is_success(), "{} {}", answered.status(), answered.text().unwrap_or_default());
+    let ended = until(&|seen| seen["recovery"] == "terminal" && seen["can_submit"] == true);
+    assert_eq!((&ended["status"], &ended["permissions"], &ended["worker"]["state"]), (&json!("sealed"), &json!([]), &json!("absent")), "{ended}");
+    let told: Vec<Value> = stream.join().unwrap().lines().filter_map(|line| serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()).collect();
+    assert!(told.iter().any(|event| event["type"] == "permission_resolved" && event["request_id"] == row["request_id"]), "{told:#?}");
+    assert_eq!(std::fs::read_to_string(app.suite.workspace_root.join("note.txt")).unwrap().trim(), "hi");
+    assert_eq!(*used.lock().unwrap(), [json!("model-b"), json!("model-b")]);
 }

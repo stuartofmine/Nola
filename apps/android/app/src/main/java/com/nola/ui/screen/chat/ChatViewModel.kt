@@ -5941,6 +5941,7 @@ class ChatViewModel @Inject constructor(
         val response = expertHistoryCommand(target.parentId, buildJsonObject {
             put("type", "child_history"); put("conversation_id", target.parentId); put("child_conversation_id", target.child.conversationId)
             put("before_ordinal", before?.let(::JsonPrimitive) ?: JsonNull); put("limit", 50); put("content_byte_limit", 262144)
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
         }, target.sourceIdentity)
         require(response["version"]?.jsonPrimitive?.content == "1" && response["conversation_id"]?.jsonPrimitive?.content == target.parentId &&
             response["child_conversation_id"]?.jsonPrimitive?.content == target.child.conversationId && response["room_id"]?.jsonPrimitive?.content == target.roomId)

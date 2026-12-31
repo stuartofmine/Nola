@@ -60,14 +60,13 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         let suiteName = "com.gaojc.Nola.lc-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let bookmarkStore = MacSecurityScopedBookmarkStore(defaults: defaults)
         _ = registry
         let wm = MacWorkspaceModel(
             canonicalRepository: repository,
             localAgentRuntime: agentRuntime,
             remoteHost: E2ENoOpRemoteHost(),
             modelApplication: port,
-            bookmarkStore: bookmarkStore,
+            workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: activityStore,
             completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
@@ -345,13 +344,16 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         reopened.presentationDidAttach()
         reopened.selectedConversationID = id
         await reopened.loadSelectedConversationIfNeeded()
-        XCTAssertEqual(reopened.localRunRecovery?.expectedRunID, owner.runID)
         let draftDeadline = ContinuousClock.now + .seconds(5)
         while reopened.draft != draft && ContinuousClock.now < draftDeadline {
             try await Task.sleep(for: .milliseconds(50))
         }
         guard reopened.draft == draft else { return XCTFail("Reopened window lost the draft typed before close") }
-        guard reopened.canCancelLocalRecovery else { return XCTFail("Recovery did not expose Stop") }
+        // Core still knows the turn, so the new window follows it and can stop it.
+        let followDeadline = ContinuousClock.now + .seconds(5)
+        while !reopened.isRunning && ContinuousClock.now < followDeadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(try port.activeRunIdentity(conversationID: id)?.runID, owner.runID)
+        guard reopened.isRunning else { return XCTFail("The reopened window does not show the running turn") }
         let host = NSHostingView(rootView: RecoveryCanvas(workspace: reopened))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -373,11 +375,9 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         try capture("mac-recovery-with-draft")
         reopened.stop()
         let stopDeadline = ContinuousClock.now + .seconds(30)
-        while (reopened.localRunRecovery != nil || reopened.isRunning) && ContinuousClock.now < stopDeadline {
-            await reopened.checkLocalRunRecovery()
+        while reopened.isRunning && ContinuousClock.now < stopDeadline {
             try await Task.sleep(for: .milliseconds(100))
         }
-        XCTAssertNil(reopened.localRunRecovery)
         XCTAssertNil(try port.activeRunIdentity(conversationID: id))
         XCTAssertEqual(reopened.draft, draft)
         XCTAssertFalse(reopened.isRunning)

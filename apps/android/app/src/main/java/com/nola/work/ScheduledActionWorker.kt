@@ -153,7 +153,6 @@ class ScheduledActionWorker @AssistedInject constructor(
         scheduledActionRepo.recordResult(runningResult)
         val traceEvents = mutableListOf<AgentTraceEvent>()
         val model = agentTurnService.captureActiveModel()
-        require(spec.skillRefs.isEmpty()) { "Scheduled Android Skill execution is not configured" }
         val source = actionSources.load(action, spec, sessionId, resultId, modelName = model.model.coreModelName())
         val permission = AndroidAgentPermissionMode.fromWireValue(spec.permissionProfile)
         val toolPlan = agentTurnService.toolPlan(sessionId, resultEgressAuthorized = true, permissionMode = permission)

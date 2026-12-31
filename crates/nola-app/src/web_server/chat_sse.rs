@@ -487,7 +487,6 @@ fn prepare_chat_turn(
             }
         })
         .map(ToString::to_string);
-    let turn_external_session_id = body.str_non_empty(&["external_session_id", "externalSessionId"]).map(ToString::to_string);
     if is_external_turn {
         if let Err(err) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
             let message = err.strip_prefix("external_agents_denied:").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&err);
@@ -1056,11 +1055,7 @@ fn prepare_chat_turn(
                 &store, &conv_id_c, ext_backend, &prompt,
                 if auto_recall_memory { &raw_prompt } else { "" }, &effective_workspace_root,
                 turn_execution_model.as_deref(), turn_reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(), &permissions, &cancel, true, on_sse_event,
-                |sid| send_sse(&tx, &json!({
-                    "type": "status", "title": ext_backend,
-                    "detail": "external_session_started", "text": sid, "session_id": conv_id_c
-                }), crypto_ref),
+                &permissions, &cancel, true, on_sse_event,
             ).map(|(res, model)| {
                 if model.is_some() { external_reported_model = model; }
                 res

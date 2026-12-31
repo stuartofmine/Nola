@@ -151,13 +151,12 @@ private struct ChatIMSearchSheetView: View {
 }
 
 private struct ChatRemoteRunRecoveryBannerView: View {
-    let remoteSubmissionPending, remoteRunNeedsResume: Bool
+    let remoteSubmissionPending: Bool
     let remoteRunObservationError: String?
     let canCancelRejectedUIQueue: Bool
-    let onCancelPendingSubmission, onResumeObservedRun, onCancelRejectedUIQueue, onRetryObservation: () -> Void
+    let onCancelPendingSubmission, onCancelRejectedUIQueue, onRetryObservation: () -> Void
 
     private var summaryText: String {
-        if remoteRunNeedsResume { return NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run") }
         if let message = remoteRunObservationError, !message.isEmpty { return message }
         return NSLocalizedString("chat.host.waiting_submission_confirmation", value: "Waiting for the Host to confirm the original submission. You may cancel it without resending.", comment: "Pending remote submission status explanation")
     }
@@ -170,16 +169,14 @@ private struct ChatRemoteRunRecoveryBannerView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            let isErr = remoteRunObservationError != nil && !remoteRunNeedsResume
+            let isErr = remoteRunObservationError != nil
             Image(systemName: isErr ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor).accessibilityHidden(true)
             Text(summaryText).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             if remoteSubmissionPending {
                 recoveryActionButton("chat.host.cancel_submission", value: "Cancel", comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
             }
-            if remoteRunNeedsResume {
-                recoveryActionButton("chat.host.resume_existing_run", value: "Resume", comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
-            } else if remoteRunObservationError != nil {
+            if remoteRunObservationError != nil {
                 if canCancelRejectedUIQueue {
                     recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove", comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
                 }
@@ -216,7 +213,7 @@ private struct ChatStatusBannersView: View {
     var onReviewPendingPermission: (() -> Void)? = nil
     var onDismissPermissionError: (() -> Void)? = nil
     let hostPermissionSubmissionError: String?
-    let remoteSubmissionPending, remoteRunNeedsResume: Bool
+    let remoteSubmissionPending: Bool
     let remoteRunObservationError, errorBannerMessage: String?
     let errorBannerOccurrenceID: UUID?
     let modelRecoveryNotice: String?
@@ -235,7 +232,7 @@ private struct ChatStatusBannersView: View {
         (loadFailure != nil && loadFailure?.conversationID == currentConversationID)
             || !(v2CompactionSummary ?? "").isEmpty || hasInteractiveCard || pendingHostPermissionRequest != nil
             || !(hostPermissionSubmissionError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
-            || remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil
+            || remoteSubmissionPending || remoteRunObservationError != nil
             || (errorBannerMessage != nil && errorBannerOccurrenceID != nil && errorBannerMessage != remoteRunObservationError)
             || !(modelRecoveryNotice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
@@ -305,12 +302,11 @@ private struct ChatStatusBannersView: View {
             if let message = hostPermissionSubmissionError, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatSubmissionErrorBanner(message: message, onDismissPermissionError: onDismissPermissionError)
             }
-            if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
+            if remoteSubmissionPending || remoteRunObservationError != nil {
                 ChatRemoteRunRecoveryBannerView(
-                    remoteSubmissionPending: remoteSubmissionPending, remoteRunNeedsResume: remoteRunNeedsResume,
+                    remoteSubmissionPending: remoteSubmissionPending,
                     remoteRunObservationError: remoteRunObservationError, canCancelRejectedUIQueue: chatManager.canCancelRejectedUIQueue,
                     onCancelPendingSubmission: { chatManager.cancelPendingRemoteSubmission() },
-                    onResumeObservedRun: { chatManager.resumeObservedRemoteRun() },
                     onCancelRejectedUIQueue: { chatManager.cancelRejectedUIQueue() },
                     onRetryObservation: { chatManager.retryRemoteRunObservation() })
             }
@@ -653,7 +649,6 @@ struct ChatView: View {
     @State private var activeAssistantMessageID: UUID? = nil
     @State private var hostPermissionSubmissionError: String? = nil
     @State private var submittingHostPermissionRequestID: String? = nil
-    @State private var remoteRunNeedsResume = false
     @State private var remoteSubmissionPending = false
     @State private var remoteRunObservationError: String?
     @State private var pendingHostPermissionRequest: HostAgentPermissionRequest? = nil
@@ -1102,7 +1097,6 @@ struct ChatView: View {
             guard update.0 == mgr.currentConversationId, update.1 == mgr.hostPermissionSubmissionError else { return }
             hostPermissionSubmissionError = update.1
         }
-        observeOnMain(mgr.$remoteRunNeedsResume) { remoteRunNeedsResume = $0 }
         mgr.$remoteSubmissionPending.receive(on: RunLoop.main).sink { remoteSubmissionPending = $0 }.store(in: &stateObservers)
         observeOnMain(mgr.$remoteRunObservationError) {
             remoteRunObservationError = $0
@@ -1976,7 +1970,6 @@ struct ChatView: View {
                 },
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
                 remoteSubmissionPending: remoteSubmissionPending,
-                remoteRunNeedsResume: remoteRunNeedsResume,
                 remoteRunObservationError: hostUnavailable ? nil : remoteRunObservationError,
                 errorBannerMessage: !hostUnavailable && errorPresentation.conversationID == container.chatManager.currentConversationId ? errorPresentation.message : nil,
                 errorBannerOccurrenceID: errorPresentation.conversationID == container.chatManager.currentConversationId ? errorPresentation.occurrenceID : nil,

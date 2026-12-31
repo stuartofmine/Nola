@@ -412,7 +412,7 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
             }
             let child_sess = get_session_case_insensitive(store, child_conv_id).storage_err()?
                 .ok_or(("not_found", format!("child conversation '{child_conv_id}' not found")))?;
-            let window = build_conversation_projection_response(store, &child_sess, 0, Some(input.u64_any(&["limit"]).unwrap_or(50) as usize), input.i64_any(&["before_ordinal"]), true);
+            let window = build_conversation_projection_response(store, &child_sess, 0, Some(input.u64_any(&["limit"]).unwrap_or(50) as usize), input.i64_any(&["before_ordinal"]), true, args.str_non_empty(&["locale"]));
             Ok(json!({
                 "version": 1, "conversation_id": parent_conv_id, "child_conversation_id": child_sess.id,
                 "room_id": rm.id, "room_revision": room_revision(store, &rm.id),

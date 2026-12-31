@@ -292,7 +292,7 @@ struct IOSExpertChildHistory: View {
             let page: AppleExpertChildHistory<IOSConversationProjectionWindowV1> = try await container.chatManager.scopedExpertHistoryCommand(
                 owner: owner, source: remoteSource, command: ["type": .string("child_history"), "conversation_id": .string(parentID),
                     "child_conversation_id": .string(child.conversationID), "before_ordinal": beforeOrdinal.map(AgentCoreJSONValue.signedInteger) ?? .null,
-                    "limit": .signedInteger(80), "content_byte_limit": .signedInteger(160_000)])
+                    "limit": .signedInteger(80), "content_byte_limit": .signedInteger(160_000), "locale": .string(ComposerCommand.locale)])
             try page.validate(parentID: parentID, childID: child.conversationID)
             guard page.sourceOwner == .local, page.window.projection.conversationID == child.conversationID,
                   !page.window.hasMore || (page.window.beforeOrdinal != nil && !page.window.projection.messages.isEmpty),

@@ -843,12 +843,13 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func loadConversationProjectionV1(id: String) throws -> IOSConversationProjectionV1 {
-        try executeQuery(AppleConversationIDCommand(type: "load_conversation_projection_v1", conversationID: id))
+        try executeQuery(AppleDynamicRPCCommand(type: "load_conversation_projection_v1", ["conversation_id": id, "locale": ComposerCommand.locale]))
     }
 
     func loadConversationProjectionWindowV1(id: String, beforeOrdinal: Int64?, limit: Int, contentByteLimit: Int) throws -> IOSConversationProjectionWindowV1 {
         try executeQuery(AppleDynamicRPCCommand(type: "load_conversation_projection_window_v1", [
-            "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true
+            "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true,
+            "locale": ComposerCommand.locale
         ]))
     }
 

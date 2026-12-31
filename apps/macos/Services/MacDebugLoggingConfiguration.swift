@@ -39,20 +39,6 @@ nonisolated enum MacDebugLoggingConfiguration {
         apply(defaults: defaults, logger: .shared)
     }
 
-    static func apply(
-        to environment: inout [String: String],
-        defaults: UserDefaults = .standard,
-        logStore: LogFileStore = .shared
-    ) {
-        if isEnabled(defaults: defaults) {
-            environment["NOLA_CLI_DEBUG"] = "1"
-            environment["NOLA_CLI_DEBUG_LOG_PATH"] = logStore.logFileURL().path
-        } else {
-            environment.removeValue(forKey: "NOLA_CLI_DEBUG")
-            environment.removeValue(forKey: "NOLA_CLI_DEBUG_LOG_PATH")
-        }
-    }
-
     @MainActor
     static func reset(
         defaults: UserDefaults = .standard,

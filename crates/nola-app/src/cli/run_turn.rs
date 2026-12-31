@@ -24,7 +24,6 @@ pub(super) struct HostRunOverrides {
     pub(super) protocol: Option<String>,
     pub(super) execution_backend: Option<String>,
     pub(super) execution_model: Option<String>,
-    pub(super) external_session_id: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
     pub(super) plan_mode: Option<bool>,
     pub(super) memory_enabled: Option<bool>,
@@ -129,18 +128,6 @@ pub(super) fn handle_run_subcommand(
         io::stdin().lock().read_line(&mut raw).map_err(|e| format!("failed to read host request from stdin: {e}"))?;
         let req: Value = serde_json::from_str(raw.trim()).map_err(|e| format!("invalid host request JSON on stdin: {e}"))?;
 
-        if req.str_any(&["operation", "type"]).is_some_and(|op| op.eq_ignore_ascii_case("cancel")) {
-            let sid = req.str_non_empty(&["conversation_id", "session_id", "conversationId"]).or(opts.session_id.as_deref()).unwrap_or("");
-            if sid.is_empty() { return Err("cancel requires a session_id".into()); }
-            let key = match req.str_any(&["expected_run_id"]) {
-                Some(run) => format!("cancel_requested_run:{sid}:{run}"),
-                None => format!("cancel_requested:{sid}"),
-            };
-            store.set_kv(&key, &json!({"cancel_requested": true, "requested_at_ms": now_ms()})).map_err(|e| e.to_string())?;
-            println!("{}", json!({"ok": true, "cancel_requested": true, "cancelled": false, "session_id": sid}));
-            let _ = io::stdout().flush();
-            return Ok(0);
-        }
         let goal_control = req.get("goal_control").filter(|v| !v.is_null());
         let goal_wake_id = req.str_non_empty(&["goal_wake_id"]);
         if (goal_wake_id.is_none() && !req["goal_wake_id"].is_null())
@@ -190,7 +177,6 @@ pub(super) fn handle_run_subcommand(
             protocol: req.str_any(&["model_protocol", "modelProtocol", "protocol", "wire_protocol", "wireProtocol"]).map(str::to_owned),
             execution_backend: req.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"]).map(str::to_owned),
             execution_model: req.str_non_empty(&["execution_model", "executionModel"]).map(str::to_owned),
-            external_session_id: req.str_non_empty(&["external_session_id", "externalSessionId"]).map(str::to_owned),
             permission_profile: crate::runtime_state::request_permission_profile(&req)?,
             plan_mode: req.bool_any(&["plan_mode", "planMode"]),
             memory_enabled: req.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]).or_else(|| {
@@ -223,7 +209,23 @@ pub(super) fn handle_run_subcommand(
             locale: req.str_non_empty(&["locale"]).map(ToOwned::to_owned),
             automation_execution_lease: req.get("automation_execution_lease").filter(|v| v.is_object()).cloned(),
         };
-        return execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, Some(overrides));
+        // The chat keeps its folder here. The app only names one for a chat that has none yet.
+        let own_folder = overrides.session_id.as_deref().and_then(|id| store.get_session(id).ok().flatten())
+            .map(|chat| PathBuf::from(chat.workspace_root)).filter(|root| root.is_dir());
+        let workspace = own_folder.as_deref().unwrap_or(workspace);
+        let turn = overrides.submission_id.clone().zip(overrides.assistant_message_id.clone());
+        let (conversation, locale) = (overrides.session_id.clone(), overrides.locale.clone());
+        let ended = execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, Some(overrides));
+        // The app gives the draft back only when Core says that the question did not get into the chat.
+        if let (Err(reason), Some((run, assistant))) = (&ended, turn) {
+            if store.get_kv(&format!("run_identity:{run}")).is_ok_and(|known| known.is_none()) {
+                emit_compact_json_line(&json!({
+                    "type": "submission_rejected", "conversation_id": conversation, "run_id": run, "assistant_message_id": assistant,
+                    "code": "not_started", "message": crate::reasons::explain(reason, TuiLocale::from_env_or_override(locale.as_deref(), None)),
+                }));
+            }
+        }
+        return ended;
     }
 
     // `-` names the standard input, on its own or next to an instruction.
@@ -525,6 +527,7 @@ pub(super) fn execute_agent_turn(
             }
         }
         let (out_lock_ap, sid_ap) = (Arc::clone(&stdout_lock), effective_session_id.clone());
+        let (out_lock_done, sid_done) = (Arc::clone(&stdout_lock), effective_session_id.clone());
         let approval = crate::turn_context::build_hub_approval_callback(
             store.clone(), Arc::clone(&host_interactions), effective_session_id.clone(),
             overrides.as_ref().and_then(|o| o.submission_id.clone()), workspace.to_path_buf(), String::new(),
@@ -541,7 +544,12 @@ pub(super) fn execute_agent_turn(
                 let _ = io::stdout().flush();
                 true
             },
-            |_, _, _, _| {},
+            // The app may still show a question that nobody answered in time.
+            move |req_id, tool, allowed, _| {
+                let _g = out_lock_done.lock().unwrap();
+                println!("{}", json!({"type": "permission_resolved", "request_id": req_id, "tool": tool, "allowed": allowed, "session_id": sid_done}));
+                let _ = io::stdout().flush();
+            },
         );
         let (out_lock_ui, sid_ui) = (Arc::clone(&stdout_lock), effective_session_id.clone());
         let user_input_cb: UserInputCallback = crate::turn_context::build_hub_question_callback(
@@ -654,6 +662,9 @@ pub(super) fn execute_agent_turn(
         &|mime| if is_external_backend_override { mime != "application/pdf" } else { nola_llm::takes_media(&route, mime) }, true,
     );
     append_expert_and_host_context_blocks(store, prompt, overrides.as_ref(), &mut frozen_blocks, &mut input)?;
+    if let Some(lease) = overrides.as_ref().and_then(|ov| ov.automation_execution_lease.as_ref()) {
+        frozen_blocks.extend(crate::daemon::automation_run::blocks(suite, lease, workspace).map_err(|e| e.to_string())?);
+    }
     if !opts.allowed_dirs.is_empty() || !opts.skill_dirs.is_empty() || opts.no_skills || !opts.github_skills.is_empty() {
         let mut lines = Vec::new();
         if !opts.allowed_dirs.is_empty() {
@@ -744,8 +755,7 @@ pub(super) fn execute_agent_turn(
     if opts.backend.is_some() || (agent.is_some() && opts.model.is_some()) { ChatAgent::choose(store, &effective_session_id, agent.as_ref()); }
     let res = if let Some(agent) = &agent {
         crate::turn_context::run_agent_turn_in_terminal(
-            store, &effective_session_id, agent, &effective_prompt, prompt, workspace,
-            overrides.as_ref().and_then(|o| o.external_session_id.as_deref()), run_cfg,
+            store, &effective_session_id, agent, &effective_prompt, prompt, workspace, run_cfg,
             planning.user_input_callback_for_session(&effective_session_id),
             None, json_mode, emit_cli_event,
         )
@@ -899,23 +909,6 @@ fn run_canonical_mac_host_turn(
     let run_id = ov.submission_id.clone().unwrap();
     let assistant_msg_id = ov.assistant_message_id.clone().unwrap();
     let source_host_id = crate::web_api::ensure_host_id(store);
-    let exact_key = format!("exact_run_invocation:{conv_id}:{run_id}");
-    let host_invocation_snapshot = json!({
-        "primary": {
-            "model_id": run_cfg.route.model, "endpoint": run_cfg.route.endpoint,
-            "protocol": format!("{:?}", run_cfg.route.protocol),
-            "image_input": run_cfg.route.capabilities.image_input,
-            "reasoning": run_cfg.route.capabilities.reasoning,
-            "tool_calls": run_cfg.route.capabilities.tool_calls
-        },
-        "generation": {
-            "reasoning_effort": run_cfg.route.reasoning_effort,
-            "temperature": run_cfg.route.temperature,
-            "max_output_tokens": run_cfg.route.max_output_tokens
-        },
-        "permission_mode": run_cfg.policy.profile.as_str(),
-        "plan_mode": run_cfg.policy.plan_mode
-    });
     let inv_digest = nola_types::sha256_hex(format!("{conv_id}:{run_id}:{assistant_msg_id}").as_bytes());
     let automation_occ_id = ov.automation_execution_lease.as_ref()
         .and_then(|l| l.str_non_empty(&["occurrence_id"]))
@@ -953,39 +946,10 @@ fn run_canonical_mac_host_turn(
         tx.set_kv(&owner_key, &json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
             "kind": "conversation", "status": "running", "host_worker_pid": std::process::id(),
-            "host_worker_birth": crate::daemon::host_worker_birth(std::process::id()), "started_at_ms": now_ms()
+            "host_worker_birth": crate::daemon::host_worker_birth(std::process::id()), "started_at_ms": now_ms(),
+            "automation_occurrence_id": automation_occ_id
         }))
     }).map_err(|e| e.to_string())?;
-
-    let ckpt_sha = nola_types::sha256_hex(format!("checkpoint:{conv_id}:{run_id}").as_bytes());
-    let core_session_id = match store.get_kv(&exact_key).ok().flatten() {
-        Some(mut inv) => {
-            let csid = inv.str_non_empty(&["core_session_id"]).map(ToString::to_string).unwrap_or_else(|| conv_id.to_string());
-            let needs_host = inv.get("host_invocation").and_then(Value::as_object).is_none_or(|o| o.is_empty());
-            if inv.get("checkpoint_sha256").is_none_or(Value::is_null) || needs_host {
-                if let Some(obj) = inv.as_object_mut() {
-                    obj.insert("core_session_id".into(), json!(csid));
-                    if needs_host { obj.insert("host_invocation".into(), host_invocation_snapshot); }
-                    if obj.get("checkpoint_sha256").is_none_or(Value::is_null) {
-                        obj.insert("checkpoint_revision".into(), json!(1i64));
-                        obj.insert("checkpoint_event_cursor".into(), json!(0i64));
-                        obj.insert("checkpoint_sha256".into(), json!(ckpt_sha));
-                    }
-                }
-                let _ = store.set_kv(&exact_key, &inv);
-            }
-            csid
-        }
-        None => {
-            let _ = store.set_kv(&exact_key, &json!({
-                "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
-                "invocation_config_digest": inv_digest,
-                "status": "running", "host_invocation": host_invocation_snapshot, "core_session_id": conv_id,
-                "checkpoint_revision": 1i64, "checkpoint_event_cursor": 0i64, "checkpoint_sha256": ckpt_sha, "created_at_ms": now_ms()
-            }));
-            conv_id.to_string()
-        }
-    };
 
     let (trace_id, trace_seq) = (format!("trace-{run_id}"), std::sync::atomic::AtomicU64::new(0));
     let emit_line = |val: &Value| {
@@ -1028,7 +992,7 @@ fn run_canonical_mac_host_turn(
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
         json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
-            "session_id": core_session_id, "created_at_ms": now_ms(),
+            "session_id": conv_id, "created_at_ms": now_ms(),
             "automation_occurrence_id": automation_occ_id,
             "journal_identity": crate::daemon::journal_identity_value(store, conv_id, &run_id, &assistant_msg_id),
             "journal_seq": 0u64, "sequence": 1u64, "status": "running"
@@ -1146,8 +1110,7 @@ fn run_canonical_mac_host_turn(
         crate::turn_context::run_external_agent_as_engine_turn(
             store, conv_id, ext_backend, &effective_prompt,
             if run_cfg.auto_recall_memory { prompt } else { "" }, workspace, ov.execution_model.as_deref(),
-            norm_effort.as_deref(), ov.external_session_id.as_deref(), &permissions, &cancel, false, on_event,
-            |sid| emit_line(&json!({"type": "status", "title": ext_backend, "detail": "external_session_started", "text": sid, "session_id": conv_id})),
+            norm_effort.as_deref(), &permissions, &cancel, false, on_event,
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {
         engine.run_identified(ctx, &effective_prompt, input.media, run_cfg, Some(&run_id), on_event)
@@ -1209,12 +1172,12 @@ fn run_canonical_mac_host_turn(
             let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_journal.final_text_part_id).map_err(|e| e.to_string())?;
             emit_line(&json!({"type": "assistant_run_terminal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "run_id": run_id, "seal_digest": seal["seal_digest"]}));
             if was_cancelled {
-                emit_line(&json!({"type": "turn_cancelled", "protocol_version": 1, "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": "cancelled_by_user"}));
+                emit_line(&json!({"type": "turn_cancelled", "protocol_version": 1, "session_id": conv_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": "cancelled_by_user"}));
                 return Ok(0);
             }
             let mut terminal_event = json!({
                 "type": if incomplete { "turn_failed" } else { "turn_completed" }, "protocol_version": 1,
-                "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "usage": res.usage
+                "session_id": conv_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "usage": res.usage
             });
             if incomplete {
                 let reason = res.stop_reason.as_deref().unwrap_or("incomplete");
@@ -1254,7 +1217,7 @@ fn run_canonical_mac_host_turn(
             journal_pub.run_state["error"] = json!({"code": "run_failed", "message": err_msg});
             let seal = crate::daemon::build_and_store_terminal_seal(store, &journal_pub.run_state, &finished_err.final_text_part_id).map_err(|e| e.to_string())?;
             emit_line(&json!({"type": "assistant_run_terminal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "run_id": run_id, "seal_digest": seal["seal_digest"]}));
-            emit_line(&json!({"type": if was_cancelled { "turn_cancelled" } else { "turn_failed" }, "protocol_version": 1, "session_id": core_session_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": err_msg}));
+            emit_line(&json!({"type": if was_cancelled { "turn_cancelled" } else { "turn_failed" }, "protocol_version": 1, "session_id": conv_id, "turn_id": run_id, "canonical_run_id": run_id, "cursor": seq, "revision": seq, "reason": err_msg}));
             Err(err_msg)
         }
     }

@@ -324,7 +324,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var retrievalEnabledOverride: Bool?
     var executionBackendRawValue: String?
     var permissionModeRawValue: String?
-    var externalExecutionSessionIDs: [String: String]?
     var externalExecutionModelIDs: [String: String]?
     var externalExecutionModelProviderIDs: [String: String]?
     var browserSnapshot: MacConversationBrowserSnapshot?
@@ -373,7 +372,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
         retrievalEnabledOverride: Bool? = nil,
         executionBackendRawValue: String? = nil,
         permissionModeRawValue: String? = nil,
-        externalExecutionSessionIDs: [String: String]? = nil,
         externalExecutionModelIDs: [String: String]? = nil,
         externalExecutionModelProviderIDs: [String: String]? = nil,
         browserSnapshot: MacConversationBrowserSnapshot? = nil
@@ -394,7 +392,6 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
         self.retrievalEnabledOverride = retrievalEnabledOverride
         self.executionBackendRawValue = executionBackendRawValue
         self.permissionModeRawValue = permissionModeRawValue
-        self.externalExecutionSessionIDs = externalExecutionSessionIDs
         self.externalExecutionModelIDs = externalExecutionModelIDs
         self.externalExecutionModelProviderIDs = externalExecutionModelProviderIDs
         self.browserSnapshot = browserSnapshot

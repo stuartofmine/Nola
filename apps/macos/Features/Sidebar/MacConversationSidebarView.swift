@@ -255,8 +255,7 @@ struct MacConversationSidebar: View {
             return trimmed
         }
         let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        let scratchPath = MacAppEnvironment.shared.scratchWorkspaceURL.standardizedFileURL.path
-        if standardized == scratchPath
+        if MacAppEnvironment.shared.isPrivateWorkspace(standardized)
             || standardized.hasSuffix("/Nola/Runtime/Scratch")
             || standardized.hasSuffix("/Nola/Workspace")
             || standardized.contains("/Nola/Runtime/")

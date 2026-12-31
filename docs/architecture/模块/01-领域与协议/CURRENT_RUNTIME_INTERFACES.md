@@ -28,6 +28,8 @@ Apple 复用 Shared 协议与 SwiftUI 渲染；Android 使用现有 JNI，Web �
 
 ## 源提交前置条件
 
+> 2026-12-30 起客户端直接发送消息，不再读取此前置条件，也不冻结配置版本、父消息或模型。Host 在消息到达时使用会话自己的模型与历史；替换旧消息由 `replacement.latest_run_id` 校验。接口仅为旧版手机保留。
+
 `POST /api/mobile/chat/agent/v2/submission-frontier`：Bearer 配对鉴权，使用现有移动加密 JSON 信封。请求为 `SubmissionFrontierRequest`：
 
 | 字段 | 约束 |

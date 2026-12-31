@@ -953,7 +953,7 @@ class AndroidApplicationRuntime(
     fun loadConversationProjectionWindowV1(
         id: String, beforeOrdinal: Long? = null, limit: Int? = null, contentByteLimit: Int? = null,
     ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(exec("load_conversation_projection_window_v1") {
-        put("window_only", true); put("conversation_id", id)
+        put("window_only", true); put("conversation_id", id); put("locale", java.util.Locale.getDefault().toLanguageTag())
         beforeOrdinal?.let { put("before_ordinal", it) }; limit?.let { put("limit", it) }; contentByteLimit?.let { put("content_byte_limit", it) }
     })
 

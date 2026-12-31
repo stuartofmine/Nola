@@ -1326,7 +1326,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "الحدود غير المعيّنة ترث الإعدادات الافتراضية لهذا النموذج. تؤثر هذه القيم على هذه المحادثة وهذا النموذج فقط.";
 "model.parameters.max_context_length" = "نافذة السياق";
 "model.parameters.max_output_tokens" = "حد رموز المخرجات";
-"chat.host.resume_existing_run" = "استئناف المهمة الحالية";
 "chat.host.retry_observation" = "إعادة الاتصال بالمهمة";
 "chat.host.observation_unavailable" = "تعذّر تأكيد مهمة Host الحالية (HTTP %d). أعد الاتصال قبل إرسال رسالة أخرى.";
 "chat.task.state.sealed" = "انتهى التنفيذ";

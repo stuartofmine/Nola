@@ -1326,7 +1326,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "Batas yang tidak diatur mewarisi default model ini. Nilai ini hanya memengaruhi percakapan dan model ini.";
 "model.parameters.max_context_length" = "Jendela konteks";
 "model.parameters.max_output_tokens" = "Batas token output";
-"chat.host.resume_existing_run" = "Lanjutkan tugas yang ada";
 "chat.host.retry_observation" = "Hubungkan ulang ke tugas";
 "chat.host.observation_unavailable" = "Tidak dapat mengonfirmasi tugas Host yang ada (HTTP %d). Hubungkan ulang sebelum mengirim pesan lain.";
 "chat.task.state.sealed" = "Eksekusi berakhir";

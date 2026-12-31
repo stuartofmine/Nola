@@ -1326,7 +1326,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "सेट न की गई सीमाएँ इस मॉडल के डिफ़ॉल्ट मान अपनाती हैं। ये मान केवल इस बातचीत और मॉडल को प्रभावित करते हैं।";
 "model.parameters.max_context_length" = "संदर्भ विंडो";
 "model.parameters.max_output_tokens" = "आउटपुट टोकन सीमा";
-"chat.host.resume_existing_run" = "मौजूदा कार्य जारी रखें";
 "chat.host.retry_observation" = "कार्य से पुनः कनेक्ट करें";
 "chat.host.observation_unavailable" = "मौजूदा Host कार्य की पुष्टि नहीं हो सकी (HTTP %d)। दूसरा संदेश भेजने से पहले फिर से कनेक्ट करें।";
 "chat.task.state.sealed" = "निष्पादन समाप्त";

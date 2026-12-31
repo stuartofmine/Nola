@@ -116,17 +116,7 @@ nonisolated protocol MacAutomationApplicationClient: Sendable {
 
 typealias MacAutomationExecutionLease = AppleAutomationExecutionLease
 
-/// In-process admission input to the shared Host. Never a separate recovery record.
-nonisolated struct MacAutomationHostAdmission: Sendable {
-    let lease: MacAutomationExecutionLease
-    let spec: MacAutomationExecutionSpec
-    let artifacts: Data
-}
-
 typealias MacAutomationExecutionIdentity = AppleAutomationExecutionIdentity
-
-typealias MacAutomationExecutionBinding = AppleAutomationExecutionBinding
-
 typealias MacAutomationExecutionObservation = AppleAutomationExecutionObservation
 typealias MacAutomationWorkerObservation = AppleAutomationWorkerObservation
 typealias MacCanonicalAutomationRun = AppleCanonicalAutomationRun

@@ -2675,7 +2675,7 @@ impl TuiApp {
                     let res = if let Some(agent) = &agent {
                         let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
                         crate::turn_context::run_agent_turn_in_terminal(
-                            &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, None, run_cfg, questions, expert, false, on_event,
+                            &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, run_cfg, questions, expert, false, on_event,
                         )
                     } else {
                         engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, on_event)
@@ -2739,7 +2739,7 @@ impl TuiApp {
             let res = if let Some(agent) = &agent {
                 let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
                 crate::turn_context::run_agent_turn_in_terminal(
-                    &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, None, run_cfg, questions, expert, false, on_line_ev,
+                    &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, run_cfg, questions, expert, false, on_line_ev,
                 )
             } else {
                 self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, on_line_ev)

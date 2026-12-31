@@ -220,35 +220,3 @@ nonisolated public enum AppleTaskGuidanceCoreTransport {
         ], options: [.sortedKeys])
     }
 }
-
-// A source observation freezes admission preconditions, never rebases a bound request.
-nonisolated struct AppleSubmissionFrontier: Decodable, Sendable {
-    enum Failure: LocalizedError {
-        case invalidOwner, parentChanged
-        var errorDescription: String? {
-            switch self {
-            case .invalidOwner: "Host submission frontier has an invalid owner or revision"
-            case .parentChanged: "The Host conversation changed. Reload its history before sending; your draft is retained."
-            }
-        }
-    }
-    let protocol_version: Int
-    let source_host_id: String
-    let client_id: String
-    let conversation_id: String
-    let configuration_revision: Int64?
-    let parent_message_id: String?
-    let selected_model_id: String?
-
-    func validate(host: String, client: String, conversation: String, observedParent: String?) throws {
-        guard protocol_version == 1, source_host_id == host, client_id == client,
-              conversation_id == conversation,
-              configuration_revision.map({ $0 > 0 }) ?? true,
-              configuration_revision != nil || parent_message_id == nil else {
-            throw Failure.invalidOwner
-        }
-        guard parent_message_id == observedParent else {
-            throw Failure.parentChanged
-        }
-    }
-}

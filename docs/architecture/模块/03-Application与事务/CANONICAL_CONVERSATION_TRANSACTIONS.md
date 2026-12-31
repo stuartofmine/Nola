@@ -164,7 +164,7 @@ local Run. Absence from one read does not prove pre-dispatch rejection. Runtime
 recovery must use the original frozen Run and verified delivery ownership through
 Application, not manufacture terminal state in the Presenter.
 
-`inspect_run_recovery` is a read-only, same-snapshot observation bound to exact
+Reading a run (`active_run`, and `observe` for a paired device) is a read-only observation bound to exact
 conversation/Run/assistant identities. Its missing, identity-mismatch,
 inconsistent, terminal and active variants must remain distinct at the client.
 Active reports aggregate persisted evidence only: checkpoint/lease existence

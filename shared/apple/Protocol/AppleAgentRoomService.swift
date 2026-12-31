@@ -34,7 +34,7 @@ nonisolated final class AppleAgentRoomService: Sendable {
         let result: AppleExpertChildHistory<RoomHistoryWindow> = try command([
             "type": .string("child_history"), "conversation_id": .string(conversationID),
             "child_conversation_id": .string(childID), "before_ordinal": beforeOrdinal.map(RoomJSON.signedInteger) ?? .null,
-            "limit": .signedInteger(80), "content_byte_limit": .signedInteger(262_144),
+            "limit": .signedInteger(80), "content_byte_limit": .signedInteger(262_144), "locale": .string(ComposerCommand.locale),
         ])
         try result.validate(parentID: conversationID, childID: childID)
         guard result.window.projection.conversationID == childID else { throw RoomServiceError.invalidResponse }

@@ -1529,7 +1529,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "Unset limits inherit this model's defaults. These values affect only this conversation and model.";
 "model.parameters.max_context_length" = "Context window";
 "model.parameters.max_output_tokens" = "Output token limit";
-"chat.host.resume_existing_run" = "Resume existing task";
 "chat.host.retry_observation" = "Reconnect to task";
 "chat.host.observation_unavailable" = "Unable to confirm the existing Host task (HTTP %d). Reconnect before sending another message.";
 "chat.task.state.sealed" = "Execution ended";

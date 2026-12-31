@@ -117,6 +117,7 @@ pub(super) fn dispatch_projection_snapshot(
             Some(page_limit),
             None,
             true,
+            args.str_non_empty(&["locale"]),
         );
         let rev = full.u64_any(&["revision"])
             .unwrap_or(1)

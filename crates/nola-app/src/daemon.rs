@@ -176,7 +176,7 @@ pub fn clear_active_run(store: &Store, conv_id: &str) {
     let _ = store.set_kv(&format!("current_run:{conv_id}"), &Value::Null);
 }
 
-/// Reconcile orphaned `current_run:*` KV entries, `exact_run_invocation:*` entries, and
+/// Reconcile orphaned `current_run:*` KV entries and
 /// `durable_task` module records left in `"running"` status from prior dead processes.
 /// Transitions them to `"interrupted"`, clears stale active run markers, and emits
 /// projection updates so connected clients immediately drop stale Running UI locks.
@@ -202,48 +202,8 @@ pub fn reconcile_orphaned_runs_on_startup(store: &Store) -> (usize, usize) {
                 continue;
             }
             if !is_active { continue; }
-            let run_id = val.str_non_empty(&["run_id"]).map(ToString::to_string);
             clear_active_run(store, conv_id);
-            if let Some(ref rid) = run_id {
-                let inv_key = format!("exact_run_invocation:{conv_id}:{rid}");
-                if let Ok(Some(mut inv)) = store.get_kv(&inv_key) {
-                    let inv_status = inv.str_or(&["status"], "");
-                    if matches!(inv_status.to_ascii_lowercase().as_str(), "running" | "queued" | "pending" | "active" | "in_progress") {
-                        if let Some(obj) = inv.as_object_mut() {
-                            obj.insert("status".into(), json!("interrupted"));
-                            obj.insert("ended_at_ms".into(), json!(now));
-                            obj.entry("error").or_insert_with(|| {
-                                json!("run interrupted after daemon restart or crash")
-                            });
-                        }
-                        let _ = store.set_kv(&inv_key, &inv);
-                    }
-                }
-            }
             affected_conversations.insert(conv_id.to_string());
-            reconciled_runs += 1;
-        }
-    }
-
-    // 1b. Reconcile any orphaned non-terminal `exact_run_invocation:*` entries without an active `current_run:*`.
-    if let Ok(entries) = store.list_kv_prefix("exact_run_invocation:") {
-        for (key, mut inv) in entries {
-            let inv_status = inv.str_or(&["status"], "");
-            if !matches!(inv_status.to_ascii_lowercase().as_str(), "running" | "queued" | "pending" | "active" | "in_progress") { continue; }
-            if let Some(cid) = inv["conversation_id"].as_str() {
-                if store.get_kv(&format!("current_run:{cid}")).ok().flatten()
-                    .is_some_and(|owner| owner["run_id"] == inv["run_id"] && host_worker_alive(&owner) == Some(true)) { continue; }
-            }
-            if let Some(obj) = inv.as_object_mut() {
-                obj.insert("status".into(), json!("interrupted"));
-                obj.insert("ended_at_ms".into(), json!(now));
-                obj.entry("error")
-                    .or_insert_with(|| json!("run interrupted after daemon restart or crash"));
-            }
-            let _ = store.set_kv(&key, &inv);
-            if let Some(conv_id) = key.strip_prefix("exact_run_invocation:").and_then(|rest| rest.split(':').next()).map(str::trim)
-                .filter(|s| !s.is_empty())
-            { affected_conversations.insert(conv_id.to_string()); }
             reconciled_runs += 1;
         }
     }
@@ -379,7 +339,16 @@ fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
 /// The turn that runs in this conversation now. A worker process keeps its claim in the Store. A turn inside
 /// this process is known to the runtime, and its checkpoint or first journal record says which reply it writes.
 /// Independently running child tasks are kept apart.
+/// The run this chat is working on now. A run whose process died is closed here, with the text it had
+/// written, so no client can see it as still running.
 pub(crate) fn foreground_run(store: &Store, conversation: &str) -> Result<Option<Value>, (&'static str, String)> {
+    let found = open_run(store, conversation)?;
+    let Some(owner) = found.as_ref().filter(|owner| host_worker_alive(owner) == Some(false)) else { return Ok(found); };
+    finish_dead_host_worker(store, owner).storage_err()?;
+    open_run(store, conversation)
+}
+
+fn open_run(store: &Store, conversation: &str) -> Result<Option<Value>, (&'static str, String)> {
     let inside = crate::shared_conversation_runtime().active_run_id(conversation);
     store.with_kv_snapshot(|read| {
         let Some(mut owner) = read(&format!("current_run:{conversation}"))?.filter(|v| !v.is_null()) else {
@@ -1970,21 +1939,21 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let limit = args.u64_any(&["limit"]).map(|n| n.clamp(1, 500) as usize);
             let window = args.bool_any(&["window_only"]) == Some(true);
             let effective_before = before_ordinal.or_else(|| limit.filter(|_| projected || window).map(|_| i64::MAX));
-            if window { return Ok(context::conversation_window_response(store, &sess, limit, effective_before, projected)); }
-            Ok(build_conversation_projection_response(store, &sess, 0, limit, effective_before, projected))
+            if window { return Ok(context::conversation_window_response(store, &sess, limit, effective_before, projected, args.str_non_empty(&["locale"]))); }
+            Ok(build_conversation_projection_response(store, &sess, 0, limit, effective_before, projected, args.str_non_empty(&["locale"])))
         },
         "load_conversation_projection_page_v1" => {
             let Some(sess) = get_session_case_insensitive(store, req_conv(args)?).storage_err()? else { return Ok(Value::Null); };
             let offset = args.u64_any(&["offset"]).unwrap_or(0) as usize;
             let limit = args.u64_any(&["limit"]).map(|n| n.clamp(1, 500) as usize);
-            Ok(build_conversation_projection_response(store, &sess, offset, limit, None, true))
+            Ok(build_conversation_projection_response(store, &sess, offset, limit, None, true, args.str_non_empty(&["locale"])))
         },
         "load_conversation_projection_window_update_v1" => {
             let Some(sess) = get_session_case_insensitive(store, req_conv(args)?).storage_err()? else { return Ok(Value::Null); };
             let after_seq = args.i64_any(&["after_sequence"]).unwrap_or(0);
             let limit = args.u64_any(&["limit"]).map(|n| n.clamp(1, 500) as usize);
             let effective_before = args.i64_any(&["before_ordinal"]).or_else(|| limit.map(|_| i64::MAX));
-            let resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true);
+            let resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true, args.str_non_empty(&["locale"]));
             let event_seq = resp.i64_any(&["event_sequence"]).unwrap_or(0);
             Ok(if event_seq <= after_seq { Value::Null } else { resp })
         },
@@ -2058,29 +2027,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "state": state, "grants": grants, "pending_requests": pending
             }))
         },
-        "load_conversation_permission_projection_v1" => {
-            let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
-            let grants = load_durable_permission_grants(store, Some(id));
-            if let Some(rid) = args.str_any(&["run_id"]) {
-                return Ok(json!({
-                    "conversation_id": id, "run_id": rid, "session_id": id, "active_turn_id": null, "event_cursor": 1,
-                    "permission_projection_revision": 1, "permissions": {"revision": 1, "pending": []}, "grants": grants
-                }));
-            }
-            let (profile, rev) = read_permission_state(store, Some(id));
-            let pending = load_pending_permission_requests(store, Some(id));
-            Ok(json!({
-                "conversation_id": id, "permission_profile": profile, "revision": rev,
-                "pending_requests": pending, "pending": pending, "grants": grants
-            }))
-        },
         "active_run" => {
             if let Some(cid) = args.str_non_empty(&["conversation_id", "id"]) {
                 let Some(found) = foreground_run(store, cid)? else { return Ok(Value::Null); };
                 Ok(json!({
                     "active": true, "run": found, "run_id": found["run_id"],
                     "kind": found.get("kind").cloned().unwrap_or_else(|| json!("conversation")),
-                    "assistant_message_id": found["assistant_message_id"],
+                    "assistant_message_id": found["assistant_message_id"], "source_host_id": found["source_host_id"],
                     "next_event_sequence": found.i64_any(&["next_event_sequence"]).unwrap_or(1),
                     "invocation_config_digest": found["invocation_config_digest"], "conversation_id": cid
                 }))
@@ -3098,108 +3051,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }
             Ok(Value::Array(matches))
         },
-        "prepare_goal_execution" => {
-            let input = args.get("input").unwrap_or(args);
-            let goal_id = pick_str(&[input, args], &["goal_id", "goalID", "id"]).unwrap_or("");
-            let conv_id = pick_str(&[input, args], &["conversation_id", "conversationID"]).unwrap_or("");
-            let exec_id = input.str_non_empty(&["run_id", "execution_id"]).map(str::to_owned).unwrap_or_else(new_id);
-            let contract_id = format!("goal-contract:{goal_id}:{exec_id}");
-            let control_token = format!("goal-ctrl:{goal_id}");
-            let assistant_message_id = format!("{exec_id}:assistant");
-            let host_id = store.kv_str("host_id").unwrap_or_else(|| "local-host".into());
-            let ts = now_ms();
-            let cfg = crate::config::load_active_config(store);
-            let primary_route = match crate::config::resolve_model_route(&cfg) {
-                Ok(r) => json!({
-                    "kind": "native", "connection_id": r.connection_id, "model_id": r.model,
-                    "endpoint": r.endpoint, "protocol": r.protocol.as_str(), "context_window": r.context_window
-                }),
-                Err(_) => json!({
-                    "kind": "native", "connection_id": "default", "model_id": "default", "endpoint": "", "protocol": "chat_completions",
-                    "context_window": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS
-                }),
-            };
-            let owner = json!({
-                "execution_id": exec_id, "run_id": exec_id, "goal_id": goal_id, "conversation_id": conv_id, "contract_id": contract_id,
-                "assistant_message_id": assistant_message_id, "control_token": control_token, "host_id": host_id, "prepared_at_ms": ts
-            });
-            let canonical = resolve_canonical_session_id(store, conv_id);
-            let prepared = store.with_write_tx(|tx| {
-                // A route lookup cannot claim a foreground execution. Only
-                // begin_device_execution may write that goal's owner receipt.
-                let view = tx.snapshot();
-                if let Some((bound, _)) = view.goal_binding(goal_id)? {
-                    return Ok(bound == canonical);
-                }
-                if tx.get_kv(&format!("conv_goal:{canonical}"))?.is_some() { return Ok(false); }
-                if !goal_id.is_empty() {
-                    tx.set_kv(&format!("goal_exec_owner:{goal_id}"), &owner)?;
-                    if !conv_id.is_empty() {
-                        let key = format!("goal_exec_owner_run:{canonical}:{goal_id}:{exec_id}");
-                        if tx.get_kv(&key)?.is_some() { return Err(nola_store::StoreError::Other("goal_revision_conflict".into())); }
-                        tx.set_kv(&key, &owner)?;
-                        tx.set_kv(&format!("goal_for_conv:{canonical}"), &json!(goal_id))?;
-                    }
-                }
-                if !conv_id.is_empty() { tx.set_kv(&format!("goal_exec_owner_conv:{canonical}"), &owner)?; }
-                Ok(true)
-            }).storage_err()?;
-            if !prepared { return Err(("conflict","goal_ownership_mismatch".into())); }
-            Ok(json!({
-                "ok": true, "execution_id": exec_id, "goal_id": goal_id, "conversation_id": conv_id,
-                "owner": owner, "ready": true,
-                "identity": {
-                    "conversation_id": conv_id, "goal_id": goal_id, "run_id": exec_id,
-                    "contract_id": contract_id, "assistant_message_id": assistant_message_id,
-                    "control_token": control_token
-                },
-                "template": {
-                    "core_config": {
-                        "turn_identity": {
-                            "conversation_id": conv_id, "goal_id": goal_id, "run_id": exec_id,
-                            "assistant_message_id": assistant_message_id,
-                            "host_invocation": {"primary": primary_route}
-                        }
-                    }
-                }
-            }))
-        },
-        "load_goal_execution_owner" => {
-            let goal_id = args.str_non_empty(&["goal_id", "goalID", "id"]);
-            let conv_id = args.str_non_empty(&["conversation_id", "conversationID"]);
-            let run_id = args.str_non_empty(&["run_id", "runID"]);
-            let canonical = conv_id.map(|owner| resolve_canonical_session_id(store, owner));
-            let owner = match (canonical.as_deref(), goal_id, run_id) {
-                (Some(cid), Some(gid), Some(rid)) => store.get_kv(&format!("goal_exec_owner_run:{cid}:{gid}:{rid}")),
-                (_, Some(gid), _) => store.get_kv(&format!("goal_exec_owner:{gid}")),
-                (Some(cid), _, _) => store.get_kv(&format!("goal_exec_owner_conv:{cid}")),
-                _ => return Ok(Value::Null),
-            }.storage_err()?;
-            let Some(mut owner) = owner.filter(Value::is_object) else { return Ok(Value::Null); };
-            if goal_id.is_some_and(|id| owner["goal_id"] != id)
-                || canonical.as_ref().is_some_and(|id| owner["conversation_id"] != id.as_str())
-                || run_id.is_some_and(|id| owner["run_id"] != id)
-            {
-                return Ok(Value::Null);
-            }
-            owner["owner"] = owner.clone();
-            Ok(owner)
-        },
-        "effective_permission_grants" => {
-            let conv_id = args.str_any(&["conversation_id", "id"]);
-            let (profile, rev) = read_permission_state(store, conv_id);
-            let grants = load_durable_permission_grants(store, conv_id);
-            let rules: Vec<Value> = grants.iter().filter_map(|g| Some(json!({
-                "capability_pattern": g.str_any(&["capability_pattern", "capability", "tool"])?,
-                "resource_pattern": g.str_or(&["resource_pattern", "resource"], "*"),
-                "decision": g.str_or(&["decision", "action"], "allow"), "source": g.str_or(&["source"], "grant")
-            }))).collect();
-            Ok(json!({"conversation_id": conv_id, "permission_profile": profile, "grants": grants, "rules": rules, "revision": rev}))
-        },
         "canonical_run_terminal" => {
             let conv = args.str_or(&["conversation_id"], "");
             let run = args.req_str_non_empty(&["run_id","id"], "invalid_argument", "missing run_id")?;
-            store.with_read_snapshot(|view| {
+            let receipt = || store.with_read_snapshot(|view| {
                 if let Some(receipt) = view.get_kv(&format!("run_terminal:{run}"))?
                     .filter(|r| r["run_id"] == run && (conv.is_empty() || r["conversation_id"] == conv))
                 {
@@ -3213,7 +3068,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         "status":"sealed", "result":seal["result"], "result_digest":seal["result_digest"],
                         "completed_at_ms":seal["completed_at_ms"]
                     })).unwrap_or(Value::Null))
-            }).storage_err()
+            }).storage_err();
+            let found = receipt()?;
+            // Looking for the run closes it when its process died, and then it has a result.
+            if found.is_null() && !conv.is_empty() && foreground_run(store, conv)?.is_none() { return receipt(); }
+            Ok(found)
         },
         "read_historical_part" => {
             let conv_id = req_conv(args)?;
@@ -3457,42 +3316,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "load_conversation_source_owner" | "prepare_remote_submission" | "bind_remote_submission_request"
         | "read_remote_submission_intent" | "accept_remote_submission_receipt"
         | "abandon_prepared_remote_submission" | "adopt_observed_remote_run" => remote_submission::dispatch(store,cmd_type,args),
-        "inspect_run_recovery" => {
-            let conv_id = args.str_or(&["conversation_id", "id"], "");
-            let run_id = args.str_or(&["expected_run_id", "run_id"], "");
-            let assistant_message_id = args.str_or(&["assistant_message_id"], "");
-            let canonical = resolve_canonical_session_id(store, conv_id);
-            let conv_id = canonical.as_str();
-            let intent = remote_submission::pending_for_recovery(store, conv_id, run_id).storage_err()?;
-            let active_run_val = foreground_run(store, conv_id)?;
-            let exact_observation = if !run_id.is_empty() && !assistant_message_id.is_empty() {
-                Some(host_run::inspect(store, conv_id, run_id, assistant_message_id, active_run_val.as_ref())?)
-            } else { None };
-            let verification = store.get_kv(&format!("turn_verification:{conv_id}")).ok().flatten();
-            let has_unverified_edits = verification.as_ref().and_then(|v| v.bool_any(&["all_modified_verified"]))
-                == Some(false);
-            let durable_tasks: Vec<Value> = durable_tasks(store, conv_id).storage_err()?.into_iter()
-                .filter(|t| run_id.is_empty() || t.str_any(&["task_id", "id"]) == Some(run_id)).collect();
-            let has_interrupted_task = durable_tasks.iter().any(|t| {
-                matches!(t.str_any(&["status"]), Some("interrupted" | "running" | "failed"))
-            });
-            let recoverable = has_interrupted_task || active_run_val.is_some() || !intent.is_null() || has_unverified_edits;
-            let state = if has_interrupted_task {
-                "interrupted"
-            } else if active_run_val.is_some() {
-                "active"
-            } else if has_unverified_edits {
-                "unverified"
-            } else if !intent.is_null() {
-                "pending_submission"
-            } else { "idle" };
-            Ok(json!({
-                "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_message_id, "recoverable": recoverable,
-                "state": state, "observation": exact_observation.unwrap_or_else(|| json!({"state":state, "source_host_id":Value::Null})),
-                "pending_intent": intent, "active_run": active_run_val.unwrap_or(Value::Null), "durable_tasks": durable_tasks,
-                "turn_verification": verification.unwrap_or(Value::Null)
-            }))
-        },
         "accept_remote_run_context_usage" => dispatch_accept_context_usage_record(store, args),
         "pending_sync_changes" => {
             let scope = args.str_any(&["scope"]).filter(|s| !s.trim().is_empty());
@@ -3648,117 +3471,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "receive_assistant_journal_record" => dispatch_receive_assistant_journal_record(store, args),
         "local_assistant_run_terminal_seal" => dispatch_local_assistant_run_terminal_seal(store, args),
         "read_local_assistant_run_terminal_manifest" => dispatch_read_local_assistant_run_terminal_manifest(store, args),
-        "upsert_permission_grant" => {
-            let input = args.get("input").unwrap_or(args);
-            let grant_src = input.get("grant").unwrap_or(input);
-            let raw_conv_id = pick_str_non_empty(&[input, args, grant_src], &["conversation_id"])
-                .or_else(|| grant_src.ptr_str_non_empty(&["/target/conversation_id"])).unwrap_or("global");
-            let conv_id_owned = if raw_conv_id == "global" {
-                "global".to_string()
-            } else {
-                crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id)
-            };
-            let conv_id = conv_id_owned.as_str();
-            let grant_id = pick_str_non_empty(&[grant_src, input], &["id", "grant_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-            let ts = now_ms();
-            let raw_ws = pick_str_non_empty(&[grant_src, input], &["workspace_root"]).map(PathBuf::from)
-                .or_else(|| (conv_id != "global").then(|| store.get_session(conv_id).ok().flatten()
-                    .map(|s| PathBuf::from(&s.workspace_root)).filter(|p| !p.as_os_str().is_empty())).flatten())
-                .unwrap_or_else(|| suite.workspace_root.clone());
-            let canonical_ws = std::fs::canonicalize(&raw_ws).unwrap_or(raw_ws).display().to_string();
-            let mut grant = grant_src.clone();
-            if let Some(obj) = grant.as_object_mut() {
-                obj.insert("id".into(), json!(grant_id));
-                obj.insert("grant_id".into(), json!(grant_id));
-                obj.insert("conversation_id".into(), json!(conv_id));
-                if conv_id != "global" { obj.entry("session_id".to_string()).or_insert_with(|| json!(conv_id)); }
-                obj.entry("workspace_root".to_string()).or_insert_with(|| json!(canonical_ws));
-                obj.entry("explicitly_approved".to_string()).or_insert_with(|| json!(true));
-                obj.entry("active".to_string()).or_insert_with(|| json!(true));
-                obj.insert("updated_at_ms".into(), json!(ts));
-                obj.entry("created_at_ms".to_string()).or_insert_with(|| json!(ts));
-                if !obj.get("rule").is_some_and(|v| v.is_object()) {
-                    if let Some(tool_pattern) = obj.str_non_empty(&["tool_pattern", "capability_pattern", "tool", "capability_id"]).map(ToString::to_string) {
-                        let action = match obj.str_or(&["decision", "action"], "allow").trim().to_ascii_lowercase().as_str() {
-                            "deny" | "block" | "reject" => nola_types::PermissionAction::Deny,
-                            "ask" | "prompt" => nola_types::PermissionAction::Ask,
-                            _ => nola_types::PermissionAction::Allow,
-                        };
-                        let resource_pattern = obj.str_non_empty(&["resource_pattern", "resource"]).filter(|&s| s != "*").map(ToString::to_string);
-                        if let Ok(rule_val) = serde_json::to_value(nola_types::PermissionRule {
-                            scope: nola_types::RuleScope::User, action, tool_pattern, resource_pattern,
-                        }) { obj.insert("rule".into(), rule_val); }
-                    }
-                }
-            }
-            let key = format!("conv_grants:{conv_id}");
-            let mut grants = store.kv_arr(&key);
-            if let Some(existing) = grants.iter_mut().find(|g| g.str_any(&["id", "grant_id"]) == Some(grant_id.as_str())) {
-                *existing = grant.clone();
-            } else { grants.push(grant.clone()); }
-            store.set_kv(&key, &Value::Array(grants.clone())).storage_err()?;
-            let _ = store.put_module_record("permission_grant", &grant_id, &grant);
-            Ok(json!({"ok": true, "conversation_id": conv_id, "grant_id": grant_id, "grant": grant, "grants": grants}))
-        },
-        "revoke_permission_grant" => {
-            let input = args.get("input").unwrap_or(args);
-            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).unwrap_or("global");
-            let conv_id_owned = if raw_conv_id == "global" {
-                "global".to_string()
-            } else {
-                crate::runtime_state::resolve_canonical_session_id(store, raw_conv_id)
-            };
-            let conv_id = conv_id_owned.as_str();
-            let grant_id = pick_str(&[input, args], &["grant_id", "id"]);
-            let tool = input.str_any(&["tool", "tool_pattern", "tool_name"]);
-            let grant_matches_tool = |g: &Value, t: &str| {
-                g.str_any(&["tool", "tool_pattern", "tool_name", "capability_pattern", "capability_id"]) == Some(t)
-                    || g.get("rule").and_then(|r| r.str_any(&["tool_pattern", "tool", "tool_name"])) == Some(t)
-            };
-            let key = format!("conv_grants:{conv_id}");
-            let mut grants = store.kv_arr(&key);
-            let before = grants.len();
-            grants.retain(|g| {
-                if let Some(gid) = grant_id { g.str_any(&["id", "grant_id"]) != Some(gid) }
-                else if let Some(t) = tool { !grant_matches_tool(g, t) } else { true }
-            });
-            let mut revoked = grants.len() < before;
-            store.set_kv(&key, &Value::Array(grants.clone())).storage_err()?;
-            if let Some(gid) = grant_id {
-                revoked |= store.delete_module_record("permission_grant", gid).unwrap_or(false);
-            } else if let Some(t) = tool {
-                for rec in store.list_module_records::<Value>("permission_grant").unwrap_or_default() {
-                    let Some(rec_id) = rec.str_any(&["id", "grant_id"]).map(ToString::to_string) else { continue };
-                    let rec_session = rec.str_non_empty(&["session_id", "conversation_id"]).filter(|&s| s != "global");
-                    if grant_matches_tool(&rec, t) && (conv_id == "global" || rec_session.is_none() || rec_session == Some(conv_id)) {
-                        revoked |= store.delete_module_record("permission_grant", &rec_id).unwrap_or(false);
-                    }
-                }
-            }
-            if let Some(target_rule) = grant_id.or(tool) {
-                let _ = store.with_write_tx(|tx| {
-                    let mut updated = tx.get_kv("permission_rules")?.unwrap_or_else(|| json!([]));
-                    let arr_opt = if updated.is_array() { updated.as_array_mut() }
-                        else { updated.get_mut("rules").and_then(Value::as_array_mut) };
-                    if let Some(arr) = arr_opt {
-                        let before_rules = arr.len();
-                        arr.retain(|item| {
-                            if let Some(gid) = grant_id { item.str_non_empty(&["id"]) != Some(gid) }
-                            else if let Some(t) = tool { item.str_non_empty(&["tool_pattern", "tool", "tool_name", "capability_pattern", "capability_id", "matcher"]) != Some(t) }
-                            else { item.str_non_empty(&["id"]) != Some(target_rule) }
-                        });
-                        if arr.len() < before_rules {
-                            revoked = true;
-                            tx.set_kv("permission_rules", &updated)?;
-                        }
-                    }
-                    Ok(())
-                });
-            }
-            let affected = if conv_id == "global" { Vec::new() } else { vec![conv_id.to_string()] };
-            crate::security_policy::clear_hub_session_grants(store, &affected, conv_id == "global");
-            Ok(json!({"ok": true, "conversation_id": conv_id, "grant_id": grant_id, "revoked": revoked, "grants": grants}))
-        },
         "import_conversation_transcript" => {
             let input = args.get("input").unwrap_or(args);
             let conv_id = pick_str_non_empty(&[input, args], &["conversation_id", "conversationID", "id"])
@@ -4262,34 +3974,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 other => Err(("unsupported_command", format!("unsupported runtime_task operation '{other}'"))),
             }
         },
-        "load_exact_run_invocation" => {
-            let conv_id = args.req_str_non_empty(&["conversation_id", "conversationID"], "invalid_argument", "missing 'conversation_id'")?;
-            let expected_run_id = args.req_str_non_empty(&["expected_run_id", "expectedRunID", "run_id"], "invalid_argument", "missing 'expected_run_id'")?;
-            let Some(mut inv) = store.get_kv(&format!("exact_run_invocation:{conv_id}:{expected_run_id}")).storage_err()?.filter(|v| !v.is_null()) else {
-                return Ok(Value::Null);
-            };
-            if let Some(expected_am) = args.str_non_empty(&["assistant_message_id", "assistantMessageID"]) {
-                if inv.str_any(&["assistant_message_id"]) != Some(expected_am) { return Ok(Value::Null); }
-            }
-            if let Some(obj) = inv.as_object_mut() {
-                obj.entry("remote_tool_plan").or_insert(Value::Null);
-                if let Some(hi) = obj.get_mut("host_invocation").and_then(Value::as_object_mut) { hi.entry("version").or_insert(json!(1)); }
-                else { obj.insert("host_invocation".into(), json!({"version": 1})); }
-                for k in ["checkpoint_revision", "checkpoint_event_cursor"] {
-                    if let Some(n) = obj.get(k).and_then(Value::as_str).and_then(|s| s.parse::<i64>().ok()) { obj.insert(k.into(), json!(n)); }
-                }
-                if let Some(cb) = obj.get_mut("context_budget").and_then(Value::as_object_mut) {
-                    let win = cb.i64_any(&["context_window_tokens"]).unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS as i64);
-                    let lim = (win - cb.i64_any(&["reserved_output_tokens"]).unwrap_or(4_096)).max(1_024);
-                    cb.entry("prompt_token_limit").or_insert(json!(lim));
-                    cb.entry("auto_compact_tokens").or_insert(json!((lim * 80) / 100));
-                    cb.entry("compaction_target_tokens").or_insert(json!((lim * 50) / 100));
-                    cb.entry("auto_compact_percent").or_insert(json!(85));
-                    cb.entry("compaction_target_percent").or_insert(json!(50));
-                }
-            }
-            Ok(inv)
-        },
         "stage_assistant_journal_content" => {
             let input = args.get("input").unwrap_or(args);
             if input.pointer("/record/header").is_some() && input.pointer("/content/content_root").is_some() {
@@ -4453,7 +4137,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 id: child_conv_id.to_string(), title: "Task Child".into(), workspace_root: String::new(),
                 model_connection: None, model_id: None, created_at_ms: now_ms(), updated_at_ms: now_ms(),
             });
-            let mut resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true);
+            let mut resp = build_conversation_projection_response(store, &sess, 0, limit, effective_before, true, args.str_non_empty(&["locale"]));
             let ownership = json!({
                 "kind": "task_child", "task_id": dest.val_any(&["task_id", "taskID"]).cloned().unwrap_or(Value::Null),
                 "parent_conversation_id": dest.val_any(&["parent_conversation_id", "parentConversationID"]).cloned().unwrap_or(Value::Null),

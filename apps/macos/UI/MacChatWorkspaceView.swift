@@ -625,7 +625,7 @@ struct MacChatWorkspaceView: View {
         let value = try await model.expertRoomCommand(owner: parent, command: .object([
             "type": .string("child_history"), "conversation_id": .string(parent),
             "child_conversation_id": .string(presentation.child.id), "before_ordinal": before.map(MacCanonicalJSONValue.signedInteger) ?? .null,
-            "limit": .signedInteger(16), "content_byte_limit": .signedInteger(160_000)]))
+            "limit": .signedInteger(16), "content_byte_limit": .signedInteger(160_000), "locale": .string(ComposerCommand.locale)]))
         guard identity == model.mainExpertSourceIdentity(parent) else { throw CancellationError() }
         let page = try JSONDecoder().decode(MacExpertChildHistoryReader.Page.self, from: JSONEncoder().encode(value))
         guard page.sourceOwner == .local else { throw MacRemoteHostError.invalidResponse }

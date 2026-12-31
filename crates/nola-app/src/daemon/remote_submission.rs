@@ -309,40 +309,6 @@ fn abandon(store: &Store, id: &Value) -> CommandResult<Value> {
     })
 }
 
-/// Retaining a receipt is necessary for replay. A terminal receipt is
-/// not an unresolved submission, even if it was originally admitted.
-pub(super) fn pending_for_recovery(
-    store: &Store, owner: &str, expected_run: &str,
-) -> std::result::Result<Value, nola_store::StoreError> {
-    store.with_read_snapshot(|view| {
-        let Some(intent) = view.get_kv(&format!("remote_sub_intent:{owner}"))? else {
-            return Ok(Value::Null);
-        };
-        let identity = &intent["identity"];
-        let run = identity["submission_id"].as_str().unwrap_or("");
-        if identity["conversation_id"] != owner || run.is_empty()
-            || (!expected_run.is_empty() && expected_run != run)
-        {
-            return Ok(Value::Null);
-        }
-        match intent["phase"].as_str() {
-            Some("prepared" | "bound") => Ok(public_intent(intent)),
-            Some("admitted") => {
-                let terminal = view.get_kv(&format!("run_terminal_seal:{owner}:{run}"))?;
-                if terminal.is_some_and(|seal| {
-                    seal["identity"]["conversation_id"] == owner && seal["identity"]["run_id"] == run
-                        && seal["identity"]["assistant_message_id"] == identity["assistant_message_id"]
-                }) {
-                    Ok(Value::Null)
-                } else {
-                    Ok(public_intent(intent))
-                }
-            }
-            _ => Ok(Value::Null),
-        }
-    })
-}
-
 pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<Value> {
     let input = args.get("input").unwrap_or(args);
     let field = |k: &str| {

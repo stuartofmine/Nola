@@ -311,7 +311,6 @@ pub(crate) fn guard_command(store: &Store, kind: &str, args: &Value) -> Result<(
             | "external_terminal_resize"
             | "external_terminal_stop"
             | "request_owned_cancellation"
-            | "prepare_goal_execution"
             | "step_goal"
             | "prepare_remote_submission"
     ) {

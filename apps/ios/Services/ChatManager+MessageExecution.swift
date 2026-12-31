@@ -378,15 +378,13 @@ extension ChatManager {
             }
             let frozenPayload: AgentCoreJSONValue
             let bound: IOSRemoteSubmissionIntent
-            let sourceWitness = try remoteStore.confirmedTerminalOwner(conversationID: conversationID, observedMessage: submittedConversation.messages.last)
             var payload = journalProvider.makeHostAgentPayload(input: input)
             if let queuedMessageID { payload["queued_message_id"] = queuedMessageID }
             if let turns = editedTurn?.replacement { payload["replacement"] = ["from_run_id": turns.from_run_id, "latest_run_id": turns.latest_run_id] }
             do {
-                let semanticRequest = try await journalProvider.prepareHostToolPlan(payload, sourceRunID: sourceWitness?.run_id, sourceAssistantMessageID: sourceWitness?.assistant_message_id)
-                guard myGeneration == activeGenerationId else { throw CancellationError() }
-                frozenPayload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: semanticRequest))
-                bound = try remoteStore.bindRemoteSubmissionRequest(identity: intent.identity, request: semanticRequest)
+                try WebAgentProvider.checkQueuedCommand(payload)
+                frozenPayload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))
+                bound = try remoteStore.bindRemoteSubmissionRequest(identity: intent.identity, request: payload)
             } catch {
                 _ = try? remoteStore.abandonPreparedSubmission(intent.identity)
                 remoteSubmissionRetired = true
@@ -605,6 +603,9 @@ extension ChatManager {
                     thinkingFinished = true
                     enqueuePendingV2UserQuestion(V2UserQuestionPrompt(requestID: requestID, conversationID: bound.identity.conversation_id, question: question, options: options))
                     processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                case .v2PermissionResolved(let requestID):
+                    // Answered on another device, or nobody answered in time. An answer from here ends its own card.
+                    hostPermissionSession.answeredElsewhere(requestID: requestID)
                 case .v2UserQuestionResolved(let requestID):
                     // The host may time out the question or accept an answer on a different device.
                     guard let head = pendingV2UserQuestion, head.requestID == requestID,

@@ -1978,6 +1978,14 @@ impl Store {
         Ok(count.max(0) as usize)
     }
 
+    /// The summaries that replaced earlier messages, made on request or by the engine. The engine also reports when it
+    /// only shortened the results of tools; that is no summary.
+    pub fn count_summaries(&self, scope: &str) -> Result<usize, StoreError> {
+        let count: i64 = self.read_opt("SELECT COUNT(*) FROM events WHERE scope = ?1 AND (kind = 'compaction_marker'
+            OR kind = 'compacted' AND json_extract(payload_json, '$.summary_messages') > 0)", params![scope], |r| r.get(0))?.unwrap_or(0);
+        Ok(count.max(0) as usize)
+    }
+
     pub fn events_after(&self, scope: &str, after_seq: i64, limit: usize) -> Result<EventPage, StoreError> {
         self.with_read_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;

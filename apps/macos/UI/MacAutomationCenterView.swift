@@ -576,7 +576,7 @@ private struct MacAutomationEditor: View {
         _weekday = State(initialValue: automation?.weekday ?? 1)
         _time = State(initialValue: Calendar.current.date(from: components) ?? Date())
         _workspacePath = State(initialValue: automation?.workspacePath
-            ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()?.path
+            ?? MacWorkspaceFolders.shared.defaultFolder?.path
             ?? MacAppEnvironment.shared.scratchWorkspaceURL.path)
         if let existingCapabilities = automation?.approvedCapabilities, !existingCapabilities.isEmpty {
             _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
@@ -629,7 +629,7 @@ private struct MacAutomationEditor: View {
                 Toggle(autoText("Run when selected data changes"), isOn: $runWhenDataChanges).toggleStyle(.macSwitch)
                 HStack {
                     TextField(autoText("Workspace"), text: $workspacePath)
-                    Button { Task { if let url = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() { workspacePath = url.path } } } label: {
+                    Button { Task { if let url = await MacWorkspaceFolders.shared.chooseDefault() { workspacePath = url.path } } } label: {
                         Label(autoText("Choose…"), systemImage: "folder")
                     }
                 }

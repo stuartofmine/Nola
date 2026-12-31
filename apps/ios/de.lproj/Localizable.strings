@@ -1458,7 +1458,6 @@
 "Original field not loaded" = "Originalfeld nicht geladen";
 "chat.permission.guidance" = "Hinweis gespeichert. Die Tool-Argumente bleiben unverändert; eine ausdrückliche Genehmigung ist weiterhin erforderlich.";
 "model.parameters.invalid_values" = "Prüfen Sie die angezeigten Parameterbereiche. Der Startwert muss eine ganze Zahl sein.";
-"chat.host.resume_existing_run" = "Bestehende Aufgabe fortsetzen";
 "chat.host.retry_observation" = "Erneut mit Aufgabe verbinden";
 "chat.host.observation_unavailable" = "Die bestehende Host-Aufgabe konnte nicht bestätigt werden (HTTP %d). Stellen Sie die Verbindung vor der nächsten Nachricht wieder her.";
 "chat.host.cancel_submission" = "Ausstehende Übermittlung abbrechen";

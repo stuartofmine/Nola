@@ -755,6 +755,13 @@ fn run_agent_turn_worker(
         }
     }
 
+    if let Some(lease) = &req.automation_lease {
+        match automation_run::blocks(&suite, lease, &effective_workspace_root) {
+            Ok(blocks) => frozen_system_blocks.extend(blocks),
+            Err(error) => return emit_turn_failed(CanonicalError::from(&error), false),
+        }
+    }
+
     let mut run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()), resume: true, route: req.route.clone(),
         frozen_system_blocks,

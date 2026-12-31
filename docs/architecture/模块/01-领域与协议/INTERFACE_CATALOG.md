@@ -184,7 +184,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 238 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 230 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
@@ -248,7 +248,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `custom_tools_list` | 读取 |
 | `delete_conversation` | 修改 |
 | `delete_product_setting` | 修改 |
-| `effective_permission_grants` | 读取 |
 | `evaluate_compaction_maintenance` | 读取 |
 | `execution_backend_profile_get` | 读取 |
 | `execution_backend_profile_set` | 修改 |
@@ -265,7 +264,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `get_sync_cursor` | 读取 |
 | `health` | 读取 |
 | `import_conversation_transcript` | 修改 |
-| `inspect_run_recovery` | 读取 |
 | `list_activity` | 读取 |
 | `list_conversation_auxiliary_sources` | 读取 |
 | `list_conversations` | 读取 |
@@ -279,7 +277,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `load_conversation_context_usage_v1` | 读取 |
 | `load_conversation_export_page` | 读取 |
 | `load_conversation_metadata` | 读取 |
-| `load_conversation_permission_projection_v1` | 读取 |
 | `load_conversation_projection_page_v1` | 读取 |
 | `load_conversation_projection_v1` | 读取 |
 | `load_conversation_projection_window_update_v1` | 读取 |
@@ -287,9 +284,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `load_conversation_settings` | 读取 |
 | `load_conversation_source_owner` | 读取 |
 | `load_conversation_task_projection_v1` | 读取 |
-| `load_exact_run_invocation` | 读取 |
 | `load_goal_control_observation` | 读取 |
-| `load_goal_execution_owner` | 读取 |
 | `load_prepared_in_place_resend` | 读取 |
 | `load_run_identity` | 读取 |
 | `load_session_projection` | 读取 |
@@ -343,7 +338,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `plugin_storage_get` | 读取 |
 | `plugin_storage_set` | 修改 |
 | `plugin_test` | 读取 |
-| `prepare_goal_execution` | 修改 |
 | `prepare_in_place_resend` | 修改 |
 | `prepare_remote_submission` | 修改 |
 | `preview_ui_surface` | 读取 |
@@ -387,7 +381,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `resolve_remote_model_profile` | 读取 |
 | `resolve_sync_change` | 修改 |
 | `respond_to_conversation_wait` | 修改 |
-| `revoke_permission_grant` | 修改 |
 | `run_message_admission_reception_state` | 读取 |
 | `runtime_environment_policy_set` | 修改 |
 | `runtime_environments_list` | 读取 |
@@ -421,7 +414,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `toolset_import` | 修改 |
 | `toolset_update` | 修改 |
 | `toolsets_list` | 读取 |
-| `upsert_permission_grant` | 修改 |
 | `worktree_fanout_cleanup` | 修改 |
 | `worktree_fanout_create` | 修改 |
 | `worktree_fanout_list` | 读取 |

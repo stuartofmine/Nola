@@ -11,6 +11,12 @@ nonisolated enum MacPermissionConfigurationOwnerFacts: Sendable {
     case remote(MacRemoteSubmissionIdentity)
 }
 
+/// The run that a chat is working on now, whoever started it. A run on another computer names that computer.
+nonisolated struct MacActiveRun: Equatable, Sendable {
+    let runID, assistantMessageID: String
+    let sourceHostID: String?
+}
+
 /// Presentation reads inherit cancellation without cancelling the Agent Run.
 /// A synchronous service call already in progress must drain; cancellation
 /// prevents subsequent read stages and publication of its now-unwanted result.
@@ -336,7 +342,7 @@ final class MacCanonicalConversationRepository {
             case version, isPinned, promptTemplateID, promptTemplateSelectionIsExplicit
             case modelSelectionID, executionHostRawValue, responseStyleRawValue
             case modelOverrides, contextLimitOverride, memoryEnabledOverride, retrievalEnabledOverride
-            case executionBackendRawValue, permissionModeRawValue, externalExecutionSessionIDs
+            case executionBackendRawValue, permissionModeRawValue
             case externalExecutionModelIDs, externalExecutionModelProviderIDs, browserSnapshot, knowledge
             case botId, botName, botAvatarColor, botAvatarImage, botModelOverride, botReasoningEffort, botEnabled
         }
@@ -353,7 +359,6 @@ final class MacCanonicalConversationRepository {
         var retrievalEnabledOverride: Bool?
         var executionBackendRawValue: String?
         var permissionModeRawValue: String?
-        var externalExecutionSessionIDs: [String: String]?
         var externalExecutionModelIDs: [String: String]?
         var externalExecutionModelProviderIDs: [String: String]?
         var browserSnapshot: MacConversationBrowserSnapshot?
@@ -380,7 +385,6 @@ final class MacCanonicalConversationRepository {
             retrievalEnabledOverride = conversation.retrievalEnabledOverride
             executionBackendRawValue = conversation.executionBackendRawValue
             permissionModeRawValue = conversation.permissionModeRawValue
-            externalExecutionSessionIDs = conversation.externalExecutionSessionIDs
             externalExecutionModelIDs = conversation.externalExecutionModelIDs
             externalExecutionModelProviderIDs = conversation.externalExecutionModelProviderIDs
             browserSnapshot = conversation.browserSnapshot
@@ -408,7 +412,6 @@ final class MacCanonicalConversationRepository {
             result.retrievalEnabledOverride = retrievalEnabledOverride
             result.executionBackendRawValue = executionBackendRawValue
             result.permissionModeRawValue = permissionModeRawValue
-            result.externalExecutionSessionIDs = externalExecutionSessionIDs
             result.externalExecutionModelIDs = externalExecutionModelIDs
             result.externalExecutionModelProviderIDs = externalExecutionModelProviderIDs
             result.browserSnapshot = browserSnapshot
@@ -541,16 +544,13 @@ final class MacCanonicalConversationRepository {
         }
     }
 
-    nonisolated private static func activeConversationRun(store: MacApplicationPort, conversationID: String) throws -> (runID: String, assistantMessageID: String)? {
+    nonisolated private static func activeConversationRun(store: MacApplicationPort, conversationID: String) throws -> MacActiveRun? {
         guard let run = try store.activeRunIdentity(conversationID: conversationID), run.kind == "conversation",
               let assistant = run.assistantMessageID, !assistant.isEmpty, !run.runID.isEmpty else { return nil }
-        return (run.runID, assistant)
+        return .init(runID: run.runID, assistantMessageID: assistant, sourceHostID: run.sourceHostID)
     }
 
     var databaseURL: URL { store.databaseURL }
-    func submissionParentMessageID(conversationID: String) throws -> String? {
-        try store.loadConversationWindow(conversationID, limit: 1, contentByteLimit: 1).projection.messages.last?.messageID
-    }
     var defaultPermissionMode: ApplePermissionMode { MacAssistantPreferences.defaultPermissionMode(in: store) }
     var memoryEnabledDefault: Bool { MacAssistantPreferences.memoryEnabled(in: store) }
     func memoryEnabledDefaultAsync() async -> Bool {
@@ -564,11 +564,15 @@ final class MacCanonicalConversationRepository {
     func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String], sourceUnconfirmed: Bool) throws -> MacApplicationPort.PermissionConfigurationSnapshot {
         try store.permissionConfigurationSnapshot(conversationID: conversationID, unresolvedRunIDs: unresolvedRunIDs, sourceUnconfirmed: sourceUnconfirmed)
     }
-    func activeCanonicalRunOwner(conversationID: String) throws -> (runID: String, assistantMessageID: String)? {
+    func activeCanonicalRun(conversationID: String) throws -> MacActiveRun? {
         try Self.activeConversationRun(store: store, conversationID: conversationID)
     }
-    func activeCanonicalRunOwnerAsync(conversationID: String) async throws -> (runID: String, assistantMessageID: String)? {
+    func activeCanonicalRunAsync(conversationID: String) async throws -> MacActiveRun? {
         try await readAsync { try Self.activeConversationRun(store: $0, conversationID: conversationID) }
+    }
+    /// How far the reply of this run has come.
+    func journalHeadsAsync(conversationID: String, runID: String) async throws -> [MacAssistantJournalCursor] {
+        try await readAsync { try $0.runJournalHeads(conversationID: conversationID, runID: runID) }
     }
     func permissionConfigurationOwnerFactsAsync(conversationID: String, unresolvedRunIDs: [String], sourceUnconfirmed: Bool = false) async throws -> MacPermissionConfigurationOwnerFacts {
         try await readAsync { store in
@@ -588,12 +592,6 @@ final class MacCanonicalConversationRepository {
     func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? { try store.remoteSubmissionIntent(conversationID: conversationID) }
     func canonicalRunTerminal(conversationID: String, runID: String) throws -> MacCanonicalRunTerminal? { try store.canonicalRunTerminal(conversationID: conversationID, runID: runID) }
     func requestRunCancellation(_ request: MacRunCancellationRequest) throws -> MacRunCancellationReceipt { try store.requestRunCancellation(request) }
-    func inspectRunRecovery(conversationID: String, expectedRunID: String, assistantMessageID: String) throws -> MacRunRecoveryInspection {
-        try store.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID, assistantMessageID: assistantMessageID)
-    }
-    func inspectRunRecoveryAsync(conversationID: String, expectedRunID: String, assistantMessageID: String) async throws -> MacRunRecoveryInspection {
-        try await readAsync { try $0.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID, assistantMessageID: assistantMessageID) }
-    }
     func makeWindowModel() -> MacConversationWindowModel { MacConversationWindowModel(store: store) }
     func displayProjectionAsync(conversationID: String) async throws -> MacCanonicalConversationProjectionV1 {
         let projection = try await readAsync { try $0.loadConversationWindow(conversationID).projection }
@@ -603,7 +601,6 @@ final class MacCanonicalConversationRepository {
     func loadCanonicalConversationAsync(conversationID: String) async throws -> MacCanonicalConversation? {
         try await readAsync(priority: .utility) { try $0.loadConversation(conversationID) }
     }
-    @discardableResult func upsertPermissionGrant(_ input: MacCanonicalPermissionGrantInput) throws -> MacCanonicalPermissionGrant { try store.upsertPermissionGrant(input) }
 
     func loadSidebar(eagerConversationID: String? = nil) throws -> [MacStoredConversation] {
         try loadArchives(eagerConversationID: eagerConversationID, loadsAllTranscripts: false)
@@ -835,8 +832,7 @@ final class MacCanonicalConversationRepository {
 
     nonisolated private static let configurationKeyAliases = [
         "selectedPromptTemplateID": "promptTemplateID", "promptResponseStyle": "responseStyleRawValue",
-        "executionBackend": "executionBackendRawValue", "permissionProfile": "permissionModeRawValue",
-        "externalExecutionSessions": "externalExecutionSessionIDs"
+        "executionBackend": "executionBackendRawValue", "permissionProfile": "permissionModeRawValue"
     ]
 
     nonisolated private static func writeMetadata(_ data: Data, conversationID: String, expectedRevision: Int64?,
@@ -1172,7 +1168,6 @@ final class MacCanonicalConversationRepository {
     func contextCheckpointCountAsync(conversationID: String) async throws -> Int {
         try await readAsync(priority: .utility) { try $0.countContextCheckpoints(conversationID) }
     }
-    @discardableResult func commitContextCheckpoint(_ input: MacCanonicalContextCommit) throws -> MacCanonicalContextAggregate { try store.commitContextCheckpoint(input) }
     nonisolated func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
     func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? { try store.loadSessionProjection(conversationID) }
     func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? { try await readAsync { try $0.loadSessionProjection(conversationID) } }
@@ -1194,29 +1189,10 @@ final class MacCanonicalConversationRepository {
         }
     }
 
-    func permissionProjection(conversationID: String) throws -> MacCorePermissionProjection? { try Self.permissionProjection(store: store, conversationID: conversationID) }
-    func permissionProjectionAsync(conversationID: String) async throws -> MacCorePermissionProjection? { try await readAsync { try Self.permissionProjection(store: $0, conversationID: conversationID) } }
 
-    nonisolated private static func permissionProjection(store: MacApplicationPort, conversationID: String) throws -> MacCorePermissionProjection? {
-        guard let runID = try activeConversationRun(store: store, conversationID: conversationID)?.runID else { return nil }
-        try Task.checkCancellation()
-        let projection = try store.loadPermissionProjection(conversationID, runID: runID)
-        try Task.checkCancellation()
-        guard try activeConversationRun(store: store, conversationID: conversationID)?.runID == runID else {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission Run changed during cold read"))
-        }
-        return projection
-    }
-
-    func conversationProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 { try loadProjection(conversationID: conversationID) }
     func conversationContextUsage(conversationID: String) throws -> MacCanonicalConversationProjectionV1.ContextUsage { try store.loadConversationContextUsage(conversationID) }
     func conversationContextUsageAsync(conversationID: String) async throws -> MacCanonicalConversationProjectionV1.ContextUsage {
         try await readAsync { try $0.loadConversationContextUsage(conversationID) }
-    }
-    private func loadProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 {
-        let snapshot = try store.loadConversationProjectionSnapshot(conversationID)
-        recordProjectionSequence(snapshot.sequence, conversationID: conversationID)
-        return snapshot.projection
     }
     private func recordProjectionSequence(_ sequence: UInt64, conversationID: String) {
         projectionSequences[conversationID] = max(projectionSequences[conversationID] ?? 0, sequence)

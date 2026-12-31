@@ -79,20 +79,12 @@ private enum MacBackgroundGoalRunner {
 
     private static func run(sessionID: String) async throws {
         let repository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
-        guard var archive = try repository.load(conversationID: sessionID) else { throw failure("The scheduled Goal conversation is unavailable.") }
         let goal = try loadGoalControl(sessionID: sessionID, repository: repository)
-        let workspace = MacSecurityScopedBookmarkStore.shared.restoreWorkspace(conversationID: sessionID) ?? MacAppEnvironment.shared.scratchWorkspaceURL
-        var request = try MacLocalAgentRunRequest(conversationID: sessionID, prompt: "", projectURL: workspace, attachmentURLs: [], inputOrigin: "scheduled_action")
+        var request = MacLocalAgentRunRequest(conversationID: sessionID, prompt: "",
+            projectURL: MacAppEnvironment.shared.sessionWorkspaceURL(for: sessionID))
         request.goalWakeID = goal.id
         var terminalFailure: String?, reachedSuccessfulTerminal = false
         for try await event in await MacAgentHostRuntime.shared.run(request) {
-            if event.detail == "external_session_started", let eventBackend = event.title, !event.text.isEmpty {
-                var updated = archive.conversation
-                var sessions = updated.externalExecutionSessionIDs ?? [:]
-                sessions[eventBackend] = event.text; updated.externalExecutionSessionIDs = sessions
-                archive = MacStoredConversation(conversation: updated, messages: archive.messages, knowledge: archive.knowledge)
-                try repository.saveMetadata(conversation: updated, knowledge: nil)
-            }
             if event.kind == .finished { reachedSuccessfulTerminal = true; terminalFailure = nil }
             else if event.kind == .failed || event.kind == .cancelled { terminalFailure = event.detail ?? event.text }
         }
@@ -3341,6 +3333,7 @@ struct MacApplicationStartupGate<Content: View>: View {
             ready = startupFailure == nil
             if startupFailure == nil {
                 Task.detached(priority: .utility) {
+                    MacBuiltInSkillRegistry.removeFormerRouter()
                     try? MacBuiltInSkillRegistry.synchronizeCatalog(store: port)
                 }
             }

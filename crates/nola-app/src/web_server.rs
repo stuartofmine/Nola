@@ -2955,7 +2955,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .or_else(|| body.get("conversation_id")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(&conv_id);
                 let query_args = json!({
                     "conversation_id": child_conv_id, "before_ordinal": body.get("before_ordinal").cloned().unwrap_or(Value::Null),
-                    "limit": body.get("limit").cloned().unwrap_or_else(|| json!(80))
+                    "limit": body.get("limit").cloned().unwrap_or_else(|| json!(80)), "locale": reader_locale(&req).code()
                 });
                 return match crate::daemon::dispatch_command(&store, &suite, "load_conversation_projection_window_v1", &query_args) {
                     Ok(window) => {
@@ -4020,9 +4020,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 let mut ctx = ToolContext::new(&ws_root_path);
                                 ctx.permission_profile = policy.profile;
                                 ctx.network_allowed = network_allowed;
+                                let mut frozen_system_blocks = build_frozen_system_blocks(&ws_root_path, &cfg);
+                                match nola_modules::scheduler::turn_blocks(&suite, &action, &ws_root_path) {
+                                    Ok(blocks) => frozen_system_blocks.extend(blocks),
+                                    Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
+                                }
                                 let run_cfg = AgentRunConfig {
-                                    session_id: Some(conv_id.clone()), resume: false, route,
-                                    frozen_system_blocks: build_frozen_system_blocks(&ws_root_path, &cfg),
+                                    session_id: Some(conv_id.clone()), resume: false, route, frozen_system_blocks,
                                     host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
                                     policy, hooks, approval: None, max_steps: 12, force_tool_set: ForceToolSet::Auto,
                                     stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),

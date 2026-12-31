@@ -191,10 +191,6 @@ nonisolated struct MacAppEnvironment: Sendable {
         // Keep the Nola Host's HOME isolated while allowing an explicitly
         // selected external execution unit to use its own install and auth state.
         environment["NOLA_EXTERNAL_EXECUTION_HOME"] = userHome.path
-        environment["NOLA_DESKTOP_HOST"] = "1"
-        environment["NOLA_CLIENT_SURFACE"] = "mac"
-        environment["NOLA_AGENT_HOST_PROTOCOL"] = "1"
-        environment["NOLA_NATIVE_PERMISSION_MODE"] = "1"
         if MacProcessRuntimePolicy.isRunningTests {
             // The application service and Agent Host are real child processes.
             // Some host E2E tests intentionally kill them to verify recovery;
@@ -203,6 +199,12 @@ nonisolated struct MacAppEnvironment: Sendable {
             environment["CRASH_REPORTER_DISABLE"] = "1"
         }
         return environment
+    }
+
+    /// A chat without a folder of its own works in one of these. The app shows no folder for it.
+    func isPrivateWorkspace(_ path: String) -> Bool {
+        let folder = URL(fileURLWithPath: path)
+        return folder.standardizedFileURL == scratchWorkspaceURL.standardizedFileURL || Self.contains(folder, in: sessionWorkspacesDirectory)
     }
 
     func containsManagedURL(_ url: URL) -> Bool {
@@ -246,9 +248,7 @@ nonisolated struct MacAppEnvironment: Sendable {
             "XDG_CACHE_HOME": cacheRoot.path,
             "TMPDIR": temporaryDirectory.path,
             "NOLA_DB_PATH": databaseURL.path,
-            "NOLA_CLI_PROJECT_ROOT": projectURL.path,
             "NOLA_PROJECT_ROOT": projectURL.path,
-            "NOLA_CLI_ALLOWED_DIRS": projectURL.path,
             "NOLA_MAC_APP_SUPPORT": supportRoot.path,
         ]
     }

@@ -1035,7 +1035,6 @@ struct ChatConversationsList: View {
         guard let execution = container.chatManager.conversationExecutions[id] else { return false }
         return execution.pendingHostPermissionRequest != nil
             || execution.localAgentPermissionRequest != nil
-            || execution.remoteRunNeedsResume
     }
 
     private func dismissSearchKeyboard() {

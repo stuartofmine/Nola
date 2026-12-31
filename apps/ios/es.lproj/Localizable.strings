@@ -1458,7 +1458,6 @@
 "Original field not loaded" = "Campo original sin cargar";
 "chat.permission.guidance" = "Instrucción guardada. Los argumentos de la herramienta no cambian; aún se requiere aprobación explícita.";
 "model.parameters.invalid_values" = "Compruebe los intervalos indicados. La semilla debe ser un número entero.";
-"chat.host.resume_existing_run" = "Reanudar tarea existente";
 "chat.host.retry_observation" = "Reconectar con la tarea";
 "chat.host.observation_unavailable" = "No se pudo confirmar la tarea existente del host (HTTP %d). Reconecte antes de enviar otro mensaje.";
 "chat.host.cancel_submission" = "Cancelar envío pendiente";

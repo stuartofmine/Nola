@@ -117,7 +117,7 @@ pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::St
                 tx.append_event(conv, "chat_assistant", json!({
                     "id": assistant, "message_id": assistant, "run_id": run,
                     "role": "assistant", "content": text, "reasoning": reasoning,
-                    "toolCalls": tools, "status": "incomplete", "created_at_ms": owner["started_at_ms"]
+                    "toolCalls": tools, "status": "incomplete", "stop_reason": "interrupted", "created_at_ms": owner["started_at_ms"]
                 }), 50_000)?;
             }
             tx.delete_kv(&key)?;
@@ -275,8 +275,11 @@ pub(super) fn finish_dead_host_worker(
         return Ok(terminal);
     }
     let (text, reasoning, tools) = read_partial_output(store, conv, run, assistant)?;
+    // A person who asked it to stop got what they wanted.
+    let asked = store.get_kv(&format!("cancel_requested_run:{conv}:{run}"))?.is_some_and(|v| v["cancel_requested"] == true);
+    let status = if asked { "cancelled" } else { "incomplete" };
     let mut stopped = owner.clone();
-    stopped["status"] = json!("incomplete");
+    stopped["status"] = json!(status);
     let key = format!("current_run:{conv}");
     store.with_write_tx(|tx| {
         let existing = tx.get_kv(&key)?.unwrap_or_default();
@@ -285,12 +288,14 @@ pub(super) fn finish_dead_host_worker(
                 "Foreground run changed".into(),
             ));
         }
-        if existing["status"] != "incomplete" {
+        if existing["status"] != status {
+            // The next turn knows what this one had already said.
+            nola_engine::loop_runner::recover_interrupted_history(tx, conv, run, &text, &reasoning)?;
             tx.append_event(
                 conv,
                 "chat_assistant",
-                json!({"id":assistant,"message_id":assistant,
-                "content":text,"reasoning":reasoning,"toolCalls":tools,"status":"incomplete"}),
+                json!({"id":assistant,"message_id":assistant,"run_id":run,
+                "content":text,"reasoning":reasoning,"toolCalls":tools,"status":status,"stop_reason":(!asked).then_some("interrupted")}),
                 50_000,
             )?;
             tx.set_kv(&key, &stopped)?;
@@ -373,47 +378,4 @@ pub(super) fn request_cancellation(
     "cancellation_id":cancel,"disposition":disposition,"terminal_result":terminal["result"],
     "result_digest":terminal["result_digest"]}),
     )
-}
-
-pub(super) fn inspect(
-    store: &Store,
-    conv_id: &str,
-    run_id: &str,
-    assistant_message_id: &str,
-    active_run_val: Option<&Value>,
-) -> Result<Value, (&'static str, String)> {
-    let read = |key: String| {
-        store
-            .get_kv(&key)
-            .map_err(|e| ("storage_error", e.to_string()))
-    };
-    if let Some(terminal) = read(format!("run_terminal:{run_id}"))? {
-        if terminal["conversation_id"] != conv_id
-            || terminal["assistant_message_id"] != assistant_message_id
-        {
-            return Ok(json!({"state": "identity_mismatch"}));
-        }
-        return Ok(json!({
-            "state": "terminal",
-            "result": terminal["result"],
-            "result_digest": terminal["result_digest"],
-            "completed_at_ms": terminal["completed_at_ms"]
-        }));
-    }
-    let Some(owner) = active_run_val else {
-        return Ok(json!({"state": "missing"}));
-    };
-    if owner["run_id"] != run_id || owner["assistant_message_id"] != assistant_message_id {
-        return Ok(json!({"state": "identity_mismatch"}));
-    }
-    let invocation = read(format!("exact_run_invocation:{conv_id}:{run_id}"))?;
-    Ok(json!({
-        "state": "active",
-        "run_status": owner["status"].as_str().unwrap_or("running"),
-        "source_host_id": owner["source_host_id"],
-        "has_session_lease": false,
-        "checkpoint_present": invocation.as_ref().is_some_and(|v| v["checkpoint_json"].is_string()),
-        "pending_effect_count": 0,
-        "deliveries": []
-    }))
 }

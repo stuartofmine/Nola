@@ -179,7 +179,7 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
               worker.generation == nil || UInt64(worker.generation!).map({ String($0) == worker.generation! }) == true,
               ["running", "sealed"].contains(status),
               ["running", "starting", "absent", "unknown"].contains(worker.state),
-              ["observe", "resume_required", "terminal", "inconsistent"].contains(recovery),
+              ["observe", "terminal", "inconsistent"].contains(recovery),
               previous == nil || (previous?.run_id == run_id && previous?.assistant_message_id == assistant_message_id),
               permissions.count <= 16 else {
             throw IOSApplicationRuntimeError.rejected("Run observation identity or protocol mismatch")
@@ -195,9 +195,6 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
             throw IOSApplicationRuntimeError.rejected("Run observation has no terminal authority")
         }
         try context_usage?.validate(owner: admission.identity)
-        if recovery == "resume_required", worker.state != "absent" {
-            throw IOSApplicationRuntimeError.rejected("A live worker cannot be resumed")
-        }
         if worker.state == "absent", worker.generation != nil {
             throw IOSApplicationRuntimeError.rejected("Absent worker has an execution generation")
         }
@@ -261,7 +258,7 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
                     try Task.checkCancellation()
                     guard self.generation == fence else { return }
                     current = observed; failures = 0
-                    if observed.recovery == "terminal" || observed.recovery == "resume_required" { return }
+                    if observed.recovery == "terminal" { return }
                     try await sleep()
                 } catch is CancellationError { return }
                 catch {

@@ -14,7 +14,7 @@ final class MacRunCoordinator {
     typealias TerminalStatus = MacRunResult.Value.Kind
     enum FinishDisposition: Equatable { case completed, alreadyCompleted, inProgress, stale }
     enum State: Equatable {
-        case idle, preparing, preparationAbandoned, running, awaitingInput, awaitingRecovery, cancelRequested, interrupted
+        case idle, preparing, preparationAbandoned, running, awaitingRecovery, cancelRequested
         case confirmedTerminal(TerminalStatus)
     }
 
@@ -37,10 +37,6 @@ final class MacRunCoordinator {
             }
         }
         finishWaiters.removeAll()
-    }
-
-    var canResume: Bool {
-        identity?.runID != nil && (state == .awaitingInput || state == .awaitingRecovery || state == .interrupted)
     }
 
     @discardableResult
@@ -99,15 +95,6 @@ final class MacRunCoordinator {
         return true
     }
 
-    /// Delivery failure does not retract an already committed cancellation.
-    /// Only the transport claim is released; ordinary execution stays disabled.
-    func cancellationDeliveryInterrupted(generationID: UInt64) {
-        guard generationID == self.generationID,
-              cancellationRequestedGenerationID == generationID,
-              !canFinish(generationID: generationID) else { return }
-        cancellationDeliveryGenerationID = nil
-    }
-
     @discardableResult
     func transportInterrupted(generationID: UInt64) -> Bool {
         guard generationID == self.generationID, identity != nil,
@@ -118,16 +105,6 @@ final class MacRunCoordinator {
         } else {
             state = .awaitingRecovery
         }
-        return true
-    }
-
-    @discardableResult
-    func waitSuspended(generationID: UInt64, conversationID: String, runID: String) -> Bool {
-        guard generationID == self.generationID,
-              identity?.conversationID == conversationID, identity?.runID == runID,
-              cancellationRequestedGenerationID != generationID,
-              !canFinish(generationID: generationID) else { return false }
-        state = .awaitingInput
         return true
     }
 
@@ -196,21 +173,6 @@ final class MacRunCoordinator {
         for waiter in waiters { waiter.resume(returning: completed) }
     }
 
-    func resume(generationID: UInt64) -> UInt64? {
-        guard generationID == self.generationID, canResume else { return nil }
-        releaseFinishWaiters(generationID: generationID, completed: false)
-        task?.cancel()
-        task = nil
-        self.generationID &+= 1
-        finishingGenerationID = nil
-        finalizedGenerationID = nil
-        cancellationRequestedGenerationID = nil
-        cancellationDeliveryGenerationID = nil
-        submissionTicket = nil
-        state = .running
-        return self.generationID
-    }
-
     func replaceTask(_ task: Task<Void, Never>?) { self.task = task }
 
     /// Reconstructs an observer for a canonical Run without inventing a trace
@@ -221,29 +183,18 @@ final class MacRunCoordinator {
         state = .awaitingRecovery
     }
 
-    @discardableResult
-    func advanceGoalRound(generationID: UInt64, identity: Identity) -> Bool {
-        guard generationID == self.generationID,
-              self.identity?.conversationID == identity.conversationID else { return false }
-        releaseFinishWaiters(generationID: generationID, completed: true)
-        self.identity = identity
-        finishingGenerationID = nil
-        finalizedGenerationID = nil
-        state = cancellationRequestedGenerationID == generationID ? .cancelRequested : .running
-        return true
-    }
-
     func releaseTask(generationID: UInt64) {
         guard generationID == self.generationID else { return }
         task = nil
     }
 
-    /// Relinquish only a disconnected presentation owner, not the canonical Run.
-    /// Advancing the generation fences late callbacks from that owner.
-    func detachRecovery(generationID: UInt64) -> Bool {
-        guard generationID == self.generationID,
-              state == .awaitingRecovery || state == .awaitingInput || state == .cancelRequested,
-              task == nil else { return false }
+    /// Gives up showing a run without touching the run: a disconnected remote one, or one that another
+    /// process carries out. The next generation fences late callbacks.
+    func detach(generationID: UInt64, isFollowed: Bool = false) -> Bool {
+        guard generationID == self.generationID, !canFinish(generationID: generationID),
+              isFollowed || task == nil && (state == .awaitingRecovery || state == .cancelRequested) else { return false }
+        task?.cancel()
+        task = nil
         releaseFinishWaiters(generationID: generationID, completed: false)
         self.generationID &+= 1
         identity = nil

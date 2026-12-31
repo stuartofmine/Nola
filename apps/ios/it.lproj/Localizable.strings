@@ -1326,7 +1326,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "I limiti non impostati ereditano i valori predefiniti di questo modello. Questi valori influiscono solo su questa conversazione e su questo modello.";
 "model.parameters.max_context_length" = "Finestra di contesto";
 "model.parameters.max_output_tokens" = "Limite token di output";
-"chat.host.resume_existing_run" = "Riprendi attività esistente";
 "chat.host.retry_observation" = "Riconnetti all'attività";
 "chat.host.observation_unavailable" = "Impossibile confermare l’attività Host esistente (HTTP %d). Riconnettiti prima di inviare un altro messaggio.";
 "chat.task.state.sealed" = "Esecuzione terminata";

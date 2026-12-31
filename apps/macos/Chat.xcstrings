@@ -601,95 +601,6 @@
         }
       }
     },
-    "Add guidance": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hinweis hinzufügen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add guidance"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Añadir indicaciones"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ajouter une consigne"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "指示を追加"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "지침 추가"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Добавить указания"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "补充说明"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "補充說明"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Adicionar orientação"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "إضافة إرشادات"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aggiungi indicazioni"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "दिशानिर्देश जोड़ें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tambah panduan"
-          }
-        }
-      }
-    },
     "Add one knowledge point per line…": {
       "localizations": {
         "de": {
@@ -863,88 +774,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ditambahkan"
-          }
-        }
-      }
-    },
-    "An earlier task is unfinished. It has not been restarted.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eine frühere Aufgabe ist noch nicht abgeschlossen. Sie wurde nicht neu gestartet."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hay una tarea anterior sin terminar. No se ha reiniciado."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Une tâche précédente n’est pas terminée. Elle n’a pas été relancée."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以前のタスクが未完了です。再実行されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이전 작업이 아직 완료되지 않았습니다. 다시 시작하지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Предыдущая задача не завершена. Она не запускалась повторно."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次任务尚未结束，未自动重新执行。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上次任務尚未結束，未自動重新執行。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uma tarefa anterior não foi concluída. Ela não foi reiniciada."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "هناك مهمة سابقة لم تكتمل، ولم تتم إعادة تشغيلها."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un'attività precedente non è terminata e non è stata riavviata."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "एक पिछला कार्य अधूरा है। इसे फिर से शुरू नहीं किया गया है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tugas sebelumnya belum selesai. Tugas tersebut belum dimulai ulang."
           }
         }
       }
@@ -3480,177 +3309,6 @@
         }
       }
     },
-    "Cancel unfinished task": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unvollständige Aufgabe abbrechen"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancelar tarea sin terminar"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Annuler la tâche inachevée"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未完了のタスクをキャンセル"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "미완료 작업 취소"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отменить незавершённую задачу"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消未完成任务"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消未完成任務"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancelar tarefa não concluída"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "إلغاء المهمة غير المكتملة"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Annulla attività incompleta"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "अधूरा कार्य रद्द करें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Batalkan tugas yang belum selesai"
-          }
-        }
-      }
-    },
-    "Cancellation delivery finished. The original Run has not yet confirmed its final state.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Übermittlung der Abbruchanforderung ist abgeschlossen. Der ursprüngliche Run hat seinen endgültigen Status noch nicht bestätigt."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancellation delivery finished. The original Run has not yet confirmed its final state."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La entrega de la cancelación ha finalizado. La ejecución original aún no ha confirmado su estado final."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La transmission de l’annulation est terminée. Le Run d’origine n’a pas encore confirmé son état final."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キャンセル要求の送信が完了しました。元の Run の最終状態はまだ確認されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "취소 요청 전달이 완료되었습니다. 원래 실행의 최종 상태는 아직 확인되지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Доставка запроса на отмену завершена. Исходный Run ещё не подтвердил своё окончательное состояние."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消投递已结束，原任务的最终状态尚未确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "取消投遞已結束，原任務的最終狀態尚未確認。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A entrega do cancelamento foi concluída. A execução original ainda não confirmou seu estado final."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "اكتمل تسليم الإلغاء. لم يؤكد التشغيل الأصلي حالته النهائية بعد."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Invio dell'annullamento completato. L'esecuzione originale non ha ancora confermato il proprio stato finale."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रद्दीकरण डिलीवरी पूर्ण हो गई। मूल रन ने अभी तक अपनी अंतिम स्थिति की पुष्टि नहीं की है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pengiriman pembatalan selesai. Proses asli belum mengonfirmasi status akhirnya."
-          }
-        }
-      }
-    },
     "Cancellation keeps existing results and does not rerun commands.": {
       "extractionState": "stale",
       "localizations": {
@@ -4623,94 +4281,6 @@
         }
       }
     },
-    "Check cancellation status": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abbruchstatus prüfen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check cancellation status"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comprobar estado de cancelación"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vérifier l’état de l’annulation"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キャンセル状態を確認"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "취소 상태 확인"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Проверить состояние отмены"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查取消状态"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "檢查取消狀態"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verificar status do cancelamento"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "التحقق من حالة الإلغاء"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verifica stato dell'annullamento"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रद्दीकरण स्थिति जांचें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Periksa status pembatalan"
-          }
-        }
-      }
-    },
     "Check Connection": {
       "localizations": {
         "de": {
@@ -4795,95 +4365,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Periksa Koneksi"
-          }
-        }
-      }
-    },
-    "Check execution status": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ausführungsstatus prüfen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Check execution status"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comprobar estado de ejecución"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vérifier l’état de l’exécution"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "実行状態を確認"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "실행 상태 확인"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Проверить состояние выполнения"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查执行状态"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "檢查執行狀態"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verificar status da execução"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "التحقق من حالة التنفيذ"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verifica stato dell'esecuzione"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "निष्पादन स्थिति जांचें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Periksa status eksekusi"
           }
         }
       }
@@ -6421,95 +5902,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Host Terhubung"
-          }
-        }
-      }
-    },
-    "Connection interrupted. Resume the existing remote run without sending a new message.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verbindung unterbrochen. Setze den bestehenden Remote-Lauf fort, ohne eine neue Nachricht zu senden."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connection interrupted. Resume the existing remote run without sending a new message."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se interrumpió la conexión. Reanuda la ejecución remota existente sin enviar un mensaje nuevo."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connexion interrompue. Reprenez l’exécution distante existante sans envoyer de nouveau message."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接続が中断されました。新しいメッセージを送信せず、既存のリモート実行を再開してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "연결이 끊겼습니다. 새 메시지를 보내지 않고 기존 원격 실행을 재개합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Соединение прервано. Возобновите существующий удалённый запуск, не отправляя новое сообщение."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接已中断。恢复原远端运行，不发送新消息。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連線已中斷。恢復原遠端執行，不傳送新訊息。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conexão interrompida. Retome a execução remota existente sem enviar uma nova mensagem."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "انقطع الاتصال. استأنف التشغيل البعيد الحالي دون إرسال رسالة جديدة."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connessione interrotta. Riprendi l'esecuzione remota esistente senza inviare un nuovo messaggio."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "कनेक्शन बाधित हुआ। नया संदेश भेजे बिना मौजूदा रिमोट रन फिर से शुरू करें।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Koneksi terputus. Lanjutkan proses jarak jauh yang ada tanpa mengirim pesan baru."
           }
         }
       }
@@ -8384,95 +7776,6 @@
         }
       }
     },
-    "Enter guidance within the remaining permission guidance limit.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gib eine Anweisung innerhalb des verbleibenden Limits für Berechtigungshinweise ein."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enter guidance within the remaining permission guidance limit."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Introduce instrucciones sin superar el límite restante para las instrucciones de permisos."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saisissez des consignes sans dépasser la limite restante de consignes d’autorisation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "権限に関するガイダンスは、残りの入力上限内で入力してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "남은 권한 안내 한도 내에서 지침을 입력하세요."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Введите пояснение, не превышая оставшийся лимит для пояснений к разрешениям."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请输入有效说明，且不超过剩余权限说明限额。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請輸入有效說明，且不超過剩餘權限說明限額。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Insira orientações dentro do limite restante de instruções de permissão."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "أدخل التوجيهات ضمن الحد المتبقي لتوجيهات الأذونات."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inserisci le indicazioni entro il limite rimanente per le istruzioni di autorizzazione."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "शेष अनुमति मार्गदर्शन सीमा के भीतर मार्गदर्शन दर्ज करें।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Masukkan panduan dalam batas panduan izin yang tersisa."
-          }
-        }
-      }
-    },
     "Execution outcome confirmed. Finishing the conversation.": {
       "extractionState": "manual",
       "localizations": {
@@ -9878,95 +9181,6 @@
         }
       }
     },
-    "Guidance does not approve this operation or change its arguments.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eine Anweisung genehmigt diesen Vorgang nicht und ändert auch nicht seine Argumente."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guidance does not approve this operation or change its arguments."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Las instrucciones no autorizan esta operación ni modifican sus argumentos."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Les consignes ne valident pas cette opération et n’en modifient pas les arguments."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ガイダンスによってこの操作が承認されたり、引数が変更されたりすることはありません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "지침은 이 작업을 승인하거나 인수를 변경하지 않습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Инструкции не дают разрешения на эту операцию и не меняют её аргументы."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "说明不会批准此操作或更改其参数。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "說明不會批准此操作或更改其參數。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A orientação não aprova esta operação nem altera seus argumentos."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "التوجيه لا يعتمد هذه العملية ولا يغيّر معاملاتها."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La guida non approva questa operazione né ne modifica gli argomenti."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "मार्गदर्शन इस संचालन को स्वीकृत नहीं करता है और न ही इसके तर्क बदलता है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Panduan tidak menyetujui operasi ini atau mengubah argumennya."
-          }
-        }
-      }
-    },
     "Guidance pending": {
       "localizations": {
         "de": {
@@ -10051,88 +9265,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Panduan tertunda"
-          }
-        }
-      }
-    },
-    "Guidance recorded. Explicit approval is still required.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hinweis gespeichert. Eine ausdrückliche Freigabe ist weiterhin erforderlich."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se guardaron las indicaciones. Aún se necesita aprobación explícita."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Consigne enregistrée. Une autorisation explicite reste nécessaire."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "指示を記録しました。引き続き明示的な承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "지침을 기록했습니다. 명시적인 승인이 여전히 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Указания сохранены. По-прежнему требуется явное разрешение."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已记录补充说明，仍需明确批准。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已記錄補充說明，仍需明確批准。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Orientação registrada. A aprovação explícita ainda é necessária."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تم تسجيل التوجيه. لا تزال الموافقة الصريحة مطلوبة."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guida registrata. È ancora necessaria l'approvazione esplicita."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "मार्गदर्शन दर्ज किया गया। स्पष्ट स्वीकृति अभी भी आवश्यक है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Panduan dicatat. Persetujuan eksplisit masih diperlukan."
           }
         }
       }
@@ -13817,184 +12949,6 @@
         }
       }
     },
-    "Local execution connection interrupted. The result is not yet confirmed.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verbindung zur lokalen Ausführung unterbrochen. Das Ergebnis ist noch nicht bestätigt."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local execution connection interrupted. The result is not yet confirmed."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se interrumpió la conexión de ejecución local. El resultado aún no está confirmado."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connexion à l’exécution locale interrompue. Le résultat n’est pas encore confirmé."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカル実行との接続が中断されました。結果はまだ確認されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "로컬 실행 연결이 끊겼습니다. 결과는 아직 확인되지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Соединение с локальным исполнителем прервано. Результат ещё не подтверждён."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地执行连接已中断，结果尚未确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地執行連接已中斷，結果尚未確認。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conexão de execução local interrompida. O resultado ainda não foi confirmado."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "انقطع اتصال التنفيذ المحلي. النتيجة غير مؤكدة بعد."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connessione di esecuzione locale interrotta. Il risultato non è ancora confermato."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "लोकल निष्पादन कनेक्शन बाधित हो गया। परिणाम की अभी पुष्टि नहीं हुई है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Koneksi eksekusi lokal terputus. Hasilnya belum terkonfirmasi."
-          }
-        }
-      }
-    },
-    "Local resume is unavailable for this Run. Its execution state has not been changed.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Run kann nicht lokal fortgesetzt werden. Sein Ausführungsstatus wurde nicht geändert."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local resume is unavailable for this Run. Its execution state has not been changed."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No se puede reanudar localmente esta ejecución. Su estado de ejecución no ha cambiado."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La reprise locale est indisponible pour cette exécution. Son état d’exécution n’a pas été modifié."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この実行はローカルで再開できません。実行状態は変更されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 Run은 로컬에서 재개할 수 없습니다. 실행 상태는 변경되지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Возобновление этого запуска локально недоступно. Состояние выполнения не изменено."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此任务目前无法在本地恢复，执行状态未被更改。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此任務目前無法在本地恢復，執行狀態未被更改。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A retomada local não está disponível para esta execução. O estado de execução não foi alterado."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "الاستئناف المحلي غير متاح لهذا التشغيل. لم يتم تغيير حالة تنفيذه."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La ripresa locale non è disponibile per questa esecuzione. Il suo stato di esecuzione non è stato modificato."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "इस Run के लिए स्थानीय रूप से फिर से शुरू करना उपलब्ध नहीं है। इसकी निष्पादन स्थिति नहीं बदली गई है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lanjutkan lokal tidak tersedia untuk Run ini. Status eksekusinya tidak diubah."
-          }
-        }
-      }
-    },
     "Maintain a living Markdown reference that belongs only to this conversation.": {
       "extractionState": "stale",
       "localizations": {
@@ -17196,95 +16150,6 @@
         }
       }
     },
-    "Remote run changed. Confirm its current state before resuming.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Remote-Lauf hat sich geändert. Bestätige den aktuellen Status, bevor du fortfährst."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote run changed. Confirm its current state before resuming."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La ejecución remota ha cambiado. Confirma su estado actual antes de reanudarla."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’exécution distante a changé. Vérifiez son état actuel avant de la reprendre."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リモート実行の状態が変わりました。再開する前に現在の状態を確認してください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원격 실행이 변경되었습니다. 재개하기 전에 현재 상태를 확인하세요."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удалённый запуск изменился. Перед возобновлением проверьте его текущее состояние."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远端运行已变化，请确认当前状态后再恢复。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "遠端執行已變更，請確認目前狀態後再恢復。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A execução remota foi alterada. Confirme seu estado atual antes de retomar."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تغيّر التشغيل البعيد. أكّد حالته الحالية قبل الاستئناف."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L'esecuzione remota è cambiata. Conferma il suo stato attuale prima di riprendere."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रिमोट रन बदल गया है। फिर से शुरू करने से पहले इसकी वर्तमान स्थिति की पुष्टि करें।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eksekusi jarak jauh berubah. Konfirmasikan statusnya saat ini sebelum melanjutkan."
-          }
-        }
-      }
-    },
     "Remote run is still pending. You can retry recovery.": {
       "extractionState": "manual",
       "localizations": {
@@ -17370,95 +16235,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eksekusi jarak jauh masih tertunda. Anda dapat mencoba pemulihan lagi."
-          }
-        }
-      }
-    },
-    "Remote run state needs confirmation. No canonical Run ID is available.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Status des Remote-Laufs muss bestätigt werden. Es ist keine kanonische Run ID verfügbar."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote run state needs confirmation. No canonical Run ID is available."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hay que confirmar el estado de la ejecución remota. No hay un Run ID canónico disponible."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’état de l’exécution distante doit être confirmé. Aucun Run ID canonique n’est disponible."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リモート実行の状態を確認する必要があります。正式なRun IDはありません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원격 실행 상태를 확인해야 합니다. 정식 Run ID를 사용할 수 없습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Состояние удалённого запуска требует подтверждения. Канонический Run ID недоступен."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远端运行状态待确认，尚未取得规范运行 ID。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "遠端執行狀態待確認，尚未取得規範執行 ID。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O estado da execução remota precisa de confirmação. Nenhum Run ID canônico está disponível."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تحتاج حالة التشغيل عن بُعد إلى تأكيد. لا يتوفر Run ID قياسي."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lo stato dell'esecuzione remota richiede conferma. Nessun Run ID canonico disponibile."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रिमोट रन की स्थिति की पुष्टि आवश्यक है। कोई कैननिकल Run ID उपलब्ध नहीं है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Status eksekusi jarak jauh perlu konfirmasi. Tidak ada Run ID kanonis yang tersedia."
           }
         }
       }
@@ -18063,273 +16839,6 @@
         }
       }
     },
-    "Resume existing run": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vorhandenen Lauf fortsetzen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume existing run"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reanudar ejecución existente"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reprendre l’exécution existante"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "既存の実行を再開"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "기존 실행 재개"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Возобновить существующий запуск"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复原任务"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢復原任務"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retomar execução existente"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "استئناف التشغيل الحالي"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Riprendi esecuzione esistente"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "मौजूदा रन जारी रखें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lanjutkan eksekusi yang ada"
-          }
-        }
-      }
-    },
-    "Resume remote run": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remote-Lauf fortsetzen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume remote run"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reanudar ejecución remota"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reprendre l’exécution distante"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リモート実行を再開"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원격 실행 재개"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Возобновить удалённый запуск"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复远端运行"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢復遠端執行"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retomar execução remota"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "استئناف التشغيل عن بُعد"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Riprendi esecuzione remota"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रिमोट रन फिर से शुरू करें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lanjutkan eksekusi jarak jauh"
-          }
-        }
-      }
-    },
-    "Resume startup stopped. Cancellation of the original Run is not yet confirmed.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start der Fortsetzung abgebrochen. Der Abbruch des ursprünglichen Run ist noch nicht bestätigt."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume startup stopped. Cancellation of the original Run is not yet confirmed."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se detuvo el inicio de la reanudación. Aún no se ha confirmado la cancelación del Run original."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le démarrage de la reprise a été interrompu. L’annulation du Run d’origine n’est pas encore confirmée."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "再開処理の開始を停止しました。元のRunのキャンセルはまだ確認されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "재개 절차가 중단되었습니다. 원래 Run의 취소 여부는 아직 확인되지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Запуск возобновления остановлен. Отмена исходного запуска пока не подтверждена."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复启动已停止，原任务的取消尚未确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢復啓動已停止，原任務的取消尚未確認。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Inicialização da retomada interrompida. O cancelamento da execução original ainda não foi confirmado."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "توقف استئناف بدء التشغيل. لم يتم تأكيد إلغاء التشغيل الأصلي بعد."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avvio della ripresa interrotto. L'annullamento dell'esecuzione originale non è ancora confermato."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "फिर से शुरू करने की प्रक्रिया रुक गई। मूल रन के रद्द होने की पुष्टि अभी तक नहीं हुई है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Memulai ulang kelanjutan dihentikan. Pembatalan eksekusi asli belum dikonfirmasi."
-          }
-        }
-      }
-    },
     "Retry": {
       "extractionState": "stale",
       "localizations": {
@@ -18415,95 +16924,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Coba lagi"
-          }
-        }
-      }
-    },
-    "Retry cancellation delivery": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Übermittlung des Abbruchs erneut versuchen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Retry cancellation delivery"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reintentar el envío de la cancelación"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Réessayer l’envoi de la demande d’annulation"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "キャンセル要求の送信を再試行"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "취소 전달 재시도"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Повторить отправку запроса на отмену"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重试取消投递"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重試取消投遞"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tentar novamente o envio do cancelamento"
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "إعادة محاولة إرسال الإلغاء"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Riprova invio annullamento"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "रद्द करने का अनुरोध फिर से भेजें"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Coba kirim ulang pembatalan"
           }
         }
       }
@@ -22879,184 +21299,6 @@
         }
       }
     },
-    "The original local Run launch configuration is invalid.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die ursprüngliche lokale Run-Startkonfiguration ist ungültig."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original local Run launch configuration is invalid."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La configuración original de inicio del Run local no es válida."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La configuration de lancement locale du Run d’origine est invalide."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "元のローカル Run の起動設定が無効です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원래 로컬 Run의 실행 구성이 유효하지 않습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Исходная конфигурация запуска локального Run недействительна."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原任务的本地启动配置无效。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原任務的本地啓動配置無效。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A configuração original de inicialização do Run local é inválida."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تهيئة إطلاق Run المحلي الأصلية غير صالحة."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La configurazione di avvio Run locale originale non è valida."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "मूल लोकल Run लॉन्च कॉन्फ़िगरेशन अमान्य है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Konfigurasi peluncuran Run lokal asli tidak valid."
-          }
-        }
-      }
-    },
-    "The original local Run launch snapshot is unavailable. The prompt was not resubmitted.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der ursprüngliche lokale Run-Startzustand ist nicht verfügbar. Die Eingabe wurde nicht erneut übermittelt."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The original local Run launch snapshot is unavailable. The prompt was not resubmitted."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La instantánea original de inicio del Run local no está disponible. No se ha vuelto a enviar el prompt."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’instantané de lancement local du Run d’origine est indisponible. La demande n’a pas été renvoyée."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "元のローカル Run の起動スナップショットを利用できません。プロンプトは再送信されていません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "원래 로컬 Run의 실행 스냅샷을 사용할 수 없습니다. 프롬프트는 다시 제출되지 않았습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Исходный снимок параметров запуска локального Run недоступен. Запрос не отправлялся повторно."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原任务的本地启动快照不可用，未重新提交消息。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原任務的本地啓動快照不可用，未重新提交消息。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O snapshot original de inicialização do Run local está indisponível. O prompt não foi reenviado."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "لقطة إطلاق Run المحلي الأصلية غير متاحة. لم تتم إعادة إرسال المطالبة."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lo snapshot di avvio Run locale originale non è disponibile. Il prompt non è stato inviato di nuovo."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "मूल लोकल Run लॉन्च स्नैपशॉट अनुपस्थित है। प्रॉम्प्ट फिर से सबमिट नहीं किया गया।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Snapshot peluncuran Run lokal asli tidak tersedia. Prompt tidak dikirim ulang."
-          }
-        }
-      }
-    },
     "The original model credential is unavailable or its authorization has changed.": {
       "localizations": {
         "de": {
@@ -24098,95 +22340,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "File ini milik Host jarak jauh."
-          }
-        }
-      }
-    },
-    "This host does not support permission guidance.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Host unterstützt keine Hinweise zu Berechtigungen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This host does not support permission guidance."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este host no admite indicaciones de permisos."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cet hôte ne prend pas en charge les indications sur les autorisations."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このホストは権限に関する案内に対応していません。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 호스트는 권한 안내를 지원하지 않습니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Этот хост не поддерживает рекомендации по разрешениям."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此宿主机不支持补充权限说明。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此宿主機不支援補充權限說明。"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este host não oferece suporte a orientações de permissão."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "هذا المضيف لا يدعم إرشادات الأذونات."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Questo host non supporta la guida alle autorizzazioni."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "यह होस्ट अनुमति मार्गदर्शन का समर्थन नहीं करता है।"
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Host ini tidak mendukung panduan izin."
           }
         }
       }
@@ -25834,6 +23987,95 @@
           "stringUnit": {
             "state": "translated",
             "value": "Menanggapi"
+          }
+        }
+      }
+    },
+    "Connection interrupted. The task goes on at the host.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindung unterbrochen. Die Aufgabe läuft auf dem Host weiter."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection interrupted. The task goes on at the host."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se interrumpió la conexión. La tarea sigue en el host."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connexion interrompue. La tâche continue sur l’hôte."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続が中断されました。タスクはホストで続いています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결이 끊겼습니다. 작업은 호스트에서 계속됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Соединение прервано. Задача продолжается на хосте."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接已中断，任务仍在主机上继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連線已中斷，任務仍在主機上繼續。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conexão interrompida. A tarefa continua no host."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "انقطع الاتصال. تستمر المهمة على المضيف."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connessione interrotta. L'attività continua sull'host."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्शन बाधित हुआ। काम होस्ट पर जारी है।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koneksi terputus. Tugas tetap berjalan di host."
           }
         }
       }

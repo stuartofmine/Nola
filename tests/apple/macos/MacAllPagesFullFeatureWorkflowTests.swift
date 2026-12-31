@@ -93,13 +93,12 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let suiteName = "com.gaojc.Nola.allpages-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let bookmarkStore = MacSecurityScopedBookmarkStore(defaults: defaults)
         return MacWorkspaceModel(
             canonicalRepository: repository,
             localAgentRuntime: agentRuntime,
             remoteHost: E2ENoOpRemoteHost(),
             modelApplication: port,
-            bookmarkStore: bookmarkStore,
+            workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: resolvedActivity,
             completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
@@ -611,7 +610,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            authorizationResolver: { _ in true },
             activityStore: activityStore,
             completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
@@ -1476,7 +1474,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("sidebar.db"))
         let model = try makeIsolatedWorkspaceModel(root: root, port: port)
         defer { model.presentationDidDetach() }
-        model.workspaceURL = repo
+        XCTAssertNotNil(model.switchWorkspace(to: repo))
         for scheme in [ColorScheme.light, .dark] {
             var opened: URL?
             var reviewing: URL?
@@ -2352,7 +2350,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: settings),
+            workspaceFolders: MacWorkspaceFolders(defaults: settings),
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
         defer { model.presentationDidDetach() }
         settings.set(260, forKey: "nola.mac.sidebar.width")
@@ -3223,7 +3221,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let restoredAutomationStore = try MacAutomationStore(
             baseDirectory: restoredRoot.appendingPathComponent("Automations"),
             appEnvironment: restoredEnv,
-            authorizationResolver: { _ in true },
             activityStore: restoredActivityStore,
             completionNotifier: { _, _ in },
             dataSourceRegistry: restoredRegistry,
@@ -3614,48 +3611,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 )
             }
         }
-    }
-
-    // MARK: - 11. Permission Grant Upsert / Decode / Revoke Lifecycle (C ABI Envelope Regression)
-
-    func testPermissionGrantUpsertDecodeAndRevokeLifecycle() throws {
-        let root = try makeTempDirectory("permission-grant-e2e")
-        let dbURL = root.appendingPathComponent("permission-grant.db")
-        let port = try MacApplicationPort(databaseURL: dbURL)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        let conversationID = "conv-perm-\(UUID().uuidString.lowercased())"
-        let grantID = "grant-\(UUID().uuidString.lowercased())"
-
-        // Upsert must decode Rust Core's {"grant": ...} envelope cleanly without NSCocoaErrorDomain 4865.
-        let created = try port.upsertPermissionGrant(
-            MacCanonicalPermissionGrantInput(
-                id: grantID,
-                target: .conversation(id: conversationID),
-                capabilityPattern: "shell.exec",
-                resourcePattern: "/tmp/*",
-                decision: .allow,
-                createdAtMs: nowMs,
-                updatedAtMs: nowMs
-            )
-        )
-        XCTAssertEqual(created.id, grantID)
-        XCTAssertEqual(created.target, .conversation(id: conversationID))
-        XCTAssertEqual(created.capabilityPattern, "shell.exec")
-        XCTAssertEqual(created.resourcePattern, "/tmp/*")
-        XCTAssertEqual(created.decision, .allow)
-        XCTAssertNil(created.revokedAtMs)
-
-        let effective = try port.effectivePermissionRules(
-            conversationID: conversationID,
-            hostID: nil
-        )
-        XCTAssertTrue(
-            effective.rules.contains(where: { $0.capabilityPattern == "shell.exec" && $0.resourcePattern == "/tmp/*" && $0.decision == "allow" }),
-            "Upserted conversation grant must appear in effectivePermissionRules"
-        )
-
-        let revoked = try port.revokePermissionGrant(grantID, revokedAtMs: nowMs + 1_000)
-        XCTAssertTrue(revoked, "revokePermissionGrant must return true for existing grant")
     }
 
     // MARK: - 12. Real MacManagedNolaServer Start / Health / Stop / Restart Lifecycle
@@ -5677,7 +5632,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         let store = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations", isDirectory: true),
-            authorizationResolver: { _ in true },
             activityStore: activityStore,
             automationClient: port,
             skillCatalogClient: port
@@ -6309,7 +6263,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let autoStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            authorizationResolver: { _ in true },
             activityStore: activity,
             completionNotifier: { _, _ in },
             dataSourceRegistry: registry,

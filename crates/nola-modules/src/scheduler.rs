@@ -1116,6 +1116,39 @@ pub fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<Strin
     if status.is_success() { Ok(message) } else { Err(format!("webhook returned {message}")) }
 }
 
+/// What every turn of a scheduled task is told, whoever runs it: that it is due now, and the Skills chosen for it.
+/// A Skill that is gone or off does not stop the task, but the result has to say so.
+pub fn turn_blocks(suite: &ModulesSuite, definition: &Value, workspace: &Path) -> Result<Vec<FrozenSystemBlock>, nola_store::StoreError> {
+    let name = definition["name"].as_str().or(definition["title"].as_str()).unwrap_or("Automation");
+    let mut blocks = vec![FrozenSystemBlock {
+        id: "automation".into(),
+        text: format!(
+            "The scheduler has fired an existing automation named '{name}'. This is its due execution. \
+             Carry out the saved work now and report observable results. Scheduling and deferral \
+             instructions in its original setup request have already been fulfilled. Do not recreate \
+             or reschedule this automation."
+        ),
+    }];
+    let chosen: Vec<&str> = ["/executionSpec/spec/skill_refs", "/execution_spec/spec/skill_refs"].iter()
+        .find_map(|path| definition.pointer(path)?.as_array()).into_iter().flatten()
+        .filter_map(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).collect();
+    if chosen.is_empty() { return Ok(blocks); }
+    let known = crate::skills::try_discover_skills(&suite.store, workspace, suite.user_home.as_deref(), true)?;
+    let mut text = "The user chose these Skills for this task. Follow their instructions.".to_owned();
+    for id in chosen {
+        let found = known.iter().find(|skill| skill["id"] == id || skill["name"] == id).filter(|skill| skill["enabled"] != false);
+        match found.and_then(|skill| Some((skill["name"].as_str()?, skill["body"].as_str()?.trim()))) {
+            Some((name, body)) => text.push_str(&format!("\n\n## {name}\n{}", body.chars().take(SKILL_TEXT_LIMIT).collect::<String>())),
+            None => text.push_str(&format!("\n\n## {id}\nThis Skill is no longer available. Do the task without it and say so in the result.")),
+        }
+    }
+    blocks.push(FrozenSystemBlock { id: "automation_skills".into(), text });
+    Ok(blocks)
+}
+
+/// More than the longest Skill that comes with Nola, and little enough for a small model.
+const SKILL_TEXT_LIMIT: usize = 24_000;
+
 fn execute_automation_turn(
     suite: &Arc<ModulesSuite>,
     llm_route: Option<(&Arc<dyn ModelCaller>, &ModelRouteConfig)>,
@@ -1234,16 +1267,7 @@ fn execute_automation_turn(
             session_id: Some(format!("auto_{occurrence_id}")),
             resume: false,
             route: route.clone(),
-            frozen_system_blocks: vec![FrozenSystemBlock {
-                id: "automation".into(),
-                text: format!(
-                    "The scheduler has fired an existing automation named '{}'. This is its due execution. \
-                     Carry out the saved work now and report observable results. Scheduling and deferral \
-                     instructions in its original setup request have already been fulfilled. Do not recreate \
-                     or reschedule this automation.",
-                    rec.name
-                ),
-            }],
+            frozen_system_blocks: turn_blocks(suite, raw_def.as_ref().unwrap(), rec_ws).map_err(|e| e.to_string())?,
             host_capabilities: HostCapabilities {
                 interactive_user_input: false,
                 network_allowed,

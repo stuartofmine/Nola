@@ -336,8 +336,6 @@ public final class ChatManager: ObservableObject {
     var remoteSubmissionProviders: [String: WebAgentProvider] = [:]
     let remoteTaskObservation = IOSRemoteTaskObservation()
     let remoteRunObserver = IOSRemoteRunObserver()
-    var remoteResumeTask: Task<Void, Never>?
-    var remoteResumeID: UUID?
     var remoteStreamGeneration: UInt64?
     var remoteRecoveryGeneration: UInt64 = 0
     var pendingRemoteRecovery: UInt64?
@@ -353,7 +351,6 @@ public final class ChatManager: ObservableObject {
     var backgroundGraceTask: Task<Void, Never>?
     var backgroundLifecycleGeneration: UInt64 = 0
     let backgroundTaskLock = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
-    @Published public internal(set) var remoteRunNeedsResume = false
     @Published public internal(set) var remoteRunObservationError: String?
     @Published public internal(set) var remoteSubmissionPending = false
     var agentTraceReducer = AgentTraceReducer()
@@ -376,10 +373,9 @@ public final class ChatManager: ObservableObject {
             remoteRunObserver.cancel(); remoteTaskObservation.cancel()
             agentTaskProjection = AgentCoreTaskProjection()
             webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
-            remoteResumeTask?.cancel(); remoteResumeTask = nil; remoteResumeID = nil
             remoteRecoveryGeneration &+= 1
             observedRemoteRun = nil; permissionConfigurationOwner = .unknown
-            remoteRunNeedsResume = false; remoteSubmissionPending = false
+            remoteSubmissionPending = false
             let selectedConversation = currentConversationId.flatMap { try? container.conversationStore?.getConversation(conversationId: $0) }
             updateCachedHostPinnedSHA256(for: currentConversationId, model: selectedConversation?.selectedModelInfo ?? selectedModelInfo)
             remoteObservationUnresolved = currentConversationId != nil
@@ -531,8 +527,6 @@ public final class ChatManager: ObservableObject {
                     )
                 }
             }
-        } else if head == nil && snapshot.phase == .running {
-            if selectedModelInfo?.isWebBackend == true { remoteRunNeedsResume = true }
         }
     }
 
@@ -587,12 +581,11 @@ public final class ChatManager: ObservableObject {
             session.remoteObservationForeground = false
             session.remoteRunObserver.cancel()
             session.remoteTaskObservation.cancel()
-            session.remoteResumeTask?.cancel()
             session.remoteRecoveryGeneration &+= 1
         }
         await pauseLocalGoalForLifecycle()
         guard generation == backgroundLifecycleGeneration else { return }
-        remoteRunObserver.cancel(); remoteTaskObservation.cancel(); remoteResumeTask?.cancel()
+        remoteRunObserver.cancel(); remoteTaskObservation.cancel()
         remoteRecoveryGeneration &+= 1
         endTrackedBackgroundTask()
     }
@@ -604,7 +597,6 @@ public final class ChatManager: ObservableObject {
         localGoalWakeRequested = false
         localGoalRunID = nil
         remoteRunObserver.cancel(); remoteTaskObservation.cancel(); localRunFollower?.cancel()
-        remoteResumeTask?.cancel(); remoteResumeTask = nil
         remoteUIWakeTask?.cancel(); remoteUIWakeTask = nil
         remoteLifecycleSubscriptions.removeAll()
         remoteRecoveryGeneration &+= 1
@@ -734,7 +726,7 @@ public final class ChatManager: ObservableObject {
             currentTokenCount = 0; modelRetry = nil; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
-            remoteRunNeedsResume = false; remoteSubmissionPending = false; remoteRunObservationError = nil
+            remoteSubmissionPending = false; remoteRunObservationError = nil
             activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo)
             return
         }
@@ -795,7 +787,6 @@ public final class ChatManager: ObservableObject {
         bindEq(session.$currentTokenCount, to: \.currentTokenCount)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
         bindEq(session.$modelRetry, to: \.modelRetry)
-        bindEq(session.$remoteRunNeedsResume, to: \.remoteRunNeedsResume)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
         bindEq(session.$remoteObservationUnresolved, to: \.remoteObservationUnresolved)
         bindEq(session.$remoteSubmissionPending, to: \.remoteSubmissionPending)
@@ -836,7 +827,7 @@ public final class ChatManager: ObservableObject {
         var cancelledGeneration = activeGenerationId
 
         func retireObservation() {
-            remoteRunObserver.cancel(); remoteResumeTask?.cancel(); remoteStreamGeneration = nil; activeHostConversationId = nil
+            remoteRunObserver.cancel(); remoteStreamGeneration = nil; activeHostConversationId = nil
             activeGenerationId &+= 1; cancelledGeneration = activeGenerationId
             if let owner = committedAssistantOwner {
                 committedAssistantOwner = IOSCommittedAssistantOwner(conversationID: owner.conversationID, assistantMessageID: owner.assistantMessageID, generation: cancelledGeneration)

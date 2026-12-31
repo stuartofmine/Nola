@@ -101,8 +101,6 @@ nonisolated struct MacChromeMessagingConfiguration: Equatable, Sendable {
     func apply(to environment: inout [String: String]) {
         environment["NOLA_NATIVE_BROWSER_SERVER_URL"] = serverURL.absoluteString
         environment["NOLA_NATIVE_BROWSER_TOKEN"] = token
-        environment["NOLA_NATIVE_BROWSER_LOCAL_USER_ID"] = localUserID
-        environment["NOLA_NATIVE_BROWSER_HOST_ID"] = hostID
     }
 
     private static func nonempty(_ value: String?) -> String? {

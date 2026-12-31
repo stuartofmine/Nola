@@ -564,9 +564,7 @@ nonisolated enum MacAssistantArtifactPresentationPolicy {
 nonisolated indirect enum MacAgentTraceJSONValue: Codable, Hashable, Sendable {
     case null, boolean(Bool), number(Double), string(String), array([MacAgentTraceJSONValue]), object([String: MacAgentTraceJSONValue])
 
-    var objectValue: [String: MacAgentTraceJSONValue]? { if case .object(let v) = self { v } else { nil } }
     var stringValue: String? { if case .string(let v) = self { v } else { nil } }
-    var booleanValue: Bool? { if case .boolean(let v) = self { v } else { nil } }
     var integerValue: Int? { if case .number(let v) = self, v.isFinite { Int(exactly: v) } else { nil } }
 
     init(from decoder: Decoder) throws {
@@ -710,13 +708,11 @@ nonisolated struct MacAgentTraceMemoryUsage: Codable, Hashable, Sendable {
 nonisolated struct MacAgentTracePayload: Codable, Hashable, Sendable {
     let phase: String?, summary: String?, detail: String?, metadata: MacAgentTraceJSONValue?
     let toolName: String?, callID: String?, arguments: MacAgentTraceJSONValue?, result: MacAgentTraceJSONValue?
-    let permissionRequestID: String?, permissionScope: String?, permissionDecision: String?
     let reason: String?, code: String?, progress: Double?
     let usage: MacAgentTraceUsage?, promptCacheDiagnostic: MacPromptCacheDiagnostic?, validation: MacAgentTraceValidation?
     let resources: [MacAgentTraceResource]?, memories: [MacAgentTraceMemoryUsage]?
     private enum CodingKeys: String, CodingKey {
         case phase, summary, detail, metadata, toolName = "tool_name", callID = "call_id", arguments, result
-        case permissionRequestID = "permission_request_id", permissionScope = "permission_scope", permissionDecision = "permission_decision"
         case reason, code, progress, usage, promptCacheDiagnostic = "prompt_cache_diagnostic", validation, resources, memories
     }
 }

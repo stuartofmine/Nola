@@ -105,29 +105,6 @@ actor MacPlaywrightRuntimeService {
         )
     }
 
-    nonisolated func apply(
-        to environment: inout [String: String],
-        broker: MacChromeMessagingConfiguration,
-        bundle: Bundle = .main
-    ) {
-        let runtime = snapshot(bundle: bundle)
-        // Export a stable app-owned endpoint, not a per-turn browser process.
-        // The broker calls perform only when a managed browser action arrives.
-        environment.removeValue(forKey: "NOLA_PLAYWRIGHT_RPC_URL")
-        environment.removeValue(forKey: "NOLA_PLAYWRIGHT_RPC_TOKEN")
-        guard let nodeURL = runtime.nodeURL, let bridgeURL = runtime.bridgeURL else {
-            environment["NOLA_PLAYWRIGHT_AVAILABLE"] = "0"
-            return
-        }
-        environment["NOLA_PLAYWRIGHT_AVAILABLE"] = "1"
-        environment["NOLA_PLAYWRIGHT_NODE"] = nodeURL.path
-        environment["NOLA_PLAYWRIGHT_BRIDGE"] = bridgeURL.path
-        environment["NOLA_PLAYWRIGHT_STATE_ROOT"] = runtime.stateRootURL.path
-        environment["NOLA_PLAYWRIGHT_RPC_URL"] = broker.serverURL
-            .appendingPathComponent("api/native-browser/managed/rpc").absoluteString
-        environment["NOLA_PLAYWRIGHT_RPC_TOKEN"] = broker.token
-    }
-
     func perform(
         action: String,
         arguments: [String: MacAgentTraceJSONValue],

@@ -306,7 +306,6 @@ final class MacManagedNolaServer {
             process.executableURL = executableURL; process.currentDirectoryURL = environment.scratchWorkspaceURL
             process.arguments = arguments; process.standardOutput = output; process.standardError = errors; process.standardInput = input
             var env = self.environment.launchAgentEnvironment(projectURL: self.environment.scratchWorkspaceURL)
-            env["NOLA_CLIENT_SURFACE"] = "mac_server"
             if MacProcessRuntimePolicy.allowsStartupIntegrations { env["NOLA_MAC_SCHEDULER_OWNER"] = "application" }
             let storedProfile = defaults.object(forKey: Self.permissionProfileKey)
             guard storedProfile == nil || storedProfile is String else {

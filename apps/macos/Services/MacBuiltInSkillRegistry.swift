@@ -130,14 +130,6 @@ nonisolated enum MacBuiltInSkillID: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    var usesSharedResearchReferences: Bool {
-        switch self {
-        case .academicReader, .scientificWriting, .academicPolishing, .manuscriptReviewer,
-             .reviewerResponse, .statisticsAudit, .referenceVerifier, .paperToPresentation: true
-        default: false
-        }
-    }
-
     var functionalCategory: MacSkillFunctionalCategory {
         switch self {
         case .word, .pdf, .documentReview, .imageOCR: .documents
@@ -172,7 +164,6 @@ nonisolated enum MacBuiltInSkillRegistry {
     private static let managedStart = "<!-- NOLA_MAC_BUILTIN_SKILLS_START -->"
     private static let managedEnd = "<!-- NOLA_MAC_BUILTIN_SKILLS_END -->"
     private struct HiddenSkillSetting: Codable { let schemaVersion: Int; let ids: [String] }
-    private static let installationLock = NSLock()
 
     static var builtInSkillOverridesRootURL: URL {
         MacAppEnvironment.shared.configDirectory.appendingPathComponent("built-in-skill-overrides", isDirectory: true)
@@ -385,45 +376,6 @@ nonisolated enum MacBuiltInSkillRegistry {
         }
     }
 
-    static func allowedDirectoryArguments(projectURL: URL, store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared) throws -> [String] {
-        allowedDirectoryArguments(projectURL: projectURL, activeSkills: try activeDescriptors(store: store))
-    }
-
-    static func allowedDirectoryArguments(projectURL: URL, activeSkills: [MacBuiltInSkillDescriptor]) -> [String] {
-        var dirs = [projectURL.standardizedFileURL] + activeSkills.map { $0.instructionURL.deletingLastPathComponent().standardizedFileURL }
-        if activeSkills.contains(where: { $0.id.usesSharedResearchReferences }), let root = resourceRootURL {
-            dirs.append(root.appendingPathComponent("nature-shared", isDirectory: true).standardizedFileURL)
-        }
-        var seen = Set<String>()
-        return dirs.filter { seen.insert($0.path).inserted }.flatMap { ["--allow-dir", $0.path] }
-    }
-
-    static func skillDirectoryArguments(store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared) throws -> [String] {
-        skillDirectoryArguments(activeSkills: try activeDescriptors(store: store))
-    }
-
-    static func skillDirectoryArguments(activeSkills: [MacBuiltInSkillDescriptor]) -> [String] {
-        var seen = Set<String>()
-        let dirs = activeSkills.map { $0.instructionURL.deletingLastPathComponent().standardizedFileURL }.filter { seen.insert($0.path).inserted }
-        return dirs.isEmpty ? ["--no-skills"] : dirs.flatMap { ["--skill-dir", $0.path] }
-    }
-
-    static func installTrustedRouter() throws {
-        try installTrustedRouter(configurationDirectory: MacAppEnvironment.shared.configDirectory, activeSkills: try activeDescriptors())
-    }
-
-    static func installTrustedRouter(configurationDirectory: URL, activeSkills _: [MacBuiltInSkillDescriptor]) throws {
-        guard resourceRootURL != nil else { return }
-        installationLock.lock(); defer { installationLock.unlock() }
-        try FileManager.default.createDirectory(at: configurationDirectory, withIntermediateDirectories: true)
-        let targetURL = configurationDirectory.appendingPathComponent("AGENTS.md")
-        let existing = (try? String(contentsOf: targetURL, encoding: .utf8)) ?? ""
-        let updated = removingManagedBlock(from: existing)
-        guard updated != existing else { return }
-        if updated.isEmpty { try FileManager.default.removeItem(at: targetURL) }
-        else { try updated.write(to: targetURL, atomically: true, encoding: .utf8) }
-    }
-
     private static func canonicalRecords(
         overridesRootURL: URL = builtInSkillOverridesRootURL,
         store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared,
@@ -486,6 +438,16 @@ nonisolated enum MacBuiltInSkillRegistry {
         let unknownIDs = decoded.ids.filter { MacBuiltInSkillID(rawValue: $0) == nil }
         guard unknownIDs.isEmpty else { throw MacBuiltInSkillRegistryError.unknownSkillIDs(unknownIDs) }
         return Set(decoded.ids.compactMap(MacBuiltInSkillID.init(rawValue:)))
+    }
+
+    /// Older versions listed the Skills in AGENTS.md. Core adds them to the turn itself.
+    static func removeFormerRouter() {
+        let file = MacAppEnvironment.shared.configDirectory.appendingPathComponent("AGENTS.md")
+        guard let existing = try? String(contentsOf: file, encoding: .utf8) else { return }
+        let rest = removingManagedBlock(from: existing)
+        guard rest != existing else { return }
+        if rest.isEmpty { try? FileManager.default.removeItem(at: file) }
+        else { try? rest.write(to: file, atomically: true, encoding: .utf8) }
     }
 
     private static func removingManagedBlock(from existing: String) -> String {

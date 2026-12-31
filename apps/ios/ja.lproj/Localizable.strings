@@ -1458,7 +1458,6 @@
 "Original field not loaded" = "元のフィールドは未読み込み";
 "chat.permission.guidance" = "指示を記録しました。ツールの引数は変更されていません。引き続き明示的な承認が必要です。";
 "model.parameters.invalid_values" = "表示されたパラメータ範囲を確認してください。シード値は整数にしてください。";
-"chat.host.resume_existing_run" = "既存のタスクを再開";
 "chat.host.retry_observation" = "タスクに再接続";
 "chat.host.observation_unavailable" = "既存のホストタスクを確認できません（HTTP %d）。次のメッセージを送信する前に再接続してください。";
 "chat.host.cancel_submission" = "保留中の送信を取り消す";

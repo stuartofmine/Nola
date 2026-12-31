@@ -1524,7 +1524,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "未设置的上限继承此模型默认值；这些设置仅影响当前会话和模型。";
 "model.parameters.max_context_length" = "上下文窗口";
 "model.parameters.max_output_tokens" = "输出 token 上限";
-"chat.host.resume_existing_run" = "继续现有任务";
 "chat.host.retry_observation" = "重新连接任务";
 "chat.host.observation_unavailable" = "暂时无法确认现有主机任务（HTTP %d）。请重新连接后再发送消息。";
 "chat.task.state.sealed" = "执行已结束";

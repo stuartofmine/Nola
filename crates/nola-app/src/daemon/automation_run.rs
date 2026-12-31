@@ -44,6 +44,16 @@ pub(crate) fn bind(tx: &StoreTx<'_>, lease: &Value, turn: &ScheduledTurn<'_>) ->
     Ok(id.to_owned())
 }
 
+/// What the task of this lease adds to the turn. A lease nobody handed out adds nothing: `bind` turns it down.
+pub(crate) fn blocks(suite: &ModulesSuite, lease: &Value, workspace: &std::path::Path) -> Result<Vec<nola_types::FrozenSystemBlock>, StoreError> {
+    let Some(run) = lease.str_non_empty(&["occurrence_id"])
+        .map(|id| suite.store.get_module_record::<Value>("automation_run", id)).transpose()?.flatten() else { return Ok(Vec::new()) };
+    match suite.store.get_module_record::<Value>("automation", run.str_or(&["automation_id"], ""))? {
+        Some(definition) => nola_modules::scheduler::turn_blocks(suite, &definition, workspace),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// A claimed run whose worker went away before a turn took it over. Another worker may claim it:
 /// the first one can no longer bind it.
 pub(super) fn left_behind(tx: &StoreTx<'_>, id: &str, now: i64) -> Result<Option<Value>, StoreError> {
@@ -107,6 +117,9 @@ pub(super) fn reconcile(store: &Store, args: &Value) -> RunResult {
         .ok_or(("invalid_argument", "missing 'occurrence_id'".into()))?;
     let reconciled_at = pick_i64(&[input, args], &["reconciled_at_ms"]).unwrap_or_else(now_ms);
     let key = format!("automation_exec_state:{occ_id}");
+    // The process of an open run may have died. Asking for the run of its chat closes it with a result.
+    let open = store.kv_opt(&key).filter(|state| state["binding"].is_object() && !state["terminal"].is_object());
+    if let Some(chat) = open.as_ref().and_then(|state| state["binding"]["conversation_id"].as_str()) { super::foreground_run(store, chat)?; }
     store.with_write_tx(|tx| {
         let Some(mut state) = tx.get_kv(&key)? else { return Ok(Value::Null) };
         if !state["receipt"].is_null() { return Ok(state["receipt"].take()); }

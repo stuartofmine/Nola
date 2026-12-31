@@ -1326,7 +1326,6 @@
 "chat.more_settings.conversation_model_limits_footer" = "Limites não definidos herdam os padrões deste modelo. Estes valores afetam apenas esta conversa e este modelo.";
 "model.parameters.max_context_length" = "Janela de contexto";
 "model.parameters.max_output_tokens" = "Limite de tokens de saída";
-"chat.host.resume_existing_run" = "Retomar tarefa existente";
 "chat.host.retry_observation" = "Reconectar à tarefa";
 "chat.host.observation_unavailable" = "Não foi possível confirmar a tarefa existente do Host (HTTP %d). Reconecte-se antes de enviar outra mensagem.";
 "chat.task.state.sealed" = "Execução encerrada";

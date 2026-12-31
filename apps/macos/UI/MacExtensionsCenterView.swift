@@ -173,9 +173,7 @@ struct MacExtensionsCenterView: View {
         }
         .task(id: CatalogRequest(source: sourceFilter, refresh: refreshVersion)) {
             if workspaceURL == nil, sourceFilter != .connectedHost {
-                let resolved = await MacSecurityScopedBookmarkStore.shared.restoreWorkspaceAsync()
-                guard !Task.isCancelled else { return }
-                workspaceURL = resolved
+                workspaceURL = MacWorkspaceFolders.shared.defaultFolder
             }
             await load()
         }
@@ -316,7 +314,7 @@ struct MacExtensionsCenterView: View {
         Menu {
             Button {
                 Task {
-                    if let selected = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() {
+                    if let selected = await MacWorkspaceFolders.shared.chooseDefault() {
                         workspaceURL = selected
                         refresh()
                     }
@@ -1495,7 +1493,6 @@ private struct MacExtensionDetail: View {
             try await Task.detached(priority: .userInitiated) {
                 try MacBuiltInSkillRegistry.resetOverride(for: skillID, store: store)
                 try MacBuiltInSkillRegistry.synchronizeCatalog(store: store)
-                try MacBuiltInSkillRegistry.installTrustedRouter()
             }.value
             hasBuiltInOverride = false
             onSaved()

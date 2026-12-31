@@ -4,6 +4,8 @@
 
 import Foundation
 
+typealias MacCoreJSONValue = AppleCoreScalarJSON
+
 nonisolated struct MacCoreContextMessage: Codable, Equatable, Sendable {
     let id: String
     let role: String

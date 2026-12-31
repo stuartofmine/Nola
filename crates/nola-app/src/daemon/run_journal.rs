@@ -242,11 +242,6 @@ pub(crate) fn build_and_store_terminal_seal(store: &Store, run: &Value, text_par
                 "status":"sealed", "result":result, "result_digest":result_digest, "completed_at_ms":completed_at_ms
             }))?;
         }
-        let exact_key = format!("exact_run_invocation:{conv_id}:{run_id}");
-        if let Some(mut exact) = tx.get_kv(&exact_key)?.filter(Value::is_object) {
-            exact["status"] = json!("sealed");
-            tx.set_kv(&exact_key,&exact)?;
-        }
         clear_matching_run_tx(tx,conv_id,run_id)?;
         if let Some(occ_id) = run.str_non_empty(&["automation_occurrence_id"]) {
             let akey = format!("automation_exec_state:{occ_id}");

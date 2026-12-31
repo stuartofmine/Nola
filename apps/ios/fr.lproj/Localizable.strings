@@ -1476,7 +1476,6 @@
 "Original field not loaded" = "Champ original non chargé";
 "chat.permission.guidance" = "Consigne enregistrée. Les arguments de l’outil restent inchangés ; une autorisation explicite est toujours nécessaire.";
 "model.parameters.invalid_values" = "Vérifiez les plages de paramètres indiquées. La graine doit être un entier.";
-"chat.host.resume_existing_run" = "Reprendre la tâche existante";
 "chat.host.retry_observation" = "Se reconnecter à la tâche";
 "chat.host.observation_unavailable" = "Impossible de confirmer la tâche existante de l’hôte (HTTP %d). Reconnectez-vous avant d’envoyer un autre message.";
 "chat.host.cancel_submission" = "Annuler l’envoi en attente";

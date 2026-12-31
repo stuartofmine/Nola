@@ -18,7 +18,7 @@ internal suspend fun readTaskChildDetail(
         put("parent_conversation_id", parentConversation); put("parent_run_id", parentRun)
         put("task_id", taskId); put("child_conversation_id", childConversation)
         put("before_ordinal", before?.let(::JsonPrimitive) ?: JsonNull)
-        put("limit", 32); put("content_byte_limit", 256 * 1024)
+        put("limit", 32); put("content_byte_limit", 256 * 1024); put("locale", java.util.Locale.getDefault().toLanguageTag())
     }
     val raw = query(request).jsonObject
     val ownership = raw.getValue("projection").jsonObject.getValue("execution_ownership").jsonObject

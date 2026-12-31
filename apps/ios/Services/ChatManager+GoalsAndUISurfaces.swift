@@ -322,7 +322,7 @@ extension ChatManager {
         } else {
             guard case .object(var fields) = try JSONDecoder().decode(AgentCoreJSONValue.self,
                 from: JSONEncoder().encode(query)) else { throw IOSApplicationRuntimeError.invalidResponse }
-            fields["type"] = .string("load_task_child_conversation_window")
+            fields["type"] = .string("load_task_child_conversation_window"); fields["locale"] = .string(ComposerCommand.locale)
             let result = try container.applicationRuntime.executeAgentCommand(.object(fields))
             window = try JSONDecoder().decode(IOSConversationProjectionWindowV1.self,
                 from: JSONEncoder().encode(result))

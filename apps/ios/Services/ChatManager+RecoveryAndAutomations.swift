@@ -83,7 +83,6 @@ extension ChatManager {
         }
         guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID),
               spec.permissionProfile == "cautious",
-              spec.skillRefs.isEmpty,
               Set(spec.contextRefs.map(\.id)) == Set(referenceComponents.map(\.id)),
               spec.contextRefs.allSatisfy({ $0.kind == "web_source" }),
               referenceComponents.allSatisfy({ $0.kind == .document && $0.source?.authorization == "available" }) else {
