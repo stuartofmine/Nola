@@ -78,8 +78,8 @@ fn respond_sse_stream(req: Request, turn: StartedTurn) {
     let _ = req.respond(resp);
 }
 
-fn send_sse(tx: &mpsc::Sender<Vec<u8>>, frame: &Value, crypto: Option<&str>) {
-    let _ = tx.send(encode_sse_frame(frame, crypto));
+fn send_sse(tx: &mpsc::SyncSender<Vec<u8>>, frame: &Value, crypto: Option<&str>) {
+    let _ = tx.try_send(encode_sse_frame(frame, crypto));
 }
 
 fn attach_turn_metadata(
@@ -101,7 +101,7 @@ fn attach_turn_metadata(
 /// reload history and send the next item. Do not publish it for a failed write.
 fn commit_assistant_turn(
     store: &Store, id: &str, payload: Value, paired: Option<PairedTurnJournal>,
-    status: &str, text: &str, reasoning: &str, sender: &mpsc::Sender<Vec<u8>>, crypto: Option<&str>,
+    status: &str, text: &str, reasoning: &str, sender: &mpsc::SyncSender<Vec<u8>>, crypto: Option<&str>,
 ) -> bool {
     let commit = store.append_event(id, "chat_assistant", payload, 50_000);
     let seal_status = if commit.is_err() { "failed" } else { status };
@@ -124,7 +124,7 @@ fn commit_assistant_turn(
 }
 
 fn session_accepts_turn_result(
-    store: &Store, id: &str, sender: &mpsc::Sender<Vec<u8>>, crypto: Option<&str>,
+    store: &Store, id: &str, sender: &mpsc::SyncSender<Vec<u8>>, crypto: Option<&str>,
 ) -> bool {
     match store.get_session(id) {
         Ok(Some(_)) => true,
@@ -573,7 +573,7 @@ fn prepare_chat_turn(
                 return Err((500, json!({"error": e.user_friendly_message()})));
             }
         };
-        let (tx_room, rx_room) = mpsc::channel::<Vec<u8>>();
+        let (tx_room, rx_room) = mpsc::sync_channel::<Vec<u8>>(256);
         if let Some(turn) = &paired_turn {
             send_sse(&tx_room, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
         }
@@ -656,12 +656,12 @@ fn prepare_chat_turn(
                 }
             }
             drop(turn_guard);
-            let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
+            let _ = tx_room.try_send(b"data: [DONE]\n\n".to_vec());
         });
         return Ok(StartedTurn { frames: rx_room, cancel: cancel_for_reader, resumable, run_id: public_run_id });
     }
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
     if let Some(turn) = &paired_turn {
         send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
     }
@@ -680,7 +680,10 @@ fn prepare_chat_turn(
             });
             crate::approval_words::describe(&mut request, p.tool_name, p.reason, locale);
             // Without a reader the request still waits in the hub, where every client shows it.
-            tx_ap_req.send(encode_sse_frame(&request, crypto_ap_req.as_deref())).is_ok() || resumable
+            !matches!(
+                tx_ap_req.try_send(encode_sse_frame(&request, crypto_ap_req.as_deref())),
+                Err(mpsc::TrySendError::Disconnected(_))
+            ) || resumable
         },
         move |req_id, tool_name, decision, timed_out_or_cancelled| {
             let reason = if timed_out_or_cancelled {

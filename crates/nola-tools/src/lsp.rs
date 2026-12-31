@@ -193,12 +193,18 @@ fn detect_lsp_server(ext: &str) -> Option<LspServerSpec> {
         .cloned()
 }
 
+fn lsp_search_path() -> Option<std::ffi::OsString> {
+    let real_home = crate::runtime_manager::RuntimeManager::real_user_home();
+    crate::runtime_manager::RuntimeManager::augmented_path(real_home.as_deref(), &[])
+        .or_else(|| std::env::var_os("PATH"))
+}
+
 fn is_binary_available(bin: &str) -> bool {
     let p = Path::new(bin);
     if p.components().count() > 1 {
         return p.is_file();
     }
-    if let Ok(path_var) = std::env::var("PATH") {
+    if let Some(path_var) = lsp_search_path() {
         for dir in std::env::split_paths(&path_var) {
             let cand = dir.join(bin);
             if cand.is_file() {
@@ -206,9 +212,10 @@ fn is_binary_available(bin: &str) -> bool {
             }
             #[cfg(target_os = "windows")]
             {
-                let cand_exe = dir.join(format!("{bin}.exe"));
-                if cand_exe.is_file() {
-                    return true;
+                for ext in ["exe", "cmd", "bat"] {
+                    if dir.join(format!("{bin}.{ext}")).is_file() {
+                        return true;
+                    }
                 }
             }
         }
@@ -323,6 +330,17 @@ fn resolve_lsp_binary(bin: &str) -> PathBuf {
 
 #[cfg(not(windows))]
 fn resolve_lsp_binary(bin: &str) -> PathBuf {
+    if bin.contains('/') {
+        return PathBuf::from(bin);
+    }
+    if let Some(path_var) = lsp_search_path() {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(bin);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
     PathBuf::from(bin)
 }
 
@@ -330,6 +348,9 @@ impl LspSession {
     fn spawn(spec: &LspServerSpec, workspace_root: &Path) -> Result<Self, String> {
         let resolved_bin = resolve_lsp_binary(&spec.bin);
         let mut cmd = Command::new(&resolved_bin);
+        if let Some(path_var) = lsp_search_path() {
+            cmd.env("PATH", path_var);
+        }
         cmd.args(&spec.args)
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
@@ -645,6 +666,25 @@ pub struct LspPool {
 }
 
 impl LspPool {
+    /// Terminate and evict all LSP servers owned by `session_id` (e.g. on conversation delete or subagent completion).
+    pub fn close_for_conversation(&self, session_id: &str) {
+        let mut evicted: Vec<Arc<LspSession>> = Vec::new();
+        {
+            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<LspPoolKey> = guard
+                .keys()
+                .filter(|(sid, _, _)| sid == session_id)
+                .cloned()
+                .collect();
+            for k in keys {
+                if let Some(old) = guard.remove(&k) {
+                    evicted.push(old);
+                }
+            }
+        }
+        drop(evicted);
+    }
+
     pub fn list_servers(&self) -> Vec<Value> {
         configured_lsp_servers()
             .into_iter()
@@ -702,12 +742,18 @@ impl LspPool {
         let mut evicted: Vec<Arc<LspSession>> = Vec::new();
         {
             let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let dead_keys: Vec<_> = guard
+            const LSP_IDLE_TTL_MS: i64 = 15 * 60 * 1000;
+            let now = nola_types::now_ms();
+            let stale_keys: Vec<_> = guard
                 .iter()
-                .filter(|(_, s)| !s.is_healthy())
+                .filter(|(_, s)| {
+                    !s.is_healthy()
+                        || (s.is_idle()
+                            && now.saturating_sub(s.last_used_ms.load(Ordering::Relaxed)) > LSP_IDLE_TTL_MS)
+                })
                 .map(|(k, _)| k.clone())
                 .collect();
-            for k in dead_keys {
+            for k in stale_keys {
                 if let Some(old) = guard.remove(&k) {
                     evicted.push(old);
                 }

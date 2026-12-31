@@ -113,7 +113,7 @@ impl AgentPermissions {
             let path = nola_tools::canonicalize_nearest_ancestor(&self.context.workspace_root.join(path));
             !nola_tools::path_within_workspace(&self.context.workspace_root, &path)
         });
-        if !leaves && name == "Bash" {
+        if !leaves && matches!(name, "Bash" | "PowerShell" | "Monitor") {
             if let Some(cmd) = input["command"].as_str() {
                 leaves = nola_engine::policy::shell_command_leaves_folder(cmd, &self.context.workspace_root, &self.context.workspace_root);
             }

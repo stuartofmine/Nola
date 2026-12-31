@@ -2768,3 +2768,7 @@
 "chat.video.loading" = "Video wird geladen…";
 "chat.video.load_failed" = "Video konnte nicht geladen werden";
 "chat.video.save_unsupported" = "Dieses Videoformat kann nicht in Fotos gespeichert werden";
+"tools.notice.tool_updated" = "Benutzerdefiniertes Werkzeug aktualisiert.";
+"tools.sheet.edit_tool.title" = "Benutzerdefiniertes Werkzeug bearbeiten";
+"tools.action.edit" = "Bearbeiten";
+"tools.action.save" = "Speichern";

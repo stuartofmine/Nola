@@ -115,6 +115,8 @@ export function isLoopbackPluginUrl(raw: string | undefined | null): boolean {
     try {
         const url = new URL(raw);
         if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+        // Never allow framing Nola's own origin inside a plugin iframe (which grants same-origin cookie/DOM access).
+        if (typeof window !== 'undefined' && url.origin === window.location.origin) return false;
         const host = url.hostname.toLowerCase();
         return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
     } catch {

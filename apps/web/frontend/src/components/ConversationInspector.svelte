@@ -377,6 +377,7 @@
         dataSourcesSave: 0,
         knowledgeLoad: 0,
         knowledgeSave: 0,
+        workingContextSave: 0,
         accessLoad: 0,
         accessSave: 0,
     };
@@ -388,15 +389,15 @@
         dataSourcesSaveController = null;
         for (const k of Object.keys(actionTokens) as Array<keyof typeof actionTokens>) actionTokens[k]++;
         planBusy = diffLoading = diffBusy = compacting = false;
-        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = accessLoading = accessSaving = false;
+        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = workingContextSaving = accessLoading = accessSaving = false;
         stoppingTaskIds = new Set();
-        conversationAccess = selectedFocusTaskId = diffSnapshot = null;
+        conversationAccess = selectedFocusTaskId = diffSnapshot = memoryEnabledOverride = null;
         displayedTasks = [];
         taskFeedOffline = false;
         checkpoints = [];
         checkpointsFailed = checkpointsLoading = showWorktrees = false;
         dataSources = [];
-        accessError = planError = taskError = diffNotice = diffError = compactNotice = compactError = dataSourcesNotice = dataSourcesError = savedKeyPoints = keyPointsDraft = savedWiki = wikiDraft = knowledgeNotice = knowledgeError = '';
+        accessError = planError = taskError = diffNotice = diffError = compactNotice = compactError = dataSourcesNotice = dataSourcesError = savedKeyPoints = keyPointsDraft = savedWiki = wikiDraft = knowledgeNotice = knowledgeError = workingContextError = '';
     }
 
     function nextActionSignal(): AbortSignal {
@@ -848,18 +849,19 @@
     ) {
         if (!conversationId || workingContextSaving) return;
         const convId = conversationId;
+        const token = ++actionTokens.workingContextSave;
         apply();
         workingContextSaving = true;
         workingContextError = '';
         try {
             await patchV2ConversationConfiguration(convId, patch);
         } catch (cause) {
-            if (!disposed && conversationId === convId) {
+            if (!disposed && conversationId === convId && actionTokens.workingContextSave === token) {
                 rollback();
                 workingContextError = errorMessage(cause);
             }
         } finally {
-            if (!disposed && conversationId === convId) workingContextSaving = false;
+            if (!disposed && actionTokens.workingContextSave === token) workingContextSaving = false;
         }
     }
 

@@ -278,11 +278,8 @@ impl CheckpointManager {
             if !path_within_workspace(&base, &blob_path) {
                 return Err(format!("checkpoint blob path '{}' escapes checkpoint store", entry.blob_rel));
             }
-            if ensure_regular_file(&blob_path)?.len() > MAX_CODE_TOOL_FILE_BYTES {
-                return Err(format!("checkpoint blob '{}' exceeds maximum size ({} bytes)", entry.blob_rel, MAX_CODE_TOOL_FILE_BYTES));
-            }
-            let bytes = fs::read(&blob_path)
-                .map_err(|e| format!("missing checkpoint blob '{}' for '{}': {e}", entry.blob_rel, rel))?;
+            let (_, bytes) = crate::file_pipeline::read_regular_file_bounded(&blob_path, MAX_CODE_TOOL_FILE_BYTES)
+                .map_err(|e| format!("missing/invalid checkpoint blob '{}' for '{}': {e}", entry.blob_rel, rel))?;
             let eff = FileMutationPipeline::write_bytes(ctx, &target, &bytes, ResourceOperation::Edit)?;
             if eff.transition.changed() {
                 effects.push(eff);
@@ -354,8 +351,8 @@ impl CheckpointManager {
                 }));
                 continue;
             }
-            match fs::read(&full) {
-                Ok(cur_bytes) => {
+            match crate::file_pipeline::read_regular_file_bounded(&full, MAX_CODE_TOOL_FILE_BYTES) {
+                Ok((_, cur_bytes)) => {
                     let cur_sha = sha256_hex(&cur_bytes);
                     if cur_sha == entry.sha256 {
                         unchanged_count += 1;

@@ -228,26 +228,60 @@ impl OutputStore {
         tool_name: &str,
         text: &str,
     ) -> Result<StoredOutputMeta, String> {
+        const MAX_STORED_FILE_BYTES: usize = 32 * 1024 * 1024;
+        const MAX_SESSION_STORE_BYTES: u64 = 128 * 1024 * 1024;
         let dir = self.session_dir(session_id);
         create_private_dir(&dir).map_err(|e| format!("failed to create output store dir: {e}"))?;
-        let hash = sha256_hex(text.as_bytes());
+        let capped_text = if text.len() > MAX_STORED_FILE_BYTES {
+            let (slice, _, _) = utf8_byte_slice(text, 0, MAX_STORED_FILE_BYTES);
+            slice
+        } else {
+            text
+        };
+        let hash = sha256_hex(capped_text.as_bytes());
         let output_id = format!("out_{}", &hash[..16]);
         let tool: String = tool_name.chars().take(64).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' }).collect();
         let path = dir.join(format!("{output_id}.{tool}.txt"));
-        // Atomic write via sibling temp file + rename
+        // Atomic write via sibling temp file (0600 on Unix) + rename
         let seq = OUTPUT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!(".{output_id}.tmp.{}.{seq}", std::process::id()));
-        fs::write(&tmp, text.as_bytes())
-            .map_err(|e| format!("failed to write temp spilled output: {e}"))?;
+        {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp)
+                .map_err(|e| format!("failed to create temp spilled output: {e}"))?;
+            if let Err(e) = file.write_all(capped_text.as_bytes()) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("failed to write temp spilled output: {e}"));
+            }
+        }
         if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
             return Err(format!("failed to commit spilled output: {e}"));
         }
         let stored = self.stored(session_id);
-        for (_, _, old, ..) in stored.iter().take(stored.len().saturating_sub(MAX_OUTPUTS_PER_SESSION)) {
-            let _ = fs::remove_file(old);
+        let mut total_bytes: u64 = stored.iter().map(|(_, _, _, _, b)| *b).sum();
+        let mut remaining = stored.len();
+        for (_, _, old, _, old_bytes) in &stored {
+            if remaining <= MAX_OUTPUTS_PER_SESSION && total_bytes <= MAX_SESSION_STORE_BYTES {
+                break;
+            }
+            if *old == path {
+                continue;
+            }
+            if fs::remove_file(old).is_ok() {
+                remaining = remaining.saturating_sub(1);
+                total_bytes = total_bytes.saturating_sub(*old_bytes);
+            }
         }
-        Ok(StoredOutputMeta { output_id, total_bytes: text.len(), path })
+        Ok(StoredOutputMeta { output_id, total_bytes: capped_text.len(), path })
     }
 
     /// Spill oversized `ToolModelPayload` if serialized bytes exceed `threshold_bytes`.
@@ -354,18 +388,14 @@ impl OutputStore {
     }
 
     fn read_stored_text(&self, session_id: &str, output_id: &str) -> Result<String, String> {
+        const MAX_STORED_READ_BYTES: u64 = 32 * 1024 * 1024;
         let path = self.resolve_output_path_scoped(session_id, output_id)?;
-        fs::read_to_string(&path).map_err(|e| format!("failed to read stored output: {e}"))
+        let (_, bytes) = crate::file_pipeline::read_regular_file_bounded(&path, MAX_STORED_READ_BYTES)
+            .map_err(|e| format!("failed to read stored output: {e}"))?;
+        Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
-    pub fn read_range_scoped(
-        &self,
-        session_id: &str,
-        output_id: &str,
-        start_line: usize,
-        end_line: usize,
-    ) -> Result<Value, String> {
-        let text = self.read_stored_text(session_id, output_id)?;
+    fn render_line_range(output_id: &str, text: &str, start_line: usize, end_line: usize) -> Value {
         let lines: Vec<&str> = text.lines().collect();
         let total_lines = lines.len();
         let start = start_line.max(1);
@@ -396,14 +426,25 @@ impl OutputStore {
                 rendered.push(formatted);
             }
         }
-        Ok(json!({
+        json!({
             "output_id": output_id,
             "start_line": start,
             "end_line": actual_end,
             "total_lines": total_lines,
             "truncated": byte_capped || actual_end < total_lines,
             "content": rendered.join("\n")
-        }))
+        })
+    }
+
+    pub fn read_range_scoped(
+        &self,
+        session_id: &str,
+        output_id: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> Result<Value, String> {
+        let text = self.read_stored_text(session_id, output_id)?;
+        Ok(Self::render_line_range(output_id, &text, start_line, end_line))
     }
 
     pub fn read_bytes_scoped(
@@ -438,7 +479,7 @@ impl OutputStore {
         let total = text.lines().count();
         let count = tail_lines.clamp(1, 400);
         let start = total.saturating_sub(count).saturating_add(1).max(1);
-        self.read_range_scoped(session_id, output_id, start, total.max(1))
+        Ok(Self::render_line_range(output_id, &text, start, total.max(1)))
     }
 
     pub fn search_scoped(

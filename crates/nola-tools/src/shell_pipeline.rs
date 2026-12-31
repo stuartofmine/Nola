@@ -308,7 +308,7 @@ impl BackgroundJob {
             return;
         }
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Ok(Some(status)) = crate::process_util::try_wait_process_group(&mut child) {
             let code = status.code().unwrap_or(-1);
             let mut ex = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
             ex.get_or_insert(code);
@@ -323,7 +323,7 @@ impl BackgroundJob {
         if let Some(code) = self.observed_exit_code() { return Some(code); }
         let reaped = {
             let mut ch = self.child.lock().unwrap_or_else(|e| e.into_inner());
-            ch.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
+            crate::process_util::try_wait_process_group(&mut ch).ok().flatten().map(|s| s.code().unwrap_or(-1))
         };
         if let Some(code) = reaped {
             let final_code = {
@@ -505,7 +505,7 @@ impl ShellExecutionPipeline {
         thread::spawn(move || {
             let code = loop {
                 if let Some(existing) = *exit_code.lock().unwrap_or_else(|e| e.into_inner()) { break existing; }
-                let exited = match child_arc.lock().unwrap_or_else(|e| e.into_inner()).try_wait() {
+                let exited = match crate::process_util::try_wait_process_group(&mut child_arc.lock().unwrap_or_else(|e| e.into_inner())) {
                     Ok(Some(status)) => Some(status.code().unwrap_or(-1)),
                     Ok(None) => None,
                     Err(_) => Some(-1),

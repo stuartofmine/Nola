@@ -269,10 +269,12 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     {
         if let Some(home) = nola_tools::RuntimeManager::real_user_home() {
             for rel in [
-                ".local/bin", ".gemini/antigravity-cli/bin", ".claude/local", ".opencode/bin",
+                ".local/bin", ".gemini/antigravity-cli/bin", ".antigravity/antigravity/bin",
+                ".claude/local", ".opencode/bin",
                 ".cursor/bin", ".kimi/bin", ".copilot/bin", ".goose/bin",
-                ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".asdf/shims", ".mise/shims",
-                "Library/pnpm", ".local/share/pnpm", "bin",
+                ".npm-global/bin", ".bun/bin", ".cargo/bin", "go/bin", ".volta/bin",
+                ".asdf/shims", ".mise/shims", ".local/share/mise/shims",
+                ".fnm/aliases/default/bin", "Library/pnpm", ".local/share/pnpm", "bin",
             ] { search_dirs.push(home.join(rel)); }
             if let Ok(entries) = fs::read_dir(home.join(".nvm/versions/node")) {
                 let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("bin")).filter(|p| p.is_dir()).collect();
@@ -2129,10 +2131,33 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
 
     let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
         .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".into());
+    let base_host_lc = Url::parse(&base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
     let tag = llama_cpp_release_tag();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
         .user_agent("Nola/2.0")
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let target = attempt.url();
+            let host = target.host_str().map(str::to_ascii_lowercase).unwrap_or_default();
+            let allowed_host = base_host_lc.as_deref() == Some(host.as_str())
+                || host == "github.com"
+                || host.ends_with(".github.com")
+                || host == "githubusercontent.com"
+                || host.ends_with(".githubusercontent.com");
+            let scheme_ok = target.scheme() == "https"
+                || (base_host_lc.as_deref() == Some(host.as_str()) && matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1"));
+            if allowed_host && scheme_ok {
+                attempt.follow()
+            } else {
+                let err_msg = format!("blocked llama.cpp release redirect to '{}'", target);
+                attempt.error(err_msg)
+            }
+        }))
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
 
@@ -2314,26 +2339,41 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
         }
 
         report("extracting", cumulative_downloaded, total_final, 0, Some("Extracting llama.cpp runtime"));
-        if runtime_dir.exists() {
-            fs::remove_dir_all(&runtime_dir).map_err(|e| format!("failed to clean previous runtime dir {}: {e}", runtime_dir.display()))?;
-        }
-        fs::create_dir_all(&runtime_dir).map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
+        let extract_dir = staging_dir.join("extracted");
+        fs::create_dir_all(&extract_dir)
+            .map_err(|e| format!("failed to create staging extract dir {}: {e}", extract_dir.display()))?;
 
         for (archive_path, is_zip) in &staged_archives {
             if is_cancelled() { return Err("cancelled".into()); }
             let extract_status = if *is_zip {
                 #[cfg(windows)]
-                { hide_console_window(&mut Command::new("tar.exe")).args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).stdin(Stdio::null()).status() }
+                { hide_console_window(&mut Command::new("tar.exe")).args(["-xf"]).arg(archive_path).arg("-C").arg(&extract_dir).stdin(Stdio::null()).status() }
                 #[cfg(not(windows))]
-                { hide_console_window(&mut Command::new("unzip")).args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).stdin(Stdio::null()).status() }
+                { hide_console_window(&mut Command::new("unzip")).args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&extract_dir).stdin(Stdio::null()).status() }
             } else {
-                hide_console_window(&mut Command::new("tar")).args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).stdin(Stdio::null()).status()
+                hide_console_window(&mut Command::new("tar")).args(["-xzf"]).arg(archive_path).arg("-C").arg(&extract_dir).stdin(Stdio::null()).status()
             };
             match extract_status {
                 Ok(st) if st.success() => {}
                 Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
                 Err(e) => return Err(format!("failed to extract archive: {e}")),
             }
+        }
+        // Atomic swap with rollback so extraction failures or cancellation never destroy an existing working runtime.
+        let backup_dir = runtime_dir.with_file_name(format!("llama.cpp.backup-{}", new_id()));
+        let had_existing = runtime_dir.exists();
+        if had_existing {
+            fs::rename(&runtime_dir, &backup_dir)
+                .map_err(|e| format!("failed to move previous runtime dir aside: {e}"))?;
+        }
+        if let Err(e) = fs::rename(&extract_dir, &runtime_dir) {
+            if had_existing {
+                let _ = fs::rename(&backup_dir, &runtime_dir);
+            }
+            return Err(format!("failed to activate extracted runtime dir {}: {e}", runtime_dir.display()));
+        }
+        if had_existing {
+            let _ = fs::remove_dir_all(&backup_dir);
         }
         Ok(())
     })();
@@ -2749,8 +2789,16 @@ fn clone_git_plugin_source(store: &Store, workspace_root: &Path, url_str: &str) 
         .map(|s| sanitize_plugin_dir_name(s.strip_suffix(".git").unwrap_or(s))).filter(|s| !s.is_empty()).unwrap_or_else(|| "git-plugin".into());
     let git_bin = find_binary_on_path("git").ok_or_else(|| "git is not installed on PATH; install git to clone plugin repositories".to_string())?;
     let clone_dir = plugin_staging_root(store, workspace_root)?.join(format!("_clone_{repo_hint}_{}", new_id()));
-    let out = hide_console_window(&mut Command::new(git_bin)).env("GIT_TERMINAL_PROMPT", "0")
-        .args(["clone", "--depth", "1", "--", url_str]).arg(&clone_dir).output().map_err(|e| format!("failed to invoke git clone: {e}"))?;
+    let out = hide_console_window(&mut Command::new(git_bin))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c", "http.followRedirects=false",
+            "-c", "protocol.file.allow=never",
+            "clone", "--depth", "1", "--", url_str,
+        ])
+        .arg(&clone_dir)
+        .output()
+        .map_err(|e| format!("failed to invoke git clone: {e}"))?;
     if !out.status.success() {
         let _ = fs::remove_dir_all(&clone_dir);
         return Err(format!("git clone failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
@@ -2781,28 +2829,55 @@ fn fetch_npm_plugin_source(store: &Store, workspace_root: &Path, raw_spec: &str)
             Some(p) => p,
             None => return cleanup(format!("npm pack '{spec}' produced no tarball")),
         }
-    } else if let Some(curl_bin) = find_binary_on_path("curl") {
+    } else {
         let (pkg_name, ver) = spec.rfind('@').filter(|i| *i > 0).map_or((spec, "latest"), |i| (&spec[..i], &spec[i + 1..]));
         let is_scoped = pkg_name.starts_with('@');
         let meta_url = if is_scoped { format!("https://registry.npmjs.org/{}", pkg_name.replace('/', "%2f")) } else { format!("https://registry.npmjs.org/{pkg_name}/{ver}") };
-        nola_tools::web::resolve_and_validate_public_url(&meta_url).map_err(|e| format!("npm registry URL blocked: {e}"))?;
-        let meta_out = hide_console_window(&mut Command::new(&curl_bin)).args(["-fsSL", "--max-time", "30", "--", &meta_url])
-            .output().map_err(|e| format!("failed to query npm registry: {e}"))?;
-        if !meta_out.status.success() { return cleanup(format!("npm registry lookup failed for '{spec}'")); }
-        let meta_json: Value = match serde_json::from_slice(&meta_out.stdout) { Ok(v) => v, Err(e) => return cleanup(format!("invalid npm registry metadata: {e}")) };
+        let pinned_get = |raw_url: &str, timeout_secs: u64, max_bytes: u64| -> Result<Vec<u8>, String> {
+            let (parsed, host, addrs) = nola_tools::web::resolve_and_validate_public_url(raw_url)
+                .map_err(|e| format!("npm URL blocked by SSRF guard: {e}"))?;
+            let client = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(timeout_secs))
+                .resolve_to_addrs(&host, &addrs)
+                .user_agent("Nola/2.0")
+                .build()
+                .map_err(|e| format!("npm HTTP client failed: {e}"))?;
+            let resp = client.get(parsed).send().map_err(|e| format!("npm HTTP request failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("npm HTTP {} for '{raw_url}'", resp.status().as_u16()));
+            }
+            let mut buf = Vec::new();
+            resp.take(max_bytes.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("failed reading npm HTTP body: {e}"))?;
+            if buf.len() as u64 > max_bytes {
+                return Err(format!("npm download exceeded {max_bytes} byte limit"));
+            }
+            Ok(buf)
+        };
+        let meta_bytes = match pinned_get(&meta_url, 30, 8 * 1024 * 1024) {
+            Ok(b) => b,
+            Err(e) => return cleanup(format!("npm registry lookup failed for '{spec}': {e}")),
+        };
+        let meta_json: Value = match serde_json::from_slice(&meta_bytes) {
+            Ok(v) => v,
+            Err(e) => return cleanup(format!("invalid npm registry metadata: {e}")),
+        };
         let tarball_url = if is_scoped {
             let rv = meta_json.get("dist-tags").and_then(|t| t.get(ver)).and_then(Value::as_str).unwrap_or(ver);
             meta_json.get("versions").and_then(|v| v.get(rv)).and_then(|v| v.pointer("/dist/tarball")).and_then(Value::as_str)
         } else { meta_json.pointer("/dist/tarball").and_then(Value::as_str) };
         let Some(tarball_url) = tarball_url else { return cleanup(format!("npm package '{spec}' has no dist.tarball URL")); };
-        nola_tools::web::resolve_and_validate_public_url(tarball_url).map_err(|e| format!("npm tarball URL blocked: {e}"))?;
+        let tgz_bytes = match pinned_get(tarball_url, 60, 64 * 1024 * 1024) {
+            Ok(b) => b,
+            Err(e) => return cleanup(format!("failed to download npm tarball for '{spec}': {e}")),
+        };
         let tgz = pack_dir.join("package.tgz");
-        let dl = hide_console_window(&mut Command::new(&curl_bin)).args(["-fsSL", "--max-time", "60", "-o"]).arg(&tgz)
-            .args(["--", tarball_url]).output().map_err(|e| format!("failed to download npm tarball: {e}"))?;
-        if !dl.status.success() { return cleanup(format!("failed to download npm tarball for '{spec}'")); }
+        if let Err(e) = fs::write(&tgz, &tgz_bytes) {
+            return cleanup(format!("failed to write npm tarball: {e}"));
+        }
         tgz
-    } else {
-        return cleanup("neither 'npm' nor 'curl' is available on PATH to download npm plugin packages".into());
     };
 
     let tar_bin = find_binary_on_path("tar").ok_or_else(|| "tar is not available on PATH to unpack plugin tarball".to_string())?;
@@ -3069,13 +3144,18 @@ fn install_checked(store: &Store, workspace_root: &Path, runtime: &str, profile:
         return res;
     }
 
-    let src_path = Path::new(src_trimmed);
+    let raw_src_path = Path::new(src_trimmed);
+    let src_path = if raw_src_path.is_absolute() {
+        raw_src_path.to_path_buf()
+    } else {
+        workspace_root.join(raw_src_path)
+    };
     if src_path.is_file() {
         let parent = src_path.parent().ok_or_else(|| "plugin manifest has no parent directory".to_string())?;
-        return install_staged_plugin_dir(store, workspace_root, rt, prof, parent, Some(src_path), Some(src_trimmed), None, expected_id);
+        return install_staged_plugin_dir(store, workspace_root, rt, prof, parent, Some(&src_path), Some(src_trimmed), None, expected_id);
     }
     if src_path.is_dir() {
-        return install_staged_plugin_dir(store, workspace_root, rt, prof, src_path, None, Some(src_trimmed), None, expected_id);
+        return install_staged_plugin_dir(store, workspace_root, rt, prof, &src_path, None, Some(src_trimmed), None, expected_id);
     }
     if src_trimmed.starts_with('-') {
         return Err(format!("invalid plugin source '{src_trimmed}': package source must not start with '-'"));
@@ -3426,24 +3506,35 @@ pub fn read_hooks_settings(store: &Store) -> (bool, bool) {
 pub fn load_configured_hooks(store: &Store, workspace_root: &Path, user_home: Option<&Path>, workspace_trusted: bool) -> nola_engine::HookRunner {
     let (hooks_enabled, plugin_hooks_enabled) = read_hooks_settings(store);
     if !hooks_enabled { return nola_engine::HookRunner::default(); }
-    let extra = if plugin_hooks_enabled { enabled_plugin_hook_files(store, workspace_root) } else { Vec::new() };
+    let extra = if plugin_hooks_enabled { enabled_plugin_hook_files_checked(store, workspace_root, workspace_trusted) } else { Vec::new() };
     nola_engine::HookRunner::load_with_options(workspace_root, user_home, workspace_trusted, true, &extra)
 }
 
 pub fn enabled_plugin_hook_files(store: &Store, workspace: &Path) -> Vec<PathBuf> {
+    enabled_plugin_hook_files_checked(store, workspace, true)
+}
+
+fn enabled_plugin_hook_files_checked(store: &Store, workspace: &Path, workspace_trusted: bool) -> Vec<PathBuf> {
     let current_root = workspace.canonicalize().ok();
     let mut out = Vec::new();
     for rec in store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default().into_iter().filter(|r| r.enabled) {
-        let mut roots: Vec<PathBuf> = current_root.iter().cloned().collect();
-        if let Ok(Some(tools)) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &rec.id) {
-            if let Ok(canon) = tools.workspace.canonicalize() { if !roots.contains(&canon) { roots.push(canon); } }
+        if rec.id.is_empty() || sanitize_plugin_dir_name(&rec.id) != rec.id {
+            continue;
         }
-        for root in roots {
-            let cand = root.join(".nola/plugins").join(&rec.id).join("hooks.json");
-            if cand.is_file() && path_within_workspace(&root, &cand) {
-                if !out.contains(&cand) { out.push(cand); }
-                break;
-            }
+        // Only trust plugins installed into a recorded workspace (never pick up arbitrary
+        // `.nola/plugins/<id>/hooks.json` files from an untrusted current workspace).
+        let Ok(Some(tools)) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &rec.id) else {
+            continue;
+        };
+        let Ok(root) = tools.workspace.canonicalize() else { continue; };
+        if !workspace_trusted && current_root.as_ref().is_some_and(|cur| path_within_workspace(cur, &root)) {
+            continue;
+        }
+        let cand = root.join(".nola/plugins").join(&rec.id).join("hooks.json");
+        let is_safe_regular = fs::symlink_metadata(&cand)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file());
+        if is_safe_regular && path_within_workspace(&root, &cand) && !out.contains(&cand) {
+            out.push(cand);
         }
     }
     out
@@ -4565,8 +4656,18 @@ impl ToolHandler for PluginManageTool {
                         return err_tool("workspace_boundary_denied", format!("plugin entry_path escapes workspace or targets a sensitive path: {entry_path}"));
                     }
                 }
+                let raw_id = a.str("id").map(str::trim).filter(|s| !s.is_empty());
+                let plugin_id = match raw_id {
+                    Some(id) => {
+                        if sanitize_plugin_dir_name(id) != id {
+                            return err_tool("invalid_plugin_id", format!("invalid plugin id '{id}': must be a safe identifier without path separators"));
+                        }
+                        id.to_string()
+                    }
+                    None => new_id(),
+                };
                 let rec = PluginRecord {
-                    id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
+                    id: plugin_id,
                     name: a.str_or("name", "plugin").to_string(),
                     version: a.str_or("version", "0.1.0").to_string(),
                     entry_path,
@@ -4589,8 +4690,14 @@ impl ToolHandler for PluginManageTool {
                         return err_tool("network_denied", "Network access is disabled; cannot install remote plugin.");
                     }
                     if !is_remote {
-                        if crate::data_sources::is_sensitive_local_path(&local_candidate) {
-                            return err_tool("sensitive_path_denied", format!("local plugin source targets a sensitive path: {src}"));
+                        let in_workspace = nola_tools::path_within_workspace(&self.suite.workspace_root, &local_candidate);
+                        let has_explicit_manifest = local_candidate.is_file()
+                            || local_candidate.join("nola-plugin.json").is_file()
+                            || local_candidate.join("package.json").is_file();
+                        if crate::data_sources::is_sensitive_local_path(&local_candidate)
+                            || (!in_workspace && !has_explicit_manifest)
+                        {
+                            return err_tool("workspace_boundary_denied", format!("local plugin source escapes workspace or targets a sensitive path: {src}"));
                         }
                     }
                     let req_runtime = a.str_or("runtime", "auto");

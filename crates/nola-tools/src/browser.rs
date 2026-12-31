@@ -1108,7 +1108,7 @@ impl ManagedBrowser {
         }
     }
 
-    fn start(&self, headless: bool, profile_name: Option<&str>) -> Result<Value, String> {
+    fn start(&self, headless: bool, profile_name: Option<&str>, network_allowed: bool) -> Result<Value, String> {
         let mut g = self.live_session();
         if let Some(s) = g.as_ref() {
             return Ok(json!({
@@ -1147,7 +1147,14 @@ impl ManagedBrowser {
         cmd.arg("--use-mock-keychain");
         #[cfg(target_os = "linux")]
         cmd.arg("--password-store=basic");
-        if headless { cmd.arg("--headless=new"); }
+        if headless {
+            cmd.arg("--headless=new");
+            // Headless browsers never show Chromium's bad_flags_prompt infobar, so enforce loopback-only DNS
+            // directly when network_allowed is false.
+            if !network_allowed {
+                cmd.arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1");
+            }
+        }
         cmd.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         configure_process_group(&mut cmd);
 
@@ -1680,32 +1687,91 @@ fn run_cdp_op(
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
             if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
             let limit = u64_or(params, "limit", 40).clamp(1, 100) as usize;
-            let (logs, total) = sock.buffers.query_console(
+            let (raw_logs, total) = sock.buffers.query_console(
                 params.get("level").and_then(Value::as_str),
                 params.get("filter").or_else(|| params.get("text")).and_then(Value::as_str),
                 limit, bool_or(params, "clear", false),
             );
+            // Enforce <= 16 KiB UTF-8 byte budget so routine console_logs stay well below 24 KiB spill threshold.
+            const MAX_DIAG_BYTES: usize = 16 * 1024;
+            let (mut logs, mut bytes_used, mut truncated) = (Vec::new(), 0usize, total > raw_logs.len());
+            for mut entry in raw_logs.into_iter().rev() {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.retain(|_, v| !v.is_null() && v != "" && !v.as_array().is_some_and(Vec::is_empty));
+                    if let Some(u) = obj.get("url").and_then(Value::as_str).map(ToOwned::to_owned) {
+                        let (clipped, _) = truncate_utf8_bytes(&u, 256);
+                        obj.insert("url".into(), json!(clipped));
+                    }
+                }
+                let cost = entry.to_string().len() + 2;
+                if !logs.is_empty() && bytes_used + cost > MAX_DIAG_BYTES {
+                    truncated = true;
+                    break;
+                }
+                bytes_used += cost;
+                logs.push(entry);
+            }
+            logs.reverse();
             let dialogs: Vec<Value> = sock.buffers.dialogs.iter().cloned().collect();
-            Ok(json!({"ok": true, "count": logs.len(), "total_buffered": total, "logs": logs, "dialogs": dialogs}))
+            let mut out = json!({"ok": true, "count": logs.len(), "total_buffered": total, "logs": logs});
+            if truncated { out["truncated"] = json!(true); }
+            if !dialogs.is_empty() { out["dialogs"] = json!(dialogs); }
+            Ok(out)
         }
         "network_events" => {
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
-            let resources = sock.eval_value(
-                "performance.getEntriesByType('resource').slice(-40).map(e=>({name:String(e.name||'').slice(0,256),initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
+            let raw_resources = sock.eval_value(
+                "performance.getEntriesByType('resource').slice(-40).map(e=>({name:String(e.name||'').slice(0,200),initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
                 cancel,
             ).unwrap_or_else(|_| json!([]));
             if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
             let limit = u64_or(params, "limit", 40).clamp(1, 100) as usize;
             let include_headers = bool_or(params, "include_headers", false);
-            let (live, total) = sock.buffers.query_network(
+            let (raw_live, total) = sock.buffers.query_network(
                 bool_or(params, "failed_only", false),
                 params.get("min_status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16),
                 params.get("filter").or_else(|| params.get("url_contains")).and_then(Value::as_str),
                 params.get("method").and_then(Value::as_str), params.get("resource_type").and_then(Value::as_str),
                 limit, bool_or(params, "clear", false), include_headers,
             );
-            Ok(json!({"ok": true, "resource_count": resources.as_array().map_or(0, Vec::len),
-                "live_count": live.len(), "total_buffered": total, "resources": resources, "events": live}))
+            const MAX_NET_EVENTS_BYTES: usize = 12 * 1024;
+            const MAX_NET_RESOURCES_BYTES: usize = 4 * 1024;
+            let (mut live, mut ev_bytes, mut truncated) = (Vec::new(), 0usize, total > raw_live.len());
+            for mut entry in raw_live.into_iter().rev() {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.retain(|_, v| !v.is_null() && v != "");
+                    if let Some(u) = obj.get("url").and_then(Value::as_str).map(ToOwned::to_owned) {
+                        let (clipped, _) = truncate_utf8_bytes(&u, 256);
+                        obj.insert("url".into(), json!(clipped));
+                    }
+                }
+                let cost = entry.to_string().len() + 2;
+                if !live.is_empty() && ev_bytes + cost > MAX_NET_EVENTS_BYTES {
+                    truncated = true;
+                    break;
+                }
+                ev_bytes += cost;
+                live.push(entry);
+            }
+            live.reverse();
+            let mut resources = Vec::new();
+            let mut res_bytes = 0usize;
+            if let Some(arr) = raw_resources.as_array() {
+                for item in arr.iter().rev() {
+                    let cost = item.to_string().len() + 2;
+                    if !resources.is_empty() && res_bytes + cost > MAX_NET_RESOURCES_BYTES {
+                        truncated = true;
+                        break;
+                    }
+                    res_bytes += cost;
+                    resources.push(item.clone());
+                }
+                resources.reverse();
+            }
+            let mut out = json!({"ok": true, "resource_count": resources.len(),
+                "live_count": live.len(), "total_buffered": total, "resources": resources, "events": live});
+            if truncated { out["truncated"] = json!(true); }
+            Ok(out)
         }
         "network_body" => {
             let request_id = trimmed_str(params, "request_id").ok_or_else(|| "browser network_body requires 'request_id'".to_string())?;
@@ -1809,8 +1875,40 @@ fn is_blocked_metadata_ipv6(v6: std::net::Ipv6Addr) -> bool {
         || v6.to_ipv4_mapped().is_some_and(is_blocked_metadata_ipv4)
 }
 
-fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> {
+fn resolve_dns_with_timeout(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     use std::net::ToSocketAddrs;
+    let host_owned = host.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = (host_owned.as_str(), port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect::<Vec<_>>());
+        let _ = tx.send(res);
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("browser DNS validation cancelled".into());
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(format!("DNS lookup timed out for '{host}'"));
+        }
+        match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
+            Ok(Ok(addrs)) => return Ok(addrs),
+            Ok(Err(_)) => return Ok(Vec::new()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(Vec::new()),
+        }
+    }
+}
+
+fn validate_browser_url(raw: &str, network_allowed: bool, cancel: Option<&AtomicBool>) -> Result<(), String> {
     let parsed = Url::parse(raw).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") { return Err("browser navigate only allows http:// and https:// URLs".into()); }
     if !parsed.username().is_empty() || parsed.password().is_some() { return Err("URL userinfo is not allowed in browser navigate".into()); }
@@ -1833,17 +1931,15 @@ fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> 
             ) || low.ends_with(".metadata.google.internal") {
                 return Err(format!("browser navigation to cloud metadata host '{d}' is blocked"));
             }
-            // Reject domains that resolve to cloud metadata / link-local / unspecified IPs (e.g., 169.254.169.254.nip.io).
+            // Reject domains that resolve to cloud metadata / link-local / unspecified IPs (off-thread with deadline + cancel).
             let port = parsed.port_or_known_default().unwrap_or(80);
-            if let Ok(addrs) = (low.as_str(), port).to_socket_addrs() {
-                for sa in addrs {
-                    let blocked = match sa.ip() {
-                        std::net::IpAddr::V4(v4) => is_blocked_metadata_ipv4(v4),
-                        std::net::IpAddr::V6(v6) => is_blocked_metadata_ipv6(v6),
-                    };
-                    if blocked {
-                        return Err(format!("browser navigation to host '{d}' resolving to blocked metadata address '{}' is blocked", sa.ip()));
-                    }
+            for sa in resolve_dns_with_timeout(&low, port, Duration::from_secs(5), cancel)? {
+                let blocked = match sa.ip() {
+                    std::net::IpAddr::V4(v4) => is_blocked_metadata_ipv4(v4),
+                    std::net::IpAddr::V6(v6) => is_blocked_metadata_ipv6(v6),
+                };
+                if blocked {
+                    return Err(format!("browser navigation to host '{d}' resolving to blocked metadata address '{}' is blocked", sa.ip()));
                 }
             }
         }
@@ -2129,12 +2225,12 @@ impl ToolHandler for BrowserTool {
             let Some(u) = args.get("url").and_then(Value::as_str) else {
                 return ToolExecutionResult::err_structured("missing_param", "browser navigate requires 'url'", None);
             };
-            if let Err(e) = validate_browser_url(u, ctx.network_allowed) {
+            if let Err(e) = validate_browser_url(u, ctx.network_allowed, ctx.cancel.as_deref()) {
                 return ToolExecutionResult::err_structured("browser_url_blocked", e, None);
             }
         } else if action == "new_tab" {
             if let Some(u) = trimmed_str(&args, "url").filter(|&s| s != "about:blank") {
-                if let Err(e) = validate_browser_url(u, ctx.network_allowed) {
+                if let Err(e) = validate_browser_url(u, ctx.network_allowed, ctx.cancel.as_deref()) {
                     return ToolExecutionResult::err_structured("browser_url_blocked", e, None);
                 }
             }
@@ -2148,7 +2244,7 @@ impl ToolHandler for BrowserTool {
             return ToolExecutionResult::ok_structured(json!({"count": 0, "active_target_id": null, "tabs": []}), "Listed 0 browser tab(s)");
         }
         if !matches!(action, "status" | "stop" | "tabs" | "close_tab" | "switch_page") && (action == "start" || !browser.is_running()) {
-            match browser.start(default_managed_headless(&args), trimmed_str(&args, "profile")) {
+            match browser.start(default_managed_headless(&args), trimmed_str(&args, "profile"), ctx.network_allowed) {
                 Ok(v) if action == "start" => return ToolExecutionResult::ok_structured(v, "Started managed Chromium CDP session"),
                 Ok(_) => {}
                 Err(e) => return ToolExecutionResult::err_structured("browser_start_error", e, None),
@@ -2192,7 +2288,15 @@ impl ToolHandler for BrowserTool {
                     return ToolExecutionResult::err_structured("missing_param", "browser press_key requires non-empty 'key'", None);
                 }
                 match browser.execute_cdp_action(action, &args, &ctx.workspace_root, None, ctx.cancel.as_deref()) {
-                    Ok(v) => cdp_payload_result(v, "browser_action_failed", "browser action failed", format!("Browser {action} completed")),
+                    Ok(v) => {
+                        if let Some(landed) = v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
+                            if let Err(e) = validate_browser_url(landed, ctx.network_allowed, ctx.cancel.as_deref()) {
+                                let _ = browser.execute_cdp_action("navigate", &json!({"url": "about:blank", "wait_until": "none"}), &ctx.workspace_root, None, ctx.cancel.as_deref());
+                                return ToolExecutionResult::err_structured("browser_url_blocked", e, None);
+                            }
+                        }
+                        cdp_payload_result(v, "browser_action_failed", "browser action failed", format!("Browser {action} completed"))
+                    }
                     Err(e) => ToolExecutionResult::err_structured("browser_action_error", e, None),
                 }
             }

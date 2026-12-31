@@ -168,8 +168,11 @@ fn conflicted_files(dir: &Path) -> Vec<String> {
 fn commit_all(root: &Path, item: &WorkItem) -> Result<String, String> {
     if !git_output(root, &["status", "--porcelain"])?.trim().is_empty() {
         git_as_agent(root, &["add", "-A"]).map_err(|e| format!("could not stage the result: {e}"))?;
-        git_as_agent(root, &["commit", "-q", "-m", &format!("chore(agent): {} ({})", item.title, item.backend)])
-            .map_err(|e| format!("could not commit the result: {e}"))?;
+        // Only commit if `git add -A` actually staged changes (avoids failing on dirty-only submodules).
+        if git_output(root, &["diff", "--cached", "--quiet"]).is_err() {
+            git_as_agent(root, &["commit", "-q", "-m", &format!("chore(agent): {} ({})", item.title, item.backend)])
+                .map_err(|e| format!("could not commit the result: {e}"))?;
+        }
     }
     head_of(root)
 }
@@ -272,7 +275,15 @@ fn merge_commit(workspace: &Path, commit: &str, message: &str) -> Result<(), Str
     }
     let Err(error) = git_as_agent(workspace, &["merge", "--no-ff", "--no-edit", "-m", message, commit]) else { return Ok(()) };
     let files = conflicted_files(workspace);
-    if git_path_exists(workspace, "MERGE_HEAD") { let _ = git_output(workspace, &["merge", "--abort"]); }
+    if git_path_exists(workspace, "MERGE_HEAD") {
+        let abort_res = git_output(workspace, &["merge", "--abort"]);
+        if abort_res.is_err() || git_path_exists(workspace, "MERGE_HEAD") {
+            return Err(format!(
+                "merge conflict and automatic `git merge --abort` failed ({}); manual cleanup in workspace is required",
+                abort_res.err().unwrap_or_else(|| "MERGE_HEAD still present".into())
+            ));
+        }
+    }
     if !files.is_empty() { return Err(format!("merge conflict (merge aborted, the work is kept) in: {}", files.join(", "))); }
     let touched = uncommitted_files_touched_by(workspace, commit);
     Err(if touched.is_empty() { format!("merge refused (nothing changed, the work is kept): {error}") }

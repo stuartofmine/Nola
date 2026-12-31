@@ -1163,9 +1163,9 @@ export async function streamV2ChatMessage(
             sawTerminalEvent = true;
             callbacks.onTurnCompleted?.(...args);
         },
-        onError: msg => {
+        onError: (msg, canonical) => {
             sawTerminalEvent = true;
-            callbacks.onError?.(msg);
+            callbacks.onError?.(msg, canonical);
         },
     };
 
@@ -1850,7 +1850,24 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
             draft_attachments: Array.isArray(ctrlRaw.draft_attachments)
                 ? ctrlRaw.draft_attachments
                     .filter(x => typeof x?.name === 'string' && (typeof x?.mimeType === 'string' || typeof x?.mime_type === 'string'))
-                    .map(x => (typeof x.mimeType === 'string' ? x : { ...x, mimeType: x.mime_type }))
+                    .map(x => {
+                        const url = sanitizeAttachmentUrl(typeof x.url === 'string' ? x.url : undefined);
+                        const dataUrl = sanitizeAttachmentDataUrl(
+                            typeof x.dataUrl === 'string' ? x.dataUrl : typeof x.data_url === 'string' ? x.data_url : undefined,
+                        );
+                        return {
+                            name: x.name,
+                            mimeType: typeof x.mimeType === 'string' ? x.mimeType : x.mime_type,
+                            ...(typeof x.id === 'string' && x.id ? { id: x.id } : {}),
+                            ...(typeof x.byteCount === 'number' && x.byteCount > 0 ? { byteCount: x.byteCount } : {}),
+                            ...(typeof x.text === 'string' ? { text: x.text } : {}),
+                            ...(typeof x.dataBase64 === 'string' ? { dataBase64: x.dataBase64 } : {}),
+                            ...(typeof x.path === 'string' ? { path: x.path } : {}),
+                            ...(typeof x.uri === 'string' ? { uri: x.uri } : {}),
+                            ...(url ? { url } : {}),
+                            ...(dataUrl ? { dataUrl } : {}),
+                        };
+                    })
                 : [],
             draft_experts: Array.isArray(ctrlRaw.draft_experts) ? ctrlRaw.draft_experts.map(parseExpertItem).filter((x): x is V2Expert => x !== null) : [],
             permission_profile: parsePermissionProfile(ctrlRaw.permission_profile), plan_mode: ctrlRaw.plan_mode === true,

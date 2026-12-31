@@ -1633,6 +1633,7 @@
     /** Where a pinned view stops: at the question that needs an answer, at a held reply, or nowhere. */
     function readingStop(viewport: HTMLElement, clientHeight: number): number | null {
         const reply = viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
+        if (heldReply && heldReply !== reply) heldReply = null;
         if (reply && replyHolds(reply, !!messages.at(-1)?.content, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
         const card = interactionLabel ? interactionCard : null;
         const row = card ?? (heldReply?.isConnected ? heldReply : null);
@@ -1705,6 +1706,7 @@
 
     function disengageFollowForUserScroll() {
         historyAnchor = null;
+        heldReply = null;
         followLockUntil = 0;
         expectedProgrammaticTop = null;
         isPinnedToBottom = false;
@@ -1805,7 +1807,7 @@
     async function scrollToBottom(force = false) {
         if (!force && !isPinnedToBottom) return;
         if (force) {
-            cancelPendingScroll(); historyAnchor = null; isPinnedToBottom = true; pendingForceScroll = true;
+            cancelPendingScroll(); historyAnchor = null; heldReply = null; isPinnedToBottom = true; pendingForceScroll = true;
             followLockUntil = performance.now() + 350;
             const owner = generation;
             await tick();
@@ -1923,6 +1925,7 @@
         const serial = generation;
         cancellationNotice = 'chatPage.cancelPending';
         error = '';
+        canonicalError = null;
         setStatusNotice('');
         let stillRunningAfterDeadline = false;
         try {
@@ -2052,16 +2055,19 @@
 
     async function handleCompactAndRetry() {
         if (!active || recoveringError) return;
+        const convId = active.conversationId;
+        const serial = generation;
         recoveringError = true;
         try {
-            await compactV2Conversation(active.conversationId);
+            await compactV2Conversation(convId);
+            if (!isCurrentConversation(convId, serial)) return;
             error = '';
             canonicalError = null;
             await retryFailedTurn();
         } catch (cause) {
-            reportChatError(cause);
+            if (isCurrentConversation(convId, serial)) reportChatError(cause);
         } finally {
-            recoveringError = false;
+            if (serial === generation) recoveringError = false;
         }
     }
 
@@ -2782,6 +2788,8 @@
 
     function leaveConversation() {
         historyAnchor = null;
+        heldReply = null;
+        recoveringError = false;
         historyRequest?.abort();
         historyRequest = null;
         historyCursor = null;
@@ -2848,6 +2856,7 @@
         sessionUsage = emptyV2TokenUsage();
         sessionContextBreakdown = null;
         error = '';
+        canonicalError = null;
         lastFailedPrompt = null;
         setStatusNotice('');
         needsModelConfig = false;
@@ -3185,7 +3194,10 @@
                         .then(plan => { if (!loadSignal.aborted && isCurrentConversation(conv.conversationId, serial)) conversationPlan = plan; })
                         .catch(() => {});
                 }
-                if (snap.phase === 'failed' && snap.last_error) error = snap.last_error;
+                if (snap.phase === 'failed' && snap.last_error) {
+                    error = snap.last_error;
+                    canonicalError = snap.last_error_detail ?? null;
+                }
                 shouldReconnect = isActiveConversationPhase(snap.phase);
                 if (shouldReconnect && snap.live_turn && !messages.some(m => m.streaming)) {
                     appendLiveTurn(snap.live_turn, conv);
@@ -3473,6 +3485,8 @@
         let reconnectAfterSendConvId: string | null = null;
         try {
             error = '';
+            canonicalError = null;
+            heldReply = null;
             lastFailedPrompt = null;
             setStatusNotice('');
             needsModelConfig = false;
@@ -3698,6 +3712,7 @@
                         } else if (snap.phase === 'failed' && snap.last_error) {
                             streamErrored = true;
                             error = snap.last_error;
+                            canonicalError = snap.last_error_detail ?? null;
                             rememberFailedPrompt();
                         }
                     } catch {
@@ -4434,7 +4449,7 @@
             else if (expertPickerOpen) { event.preventDefault(); closeExpertPicker(true); }
             else if (transcriptSearchOpen) { event.preventDefault(); closeTranscriptSearch(); }
             else if (confirmEditIndex !== null) { event.preventDefault(); confirmEditIndex = null; }
-            else if (streaming && !cancelling && !event.isComposing && event.target === composerEl) { event.preventDefault(); void cancelActiveRun(); }
+            else if (streaming && !cancelling && !isImeComposingKeyEvent(event, lastCompositionEndMs) && event.target === composerEl) { event.preventDefault(); void cancelActiveRun(); }
         } else if (
             (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home')
             && !event.metaKey && !event.ctrlKey && !event.altKey && isPinnedToBottom && lastScrollTop > 0

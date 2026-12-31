@@ -994,7 +994,7 @@ class WebHostApiService @Inject constructor(
         }
         val maxBytes = 256L * 1024L * 1024L
         destination.parentFile?.mkdirs()
-        val tempFile = java.io.File(destination.parentFile, "${destination.name}.part")
+        val tempFile = java.io.File.createTempFile("artifact-", ".part", destination.parentFile)
         return httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256.orEmpty()).prepareGet(url) {
             header("X-Nola-Client", "android")
             header("Accept", "video/*, image/*, */*")
@@ -1020,15 +1020,10 @@ class WebHostApiService @Inject constructor(
                     }
                     out.flush()
                 }
-                if (destination.exists()) destination.delete()
-                if (!tempFile.renameTo(destination)) {
-                    tempFile.copyTo(destination, overwrite = true)
-                    tempFile.delete()
-                }
+                check(tempFile.renameTo(destination)) { "Atomic rename of artifact cache file failed" }
                 destination
-            } catch (t: Throwable) {
-                tempFile.delete()
-                throw t
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
             }
         }
     }

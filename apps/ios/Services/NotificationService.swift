@@ -125,10 +125,10 @@ public final class NotificationService {
 
     // Persistence + synchronization: dedup window (24h default) must survive app relaunch,
     // and the in-memory dictionary must be safe to mutate from multiple async callers
-    // (Scheduler runs on cooperative pool, drainAndReplayCandidates runs on @MainActor).
-    // All access to sentNotifications / notificationMergeMap goes through stateQueue.
+    // without calling DispatchQueue.sync from Swift Concurrency tasks (avoids unsafeForcedSync).
     private static let sentNotificationsDefaultsKey = "nola.notifications.sent.v1"
-    private let stateQueue = DispatchQueue(label: "nola.notificationService.state", qos: .utility)
+    private let stateLock = NSLock()
+    private let persistQueue = DispatchQueue(label: "nola.notificationService.persist", qos: .utility)
 
     public init(config: Config = .default, logger: Logger) {
         self.config = config
@@ -143,7 +143,7 @@ public final class NotificationService {
         for (key, ts) in raw where ts >= cutoff {
             restored[key] = Date(timeIntervalSince1970: ts)
         }
-        stateQueue.sync {
+        stateLock.withLock {
             self.sentNotifications = restored
         }
         if restored.count != raw.count {
@@ -151,36 +151,38 @@ public final class NotificationService {
         }
     }
 
-    /// Snapshot the dedup map (queue-protected) and asynchronously write it to UserDefaults.
+    /// Snapshot the dedup map (lock-protected) and asynchronously write it to UserDefaults.
     private func persistSentNotifications() {
-        stateQueue.async {
-            let snapshot = self.sentNotifications.mapValues { $0.timeIntervalSince1970 }
+        let snapshot = stateLock.withLock {
+            self.sentNotifications.mapValues { $0.timeIntervalSince1970 }
+        }
+        persistQueue.async {
             UserDefaults.standard.set(snapshot, forKey: Self.sentNotificationsDefaultsKey)
         }
     }
 
     private func recordSent(_ dedupeKey: String, at date: Date = Date()) {
-        stateQueue.sync {
+        stateLock.withLock {
             sentNotifications[dedupeKey] = date
         }
         persistSentNotifications()
     }
 
     private func sentDate(forKey key: String) -> Date? {
-        return stateQueue.sync { sentNotifications[key] }
+        stateLock.withLock { sentNotifications[key] }
     }
 
     private func allSentDates() -> [Date] {
-        return stateQueue.sync { Array(sentNotifications.values) }
+        stateLock.withLock { Array(sentNotifications.values) }
     }
 
     private func removeSent(forKey key: String) {
-        stateQueue.sync { _ = sentNotifications.removeValue(forKey: key) }
+        stateLock.withLock { _ = sentNotifications.removeValue(forKey: key) }
         persistSentNotifications()
     }
 
     private func removeAllSent() {
-        stateQueue.sync { sentNotifications.removeAll() }
+        stateLock.withLock { sentNotifications.removeAll() }
         persistSentNotifications()
     }
 
@@ -217,13 +219,13 @@ public final class NotificationService {
     
     /// Get all keys that have been merged into this key
     public func getMergedKeys(for dedupeKey: String) -> [String] {
-        return stateQueue.sync { notificationMergeMap[dedupeKey] ?? [dedupeKey] }
+        stateLock.withLock { notificationMergeMap[dedupeKey] ?? [dedupeKey] }
     }
     
     /// Merge multiple dedupeKeys into one (elevates priority)
     public func mergeNotifications(_ keys: [String]) -> String {
         let mainKey = keys.first ?? "unknown"
-        stateQueue.sync { notificationMergeMap[mainKey] = keys }
+        stateLock.withLock { notificationMergeMap[mainKey] = keys }
         return mainKey
     }
     

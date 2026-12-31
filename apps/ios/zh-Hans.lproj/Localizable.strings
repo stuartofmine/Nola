@@ -2899,3 +2899,7 @@
 "chat.video.loading" = "正在加载视频…";
 "chat.video.load_failed" = "无法加载视频";
 "chat.video.save_unsupported" = "该视频格式暂不支持保存到相册";
+"tools.notice.tool_updated" = "自定义工具已更新。";
+"tools.sheet.edit_tool.title" = "编辑自定义工具";
+"tools.action.edit" = "编辑";
+"tools.action.save" = "保存";

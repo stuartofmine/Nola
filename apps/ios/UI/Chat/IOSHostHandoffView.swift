@@ -586,15 +586,15 @@ struct IOSHostHandoffSurface: View {
     private var mainContent: some View {
         ZStack {
             if session.active {
-                IOSHostHandoffTranscriptHost(
-                    session: session,
-                    timelineConversationID: timelineConversationID,
-                    readingPositions: readingPositions,
-                    handoffBotIdentity: handoffBotIdentity,
-                    rowID: row.id,
-                    onQuoteFocus: { focused = true }
-                )
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    IOSHostHandoffTranscriptHost(
+                        session: session,
+                        timelineConversationID: timelineConversationID,
+                        readingPositions: readingPositions,
+                        handoffBotIdentity: handoffBotIdentity,
+                        rowID: row.id,
+                        onQuoteFocus: { focused = true }
+                    )
                     IOSHostHandoffComposerHost(
                         session: session,
                         focused: $focused,

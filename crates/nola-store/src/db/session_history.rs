@@ -653,7 +653,12 @@ fn retained_history_len(
     ))?;
     let has_compaction: bool = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE scope=?1 AND kind='compaction')",
+            "SELECT EXISTS(
+                SELECT 1 FROM events
+                WHERE scope = ?1
+                  AND (kind = 'compaction_marker'
+                       OR (kind = 'compacted' AND json_extract(payload_json, '$.summary_messages') > 0))
+            )",
             [source],
             |row| row.get::<_, i64>(0),
         )

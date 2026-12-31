@@ -184,11 +184,11 @@ private fun ChangesSheet(title: String, report: JsonObject?, onDismiss: () -> Un
             // A computer with an older version sends the patch without the list.
             val rest = if (files.isNullOrEmpty()) report.exactStr("diff_patch").orEmpty().ifBlank { report.exactStr("git_status").orEmpty() } else ""
             changedFiles(listOf(ChangeList.Group("work", files = files.orEmpty())), opened)
-            if (rest.isNotBlank()) items(diffBlocks(rest)) { DiffText(it.second) }
+            if (rest.isNotBlank()) items(diffBlocks(rest), key = { "diff:${it.first}" }) { DiffText(it.second) }
             else if (files.isNullOrEmpty()) item { Text(stringResource(R.string.chat_v2_workspace_review_empty), inset, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             report.exactStr("verify_output")?.takeIf(String::isNotBlank)?.let { checks ->
                 item { Spacer(Modifier.height(12.dp)) }
-                items(diffBlocks(checks)) { DiffText(it.second) }
+                items(diffBlocks(checks), key = { "check:${it.first}" }) { DiffText(it.second) }
             }
         }
     }

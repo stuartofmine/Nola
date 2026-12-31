@@ -290,15 +290,19 @@ impl InteractionHub {
             let is_match = |r: &PendingInteractionRecord| {
                 r.view.request_id() == request_id && matches_kind(&r.responder)
             };
+            let first_human_pos = |q: &VecDeque<PendingInteractionRecord>| {
+                q.iter().position(|r| r.view.person_needed().is_some())
+            };
             let cid = match conversation_id {
                 Some(cid) => cid.to_string(),
                 None => st.queues.iter()
-                    .find(|(_, q)| q.front().is_some_and(is_match))
+                    .find(|(_, q)| first_human_pos(q).and_then(|pos| q.get(pos)).is_some_and(is_match))
                     .map(|(cid, _)| cid.clone())?,
             };
             let queue = st.queues.get_mut(&cid)?;
-            if !is_match(queue.front()?) { return None; }
-            let rec = queue.pop_front()?;
+            let pos = first_human_pos(queue)?;
+            if !is_match(queue.get(pos)?) { return None; }
+            let rec = queue.remove(pos)?;
             if queue.is_empty() { st.queues.remove(&cid); }
             Some(rec.responder)
         })
@@ -475,12 +479,15 @@ impl InteractionHub {
     }
 
     /// Resolve an approval strictly matching BOTH `conversation_id` and `request_id`.
+    /// Enforces strict FIFO across human interactions (`Approval`/`UserQuestion`) without letting
+    /// queued background `DeviceTool` records head-of-line block human approvals.
     pub fn resolve_approval(
         &self, conversation_id: &str, request_id: &str, resolution: ApprovalResolution,
     ) -> bool {
         let peers = self.with_pruned(|st, _| {
             let queue = st.queues.get_mut(conversation_id)?;
-            let head = queue.front().filter(|r| {
+            let pos = queue.iter().position(|r| r.view.person_needed().is_some())?;
+            let head = queue.get(pos).filter(|r| {
                 r.view.request_id() == request_id
                     && matches!(r.responder, InteractionResponder::Approval { .. })
             })?;
@@ -489,7 +496,7 @@ impl InteractionHub {
             {
                 return None;
             }
-            let rec = queue.pop_front().expect("validated queue head");
+            let rec = queue.remove(pos).expect("validated human queue head");
             if queue.is_empty() { st.queues.remove(conversation_id); }
             let InteractionResponder::Approval { tool_name, target_key, tx } = rec.responder else {
                 return None;
@@ -1406,7 +1413,7 @@ impl ConversationRuntime {
 
     fn mutate_live_turn(&self, conversation_id: &str, f: impl FnOnce(&mut LiveTurnSnapshot)) -> u64 {
         let mut map = self.lock_convs();
-        let entry = Self::entry_mut(&mut map, conversation_id);
+        let Some(entry) = map.get_mut(conversation_id) else { return 0; };
         if let Some(ref mut turn) = entry.live_turn {
             f(turn);
             turn.updated_at_ms = now_ms();
@@ -1607,7 +1614,7 @@ impl ConversationRuntime {
     pub fn apply_event(&self, conversation_id: &str, event: &AgentEvent) -> u64 {
         let now = now_ms();
         let mut map = self.lock_convs();
-        let entry = Self::entry_mut(&mut map, conversation_id);
+        let Some(entry) = map.get_mut(conversation_id) else { return 0; };
         match event {
             AgentEvent::SessionStarted { model, .. } => {
                 if let Some(ref mut turn) = entry.live_turn {
@@ -1615,8 +1622,10 @@ impl ConversationRuntime {
                         turn.model = model.clone();
                         turn.resolved_model = Some(model.clone());
                     }
+                    if entry.phase == ConversationPhase::Idle {
+                        entry.phase = ConversationPhase::Running;
+                    }
                 }
-                if entry.phase == ConversationPhase::Idle { entry.phase = ConversationPhase::Running; }
             }
             AgentEvent::StreamReset => {
                 if let Some(ref mut turn) = entry.live_turn {

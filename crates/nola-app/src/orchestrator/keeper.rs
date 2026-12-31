@@ -72,7 +72,7 @@ pub(crate) fn keep(store: &Store, run_id: &str, token: &str) -> Result<(), Strin
         claim_run(tx, run_id)
     }).map_err(plain)?;
     let orchestrator = ExternalAgentOrchestrator::global();
-    let cancel = orchestrator.accept(run_id);
+    let cancel = orchestrator.accept(run_id, owner.clone());
     #[cfg(unix)]
     if let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM]) {
         let store = store.clone();

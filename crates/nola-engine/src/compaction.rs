@@ -243,14 +243,21 @@ pub(crate) fn compact_history_with_flush(
     // --- Tier 3: Emergency Hard-Limit Guard (NEVER knowingly exceed prompt_token_limit!) ---
     let mut current_tokens = estimate_history_tokens(history);
     if force || current_tokens > hard_limit {
-        // 3A: Strip all remaining reasoning in history (and continuation reasoning items!)
-        for msg in history.iter_mut() {
+        let last_user_idx = history
+            .iter()
+            .rposition(|m| matches!(m, HistoryMessage::User { .. }));
+        // 3A: Strip all remaining reasoning in history (preserving Anthropic extended-thinking
+        // continuation blocks inside the active tool-use turn to avoid HTTP 400).
+        for (idx, msg) in history.iter_mut().enumerate() {
             if let HistoryMessage::Assistant {
                 reasoning,
                 continuation,
                 ..
             } = msg
             {
+                if is_active_anthropic_thinking_turn(idx, last_user_idx, continuation) {
+                    continue;
+                }
                 *reasoning = None;
                 strip_continuation_reasoning(continuation);
             }
@@ -351,6 +358,18 @@ fn has_continuation_reasoning(cont: &nola_types::ProviderContinuation) -> bool {
     cont.items.iter().any(is_reasoning_continuation_item)
 }
 
+fn is_active_anthropic_thinking_turn(
+    idx: usize,
+    last_user_idx: Option<usize>,
+    continuation: &Option<nola_types::ProviderContinuation>,
+) -> bool {
+    last_user_idx.is_some_and(|u| idx > u)
+        && continuation.as_ref().is_some_and(|c| {
+            c.protocol == nola_types::ModelProtocol::AnthropicMessages
+                && has_continuation_reasoning(c)
+        })
+}
+
 fn strip_continuation_reasoning(continuation: &mut Option<nola_types::ProviderContinuation>) {
     if let Some(cont) = continuation {
         if matches!(
@@ -384,10 +403,13 @@ fn truncate_massive_messages(history: &mut [HistoryMessage], target_tokens: usiz
     if history.is_empty() {
         return;
     }
+    let last_user_idx = history
+        .iter()
+        .rposition(|m| matches!(m, HistoryMessage::User { .. }));
     let per_msg_token_budget = (target_tokens / history.len().max(1)).max(128);
     // Conservative char budget (assuming worst-case ~2 chars/token for mixed CJK/ASCII)
     let max_chars = per_msg_token_budget.saturating_mul(2).max(256);
-    for msg in history.iter_mut() {
+    for (idx, msg) in history.iter_mut().enumerate() {
         if estimate_history_message_tokens(msg) <= per_msg_token_budget {
             continue;
         }
@@ -405,8 +427,10 @@ fn truncate_massive_messages(history: &mut [HistoryMessage], target_tokens: usiz
                 continuation,
                 ..
             } => {
-                *reasoning = None;
-                *continuation = None;
+                if !is_active_anthropic_thinking_turn(idx, last_user_idx, continuation) {
+                    *reasoning = None;
+                    *continuation = None;
+                }
                 if let Some(truncated) = head_tail_truncate(content, max_chars) {
                     *content = truncated;
                 }
@@ -818,6 +842,9 @@ fn run_tier1_micro_compaction(history: &mut [HistoryMessage], force: bool) -> us
     let mut micro_compacted_tools = 0usize;
 
     // --- Tier 1A-1: Prune stale `Assistant.reasoning` beyond the last 2 assistant turns ---
+    let last_user_idx = history
+        .iter()
+        .rposition(|m| matches!(m, HistoryMessage::User { .. }));
     let assistant_indices: Vec<usize> = history
         .iter()
         .enumerate()
@@ -833,6 +860,9 @@ fn run_tier1_micro_compaction(history: &mut [HistoryMessage], force: bool) -> us
             ..
         } = &mut history[idx]
         {
+            if is_active_anthropic_thinking_turn(idx, last_user_idx, continuation) {
+                continue;
+            }
             if reasoning.as_ref().is_some_and(|r| r.len() > 200) {
                 *reasoning = None;
                 strip_continuation_reasoning(continuation);

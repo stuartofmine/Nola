@@ -96,6 +96,8 @@ final class MacAttachmentPasteTextView: NSTextView {
     ) {
         let inputFont = preference.nsFont(size: 16 * fontScale)
         let fontChanged = appliedReadingFont != preference || appliedFontScale != fontScale || font != inputFont
+        // Never mutate NSTextView typography/typingAttributes mid-IME composition or on no-op updateNSView ticks.
+        guard fontChanged, !hasMarkedText() else { return }
         appliedReadingFont = preference
         appliedFontScale = fontScale
         font = inputFont
@@ -110,7 +112,7 @@ final class MacAttachmentPasteTextView: NSTextView {
         var marked = markedTextAttributes ?? [:]
         marked[.font] = inputFont
         markedTextAttributes = marked
-        if fontChanged, !hasMarkedText(), let storage = textStorage, storage.length > 0 {
+        if let storage = textStorage, storage.length > 0 {
             storage.addAttribute(.font, value: inputFont, range: NSRange(location: 0, length: storage.length))
             if let container = textContainer { layoutManager?.ensureLayout(for: container) }
             needsDisplay = true
@@ -494,6 +496,11 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isReplacingConversation, let textView = notification.object as? NSTextView else { return }
+            // Never push intermediate CJK/IME marked text into SwiftUI state (prevents draft churn & attribute reset mid-composition).
+            guard !textView.hasMarkedText() else {
+                pendingEdit = nil
+                return
+            }
             if let (old, range, replacement) = pendingEdit,
                (old as NSString).replacingCharacters(in: range, with: replacement) == textView.string {
                 pendingEdit = nil

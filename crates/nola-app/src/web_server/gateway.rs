@@ -375,9 +375,9 @@ pub(super) fn handle_gateway_route(
             } else {
                 "failed"
             };
-            // Stream live SSE responses chunk-by-chunk instead of buffering 16 MiB!
+            // Stream live SSE responses chunk-by-chunk with bounded backpressure so slow consumers cannot OOM host RAM.
             if ct.to_ascii_lowercase().starts_with("text/event-stream") {
-                let (tx, rx) = mpsc::channel::<Vec<u8>>();
+                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
                 let suite_c = Arc::clone(suite);
                 let attempt_id_c = attempt_id.clone();
                 let profile_id_c = profile_id.clone();

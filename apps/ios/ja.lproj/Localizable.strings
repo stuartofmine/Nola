@@ -2755,3 +2755,7 @@
 "chat.video.loading" = "動画を読み込み中…";
 "chat.video.load_failed" = "動画を読み込めませんでした";
 "chat.video.save_unsupported" = "この動画形式は写真に保存できません";
+"tools.notice.tool_updated" = "カスタムツールを更新しました。";
+"tools.sheet.edit_tool.title" = "カスタムツールを編集";
+"tools.action.edit" = "編集";
+"tools.action.save" = "保存";

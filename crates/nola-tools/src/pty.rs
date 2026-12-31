@@ -375,6 +375,7 @@ mod unix_pty {
             command: &str,
             program: &OsStr,
             args: &[OsString],
+            env_vars: &[(OsString, OsString)],
             cwd: PathBuf,
             cols: u16,
             rows: u16,
@@ -383,7 +384,31 @@ mod unix_pty {
             if !cwd.is_dir() {
                 return Err(format!("pty cwd is not a directory: {}", cwd.display()));
             }
-            let c_program = CString::new(program.as_bytes())
+            // Resolve program against child PATH before fork() so the child can call
+            // async-signal-safe execve() without setenv/unsetenv or PATH search after fork().
+            let resolved_program: OsString = {
+                let p = Path::new(program);
+                if p.components().count() > 1 {
+                    program.to_os_string()
+                } else {
+                    let path_val = env_vars
+                        .iter()
+                        .rev()
+                        .find(|(k, _)| k == OsStr::new("PATH"))
+                        .map(|(_, v)| v.as_os_str())
+                        .map(OsStr::to_os_string)
+                        .or_else(|| std::env::var_os("PATH"));
+                    path_val
+                        .and_then(|pv| {
+                            std::env::split_paths(&pv)
+                                .map(|dir| dir.join(program))
+                                .find(|cand| cand.is_file())
+                                .map(|cand| cand.into_os_string())
+                        })
+                        .unwrap_or_else(|| program.to_os_string())
+                }
+            };
+            let c_program = CString::new(resolved_program.as_bytes())
                 .map_err(|_| "program contains NUL byte".to_string())?;
             let mut c_args: Vec<CString> = Vec::with_capacity(args.len() + 1);
             c_args.push(c_program.clone());
@@ -397,23 +422,19 @@ mod unix_pty {
             argv.push(std::ptr::null());
             let c_cwd = CString::new(cwd.to_string_lossy().as_bytes())
                 .map_err(|_| "cwd contains NUL byte".to_string())?;
-            // Pre-allocate sensitive env names to scrub in child before execvp (async-signal-safe).
-            let scrub_envs: Vec<CString> = std::env::vars_os()
-                .filter_map(|(k, _)| {
-                    let ks = k.to_string_lossy();
-                    crate::browser::is_sensitive_env_key(&ks)
-                        .then(|| CString::new(k.as_bytes()).ok())
-                        .flatten()
-                })
-                .collect();
-            let safe_tmpdir_key = CString::new("TMPDIR").ok();
-            let safe_tmpdir_val = {
-                let current_tmp = std::env::var("TMPDIR").unwrap_or_default();
-                let current_path = Path::new(&current_tmp);
-                let safe = !current_tmp.is_empty()
-                    && (current_path.starts_with("/tmp") || current_path.starts_with("/private/tmp") || current_path.starts_with("/var/folders") || current_path.starts_with("/private/var/folders"));
-                if !safe { CString::new("/tmp").ok() } else { None }
-            };
+            // Pre-build the full null-terminated envp before fork() (100% POSIX async-signal-safe).
+            let mut c_envs: Vec<CString> = Vec::with_capacity(env_vars.len());
+            for (k, v) in env_vars {
+                let mut pair = Vec::with_capacity(k.as_bytes().len() + 1 + v.as_bytes().len());
+                pair.extend_from_slice(k.as_bytes());
+                pair.push(b'=');
+                pair.extend_from_slice(v.as_bytes());
+                if let Ok(cs) = CString::new(pair) {
+                    c_envs.push(cs);
+                }
+            }
+            let mut envp: Vec<*const libc::c_char> = c_envs.iter().map(|s| s.as_ptr()).collect();
+            envp.push(std::ptr::null());
 
             let mut master_fd: libc::c_int = -1;
             let mut slave_fd: libc::c_int = -1;
@@ -472,13 +493,7 @@ mod unix_pty {
                     if libc::chdir(c_cwd.as_ptr()) != 0 {
                         libc::_exit(126);
                     }
-                    for key in &scrub_envs {
-                        libc::unsetenv(key.as_ptr());
-                    }
-                    if let (Some(ref tk), Some(ref tv)) = (&safe_tmpdir_key, &safe_tmpdir_val) {
-                        libc::setenv(tk.as_ptr(), tv.as_ptr(), 1);
-                    }
-                    libc::execvp(c_program.as_ptr(), argv.as_ptr());
+                    libc::execve(c_program.as_ptr(), argv.as_ptr(), envp.as_ptr());
                     libc::_exit(127);
                 }
             }
@@ -731,7 +746,9 @@ fn build_pty_exec_command(
     sandbox_mode: SandboxMode,
     profile: PermissionProfile,
     network_allowed: bool,
-) -> Result<(OsString, Vec<OsString>), String> {
+    session_id: Option<&str>,
+) -> Result<(OsString, Vec<OsString>, Vec<(OsString, OsString)>), String> {
+    use crate::runtime_manager::{RuntimeEnvironmentSpec, RuntimeManager};
     let effective_mode = match sandbox_mode {
         SandboxMode::Auto => SandboxMode::from_env(),
         other => other,
@@ -750,26 +767,69 @@ fn build_pty_exec_command(
         SandboxMode::Auto => profile != PermissionProfile::AllowAll || !network_allowed,
     };
 
-    if !require_sandbox {
-        return Ok((
-            OsString::from("/bin/bash"),
-            vec![OsString::from("-lc"), OsString::from(command)],
-        ));
+    let (prepared, writable) = if require_sandbox {
+        RuntimeManager::prepare_sandboxed(session_id)?
+    } else {
+        (RuntimeManager::prepare(&RuntimeEnvironmentSpec::user_environment())?, Vec::new())
+    };
+
+    let mut env_map: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let ks = k.to_string_lossy();
+            !crate::browser::is_sensitive_env_key(&ks)
+                && !ks.starts_with("NOLA_")
+                && !prepared.env_remove.iter().any(|r| r.as_str() == ks.as_ref())
+        })
+        .collect();
+    for (k, v) in &prepared.env_set {
+        env_map.insert(OsString::from(k), OsString::from(v));
     }
 
-    // Always pass SandboxMode::Required so pty_exec fails closed if no OS sandbox backend
-    // is available rather than silently running unsandboxed in Cautious mode.
-    let cmd = crate::sandbox::build_shell_command(
-        command,
-        workspace_root,
-        cwd,
-        SandboxMode::Required,
-        profile,
-        network_allowed,
-    )?;
-    let program = cmd.get_program().to_os_string();
-    let args = cmd.get_args().map(|a| a.to_os_string()).collect();
-    Ok((program, args))
+    let (program, args) = if !require_sandbox {
+        (
+            OsString::from("/bin/bash"),
+            vec![OsString::from("-lc"), OsString::from(command)],
+        )
+    } else {
+        // Always pass SandboxMode::Required so pty_exec fails closed if no OS sandbox backend
+        // is available rather than silently running unsandboxed in Cautious mode.
+        let cmd = crate::sandbox::build_shell_command_with_env_root(
+            command,
+            workspace_root,
+            cwd,
+            SandboxMode::Required,
+            profile,
+            network_allowed,
+            &writable,
+        )?;
+        for (k, v) in cmd.get_envs() {
+            match v {
+                Some(val) => { env_map.insert(k.to_os_string(), val.to_os_string()); }
+                None => { env_map.remove(k); }
+            }
+        }
+        (
+            cmd.get_program().to_os_string(),
+            cmd.get_args().map(|a| a.to_os_string()).collect(),
+        )
+    };
+
+    let current_tmp = env_map
+        .get(OsStr::new("TMPDIR"))
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let current_path = Path::new(&current_tmp);
+    let safe_tmp = !current_tmp.is_empty()
+        && (current_path.starts_with("/tmp")
+            || current_path.starts_with("/private/tmp")
+            || current_path.starts_with("/var/folders")
+            || current_path.starts_with("/private/var/folders")
+            || writable.iter().any(|w| current_path.starts_with(w)));
+    if !safe_tmp {
+        env_map.insert(OsString::from("TMPDIR"), OsString::from("/tmp"));
+    }
+
+    Ok((program, args, env_map.into_iter().collect()))
 }
 
 /// Unified interactive PTY tool (`exec`, `write`, `read`, `screenshot`, `resize`, `list`, `close`).
@@ -873,15 +933,16 @@ impl ToolHandler for PtyExecTool {
                             None,
                         );
                     }
-                    let (exec_program, exec_args) = match build_pty_exec_command(
+                    let (exec_program, exec_args, exec_envs) = match build_pty_exec_command(
                         command,
                         &ctx.workspace_root,
                         &cwd,
                         ctx.sandbox_mode,
                         ctx.permission_profile,
                         ctx.network_allowed,
+                        owner,
                     ) {
-                        Ok(pair) => pair,
+                        Ok(triple) => triple,
                         Err(err) => {
                             return ToolExecutionResult::err_structured(
                                 "sandbox_required",
@@ -941,6 +1002,7 @@ impl ToolHandler for PtyExecTool {
                         command,
                         &exec_program,
                         &exec_args,
+                        &exec_envs,
                         cwd,
                         cols,
                         rows,

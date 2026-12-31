@@ -2905,3 +2905,7 @@
 "chat.video.loading" = "Loading video…";
 "chat.video.load_failed" = "Couldn’t load the video";
 "chat.video.save_unsupported" = "This video format cannot be saved to Photos";
+"tools.notice.tool_updated" = "Custom tool updated.";
+"tools.sheet.edit_tool.title" = "Edit Custom Tool";
+"tools.action.edit" = "Edit";
+"tools.action.save" = "Save";

@@ -2512,3 +2512,7 @@
 "chat.video.loading" = "جارٍ تحميل الفيديو…";
 "chat.video.load_failed" = "تعذر تحميل الفيديو";
 "chat.video.save_unsupported" = "لا يمكن حفظ تنسيق الفيديو هذا في الصور";
+"tools.notice.tool_updated" = "تم تحديث الأداة المخصصة.";
+"tools.sheet.edit_tool.title" = "تعديل الأداة المخصصة";
+"tools.action.edit" = "تعديل";
+"tools.action.save" = "حفظ";

@@ -746,6 +746,19 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
     let _write_guard = if is_mutation && !skips_global_write_mutex {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
     } else { None };
+    // Serialize duplicate concurrent retries of the same `request_id` even for commands that skip WRITE_MUTEX.
+    let _inflight_req_lock = if is_mutation && skips_global_write_mutex && !request_id.is_empty() {
+        static INFLIGHT_MUTEXES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>> = std::sync::OnceLock::new();
+        let table = INFLIGHT_MUTEXES.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        let mut map = table.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 256 {
+            map.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        Some(Arc::clone(map.entry(request_id.clone()).or_insert_with(|| Arc::new(Mutex::new(())))))
+    } else { None };
+    let _inflight_req_guard = _inflight_req_lock
+        .as_ref()
+        .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
 
     let payload_digest = if is_mutation && !request_id.is_empty() {
         Some(command_payload_digest(req))
@@ -800,10 +813,17 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                 let next_rev = if let Some(rev) = explicit_committed_rev {
                     rev
                 } else {
-                    let cur = store.get_kv("app_committed_revision").ok().flatten().and_then(|v| v.as_u64()).unwrap_or(0)
-                        + 1;
-                    let _ = store.set_kv("app_committed_revision", &json!(cur));
-                    cur
+                    store
+                        .with_write_tx(|tx| {
+                            let cur = tx
+                                .get_kv("app_committed_revision")?
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            tx.set_kv("app_committed_revision", &json!(cur))?;
+                            Ok(cur)
+                        })
+                        .unwrap_or(1)
                 };
                 json!({
                     "protocol_version": PROTOCOL_VERSION, "client_id": client_id, "request_id": request_id, "received_at": received_at,

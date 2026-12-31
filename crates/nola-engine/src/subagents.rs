@@ -254,13 +254,6 @@ impl SubagentManager {
         };
         let has_call_spec = call_spec.execution_backend.is_some() || call_spec.model_tier.is_some()
             || call_spec.model.is_some() || call_spec.reasoning_effort.is_some();
-        let resolved_target = crate::expert_executor::resolve_execution_target_for_owner(
-            Some(&ctx.session_id), &self.caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
-            expert_settings.and_then(expert_model_override),
-            reasoning_effort.or_else(|| expert_settings.and_then(expert_reasoning_effort)),
-            &ctx.workspace_root, ctx.network_allowed && policy.network_allowed, expert_settings.is_none(),
-        )?;
-        let caller = resolved_target.caller;
         let (notify_parent_inboxes, notify_default_inbox) = (Arc::clone(&self.parent_inboxes), Arc::clone(&self.default_parent_inbox));
 
         struct SlotReservationGuard<'a> { mgr: &'a SubagentManager, active: bool }
@@ -322,6 +315,25 @@ impl SubagentManager {
 
         let task_copy = acquire_task_copy(&ctx.workspace_root, &task_id, options.worktree, options.isolation.as_deref())?;
         let worktree_path = task_copy.as_ref().map(|copy| copy.work_dir().to_path_buf());
+        let effective_workspace = worktree_path.as_deref().unwrap_or(&ctx.workspace_root);
+        let resolved_target = match crate::expert_executor::resolve_execution_target_for_owner(
+            Some(&ctx.session_id), &self.caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
+            expert_settings.and_then(expert_model_override),
+            reasoning_effort.or_else(|| expert_settings.and_then(expert_reasoning_effort)),
+            effective_workspace, ctx.network_allowed && policy.network_allowed, expert_settings.is_none(),
+        ) {
+            Ok(target) => target,
+            Err(err) => {
+                if let Some(copy) = task_copy {
+                    match copy {
+                        TaskCopy::Git(tree) => { let _ = remove_task_worktree(&ctx.workspace_root, &tree.root, Some(&tree.branch)); }
+                        TaskCopy::Sandbox(iso) => { let _ = release_isolated_workspace(&iso); }
+                    }
+                }
+                return Err(err);
+            }
+        };
+        let caller = resolved_target.caller;
 
         let (cancel, timed_out, inbox) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
         let prompt_summary = {
@@ -436,11 +448,24 @@ impl SubagentManager {
         if !parent_sid_trimmed.is_empty() {
             policy.apply_durable_grants(&self.store, parent_sid_trimmed, &child_ctx.workspace_root);
         }
+        let expert_sets = expert_settings.map(crate::toolsets::expert_toolset_ids).unwrap_or_default();
         let allow_nested_spawn = child_depth.saturating_add(1) < effective_max_depth;
         if allow_nested_spawn {
+            let nested_tool_factory = if expert_sets.is_empty() {
+                tool_factory.clone()
+            } else {
+                let base_factory = tool_factory.clone();
+                let narrow_store = self.store.clone();
+                let narrow_sets = expert_sets.clone();
+                Some(Arc::new(move |ws: &Path| {
+                    let mut child_reg = base_factory.as_ref().map_or_else(ToolRegistry::with_builtin_tools, |f| f(ws));
+                    crate::toolsets::apply_active_toolsets(&narrow_store, &mut child_reg, &narrow_sets);
+                    child_reg
+                }) as Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync>)
+            };
             self.configure_parent_for(&session_id, ParentSessionConfig {
                 route: route.clone(), policy: policy.clone(), hooks: hooks.clone(),
-                parent_cancel: Some(Arc::clone(&cancel)), approval_callback: approval_callback.clone(), tool_factory: tool_factory.clone(),
+                parent_cancel: Some(Arc::clone(&cancel)), approval_callback: approval_callback.clone(), tool_factory: nested_tool_factory,
             });
             self.set_parent_inbox_for(&session_id, Arc::clone(&inbox));
         }
@@ -453,7 +478,6 @@ impl SubagentManager {
         let child_atif = self.atif_recorder.lock().unwrap().as_ref().map(|p| {
             p.spawn_subagent(format!("subagent-{task_id}"), session_id.clone(), role.clone(), route.model.clone(), &task_prompt)
         });
-        let expert_sets = expert_settings.map(crate::toolsets::expert_toolset_ids).unwrap_or_default();
         let (cluster_bus, cluster_blackboard) = (Arc::clone(&self.cluster_bus), Arc::clone(&self.cluster_blackboard));
         let (child_cluster_id, cleanup_cluster_id) = (resolved_cluster_id.clone(), resolved_cluster_id);
         let (mgr_for_child, mgr_for_cleanup, cleanup_session_id) = (Arc::clone(self), Arc::clone(self), session_id.clone());
@@ -467,14 +491,17 @@ impl SubagentManager {
                     _ => ForceToolSet::Auto,
                 };
                 let allow_nested_by_filter = allowed_tools.as_ref().is_none_or(|a| a.iter().any(|x| x == "*" || x == "spawn_agent"));
-                crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
-                register_cluster_tools(cluster_bus, cluster_blackboard, child_cluster_id, child_agent_id, &mut reg);
-                if allow_nested_spawn && allow_nested_by_filter {
-                    reg.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(&mgr_for_child) }));
-                    reg.register(Arc::new(TaskControlTool { mgr: Arc::clone(&mgr_for_child) }));
+                if reg.withheld.is_none() {
+                    register_cluster_tools(cluster_bus, cluster_blackboard, child_cluster_id, child_agent_id, &mut reg);
+                    if allow_nested_spawn && allow_nested_by_filter {
+                        reg.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(&mgr_for_child) }));
+                        reg.register(Arc::new(TaskControlTool { mgr: Arc::clone(&mgr_for_child) }));
+                    }
                 }
+                crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
                 if let Some(allow) = allowed_tools {
                     let mut filtered = ToolRegistry::default();
+                    filtered.withheld = reg.withheld.clone();
                     for spec in reg.all_specs() {
                         if allow.iter().any(|a| a == "*" || a == &spec.schema.name) {
                             if let Some(h) = reg.get(&spec.schema.name) { filtered.register(h); }
@@ -508,12 +535,14 @@ impl SubagentManager {
                     shell: Arc<nola_tools::ShellExecutionPipeline>,
                     pty: Arc<nola_tools::PtyManager>,
                     browser: Arc<nola_tools::BrowserManager>,
+                    lsp: Arc<nola_tools::LspPool>,
                 }
                 impl Drop for ChildSessionResourceGuard {
                     fn drop(&mut self) {
                         self.shell.close_for_conversation(&self.session_id);
                         self.pty.close_for_conversation(&self.session_id);
                         self.browser.close_for_conversation(&self.session_id);
+                        self.lsp.close_for_conversation(&self.session_id);
                     }
                 }
                 let _child_resource_guard = ChildSessionResourceGuard {
@@ -521,6 +550,7 @@ impl SubagentManager {
                     shell: Arc::clone(&child_ctx.shell),
                     pty: Arc::clone(&child_ctx.pty),
                     browser: Arc::clone(&child_ctx.browser),
+                    lsp: Arc::clone(&child_ctx.lsp),
                 };
                 struct CancelWatcherGuard { state: Arc<(Mutex<bool>, Condvar)> }
                 impl Drop for CancelWatcherGuard {

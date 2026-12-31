@@ -182,7 +182,9 @@ class NolaTailcatTransport internal constructor(
                 if (!foreground) park() else if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true) } }
                 lifecycle.addObserver(object : DefaultLifecycleObserver {
                     override fun onStart(owner: LifecycleOwner) {
-                        foreground = true; if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true) } }
+                        foreground = true
+                        AndroidHostReadGate.clearOfflineCooldown()
+                        if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true) } }
                     }
                     override fun onStop(owner: LifecycleOwner) = park()
                 })
@@ -216,6 +218,7 @@ class NolaTailcatTransport internal constructor(
 
     private fun scheduleNetworkRefresh() = synchronized(guard) {
         if (!foreground) return
+        AndroidHostReadGate.clearOfflineCooldown()
         networkRefreshJob?.cancel()
         networkRefreshJob = scope.launch {
             if (networkRefreshDebounceMs > 0) delay(networkRefreshDebounceMs)
@@ -261,8 +264,11 @@ class NolaTailcatTransport internal constructor(
                 val target = URI(endpoint)
                 request.url.protocol = io.ktor.http.URLProtocol.HTTP; request.url.host = target.host; request.url.port = target.port
             }
-            try { execute(request) } catch (e: ConnectException) {
-                if (endpoint != null && originalOrigin != null) invalidateEndpoint(originalOrigin, endpoint)
+            try { execute(request) } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (endpoint != null && originalOrigin != null && (e is IOException || AndroidHostReadGate.isOfflineException(e))) {
+                    invalidateEndpoint(originalOrigin, endpoint)
+                }
                 throw e
             }
         }

@@ -74,11 +74,12 @@ nonisolated public final class LogFileStore: @unchecked Sendable {
         let writeError: String?
     }
 
+    private let stateLock = NSLock()
     private var lastWriteError: String?
     private var failures: [String: (first: Date, last: Date, count: Int)] = [:]
 
     func failureSummary(_ key: String) -> String? {
-        queue.sync {
+        stateLock.withLock {
             let now = Date()
             let previous = failures[key]
             let first = previous?.first ?? now
@@ -151,31 +152,44 @@ nonisolated public final class LogFileStore: @unchecked Sendable {
         }
     }
 
+    private func clearFilesOnQueue(at url: URL) throws {
+        dispatchPrecondition(condition: .onQueue(queue))
+        stateLock.withLock { failures.removeAll() }
+        DispatchQueue.main.async { Logger.clearCaches() }
+        try checkDirectory(url)
+        var failure: Error?
+        for file in files(url) {
+            do {
+                if try info(file) != nil {
+                    guard unlink(file.path) == 0 else {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                }
+                guard try info(file) == nil else { throw CocoaError(.fileWriteUnknown) }
+            } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+        stateLock.withLock { lastWriteError = nil }
+    }
+
     func clearFiles(at url: URL) throws {
         try queue.sync {
-            failures.removeAll()
-            DispatchQueue.main.async { Logger.clearCaches() }
-            try checkDirectory(url)
-            var failure: Error?
-            for file in files(url) {
-                do {
-                    if try info(file) != nil {
-                        guard unlink(file.path) == 0 else {
-                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                        }
-                    }
-                    guard try info(file) == nil else { throw CocoaError(.fileWriteUnknown) }
-                } catch { failure = failure ?? error }
-            }
-            if let failure { throw failure }
-            lastWriteError = nil
+            try clearFilesOnQueue(at: url)
         }
     }
 
     public func clear() async throws {
-        try await Task.detached(priority: .utility) {
-            try self.clearFiles(at: self.logFileURL())
-        }.value
+        let url = logFileURL()
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    try self.clearFilesOnQueue(at: url)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     public func appendLine(_ line: String) {
@@ -207,18 +221,19 @@ nonisolated public final class LogFileStore: @unchecked Sendable {
             try handle.write(contentsOf: data)
             try handle.close()
         } catch {
-            lastWriteError = String(localized: "logs.lastWrite") + " " + Self.reason(error)
+            let msg = String(localized: "logs.lastWrite") + " " + Self.reason(error)
+            stateLock.withLock { lastWriteError = msg }
         }
     }
 
-    var writeError: String? { queue.sync { lastWriteError } }
+    var writeError: String? { stateLock.withLock { lastWriteError } }
 
     func snapshot(at url: URL, maxLines: Int, maxBytes: Int) throws -> Snapshot {
         let (data, attributes, warning) = try queue.sync {
             try checkDirectory(url)
             let attributes = try info(url)
             let data = try read(url, size: attributes?.size ?? 0, limit: maxBytes)
-            return (data, attributes, lastWriteError)
+            return (data, attributes, self.writeError)
         }
         let text = try decoded(data).split(whereSeparator: \Character.isNewline)
             .suffix(max(0, maxLines)).joined(separator: "\n")

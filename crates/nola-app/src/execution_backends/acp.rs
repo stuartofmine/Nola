@@ -235,7 +235,7 @@ fn start<'a>(agent: ExternalAgentId, bin_path: &Path, model: Option<&str>, folde
     let speaker = speaker(agent).ok_or("not an agent of this protocol")?;
     let spec = agent.spec();
     let mut cmd = build_windows_safe_command(bin_path);
-    apply_provider_execution_env(spec.canonical_id, &mut cmd);
+    apply_provider_execution_env(spec.canonical_id, &mut cmd)?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.args(speaker.args).args(&cached_agent_profile(spec.canonical_id).extra_args);
@@ -358,7 +358,8 @@ fn converse(
         answer => or_end!(answer),
     };
 
-    let servers: Vec<Value> = nola_tools.then(|| resolve_nola_mcp_bridge_command(workspace, db_path)).flatten().map(|(command, args)| {
+    // ACP passes `NOLA_MCP_CONVERSATION_ID` explicitly in `mcpServers[0].env`, keeping `mcp-serve` as the final arg.
+    let servers: Vec<Value> = nola_tools.then(|| resolve_nola_mcp_bridge_command(workspace, db_path, None)).flatten().map(|(command, args)| {
         let chat = conversation_id.map(str::trim).filter(|id| !id.is_empty());
         let env: Vec<Value> = chat.map(|id| json!({ "name": "NOLA_MCP_CONVERSATION_ID", "value": id })).into_iter().collect();
         json!({ "name": "nola", "command": command, "args": args, "env": env })

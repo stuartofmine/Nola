@@ -2512,3 +2512,7 @@
 "chat.video.loading" = "वीडियो लोड हो रहा है…";
 "chat.video.load_failed" = "वीडियो लोड नहीं किया जा सका";
 "chat.video.save_unsupported" = "यह वीडियो फ़ॉर्मेट Photos में सहेजा नहीं जा सकता";
+"tools.notice.tool_updated" = "कस्टम टूल अपडेट किया गया।";
+"tools.sheet.edit_tool.title" = "कस्टम टूल संपादित करें";
+"tools.action.edit" = "संपादित करें";
+"tools.action.save" = "सहेजें";

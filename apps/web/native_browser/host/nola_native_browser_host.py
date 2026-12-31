@@ -20,6 +20,7 @@ import threading
 import time
 from collections import deque
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -44,19 +45,36 @@ def _log(message: str) -> None:
         pass
 
 
-def _load_config() -> dict[str, Any]:
+def _load_config(*, prefer_disk: bool = False) -> dict[str, Any]:
     path = Path(os.getenv("NOLA_NATIVE_BROWSER_CONFIG") or DEFAULT_CONFIG_PATH)
     data: dict[str, Any] = {}
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8"))
-    server_url = os.getenv("NOLA_NATIVE_BROWSER_SERVER_URL") or data.get("server_url") or "http://127.0.0.1:5001"
-    token = os.getenv("NOLA_NATIVE_BROWSER_TOKEN") or data.get("token") or ""
-    host_id = os.getenv("NOLA_NATIVE_BROWSER_HOST_ID") or data.get("host_id") or "chrome-default"
+    if prefer_disk and data:
+        server_url = data.get("server_url") or os.getenv("NOLA_NATIVE_BROWSER_SERVER_URL") or "http://127.0.0.1:5001"
+        token = data.get("token") or os.getenv("NOLA_NATIVE_BROWSER_TOKEN") or ""
+        host_id = data.get("host_id") or os.getenv("NOLA_NATIVE_BROWSER_HOST_ID") or "chrome-default"
+    else:
+        server_url = os.getenv("NOLA_NATIVE_BROWSER_SERVER_URL") or data.get("server_url") or "http://127.0.0.1:5001"
+        token = os.getenv("NOLA_NATIVE_BROWSER_TOKEN") or data.get("token") or ""
+        host_id = os.getenv("NOLA_NATIVE_BROWSER_HOST_ID") or data.get("host_id") or "chrome-default"
     return {
         "server_url": str(server_url).rstrip("/"),
         "token": str(token),
         "host_id": str(host_id),
     }
+
+
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_RESULT_MAX_QUEUE_RETRIES = 6
 
 
 def _read_message() -> dict[str, Any] | None:
@@ -84,9 +102,10 @@ def _write_message(message: dict[str, Any]) -> None:
 
 
 def _post_json(config: dict[str, Any], path: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+    url = f"{config['server_url']}{path}"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
-        f"{config['server_url']}{path}",
+        url,
         data=body,
         headers={
             "Content-Type": "application/json",
@@ -94,7 +113,8 @@ def _post_json(config: dict[str, Any], path: str, payload: dict[str, Any], *, ti
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - local configured URL
+    opener = _NO_PROXY_OPENER if _is_loopback_url(url) else urllib.request.build_opener()
+    with opener.open(request, timeout=timeout) as response:  # noqa: S310 - local configured URL
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -117,14 +137,14 @@ class NativeBrowserHost:
             "result": result or {},
         }
         with self.results_lock:
-            self.pending_results.append(payload)
+            self.pending_results.append({"payload": payload, "failures": 0})
             while len(self.pending_results) > _RESULT_QUEUE_MAX:
                 dropped = self.pending_results.popleft()
-                _log(f"dropped stale result due to queue overflow command_id={dropped.get('command_id')}")
+                _log(f"dropped stale result due to queue overflow command_id={dropped.get('payload', {}).get('command_id')}")
 
     def _reload_config(self) -> None:
         try:
-            fresh = _load_config()
+            fresh = _load_config(prefer_disk=True)
             if fresh.get("token"):
                 if fresh != self.config:
                     _log(f"reloaded native browser config server_url={fresh.get('server_url')} host_id={fresh.get('host_id')}")
@@ -132,7 +152,8 @@ class NativeBrowserHost:
         except Exception as exc:  # noqa: BLE001
             _log(f"config reload failed: {exc}")
 
-    def _post_result_payload(self, payload: dict[str, Any]) -> bool:
+    def _post_result_payload(self, payload: dict[str, Any]) -> str:
+        """Returns 'ok', 'drop' (non-retryable 4xx), or 'retry' (transient error)."""
         for attempt in range(1, _RESULT_SEND_RETRIES + 1):
             try:
                 _post_json(
@@ -141,30 +162,68 @@ class NativeBrowserHost:
                     payload,
                     timeout=10,
                 )
-                return True
+                return "ok"
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+                if code in (401, 403):
+                    self._reload_config()
+                elif 400 <= code < 500 and code != 429:
+                    _log(f"result submit permanently rejected HTTP {code} command_id={payload.get('command_id')}; dropping")
+                    if code == 413 and payload.get("command_id"):
+                        compact_err = {
+                            "host_id": payload.get("host_id"),
+                            "instance_id": payload.get("instance_id"),
+                            "manifest_id": payload.get("manifest_id"),
+                            "command_id": payload.get("command_id"),
+                            "result": {
+                                "ok": False,
+                                "error": "browser result payload exceeded host HTTP body size limit (413)",
+                            },
+                        }
+                        try:
+                            _post_json(self.config, "/api/native-browser/host/result", compact_err, timeout=5)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return "drop"
+                if attempt >= _RESULT_SEND_RETRIES:
+                    _log(f"result submit failed HTTP {code} command_id={payload.get('command_id')}")
+                    return "retry"
+                delay = min(_RESULT_RETRY_BASE_SEC * (2 ** (attempt - 1)), 4.0)
+                time.sleep(delay)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 self._reload_config()
                 if attempt >= _RESULT_SEND_RETRIES:
                     _log(f"result submit failed command_id={payload.get('command_id')} error={exc}")
-                    return False
+                    return "retry"
                 delay = min(_RESULT_RETRY_BASE_SEC * (2 ** (attempt - 1)), 4.0)
                 time.sleep(delay)
             except Exception as exc:  # noqa: BLE001
                 _log(f"result submit unexpected error command_id={payload.get('command_id')} error={exc}")
-                return False
-        return False
+                return "drop"
+        return "retry"
 
     def _flush_pending_results(self, *, max_items: int = 16) -> None:
         sent = 0
         while sent < max_items:
             with self.results_lock:
-                payload = self.pending_results[0] if self.pending_results else None
-            if payload is None:
+                entry = self.pending_results[0] if self.pending_results else None
+            if entry is None:
                 return
-            if not self._post_result_payload(payload):
+            outcome = self._post_result_payload(entry["payload"])
+            if outcome == "retry":
+                entry["failures"] = int(entry.get("failures", 0)) + 1
+                if entry["failures"] >= _RESULT_MAX_QUEUE_RETRIES:
+                    _log(
+                        f"dropping result after {entry['failures']} flush failures "
+                        f"command_id={entry['payload'].get('command_id')}"
+                    )
+                    with self.results_lock:
+                        if self.pending_results and self.pending_results[0] is entry:
+                            self.pending_results.popleft()
+                    continue
                 return
             with self.results_lock:
-                if self.pending_results and self.pending_results[0] is payload:
+                if self.pending_results and self.pending_results[0] is entry:
                     self.pending_results.popleft()
             sent += 1
 

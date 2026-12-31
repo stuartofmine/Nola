@@ -50,19 +50,19 @@ fn is_zip_magic(bytes: &[u8]) -> bool {
 }
 
 fn check_binary_document_size(path: &Path, error_code: &str, label: &str) -> Result<u64, ToolExecutionResult> {
-    let meta = fs::metadata(path).map_err(|e| err_res(error_code, format!("cannot stat {label}: {e}")))?;
-    if meta.len() > MAX_BINARY_DOCUMENT_BYTES {
-        return Err(err_res(
-            "document_too_large",
-            format!("{label} exceeds {} MiB size limit ({} bytes)", MAX_BINARY_DOCUMENT_BYTES / (1024 * 1024), meta.len()),
-        ));
+    match crate::file_pipeline::open_regular_file_bounded(path, MAX_BINARY_DOCUMENT_BYTES) {
+        Ok((meta, _)) => Ok(meta.len()),
+        Err(crate::file_pipeline::BoundedReadError::TooLarge(m)) => Err(err_res("document_too_large", m)),
+        Err(err) => Err(err_res(error_code, format!("cannot inspect {label}: {}", err.into_message()))),
     }
-    Ok(meta.len())
 }
 
 fn read_binary_document_bytes(path: &Path, error_code: &str, label: &str) -> Result<Vec<u8>, ToolExecutionResult> {
-    check_binary_document_size(path, error_code, label)?;
-    fs::read(path).map_err(|e| err_res(error_code, format!("cannot read {label}: {e}")))
+    match crate::file_pipeline::read_regular_file_bounded(path, MAX_BINARY_DOCUMENT_BYTES) {
+        Ok((_, bytes)) => Ok(bytes),
+        Err(crate::file_pipeline::BoundedReadError::TooLarge(m)) => Err(err_res("document_too_large", m)),
+        Err(err) => Err(err_res(error_code, format!("cannot read {label}: {}", err.into_message()))),
+    }
 }
 
 fn open_office_zip<'a>(bytes: &'a [u8], label: &str) -> Result<zip::ZipArchive<Cursor<&'a [u8]>>, String> {
@@ -328,14 +328,21 @@ pub(crate) fn read_with_options(
 ) -> Option<ToolExecutionResult> {
     let ext = path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase);
     let mut header = [0u8; 16];
-    let header_len = fs::File::open(path).ok().and_then(|mut f| f.read(&mut header).ok()).unwrap_or(0);
-    let sniff_slice = if is_zip_magic(&header[..header_len])
-        && fs::metadata(path).map(|m| m.len() <= MAX_SNIFF_READ_BYTES).unwrap_or(false)
-    {
-        fs::read(path).unwrap_or_else(|_| header[..header_len].to_vec())
-    } else {
-        header[..header_len].to_vec()
+    let (header_len, sniff_slice) = match crate::file_pipeline::open_regular_file_bounded(path, u64::MAX) {
+        Ok((meta, mut f)) => {
+            let n = f.read(&mut header).unwrap_or(0);
+            let mut slice = header[..n].to_vec();
+            if is_zip_magic(&header[..n]) && meta.len() <= MAX_SNIFF_READ_BYTES {
+                let mut rest = Vec::new();
+                if f.take(MAX_SNIFF_READ_BYTES.saturating_sub(n as u64)).read_to_end(&mut rest).is_ok() {
+                    slice.extend_from_slice(&rest);
+                }
+            }
+            (n, slice)
+        }
+        Err(_) => (0, Vec::new()),
     };
+    let _ = header_len;
 
     let fmt = sniff_binary_format(&sniff_slice, ext.as_deref(), None)?;
     let search = if query.trim().is_empty() {
@@ -1570,9 +1577,10 @@ fn try_render_pdf_page_png(path: &Path, page: usize) -> Option<MediaAttachment> 
 }
 
 fn read_audio(path: &Path, sniffed_ext: &str) -> ToolExecutionResult {
-    let file = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) => return err_res("audio_open_error", format!("cannot open audio file: {e}")),
+    let (_, file) = match crate::file_pipeline::open_regular_file_bounded(path, MAX_BINARY_DOCUMENT_BYTES) {
+        Ok(pair) => pair,
+        Err(crate::file_pipeline::BoundedReadError::TooLarge(m)) => return err_res("document_too_large", m),
+        Err(e) => return err_res("audio_open_error", format!("cannot open audio file: {}", e.into_message())),
     };
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -1596,8 +1604,16 @@ fn read_audio(path: &Path, sniffed_ext: &str) -> ToolExecutionResult {
         Err(e) => return err_res("audio_decoder_error", format!("decoder init failed: {e}")),
     };
 
-    let (mut mono, max_samples, mut total_frames) = (Vec::<f32>::new(), (sample_rate as usize).saturating_mul(10), 0u64);
-    while let Ok(packet) = format.next_packet() {
+    const MAX_AUDIO_PACKETS: usize = 200_000;
+    let (mut mono, max_samples, mut total_frames, mut packets_read) = (
+        Vec::<f32>::new(),
+        (sample_rate as usize).saturating_mul(10),
+        0u64,
+        0usize,
+    );
+    while packets_read < MAX_AUDIO_PACKETS {
+        let Ok(packet) = format.next_packet() else { break; };
+        packets_read += 1;
         if packet.track_id() != track_id { continue; }
         if let Ok(decoded) = decoder.decode(&packet) {
             total_frames += decoded.frames() as u64;
@@ -1649,19 +1665,19 @@ fn read_audio(path: &Path, sniffed_ext: &str) -> ToolExecutionResult {
 }
 
 fn read_image(path: &Path, mime: &str) -> ToolExecutionResult {
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() > 20 * 1024 * 1024 {
-            return err_res("image_too_large", format!("image exceeds 20 MiB limit ({} bytes)", meta.len()));
-        }
-    }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) => return err_res("image_read_error", format!("cannot read image: {e}")),
+    const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+    let (_, bytes) = match crate::file_pipeline::read_regular_file_bounded(path, MAX_IMAGE_BYTES) {
+        Ok(pair) => pair,
+        Err(crate::file_pipeline::BoundedReadError::TooLarge(m)) => return err_res("image_too_large", m),
+        Err(e) => return err_res("image_read_error", format!("cannot read image: {}", e.into_message())),
     };
-    let dims = match image::load_from_memory(&bytes) {
-        Ok(img) => json!({"width": img.width(), "height": img.height()}),
-        Err(_) => Value::Null,
-    };
+    // Parse dimensions from image headers only (zero pixel allocation, preventing decompression bombs).
+    let dims = image::ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .map(|(w, h)| json!({"width": w, "height": h}))
+        .unwrap_or(Value::Null);
     let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
     let att = make_media_attachment(mime, filename.clone(), &bytes);
     ToolExecutionResult::ok_structured(
@@ -1672,9 +1688,10 @@ fn read_image(path: &Path, mime: &str) -> ToolExecutionResult {
 }
 
 fn read_video(path: &Path, mime: &str) -> ToolExecutionResult {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) => return err_res("video_read_error", format!("cannot stat video: {e}")),
+    const MAX_VIDEO_INLINE_BYTES: u64 = 20 * 1024 * 1024;
+    let (meta, _) = match crate::file_pipeline::open_regular_file_bounded(path, u64::MAX) {
+        Ok(pair) => pair,
+        Err(e) => return err_res("video_read_error", format!("cannot inspect video: {}", e.into_message())),
     };
     let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("video.mp4").to_string();
     let payload = json!({
@@ -1683,8 +1700,8 @@ fn read_video(path: &Path, mime: &str) -> ToolExecutionResult {
         "mime_type": mime,
         "bytes": meta.len(),
     });
-    if meta.len() <= 20 * 1024 * 1024 {
-        if let Ok(bytes) = fs::read(path) {
+    if meta.len() <= MAX_VIDEO_INLINE_BYTES {
+        if let Ok((_, bytes)) = crate::file_pipeline::read_regular_file_bounded(path, MAX_VIDEO_INLINE_BYTES) {
             let att = make_media_attachment(mime, filename.clone(), &bytes);
             return ToolExecutionResult::ok_structured(
                 payload,

@@ -256,8 +256,19 @@ pub fn cleanup_worktree_fanout(
         if keep_conversation_id.is_some_and(|keep| keep == member.conversation_id) {
             continue;
         }
-        // Cancel any active turn on this member conversation before removing its worktree.
-        let _ = crate::shared_conversation_runtime().request_cancel(&member.conversation_id);
+        // Cancel any active turn on this member conversation and wait briefly for it to exit
+        // before removing its worktree so active file writes/locks don't race deletion.
+        let runtime = crate::shared_conversation_runtime();
+        let _ = runtime.request_cancel(&member.conversation_id);
+        let stop_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runtime.is_conversation_active(&member.conversation_id)
+            && std::time::Instant::now() < stop_deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if runtime.is_conversation_active(&member.conversation_id) {
+            continue;
+        }
         if remove_task_worktree(&repo_root, Path::new(&member.worktree_path), Some(&member.branch)).is_ok() {
             member.cleaned_up = true;
             removed.push(member.conversation_id.clone());

@@ -414,7 +414,14 @@ private fun LazyListScope.memoryEntries(
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    itemsIndexed(entries) { index, value ->
+    val keyedEntries = buildList(entries.size) {
+        val seen = HashMap<String, Int>()
+        entries.forEachIndexed { idx, value ->
+            val occ = seen.merge(value, 1, Int::plus) ?: 1
+            add(Triple("$kind:$value#$occ", idx, value))
+        }
+    }
+    items(keyedEntries, key = { it.first }) { (_, index, value) ->
         Column(Modifier.nolaGroupItem(first = index == 0, last = false)) {
             IntelligenceEntryRow(value, { onEdit(kind, index, value) }, { onDelete(kind, index, value) })
             NolaGroupDivider()

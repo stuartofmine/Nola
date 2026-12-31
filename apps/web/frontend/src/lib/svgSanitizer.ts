@@ -11,8 +11,10 @@ const FORBIDDEN_ELEMENTS_RE =
     /<\s*(script|foreignobject|iframe|object|embed|applet|audio|video|meta|link|base|form|input|button|textarea|select)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>|<\s*(script|foreignobject|iframe|object|embed|applet|audio|video|meta|link|base|form|input|button|textarea|select)\b[^>]*\/?>/gi;
 
 const EVENT_HANDLER_ATTR_RE = /\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
-const DANGEROUS_HREF_RE =
-    /\s+(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript:|vbscript:|data:|https?:|\/\/)[^"]*"|'\s*(?:javascript:|vbscript:|data:|https?:|\/\/)[^']*'|[^\s>]*?(?:javascript:|vbscript:|data:|https?:|\/\/)[^\s>]*)/gi;
+// Strict allowlist for href/src/action attributes in inline SVG: only local `#fragment` references
+// are permitted (defeats entity-encoded `&#106;avascript:`, `data:`, and external fetches).
+const NON_FRAGMENT_HREF_RE =
+    /\s+(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"\s*(?!#)[^"]*"|'\s*(?!#)[^']*'|(?![#"'])[^\s>]+)/gi;
 const EXTERNAL_CSS_URL_RE = /url\(\s*['"]?\s*(?!#)[^)]+\)/gi;
 const CSS_IMPORT_RE = /@import\b[^;]*;?/gi;
 const CSS_EXPRESSION_RE = /expression\s*\([^)]*\)/gi;
@@ -26,10 +28,18 @@ export function sanitizeInlineSvg(raw: string): SanitizedSvg | null {
         .trim();
 
     const startIdx = trimmed.search(/<svg\b/i);
-    const endMatch = /<\/svg\s*>/i.exec(trimmed.slice(Math.max(0, startIdx)));
-    if (startIdx === -1 || !endMatch) return null;
+    if (startIdx === -1) return null;
+    // Match the LAST </svg> so valid nested <svg> diagrams are never truncated early.
+    const rest = trimmed.slice(startIdx);
+    let lastEndMatch: RegExpExecArray | null = null;
+    const closeRe = /<\/svg\s*>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = closeRe.exec(rest)) !== null) {
+        lastEndMatch = m;
+    }
+    if (!lastEndMatch) return null;
 
-    let svg = trimmed.slice(startIdx, startIdx + endMatch.index + endMatch[0].length);
+    let svg = rest.slice(0, lastEndMatch.index + lastEndMatch[0].length);
 
     // Strip forbidden tags iteratively to defeat nested tag tricks (e.g. <scr<script>ipt>)
     let prev = '';
@@ -40,7 +50,7 @@ export function sanitizeInlineSvg(raw: string): SanitizedSvg | null {
 
     svg = svg
         .replace(EVENT_HANDLER_ATTR_RE, '')
-        .replace(DANGEROUS_HREF_RE, '')
+        .replace(NON_FRAGMENT_HREF_RE, '')
         .replace(CSS_IMPORT_RE, '')
         .replace(EXTERNAL_CSS_URL_RE, 'none')
         .replace(CSS_EXPRESSION_RE, 'none');

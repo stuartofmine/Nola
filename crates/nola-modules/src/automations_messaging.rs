@@ -193,24 +193,68 @@ fn first_ptr_str(payload: &Value, ptrs: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn first_ptr_id_str(payload: &Value, ptrs: &[&str]) -> Option<String> {
+    first_ptr(payload, ptrs).and_then(|v| match v {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
 /// Parse an inbound webhook payload from Slack, Discord, Telegram, WeCom/WeChat,
 /// Feishu/Lark, DingTalk, WhatsApp Cloud API, Email relay, or generic JSON webhook.
 pub fn parse_inbound_webhook_payload(kind: &str, payload: &Value) -> Result<Value, String> {
     let norm_kind = kind.trim().to_ascii_lowercase();
-    let (txt_ptrs, ch_ptrs, user_ptrs): (&[&str], &[&str], &[&str]) = match norm_kind.as_str() {
-        "slack" => (&["/text", "/event/text"], &["/channel", "/event/channel"], &["/user_name", "/user", "/event/user"]),
-        "discord" => (&["/content", "/text"], &["/channel_id"], &["/author/username", "/username"]),
-        "telegram" => (&["/text", "/message/text"], &["/chat_id", "/message/chat/id"], &["/message/from/username", "/from"]),
-        "wechat" | "wecom" | "we_com" | "wechat_official" => (&["/text/content", "/Content", "/content", "/text"], &["/ChatId", "/chat_id", "/FromUserName"], &["/FromUserName", "/sender"]),
-        "feishu" | "lark" => (&["/event/message/content", "/content/text", "/text"], &["/event/message/chat_id", "/chat_id"], &["/event/sender/sender_id/open_id", "/sender"]),
-        "dingtalk" => (&["/text/content", "/text"], &["/conversationId", "/chat_id"], &["/senderNick", "/senderId"]),
+    // Always extract immutable platform sender IDs for `sender` (used by DM allowlist/pairing),
+    // keeping user-mutable display names strictly in `sender_name`.
+    let (txt_ptrs, ch_ptrs, user_id_ptrs, user_name_ptrs): (&[&str], &[&str], &[&str], &[&str]) = match norm_kind.as_str() {
+        "slack" => (
+            &["/text", "/event/text"],
+            &["/channel", "/event/channel"],
+            &["/event/user", "/user", "/user_id"],
+            &["/user_name"],
+        ),
+        "discord" => (
+            &["/content", "/text"],
+            &["/channel_id"],
+            &["/author/id", "/user_id"],
+            &["/author/username", "/username"],
+        ),
+        "telegram" => (
+            &["/text", "/message/text"],
+            &["/chat_id", "/message/chat/id"],
+            &["/message/from/id", "/from/id", "/from"],
+            &["/message/from/username", "/message/from/first_name"],
+        ),
+        "wechat" | "wecom" | "we_com" | "wechat_official" => (
+            &["/text/content", "/Content", "/content", "/text"],
+            &["/ChatId", "/chat_id", "/FromUserName"],
+            &["/FromUserName", "/sender"],
+            &["/sender_name"],
+        ),
+        "feishu" | "lark" => (
+            &["/event/message/content", "/content/text", "/text"],
+            &["/event/message/chat_id", "/chat_id"],
+            &["/event/sender/sender_id/open_id", "/event/sender/sender_id/user_id", "/sender"],
+            &["/sender_name"],
+        ),
+        "dingtalk" => (
+            &["/text/content", "/text"],
+            &["/conversationId", "/chat_id"],
+            &["/senderId", "/senderStaffId"],
+            &["/senderNick"],
+        ),
         "whatsapp" => (
             &["/entry/0/changes/0/value/messages/0/text/body", "/text/body", "/text"],
             &["/entry/0/changes/0/value/messages/0/from", "/from", "/chat_id"],
-            &["/entry/0/changes/0/value/contacts/0/profile/name", "/from"],
+            &["/entry/0/changes/0/value/messages/0/from", "/from"],
+            &["/entry/0/changes/0/value/contacts/0/profile/name"],
         ),
-        "email" => (&["/text", "/body", "/subject"], &["/from", "/reply_to", "/chat_id"], &["/from"]),
-        _ => (&["/text", "/content", "/message"], &["/chat_id", "/channel"], &["/sender", "/user"]),
+        "email" => (&["/text", "/body", "/subject"], &["/from", "/reply_to", "/chat_id"], &["/from"], &[]),
+        _ => (&["/text", "/content", "/message"], &["/chat_id", "/channel"], &["/sender_id", "/sender", "/user"], &["/sender_name"]),
     };
     let raw_text = first_ptr_str(payload, txt_ptrs).unwrap_or_default();
     let text = if matches!(norm_kind.as_str(), "feishu" | "lark") {
@@ -221,30 +265,25 @@ pub fn parse_inbound_webhook_payload(kind: &str, payload: &Value) -> Result<Valu
     } else {
         raw_text
     };
-    let chat_id = if norm_kind == "telegram" {
-        first_ptr(payload, ch_ptrs)
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                _ => String::new(),
-            })
-            .filter(|s| !s.is_empty())
-    } else {
-        first_ptr_str(payload, ch_ptrs)
-    };
-    let sender = first_ptr_str(payload, user_ptrs);
+    let chat_id = first_ptr_id_str(payload, ch_ptrs);
+    let sender = first_ptr_id_str(payload, user_id_ptrs);
+    let sender_name = first_ptr_str(payload, user_name_ptrs);
 
     if text.trim().is_empty() {
         return Err(format!("inbound '{norm_kind}' webhook payload missing text/content"));
     }
 
-    Ok(json!({
+    let mut out = json!({
         "kind": if norm_kind.is_empty() { "webhook" } else { norm_kind.as_str() },
         "text": text,
         "chat_id": chat_id,
         "sender": sender,
         "raw": payload
-    }))
+    });
+    if let Some(name) = sender_name {
+        out["sender_name"] = json!(name);
+    }
+    Ok(out)
 }
 
 /// Why a channel did not take a message. Most of them say so in the answer to a request that went well.
@@ -1307,9 +1346,10 @@ impl ToolHandler for MessagingManageTool {
                 let Ok(Some(ch)) = self.suite.get_record::<MessagingChannel>(KIND_MESSAGING, id) else {
                     return err_tool("not_found", format!("channel '{id}' not found"));
                 };
+                let vault = crate::scheduler::open_store_vault(&self.suite.store);
                 let resolved_secret = a.str("secret")
                     .map(ToString::to_string)
-                    .or_else(|| resolve_channel_secret(&self.suite.store, None, &ch.id));
+                    .or_else(|| resolve_channel_secret(&self.suite.store, vault.as_ref(), &ch.id));
                 match send_channel_message(&ch, a.str_or("text", ""), a.str("chat_id"), resolved_secret.as_deref()) {
                     Ok(res) => ok_json(res, format!("Delivered message to '{}'", ch.name)),
                     Err(e) => {
@@ -1329,6 +1369,12 @@ impl ToolHandler for MessagingManageTool {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+                let vault = crate::scheduler::open_store_vault(&self.suite.store);
+                if let Some(v) = vault.as_deref() {
+                    for key in channel_secret_vault_keys(id) {
+                        let _ = v.delete_secret(&key);
+                    }
+                }
                 let _ = self.suite.store.delete_kv(&format!("im_channel_config:{id}"));
                 let _ = self.suite.store.delete_kv(&format!("im_pairing_codes:{id}"));
                 for key in channel_secret_vault_keys(id) {

@@ -40,8 +40,7 @@ impl ScheduleZone {
             {
                 return FixedOffset::east_opt(0);
             }
-            let rest = if trimmed.len() >= 3
-                && (trimmed[..3].eq_ignore_ascii_case("utc") || trimmed[..3].eq_ignore_ascii_case("gmt"))
+            let rest = if trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("utc") || p.eq_ignore_ascii_case("gmt"))
             {
                 trimmed[3..].trim()
             } else {
@@ -57,7 +56,7 @@ impl ScheduleZone {
             };
             let (hours, mins) = if let Some((h, m)) = digits.split_once(':') {
                 (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)
-            } else if digits.len() == 4 {
+            } else if digits.len() == 4 && digits.is_ascii() {
                 (digits[..2].parse::<i32>().ok()?, digits[2..].parse::<i32>().ok()?)
             } else {
                 (digits.parse::<i32>().ok()?, 0)

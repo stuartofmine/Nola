@@ -2546,3 +2546,7 @@
 "chat.video.loading" = "동영상을 불러오는 중…";
 "chat.video.load_failed" = "동영상을 불러올 수 없습니다";
 "chat.video.save_unsupported" = "이 동영상 형식은 사진에 저장할 수 없습니다";
+"tools.notice.tool_updated" = "사용자 지정 도구가 업데이트되었습니다.";
+"tools.sheet.edit_tool.title" = "사용자 지정 도구 편집";
+"tools.action.edit" = "편집";
+"tools.action.save" = "저장";

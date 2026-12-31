@@ -511,7 +511,8 @@ where
     std::thread::Builder::new()
         .name("nola-goal-worker".into())
         .spawn(move || {
-            let suite = Arc::new(ModulesSuite::new(store.clone(), workspace_root, None));
+            let user_home = nola_tools::RuntimeManager::real_user_home();
+            let suite = Arc::new(ModulesSuite::new(store.clone(), workspace_root, user_home));
             while !shutdown.load(Ordering::Relaxed) {
                 let runnable = GoalWorker::find_runnable_goals(&store, now_ms());
                 if !runnable.is_empty() {

@@ -349,7 +349,27 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
         .as_ref()
         .map(|v| string_list(v, "scopes_supported"))
         .unwrap_or_default();
-    let prm_resource = prm.as_ref().and_then(|v| non_empty_str(v, "resource"));
+    let prm_resource = match prm.as_ref().and_then(|v| non_empty_str(v, "resource")) {
+        Some(res) => {
+            let parsed_res = Url::parse(&res)
+                .map_err(|e| McpError::OAuth(format!("invalid RFC 9728 resource '{res}': {e}")))?;
+            let same_origin = parsed_res.scheme() == parsed_server.scheme()
+                && parsed_res.host_str() == parsed_server.host_str()
+                && parsed_res.port_or_known_default() == parsed_server.port_or_known_default();
+            let res_path = parsed_res.path().trim_end_matches('/');
+            let srv_path = parsed_server.path().trim_end_matches('/');
+            let path_matches = res_path.is_empty()
+                || srv_path == res_path
+                || srv_path.starts_with(&format!("{res_path}/"));
+            if !same_origin || !path_matches {
+                return Err(McpError::OAuth(format!(
+                    "RFC 9728 protected resource '{res}' does not match MCP server '{parsed_server}'"
+                )));
+            }
+            Some(res)
+        }
+        None => None,
+    };
     let first_as = prm
         .as_ref()
         .and_then(|v| string_list(v, "authorization_servers").into_iter().next());
@@ -379,13 +399,30 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
         validate_oauth_url(reg, allow_loopback)?;
     }
 
-    let issuer = non_empty_str(&as_meta, "issuer")
-        .unwrap_or_else(|| auth_server_url.as_str().trim_end_matches('/').to_string());
+    let expected_issuer = auth_server_url.as_str().trim_end_matches('/');
+    let issuer = match non_empty_str(&as_meta, "issuer") {
+        Some(iss) => {
+            if iss.trim_end_matches('/') != expected_issuer {
+                return Err(McpError::OAuth(format!(
+                    "RFC 8414 issuer '{iss}' does not match authorization server '{expected_issuer}'"
+                )));
+            }
+            iss
+        }
+        None => expected_issuer.to_string(),
+    };
     let mut scopes_supported = string_list(&as_meta, "scopes_supported");
     if scopes_supported.is_empty() {
         scopes_supported = prm_scopes;
     }
     let code_challenge_methods_supported = string_list(&as_meta, "code_challenge_methods_supported");
+    if !code_challenge_methods_supported.is_empty()
+        && !code_challenge_methods_supported.iter().any(|m| m == "S256")
+    {
+        return Err(McpError::OAuth(
+            "authorization server metadata does not advertise required PKCE S256 support".into(),
+        ));
+    }
 
     Ok(OAuthMetadata {
         issuer,
@@ -701,18 +738,23 @@ where
     Ok(tokens)
 }
 
+fn shared_oauth_refresh_locks() -> &'static KeyedLocks {
+    static LOCKS: std::sync::OnceLock<KeyedLocks> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(KeyedLocks::new)
+}
+
 /// Manages PKCE generation, encrypted vault persistence, and single-flight token refresh.
 pub struct McpOAuthManager {
     vault: Arc<Vault>,
-    refresh_locks: KeyedLocks,
 }
 
 impl McpOAuthManager {
     pub fn new(vault: Arc<Vault>) -> Self {
-        Self {
-            vault,
-            refresh_locks: KeyedLocks::new(),
-        }
+        Self { vault }
+    }
+
+    fn lock_for(&self, server_id: &str) -> Arc<std::sync::Mutex<()>> {
+        shared_oauth_refresh_locks().lock_for(server_id)
     }
 
     pub fn generate_pkce() -> Result<PkceChallenge, McpError> {
@@ -744,7 +786,7 @@ impl McpOAuthManager {
     }
 
     pub fn store_tokens(&self, server_id: &str, tokens: &OAuthTokenSet) -> Result<(), McpError> {
-        let server_lock = self.refresh_locks.lock_for(server_id);
+        let server_lock = self.lock_for(server_id);
         let _guard = server_lock.lock().unwrap();
         self.store_tokens_unlocked(server_id, tokens)
     }
@@ -774,7 +816,7 @@ impl McpOAuthManager {
         }
 
         // Single-flight per-server lock so concurrent requests never double-spend a refresh token.
-        let server_lock = self.refresh_locks.lock_for(server_id);
+        let server_lock = self.lock_for(server_id);
         let _guard = server_lock.lock().unwrap();
 
         // Re-check after acquiring lock in case another caller just refreshed!

@@ -2542,10 +2542,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0, size <= maxVideoPreviewBytes else { throw URLError(.dataLengthExceedsMaximum) }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try? FileManager.default.removeItem(at: destination)
+        let staging = destination
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.moveItem(at: tempURL, to: staging)
+        guard Darwin.rename(staging.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        try FileManager.default.moveItem(at: tempURL, to: destination)
         return destination
     }
 

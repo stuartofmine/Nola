@@ -150,20 +150,26 @@ internal class ChatContinuity(
         }
     }
 
+    private val releaseScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val inFlightReleases = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun discard(token: HandoffLease, unconfirmed: Boolean = false) {
         // Detach synchronously so that a late heartbeat cannot reactivate this key.
         val shouldRelease = token.valid() || unconfirmed && token.unconfirmed()
         api.forgetHandoff(token)
         if (!shouldRelease) return
+        inFlightReleases.incrementAndGet()
         releasing.value = true
-        CoroutineScope(Dispatchers.IO).launch {
+        releaseScope.launch {
             try {
                 withTimeout(5_000) { api.changeHandoff(token, "release") }
             } catch (_: Exception) {
                 // Without a heartbeat the Host releases it within one TTL.
                 releaseFailed.value = true
             } finally {
-                releasing.value = false
+                if (inFlightReleases.decrementAndGet() <= 0) {
+                    releasing.value = false
+                }
             }
         }
     }

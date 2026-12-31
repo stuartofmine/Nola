@@ -359,6 +359,14 @@ pub enum BoundedReadError {
     Io(String),
 }
 
+impl std::fmt::Display for BoundedReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRegularFile(m) | Self::TooLarge(m) | Self::Io(m) => f.write_str(m),
+        }
+    }
+}
+
 impl BoundedReadError {
     pub(crate) fn into_message(self) -> String {
         match self {

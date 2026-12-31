@@ -581,6 +581,32 @@ internal fun canPreviewAttachmentUri(uriString: String): Boolean {
         trimmed.startsWith("content://", true) || trimmed.startsWith("file:", true) || trimmed.startsWith("/"))
 }
 
+private fun stageForFileProviderIfNeeded(context: Context, file: File): File {
+    val authority = "${context.packageName}.fileprovider"
+    if (runCatching { FileProvider.getUriForFile(context, authority, file) }.isSuccess) return file
+    val canonical = runCatching { file.canonicalFile }.getOrElse { file }
+    val noBackupRoot = runCatching { context.noBackupFilesDir.canonicalFile }.getOrNull()
+    val filesRoot = runCatching { context.filesDir.canonicalFile }.getOrNull()
+    val cacheRoot = runCatching { context.cacheDir.canonicalFile }.getOrNull()
+    val owned = listOfNotNull(noBackupRoot, filesRoot, cacheRoot)
+        .any { root -> canonical.path.startsWith(root.path + File.separator) }
+    if (!owned || !canonical.isFile) return file
+    val safeName = canonical.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "artifact" }
+    val keyHash = canonical.path.hashCode().toUInt().toString(16)
+    val exportDir = File(context.cacheDir, "export/opened-artifacts/$keyHash").apply { mkdirs() }
+    val staged = File(exportDir, safeName)
+    if (!staged.exists() || staged.length() != canonical.length() || staged.lastModified() < canonical.lastModified()) {
+        val part = File.createTempFile("open-", ".part", exportDir)
+        try {
+            canonical.inputStream().use { input -> part.outputStream().use { output -> input.copyTo(output) } }
+            part.renameTo(staged)
+        } finally {
+            if (part.exists()) part.delete()
+        }
+    }
+    return staged
+}
+
 internal fun openAttachmentPreview(context: Context, uriString: String, mimeType: String?, title: String) {
     val trimmed = uriString.trim()
     if (trimmed.isEmpty()) return
@@ -593,7 +619,8 @@ internal fun openAttachmentPreview(context: Context, uriString: String, mimeType
             trimmed.startsWith("content://", true) -> Uri.parse(trimmed)
             trimmed.startsWith("file:", true) || trimmed.startsWith("/") -> {
                 val path = localFilePathFromUri(trimmed) ?: return@runCatching
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+                val shareable = stageForFileProviderIfNeeded(context, File(path))
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareable)
             }
             else -> return@runCatching
         }

@@ -234,12 +234,19 @@ fn parse_agy_usage_json(v: &Value) -> Value {
 
     if let Some(rem) = min_remaining {
         let used = 100u64.saturating_sub(rem);
+        let reset_at_epoch = reset_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp());
         json!({
             "available": true,
             "source": "agy_usage_cli",
+            "allowed": rem > 0,
+            "limit_reached": rem == 0,
             "used_percent": used,
             "remaining_percent": rem,
-            "reset_at": reset_at,
+            "reset_at": reset_at_epoch,
+            "reset_time": reset_at,
             "summary": summary_parts.join(" | "),
             "buckets": buckets_out,
             "queried_at_ms": now_ms()
@@ -928,26 +935,56 @@ fn apply_real_user_env(cmd: &mut std::process::Command) {
     );
 }
 
-fn apply_provider_execution_env(backend: &str, cmd: &mut std::process::Command) {
+fn apply_provider_execution_env(backend: &str, cmd: &mut std::process::Command) -> Result<(), String> {
     let binding = cached_provider_env_binding(backend);
-    let spec = match binding.policy {
+    let resolved_overrides = cached_agent_resolved_env(backend);
+    match binding.policy {
         nola_tools::ExecutionEnvironmentPolicy::UserEnvironment => {
-            nola_tools::RuntimeEnvironmentSpec::user_environment()
+            let spec = nola_tools::RuntimeEnvironmentSpec::user_environment();
+            let _ = nola_tools::RuntimeManager::apply_to_command(cmd, &spec);
+            // Strip unrelated cross-provider secret env vars unless explicitly overridden for this backend.
+            let cross_provider_secrets: &[&str] = match backend {
+                "codex" => &["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "DEEPSEEK_API_KEY"],
+                "claude_code" => &["OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "DEEPSEEK_API_KEY"],
+                "antigravity" => &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"],
+                _ => &[],
+            };
+            for key in cross_provider_secrets {
+                if !resolved_overrides.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                    cmd.env_remove(key);
+                }
+            }
         }
-        nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent => {
-            nola_tools::RuntimeEnvironmentSpec::isolated_agent(Some(&format!("provider-{backend}")))
+        nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent
+        | nola_tools::ExecutionEnvironmentPolicy::PluginDedicated => {
+            let spec = match binding.policy {
+                nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent => {
+                    nola_tools::RuntimeEnvironmentSpec::isolated_agent(Some(&format!("provider-{backend}")))
+                }
+                _ => {
+                    let pid = binding.plugin_id.as_deref().unwrap_or(backend);
+                    nola_tools::RuntimeEnvironmentSpec::plugin_dedicated(pid, None)
+                }
+            };
+            // Clear all inherited host secrets and keep only a safe non-secret base allowlist.
+            cmd.env_clear();
+            for key in [
+                "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+                "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC", "WINDIR",
+            ] {
+                if let Some(val) = std::env::var_os(key) {
+                    cmd.env(key, val);
+                }
+            }
+            // Fail closed on isolation setup failure instead of silently downgrading to UserEnvironment.
+            nola_tools::RuntimeManager::apply_to_command(cmd, &spec)
+                .map_err(|e| format!("failed to prepare isolated execution environment for '{backend}': {e}"))?;
         }
-        nola_tools::ExecutionEnvironmentPolicy::PluginDedicated => {
-            let pid = binding.plugin_id.as_deref().unwrap_or(backend);
-            nola_tools::RuntimeEnvironmentSpec::plugin_dedicated(pid, None)
-        }
-    };
-    if nola_tools::RuntimeManager::apply_to_command(cmd, &spec).is_err() {
-        apply_real_user_env(cmd);
     }
-    for (k, v) in cached_agent_resolved_env(backend) {
+    for (k, v) in resolved_overrides {
         cmd.env(k, v);
     }
+    Ok(())
 }
 
 fn codex_home() -> Option<PathBuf> {
@@ -3926,7 +3963,9 @@ where
     let turn_policy = permissions.turn_policy();
 
     let mut cmd = build_windows_safe_command(bin_path);
-    apply_provider_execution_env("codex", &mut cmd);
+    if let Err(err) = apply_provider_execution_env("codex", &mut cmd) {
+        return CodexAppServerAttempt::Completed(Err(err));
+    }
     if enable_mcp_bridge {
         if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
             cmd.env("NOLA_MCP_CONVERSATION_ID", cid);
@@ -3968,7 +4007,7 @@ where
     }
     if enable_mcp_bridge {
         if let Some((nola_exe_str, mcp_args)) =
-            resolve_nola_mcp_bridge_command(workspace, db_path)
+            resolve_nola_mcp_bridge_command(workspace, db_path, conversation_id)
         {
             let args_toml = mcp_args
                 .iter()
@@ -4700,6 +4739,7 @@ fn toml_quote(s: &str) -> String {
 fn resolve_nola_mcp_bridge_command(
     workspace: &Path,
     db_path: Option<&Path>,
+    conversation_id: Option<&str>,
 ) -> Option<(String, Vec<String>)> {
     if std::env::var("NOLA_DISABLE_EXTERNAL_MCP_BRIDGE")
         .ok()
@@ -4746,6 +4786,10 @@ fn resolve_nola_mcp_bridge_command(
     mcp_args.push("--project".to_string());
     mcp_args.push(ws_str);
     mcp_args.push("mcp-serve".to_string());
+    if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        mcp_args.push("--conversation".to_string());
+        mcp_args.push(cid.to_string());
+    }
     Some((nola_exe_str, mcp_args))
 }
 
@@ -4762,7 +4806,7 @@ fn attach_nola_mcp_bridge(
     cmd: &mut std::process::Command,
     args: &mut Vec<String>,
 ) -> Option<TempMcpConfigGuard> {
-    let (nola_exe_str, mcp_args) = resolve_nola_mcp_bridge_command(workspace, db_path)?;
+    let (nola_exe_str, mcp_args) = resolve_nola_mcp_bridge_command(workspace, db_path, conversation_id)?;
     if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.env("NOLA_MCP_CONVERSATION_ID", cid);
     }
@@ -4950,7 +4994,7 @@ where
     let turn_policy = permissions.turn_policy();
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = build_windows_safe_command(&bin_path);
-    apply_provider_execution_env(&normalized, &mut cmd);
+    apply_provider_execution_env(&normalized, &mut cmd)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -5008,7 +5052,7 @@ where
         }
         if enable_mcp_bridge {
             if let Some((nola_exe_str, mcp_args)) =
-                resolve_nola_mcp_bridge_command(workspace, db_path)
+                resolve_nola_mcp_bridge_command(workspace, db_path, conversation_id)
             {
                 if let (Ok(q_exe), Ok(q_args)) = (
                     serde_json::to_string(&nola_exe_str),
@@ -5147,15 +5191,32 @@ where
     }
     input.close();
 
-    let leave_by = Instant::now() + EXIT_AFTER_OUTPUT;
+    let leave_by = if cancel.load(Ordering::Acquire) {
+        Instant::now()
+    } else {
+        Instant::now() + EXIT_AFTER_OUTPUT
+    };
+    let hard_kill_deadline = leave_by + Duration::from_secs(3);
     let mut told_to_exit = false;
     let status = loop {
         if let Some(status) = status { break status; }
         status = exit_status(&mut child)?;
         if status.is_none() {
-            if !told_to_exit && Instant::now() >= leave_by {
+            if !told_to_exit && (cancel.load(Ordering::Acquire) || Instant::now() >= leave_by) {
                 told_to_exit = true;
-                signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
+                let mut reaped_guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
+                if !*reaped_guard {
+                    terminate_child_process_group(child_pid, &mut child, true);
+                    *reaped_guard = true;
+                }
+                status = exit_status(&mut child)?;
+                if status.is_some() {
+                    continue;
+                }
+            }
+            if Instant::now() >= hard_kill_deadline {
+                let _ = child.kill();
+                break child.wait().map_err(|e| format!("failed to wait on external agent: {e}"))?;
             }
             std::thread::sleep(Duration::from_millis(10));
         }

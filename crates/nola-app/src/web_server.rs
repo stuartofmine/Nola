@@ -802,6 +802,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
     }
 
+    let is_public_api = matches!(
+        path,
+        "/api/health" | "/api/web/session" | "/api/web/login" | "/api/login"
+    ) || is_native_browser_host_route || is_inbound_webhook_route;
+
+    // Pre-check auth headers before buffering up to 64 MiB HTTP bodies so unauthenticated peers
+    // cannot force large memory allocations before being rejected with 401.
+    let has_explicit_auth_header = header_value(&req, "x-nola-mobile-auth").is_some()
+        || header_value(&req, "authorization").is_some();
+    let is_loopback_host_header = header_value(&req, "host").is_some_and(chatgpt_plan::is_loopback_host);
+    let pre_local_trust = !tailcat.ingress
+        && header_value(&req, "x-nola-relay-ingress") != Some("1")
+        && is_loopback_host_header
+        && compute_local_trust(loopback, env_token_override, raw_path, has_explicit_auth_header);
+    let has_cookie_header = header_value(&req, "cookie").is_some_and(|c| !c.trim().is_empty());
+    if !pre_local_trust
+        && path.starts_with("/api/")
+        && !is_public_api
+        && !is_worker_route
+        && !has_explicit_auth_header
+        && !has_cookie_header
+    {
+        let _ = respond_json(req, 401, &json!({"error": "unauthorized"}));
+        return;
+    }
+
     let raw_body = match read_raw_body(&mut req) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -814,10 +840,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         workers::handle_worker_route(req, &store, &method, path, &raw_body,None);
         return;
     }
-    let is_public_api = matches!(
-        path,
-        "/api/health" | "/api/web/session" | "/api/web/login" | "/api/login"
-    ) || is_native_browser_host_route || is_inbound_webhook_route;
 
     let (req_authenticated, replayed_mobile_nonce) = authenticate_request(
         &req,
@@ -2411,6 +2433,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Delete, p) if p.starts_with("/api/chat/conversations/") && p.contains("/queue/") => {
             let rest = p.trim_start_matches("/api/chat/conversations/");
             if let Some((conv_id, item_id)) = rest.split_once("/queue/") {
+                let conv_id = crate::runtime_state::resolve_canonical_session_id(&store, &percent_decode_path(conv_id));
+                let item_id = percent_decode_path(item_id);
                 core_err_msg(req, "conversation_queue_remove", json!({"conversation_id": conv_id, "item_id": item_id}));
             } else { return reply_err(req, 400, "invalid_queue_path", crypto_tok); }
         }

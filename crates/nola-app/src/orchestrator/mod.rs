@@ -459,17 +459,22 @@ fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>)
 
 /// Stop a run in the store. `gone` names a scheduler whose process no longer exists.
 fn stop_persisted_run(store: &Store, id: &str, gone: Option<&Value>) -> Result<Option<OrchestrationRun>, StoreError> {
-    stop_persisted_run_impl(store, id, gone, true)
+    stop_persisted_run_impl(store, id, gone, true).map(|opt| opt.map(|(run, _)| run))
+}
+
+fn stop_persisted_run_with_owner(store: &Store, id: &str) -> Result<Option<(OrchestrationRun, Option<Value>)>, StoreError> {
+    stop_persisted_run_impl(store, id, None, true)
 }
 
 fn stop_persisted_run_preserving_owner(store: &Store, id: &str, owner: &Value) -> Result<Option<OrchestrationRun>, StoreError> {
-    stop_persisted_run_impl(store, id, Some(owner), false)
+    stop_persisted_run_impl(store, id, Some(owner), false).map(|opt| opt.map(|(run, _)| run))
 }
 
-fn stop_persisted_run_impl(store: &Store, id: &str, gone: Option<&Value>, delete_owner: bool) -> Result<Option<OrchestrationRun>, StoreError> {
+fn stop_persisted_run_impl(store: &Store, id: &str, gone: Option<&Value>, delete_owner: bool) -> Result<Option<(OrchestrationRun, Option<Value>)>, StoreError> {
     store.with_write_tx(|tx| {
         let key = owner_key(id);
-        if gone.is_some() && tx.get_kv(&key)?.as_ref() != gone { return Ok(None); }
+        let existing_owner = tx.get_kv(&key)?;
+        if gone.is_some() && existing_owner.as_ref() != gone { return Ok(None); }
         if gone.is_some() && delete_owner { tx.delete_kv(&key)?; }
         let Some(mut run) = tx.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, id)? else { return Ok(None) };
         if run.status == OrchestrationRunStatus::Running {
@@ -490,7 +495,7 @@ fn stop_persisted_run_impl(store: &Store, id: &str, gone: Option<&Value>, delete
             }
             tx.put_module_record(KIND_ORCHESTRATION_RUN, id, &run)?;
         }
-        Ok(Some(run))
+        Ok(Some((run, existing_owner)))
     })
 }
 
@@ -502,7 +507,7 @@ pub(crate) struct RunScope<'a> { pub conversation: Option<&'a str>, pub workspac
 enum Followup { Queued(WorkItem, Option<Value>), RunIsStopping }
 
 pub struct ExternalAgentOrchestrator {
-    run_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    run_cancels: Mutex<HashMap<String, (Value, Arc<AtomicBool>)>>,
     backend_in_flight: Mutex<HashMap<String, usize>>,
 }
 
@@ -638,15 +643,15 @@ impl ExternalAgentOrchestrator {
 
     fn start_scheduler(&'static self, store: &Store, run_id: String, owner: Value) {
         if keeper::hand_over(store, &run_id, &owner) { return; }
-        let cancel = self.accept(&run_id);
+        let cancel = self.accept(&run_id, owner.clone());
         let store = store.clone();
         std::thread::spawn(move || self.run_scheduler_loop(store, run_id, owner, cancel));
     }
 
-    /// The flag that stops a run of this process.
-    fn accept(&self, run_id: &str) -> Arc<AtomicBool> {
+    /// The flag that stops a specific owner generation of a run in this process.
+    fn accept(&self, run_id: &str, owner: Value) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.to_owned(), Arc::clone(&cancel));
+        self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.to_owned(), (owner, Arc::clone(&cancel)));
         cancel
     }
 
@@ -655,9 +660,10 @@ impl ExternalAgentOrchestrator {
     pub(crate) fn close(&self, store: &Store) {
         let ours = || self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut stopping = Vec::new();
-        for (id, cancel) in ours() {
+        for (id, (registered_owner, cancel)) in ours() {
             // A run of another database is not ours to end.
             let Ok(Some(owner)) = store.get_kv(&owner_key(&id)) else { continue };
+            if owner != registered_owner { continue; }
             // Mark cancelled while preserving owner_key until workers actually exit and Ownership::drop cleans it up,
             // so concurrent follow-ups see RunIsStopping instead of racing in the same worktree.
             if let Err(error) = stop_persisted_run_preserving_owner(store, &id, &owner) {
@@ -755,9 +761,15 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn cancel_run(&self, store: &Store, run_id: &str) -> Result<Value, String> {
-        let run = stop_persisted_run(store, run_id, None).map_err(plain)?
+        let (run, cancelled_owner) = stop_persisted_run_with_owner(store, run_id).map_err(plain)?
             .ok_or_else(|| format!("orchestration run '{run_id}' not found"))?;
-        if let Some(flag) = self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).get(run_id) { flag.store(true, Ordering::Relaxed); }
+        if let Some(expected_owner) = cancelled_owner {
+            if let Some((registered_owner, flag)) = self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).get(run_id) {
+                if registered_owner == &expected_owner {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
         notify_scheduler();
         Ok(json!({"ok": true, "run": run}))
     }
@@ -868,27 +880,48 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn discard_work_branch(&self, store: &Store, work_id: &str) -> Result<WorkItem, String> {
-        let _merging = workspace::merge_guard(store);
-        let mut item = self.get_work_item(store, work_id).ok_or_else(|| format!("work item '{work_id}' not found"))?;
-        match item.status {
-            WorkItemStatus::Queued | WorkItemStatus::WaitingQuota | WorkItemStatus::Running | WorkItemStatus::Verifying =>
-                return Err(format!("cannot discard active work item '{work_id}' while {:?}; cancel the run first", item.status)),
-            WorkItemStatus::Merged => return Err("this result is already in the workspace. Undo it with Git instead".into()),
-            _ => {}
+        let deadline = Instant::now() + STOPPING_GRACE;
+        loop {
+            let epoch = current_epoch();
+            let still_stopping = {
+                let _merging = workspace::merge_guard(store);
+                let mut item = self.get_work_item(store, work_id).ok_or_else(|| format!("work item '{work_id}' not found"))?;
+                match item.status {
+                    WorkItemStatus::Queued | WorkItemStatus::WaitingQuota | WorkItemStatus::Running | WorkItemStatus::Verifying =>
+                        return Err(format!("cannot discard active work item '{work_id}' while {:?}; cancel the run first", item.status)),
+                    WorkItemStatus::Merged => return Err("this result is already in the workspace. Undo it with Git instead".into()),
+                    _ => {}
+                }
+                let run = self.get_run(store, &item.run_id).ok_or_else(|| format!("run '{}' not found", item.run_id))?;
+                let has_active_stopping_owner = run.status != OrchestrationRunStatus::Running
+                    && store
+                        .get_kv(&owner_key(&run.id))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|owner| crate::daemon::host_worker_alive(&owner) != Some(false));
+                if has_active_stopping_owner {
+                    true
+                } else {
+                    let items = self.list_work_items_for_run(store, &item.run_id);
+                    if let Some(user) = items.iter().find(|other| workspace::builds_on(&item, other, &items)) {
+                        return Err(format!("'{}' builds on this result. Merge or discard that task first", user.title));
+                    }
+                    workspace::release(Path::new(&run.workspace_root), &mut item);
+                    let item = update_item(store, work_id, |stored| {
+                        stored.status = WorkItemStatus::Discarded;
+                        (stored.worktree_path, stored.branch, stored.state) = (item.worktree_path.clone(), item.branch.clone(), item.state.clone());
+                        Ok(())
+                    })?;
+                    settle_notifications(store, &item.run_id);
+                    return Ok(item);
+                }
+            };
+            if still_stopping && Instant::now() < deadline {
+                wait_for_change(epoch, Duration::from_millis(100));
+            } else {
+                return Err("this run is still stopping. Try again in a moment".into());
+            }
         }
-        let items = self.list_work_items_for_run(store, &item.run_id);
-        if let Some(user) = items.iter().find(|other| workspace::builds_on(&item, other, &items)) {
-            return Err(format!("'{}' builds on this result. Merge or discard that task first", user.title));
-        }
-        let run = self.get_run(store, &item.run_id).ok_or_else(|| format!("run '{}' not found", item.run_id))?;
-        workspace::release(Path::new(&run.workspace_root), &mut item);
-        let item = update_item(store, work_id, |stored| {
-            stored.status = WorkItemStatus::Discarded;
-            (stored.worktree_path, stored.branch, stored.state) = (item.worktree_path.clone(), item.branch.clone(), item.state.clone());
-            Ok(())
-        })?;
-        settle_notifications(store, &item.run_id);
-        Ok(item)
     }
 }
 

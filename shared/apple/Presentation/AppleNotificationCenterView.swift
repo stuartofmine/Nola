@@ -202,14 +202,38 @@ struct AppleNotificationCenterView: View {
                         .accessibilityLabel(String(localized: "Clear Search"))
                 }
             }
-            List {
-                if needsAuthorizationAttention { authorizationSection }
-                if !inboxItems.isEmpty { Section(appleNotifText("mac.notifications.inbox", "Inbox")) { ForEach(inboxItems) { selectableRow($0) } } }
-                if !scheduledItems.isEmpty { Section(appleNotifText("mac.notifications.scheduled", "Scheduled")) { ForEach(scheduledItems) { selectableRow($0) } } }
-                if matchingItems.isEmpty, !store.isLoading {
-                    (showsEmptyState ? AnyView(macEmptyState) : AnyView(macCompactEmptyState)).listRowBackground(Color.clear)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    if needsAuthorizationAttention {
+                        authorizationSection
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(MacDesignColor.subtleFill))
+                    }
+                    if !inboxItems.isEmpty {
+                        Text(appleNotifText("mac.notifications.inbox", "Inbox"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 6)
+                        ForEach(inboxItems) { selectableRow($0) }
+                    }
+                    if !scheduledItems.isEmpty {
+                        Text(appleNotifText("mac.notifications.scheduled", "Scheduled"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 8)
+                        ForEach(scheduledItems) { selectableRow($0) }
+                    }
+                    if matchingItems.isEmpty, !store.isLoading {
+                        (showsEmptyState ? AnyView(macEmptyState) : AnyView(macCompactEmptyState))
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 20)
+                    }
                 }
-            }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                .padding(.vertical, 2)
+            }
         }.padding(12).background(MacDesignColor.sidebar)
     }
     private var authorizationSection: some View {

@@ -1033,7 +1033,9 @@ impl AutomationScheduler {
     }
 }
 
-fn open_scheduler_vault(store: &Store) -> Option<Arc<Vault>> {
+/// Shared SSOT helper for opening the store's Vault with the canonical `vault.json` default
+/// and process-wide shared cache/lock (`Vault::open_shared`).
+pub(crate) fn open_store_vault(store: &Store) -> Option<Arc<Vault>> {
     let vault_path = store
         .get_kv("nola_vault_path")
         .ok()
@@ -1049,9 +1051,13 @@ fn open_scheduler_vault(store: &Store) -> Option<Arc<Vault>> {
                 .database_path()
                 .ok()
                 .flatten()
-                .and_then(|p| p.parent().map(|d| d.join("vault.enc")))
+                .and_then(|p| p.parent().map(|d| d.join("vault.json")))
         })?;
-    Vault::open(vault_path).ok().map(Arc::new)
+    Vault::open_shared(&vault_path).ok()
+}
+
+fn open_scheduler_vault(store: &Store) -> Option<Arc<Vault>> {
+    open_store_vault(store)
 }
 
 /// Display, approval and both execution paths must resolve the same script and directory.

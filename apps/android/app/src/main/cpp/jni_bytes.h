@@ -37,17 +37,21 @@ class Bytes {
     JNIEnv* env;
     jbyteArray array;
     jbyte* pinned;
+    size_t len;
 
 public:
-    Bytes(JNIEnv* env, jbyteArray input) : env(env), array(input),
-        pinned(input ? env->GetByteArrayElements(input, nullptr) : nullptr) {}
+    Bytes(JNIEnv* env, jbyteArray input)
+        : env(env),
+          array(input),
+          pinned(input ? env->GetByteArrayElements(input, nullptr) : nullptr),
+          len(input && pinned ? static_cast<size_t>(env->GetArrayLength(input)) : 0) {}
     Bytes(const Bytes&) = delete;
     Bytes& operator=(const Bytes&) = delete;
     ~Bytes() {
         if (pinned) env->ReleaseByteArrayElements(array, pinned, JNI_ABORT);
     }
     const uint8_t* data() const { return reinterpret_cast<const uint8_t*>(pinned); }
-    size_t size() const { return static_cast<size_t>(env->GetArrayLength(array)); }
+    size_t size() const { return len; }
 };
 
 }  // namespace nola_jni

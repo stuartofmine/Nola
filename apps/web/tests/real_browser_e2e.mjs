@@ -2232,10 +2232,15 @@ async function prepareWorkerViews({ cdp, baseUrl, tmpDir, wsDir }, commandsOnly)
         input: ".timeout 5000\nINSERT INTO sessions(id,title,workspace_root,created_at_ms,updated_at_ms) VALUES('" +
             session + "','跨设备检查','" + wsDir.replaceAll("'", "''") + "'," + now + "," + now + ");\n",
     });
+    const allow = await fetch(baseUrl + '/api/chat/conversations/' + session + '/runtime-state', {
+        method: 'PATCH', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permission_profile: 'allow_all' }),
+    });
+    assert.ok(allow.ok, 'authorize external_mcp_bridge session for verify_work');
     const tool = (action, fields = {}) => {
         const message = { jsonrpc: '2.0', id: 1, method: 'tools/call',
             params: { name: 'verify_work', arguments: { action, ...fields } } };
-        const line = execFileSync(findNolaBin(), ['--db', db, '--project', wsDir, 'mcp-serve'], {
+        const line = execFileSync(findNolaBin(), ['--db', db, '--project', wsDir, 'mcp-serve', '--conversation', session], {
             cwd: tmpDir, env: { ...isolatedHostEnv(tmpDir), NOLA_HOME: tmpDir },
             input: JSON.stringify(message) + '\n', encoding: 'utf8', timeout: 45000, stdio: ['pipe', 'pipe', 'ignore'],
         });
@@ -3978,7 +3983,10 @@ test('Real Chrome E2E for first model setup and returning to an unsent draft', a
         await ready(query(configure));
         await fill('#chat-composer', draft);
         for (const mobile of [false, true]) {
-            if (mobile) await viewport(393, 852, true);
+            if (mobile) {
+                await viewport(393, 852, true);
+                await ready('innerWidth === 393 && ' + query('.phone-model .runtime-pill-trigger'));
+            }
             await ready(query(configure) + ' && !' + query('.suggestion-grid'));
             const size = mobile ? 'phone' : 'desktop';
             const setup = '.composer-send-btn[data-setup-model]';

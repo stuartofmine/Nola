@@ -319,13 +319,20 @@ private struct MacInspectorTextKit1Editor: NSViewRepresentable {
     }
 
     private func applyAppearance(to textView: NSTextView) {
+        if textView.isEditable != isEditable {
+            textView.isEditable = isEditable
+        }
+        // Never overwrite font/typingAttributes/markedTextAttributes while composing CJK/IME marked text.
+        guard !textView.hasMarkedText() else { return }
         let font = isMonospaced
             ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
             : NSFont.systemFont(ofSize: fontSize)
+        if textView.font == font && textView.textColor == .labelColor && textView.markedTextAttributes != nil {
+            return
+        }
         let textColor: NSColor = .labelColor
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
-        textView.isEditable = isEditable
         textView.font = font
         textView.textColor = textColor
         textView.insertionPointColor = textColor

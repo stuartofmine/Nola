@@ -151,12 +151,20 @@ impl McpManager {
         if self.is_explicitly_disconnected(server_id) {
             return false;
         }
-        self.connections
-            .lock()
-            .unwrap()
-            .get(server_id)
-            .map(|(_, c)| c.is_healthy())
-            .unwrap_or(false)
+        let mut stale = None;
+        let healthy = {
+            let mut guard = self.connections.lock().unwrap();
+            match guard.get(server_id) {
+                Some((_, c)) if c.is_healthy() => true,
+                Some(_) => {
+                    stale = guard.remove(server_id);
+                    false
+                }
+                None => false,
+            }
+        };
+        drop(stale);
+        healthy
     }
 
     fn is_explicitly_disconnected(&self, server_id: &str) -> bool {
@@ -183,13 +191,24 @@ impl McpManager {
                 "MCP server '{server_id}' was explicitly disconnected"
             )));
         }
-        let guard = self.connections.lock().unwrap();
-        match guard.get(server_id) {
-            Some((_, conn)) if conn.is_healthy() => Ok(Arc::clone(conn)),
-            _ => Err(McpError::Transport(format!(
-                "MCP server '{server_id}' is not connected"
-            ))),
-        }
+        let mut stale = None;
+        let res = {
+            let mut guard = self.connections.lock().unwrap();
+            match guard.get(server_id) {
+                Some((_, conn)) if conn.is_healthy() => Ok(Arc::clone(conn)),
+                Some(_) => {
+                    stale = guard.remove(server_id);
+                    Err(McpError::Transport(format!(
+                        "MCP server '{server_id}' is not connected"
+                    )))
+                }
+                None => Err(McpError::Transport(format!(
+                    "MCP server '{server_id}' is not connected"
+                ))),
+            }
+        };
+        drop(stale);
+        res
     }
 
     /// Connect (or reuse healthy pooled connection matching `connection_digest`) to an MCP server.
@@ -258,7 +277,9 @@ impl McpManager {
 
     /// List all resources exposed by an MCP server across `nextCursor` pages.
     pub fn list_resources(&self, cfg: &McpServerConfig) -> Result<Vec<McpResource>, McpError> {
-        self.connect(cfg)?.list_resources()
+        let res = self.connect(cfg)?.list_resources();
+        if let Err(ref err) = res { self.evict_if_transport_err(&cfg.id, err); }
+        res
     }
 
     /// List all resource templates exposed by an MCP server across `nextCursor` pages.
@@ -266,7 +287,9 @@ impl McpManager {
         &self,
         cfg: &McpServerConfig,
     ) -> Result<Vec<McpResourceTemplate>, McpError> {
-        self.connect(cfg)?.list_resource_templates()
+        let res = self.connect(cfg)?.list_resource_templates();
+        if let Err(ref err) = res { self.evict_if_transport_err(&cfg.id, err); }
+        res
     }
 
     /// Read a specific resource URI from an MCP server.
@@ -275,12 +298,16 @@ impl McpManager {
         cfg: &McpServerConfig,
         uri: &str,
     ) -> Result<Vec<McpResourceContent>, McpError> {
-        self.connect(cfg)?.read_resource(uri)
+        let res = self.connect(cfg)?.read_resource(uri);
+        if let Err(ref err) = res { self.evict_if_transport_err(&cfg.id, err); }
+        res
     }
 
     /// List all prompt templates exposed by an MCP server across `nextCursor` pages.
     pub fn list_prompts(&self, cfg: &McpServerConfig) -> Result<Vec<McpPrompt>, McpError> {
-        self.connect(cfg)?.list_prompts()
+        let res = self.connect(cfg)?.list_prompts();
+        if let Err(ref err) = res { self.evict_if_transport_err(&cfg.id, err); }
+        res
     }
 
     /// Render a prompt template from an MCP server.
@@ -290,7 +317,9 @@ impl McpManager {
         name: &str,
         arguments: Option<BTreeMap<String, String>>,
     ) -> Result<Vec<McpPromptMessage>, McpError> {
-        self.connect(cfg)?.get_prompt(name, arguments)
+        let res = self.connect(cfg)?.get_prompt(name, arguments);
+        if let Err(ref err) = res { self.evict_if_transport_err(&cfg.id, err); }
+        res
     }
 
     /// Limit the caller's wait. A timed-out worker keeps its slot until the transport returns.

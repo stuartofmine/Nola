@@ -86,9 +86,19 @@ struct ChatScrollViewOvershootClamp: UIViewRepresentable {
                     }
                 },
                 scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.startGlide() }
+                    MainActor.assumeIsolated {
+                        self?.scheduleClampCheck()
+                        self?.startGlide()
+                    }
+                },
+                scrollView.observe(\.adjustedContentInset, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated {
+                        self?.scheduleClampCheck()
+                        self?.startGlide()
+                    }
                 }
             ]
+            scheduleClampCheck()
             startGlide()
         }
 

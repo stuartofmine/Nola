@@ -494,13 +494,6 @@ internal fun ChatScreen(
             setShowConversations(false)
         }
     }
-    if (!dualPane && !showConversations && (handoff == null || handoff.blocked)) {
-        HandoffShield(handoff, ::returnToDirectory) {
-            chooseComputerConversation()
-            preferredComputer = handoff?.sourceHostId
-        }
-        return
-    }
 
     val editDraft by viewModel.messageEditDraft.collectAsStateWithLifecycle()
     val availableExperts by viewModel.conversationAgentDirectory.collectAsStateWithLifecycle()
@@ -2719,7 +2712,16 @@ internal fun ChatScreen(
                 (slideOutHorizontally(movement, targetOffsetX = { -it * navigationDirection / 8 }) + fadeOut(tween(160)))
             transition.using(null)
         }) { showingList ->
-            if (showingList) conversationListPane() else activeChatPane()
+            if (showingList) {
+                conversationListPane()
+            } else if (handoff == null || handoff.blocked) {
+                HandoffShield(handoff, ::returnToDirectory) {
+                    chooseComputerConversation()
+                    preferredComputer = handoff?.sourceHostId
+                }
+            } else {
+                activeChatPane()
+            }
         }
     }
 
@@ -3079,11 +3081,14 @@ internal fun ChatTranscript(
     LaunchedEffect(listState) { snapshotFlow { listState.layoutInfo }.collect { holdReply(it) } }
 
     // Follow measured overflow frame by frame.
-    LaunchedEffect(listState, state.compactionSourceStatus, live, rows.endsWithQuestion) {
+    val hasPendingPermission by rememberUpdatedState(
+        state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null
+    )
+    LaunchedEffect(listState, state.compactionSourceStatus, live, rows.endsWithQuestion, hasPendingPermission) {
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
         fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward &&
-            (moves || rows.endsWithQuestion || state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null)
+            (moves || rows.endsWithQuestion || hasPendingPermission)
 
         snapshotFlow { if (shouldFollow()) listState.layoutInfo else null }
             .conflate()
@@ -5423,8 +5428,8 @@ private fun V2WorkspaceReviewSheet(
             }
             review.error?.let { item { Text(it, inset, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) } }
             if (changes != null) changedFiles(changes.groups, opened)
-            else if (review.patches.isNotBlank()) items(diffBlocks(review.patches)) { DiffText(it.second) }
-            else if (review.files.isNotEmpty()) items(review.files) { file ->
+            else if (review.patches.isNotBlank()) items(diffBlocks(review.patches), key = { "patch:${it.first}" }) { DiffText(it.second) }
+            else if (review.files.isNotEmpty()) items(review.files, key = { "file:${it.path}" }) { file ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(if (file.isFolder) NolaIcons.Folder else NolaIcons.File, null, Modifier.size(16.dp), tint = muted)
                     Text(file.path, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

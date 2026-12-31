@@ -2769,3 +2769,7 @@
 "chat.video.loading" = "Загрузка видео…";
 "chat.video.load_failed" = "Не удалось загрузить видео";
 "chat.video.save_unsupported" = "Этот формат видео нельзя сохранить в «Фото»";
+"tools.notice.tool_updated" = "Пользовательский инструмент обновлён.";
+"tools.sheet.edit_tool.title" = "Редактировать пользовательский инструмент";
+"tools.action.edit" = "Изменить";
+"tools.action.save" = "Сохранить";

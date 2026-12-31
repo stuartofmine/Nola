@@ -86,6 +86,7 @@ pub struct TuiLaunchOptions {
     pub model: Option<String>,
     pub endpoint: Option<String>,
     pub permission_profile: Option<PermissionProfile>,
+    pub network_policy: Option<String>,
     pub yes: bool,
     pub resume: bool,
     pub session_id: Option<String>,
@@ -393,12 +394,42 @@ impl ComposerState {
         self.history_idx = None;
     }
 
+    fn prev_grapheme_start(&self) -> Option<usize> {
+        if self.cursor == 0 {
+            return None;
+        }
+        let target = self.cursor.min(self.buffer.len());
+        let mut off = 0usize;
+        let mut prev = 0usize;
+        while off < target {
+            prev = off;
+            let (clen, _) = next_grapheme_cluster_width(&self.buffer[off..]);
+            if clen == 0 {
+                break;
+            }
+            off = (off + clen).min(self.buffer.len());
+        }
+        Some(prev)
+    }
+
+    fn next_grapheme_end(&self) -> Option<usize> {
+        let cur = self.cursor.min(self.buffer.len());
+        if cur >= self.buffer.len() {
+            return None;
+        }
+        let (clen, _) = next_grapheme_cluster_width(&self.buffer[cur..]);
+        if clen == 0 {
+            return None;
+        }
+        Some((cur + clen).min(self.buffer.len()))
+    }
+
     fn move_left(&mut self) {
-        if let Some((idx, _)) = self.buffer[..self.cursor].char_indices().next_back() { self.cursor = idx; }
+        if let Some(idx) = self.prev_grapheme_start() { self.cursor = idx; }
     }
 
     fn move_right(&mut self) {
-        if let Some(ch) = self.buffer[self.cursor..].chars().next() { self.cursor += ch.len_utf8(); }
+        if let Some(idx) = self.next_grapheme_end() { self.cursor = idx; }
     }
 
     fn move_home(&mut self) { self.cursor = 0; }
@@ -456,20 +487,21 @@ impl ComposerState {
             let mut off = 0usize;
             while off < logical.len() {
                 let abs_idx = logical_start + off;
-                if !placed && abs_idx == clamped_cursor {
-                    cur_row = spans.len();
-                    cur_col = seg_w;
-                    placed = true;
-                }
                 let (clen, cw) = next_grapheme_cluster_width(&logical[off..]);
                 if clen == 0 {
                     break;
+                }
+                let cursor_in_cluster = abs_idx <= clamped_cursor && clamped_cursor < abs_idx + clen;
+                if !placed && cursor_in_cluster {
+                    cur_row = spans.len();
+                    cur_col = seg_w;
+                    placed = true;
                 }
                 if seg_w + cw > width && seg_w > 0 {
                     spans.push((seg_start, abs_idx));
                     seg_start = abs_idx;
                     seg_w = 0;
-                    if placed && cur_row + 1 == spans.len() && abs_idx == clamped_cursor {
+                    if placed && cur_row + 1 == spans.len() && cursor_in_cluster {
                         cur_row = spans.len();
                         cur_col = 0;
                     }
@@ -517,7 +549,7 @@ impl ComposerState {
     }
 
     fn backspace(&mut self) {
-        if let Some((idx, _)) = self.buffer[..self.cursor].char_indices().next_back() {
+        if let Some(idx) = self.prev_grapheme_start() {
             self.buffer.drain(idx..self.cursor);
             self.cursor = idx;
             self.history_idx = None;
@@ -525,8 +557,8 @@ impl ComposerState {
     }
 
     fn delete(&mut self) {
-        if let Some(ch) = self.buffer[self.cursor..].chars().next() {
-            self.buffer.drain(self.cursor..self.cursor + ch.len_utf8());
+        if let Some(end) = self.next_grapheme_end() {
+            self.buffer.drain(self.cursor..end);
             self.history_idx = None;
         }
     }
@@ -673,18 +705,19 @@ fn layout_multiline_composer(buffer: &str, cursor: usize, avail: usize, max_visi
         let (mut cur_line, mut cur_w, mut rel_idx) = (String::new(), 0usize, 0usize);
         while rel_idx < logical.len() {
             let abs_idx = logical_start + rel_idx;
-            if !placed && abs_idx == clamped_cursor {
-                (abs_row, abs_col, placed) = (all_lines.len(), cur_w, true);
-            }
             let (clen, cw) = next_grapheme_cluster_width(&logical[rel_idx..]);
             if clen == 0 { break; }
+            let cursor_in_cluster = abs_idx <= clamped_cursor && clamped_cursor < abs_idx + clen;
+            if !placed && cursor_in_cluster {
+                (abs_row, abs_col, placed) = (all_lines.len(), cur_w, true);
+            }
             let cluster = &logical[rel_idx..rel_idx + clen];
             rel_idx += clen;
             if cluster == "\r" { continue; }
             if cur_w + cw > width && cur_w > 0 {
                 all_lines.push(std::mem::take(&mut cur_line));
                 cur_w = 0;
-                if placed && abs_row + 1 == all_lines.len() && abs_idx == clamped_cursor {
+                if placed && abs_row + 1 == all_lines.len() && cursor_in_cluster {
                     (abs_row, abs_col) = (all_lines.len(), 0);
                 }
             }
@@ -1943,9 +1976,13 @@ impl TuiApp {
         } else {
             self.cancel.store(true, Ordering::SeqCst);
         }
+        if let Some(shell_cancel) = self.user_shell.take() {
+            shell_cancel.store(true, Ordering::SeqCst);
+        }
         self.clear_session_modals();
         self.ctx.pty.close_all();
         self.ctx.shell.close_for_conversation(&self.session_id);
+        self.ctx.lsp.close_for_conversation(&self.session_id);
     }
 
     fn current_plan_mode(&self) -> bool { self.cached_plan_mode }
@@ -6223,7 +6260,11 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         .or_else(|| std::env::var("NOLA_PERMISSION_PROFILE").ok().and_then(|s| PermissionProfile::parse_strict(&s).ok()))
         .or_else(|| launch.yes.then_some(PermissionProfile::AllowAll));
     let startup_turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, None, None, explicit_cli_profile);
-    let network_allowed = startup_turn_policy.network_allowed;
+    let cli_network_denied = launch
+        .network_policy
+        .as_deref()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("deny"));
+    let network_allowed = startup_turn_policy.network_allowed && !cli_network_denied;
     let mut base_policy = EffectivePolicy::load(workspace, suite.user_home.as_deref(), workspace_trusted, explicit_cli_profile, network_allowed);
     crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
     if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::default() && startup_turn_policy.effective_permission_profile != PermissionProfile::default() {
@@ -6318,6 +6359,8 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     {
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&terminate_signal));
         let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&terminate_signal));
+        let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancel));
+        let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&cancel));
     }
     let initial_plan_mode = is_plan_mode(&store, &session_id);
     base_policy.plan_mode = initial_plan_mode;

@@ -241,7 +241,7 @@ pub(super) struct DeviceToolProxy {
     pub(super) host_id: String,
     pub(super) client_id: String,
     pub(super) capability: String,
-    pub(super) tx: mpsc::Sender<Vec<u8>>,
+    pub(super) tx: mpsc::SyncSender<Vec<u8>>,
     pub(super) pending: Arc<InteractionHub>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) crypto_tok: Option<String>,
@@ -334,7 +334,7 @@ impl ToolHandler for DeviceToolProxy {
         );
         let _ = self
             .tx
-            .send(encode_sse_frame(&frame, self.crypto_tok.as_deref()));
+            .try_send(encode_sse_frame(&frame, self.crypto_tok.as_deref()));
 
         let deadline = Instant::now() + Duration::from_secs(120);
         let resolved = loop {

@@ -1238,7 +1238,7 @@
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
     .restart-hint { margin: 6px 0 0; font-size: .8125rem; color: var(--warning); }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
-    .storage-card h2 { font-size: .875rem; }
+    .storage-card h2 { font-size: var(--text-section); }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
     .default-model-picker {

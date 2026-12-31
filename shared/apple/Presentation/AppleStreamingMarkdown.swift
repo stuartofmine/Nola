@@ -11,13 +11,19 @@ import UIKit
 #endif
 
 nonisolated enum AppleVideoFile {
-    /// Whether this is a video that the system can play. It cannot play WebM, which opens like any other file.
+    private static let supportedExtensions: Set<String> = ["mp4", "m4v", "mov"]
+    private static let supportedMimeTypes: Set<String> = ["video/mp4", "video/quicktime", "video/x-m4v"]
+
+    /// Whether this is a video that AVKit can play. Unsupported containers (WebM, MKV, OGG, AVI, FLV)
+    /// open as regular files instead of mounting a broken AVPlayer.
     static func plays(_ place: String, mimeType: String?) -> Bool {
-        let type = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let type = mimeType?.split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let name = place.split(separator: "?").first.map(String.init) ?? ""
         let ending = (name.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased()
-        if type.contains("webm") || ending == "webm" { return false }
-        return type.isEmpty ? ["mp4", "m4v", "mov"].contains(ending) : type.hasPrefix("video/")
+        if !ending.isEmpty && !supportedExtensions.contains(ending) { return false }
+        if !type.isEmpty { return supportedMimeTypes.contains(type) }
+        return supportedExtensions.contains(ending)
     }
 }
 

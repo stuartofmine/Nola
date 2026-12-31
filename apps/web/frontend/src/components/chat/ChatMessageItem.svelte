@@ -355,7 +355,7 @@
     {#if confirmingEdit && msg.role === 'user'}
         <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
             <label>{t($locale, 'chatInspector.editTruncateConfirm')}
-                <textarea class="inline-edit-textarea" dir="auto" bind:this={editTextarea} bind:value={editText} rows="4" disabled={sending} oncompositionend={() => (editCompositionEndMs = Date.now())} onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); oncancelEdit(); } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isImeComposingKeyEvent(e, editCompositionEndMs) && !sending && (editText.trim() || msg.attachments?.length)) { e.preventDefault(); onconfirmEdit(msg, editText); } }}></textarea>
+                <textarea class="inline-edit-textarea" dir="auto" bind:this={editTextarea} bind:value={editText} rows="4" disabled={sending} oncompositionend={() => (editCompositionEndMs = Date.now())} onkeydown={e => { if (e.key === 'Escape' && !isImeComposingKeyEvent(e, editCompositionEndMs)) { e.preventDefault(); oncancelEdit(); } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isImeComposingKeyEvent(e, editCompositionEndMs) && !sending && (editText.trim() || msg.attachments?.length)) { e.preventDefault(); onconfirmEdit(msg, editText); } }}></textarea>
             </label>
             <div class="inline-confirm-actions">
                 <button type="button" class="primary compact-action" disabled={sending || (!editText.trim() && !msg.attachments?.length)} onclick={() => onconfirmEdit(msg, editText)}>{t($locale, 'shell.confirm')}</button>

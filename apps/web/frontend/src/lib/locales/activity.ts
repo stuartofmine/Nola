@@ -36,7 +36,6 @@ const entries: Record<string, Translations> = {
     "activity.briefings.tag.focus": ["关注","Focus","Fokus","Destacado","À suivre","注目","Важное","關注","주목","Foco","تركيز","Focus","फ़ोकस","Fokus"],
     "activity.count_items": ["{count} 项","{count}","{count}","{count}","{count}","{count} 件","{count}","{count} 項","{count}건","{count}","{count} عناصر","{count}","{count} आइटम","{count}"],
     "activity.action.open": ["打开","Open","Öffnen","Abrir","Ouvrir","開く","Открыть","開啟","열기","Abrir","فتح","Apri","खोलें","Buka"],
-    "activity.agent": ["智能体","Agent","Agent","Agente","Agent","エージェント","Агент","代理","에이전트","Agente","الوكيل","Agente","एजेंट","Agen"],
     "activity.loadMore": ["加载更多","Load more","Mehr laden","Cargar más","Charger plus","さらに読み込む","Загрузить ещё","載入更多","더 보기","Carregar mais","تحميل المزيد","Carica altro","और लोड करें","Muat lebih banyak"],
     "activity.openSource": ["前往来源对话","Open source conversation","Quellgespräch öffnen","Abrir conversación de origen","Ouvrir la conversation source","元の会話を開く","Открыть исходный диалог","開啟來源對話","원본 대화 열기","Abrir conversa de origem","فتح المحادثة المصدر","Apri conversazione di origine","स्रोत बातचीत खोलें","Buka percakapan sumber"],
     "activity.sourceUnavailable": ["来源会话当前不可访问。","The source conversation is currently unavailable.","Das Quellgespräch ist derzeit nicht verfügbar.","La conversación de origen no está disponible.","La conversation source est indisponible.","元の会話は現在開けません。","Исходный диалог сейчас недоступен.","目前無法存取來源對話。","원본 대화에 현재 접근할 수 없습니다.","A conversa de origem está indisponível no momento.","المحادثة المصدر غير متاحة حاليًا.","La conversazione di origine non è al momento disponibile.","स्रोत वार्तालाप वर्तमान में उपलब्ध नहीं है।","Percakapan sumber saat ini tidak tersedia."],
@@ -78,12 +77,6 @@ const entries: Record<string, Translations> = {
     "activity.status.running": ["执行中","Running","In Ausführung","En ejecución","En cours","実行中","Выполняется","執行中","실행 중","Em execução","قيد التشغيل","In esecuzione","चल रहा है","Berjalan"],
     "activity.status.queued": ["排队中","Queued","In Warteschlange","En cola","En attente","待機中","В очереди","排隊中","대기열에 있음","Na fila","في قائمة الانتظار","In coda","कतार में","Dalam antrean"],
     "activity.status.idle": ["空闲","Idle","Inaktiv","Inactivo","Inactif","待機中","Ожидание","閒置","유휴","Ocioso","خامل","Inattivo","निष्क्रिय","Siaga"],
-    "activity.format.html": ["网页","Web page","Webseite","Página web","Page web","ウェブページ","Веб-страница","網頁","웹 페이지","Página da web","صفحة ويب","Pagina web","वेब पेज","Halaman web"],
-    "activity.format.search": ["搜索","Search","Suche","Búsqueda","Recherche","検索","Поиск","搜尋","검색","Pesquisar","بحث","Cerca","खोजें","Cari"],
-    "activity.format.script": ["脚本","Script","Skript","Script","Script","スクリプト","Скрипт","指令碼","스크립트","Script","نص برمجي","Script","स्क्रिप्ट","Skrip"],
-    "activity.format.file": ["文件","File","Datei","Archivo","Fichier","ファイル","Файл","檔案","파일","Arquivo","ملف","File","फ़ाइल","File"],
-    "activity.format.folder": ["文件夹","Folder","Ordner","Carpeta","Dossier","フォルダー","Папка","資料夾","폴더","Pasta","مجلد","Cartella","फ़ोल्डर","Folder"],
-    "activity.format.icalendar": ["日历","Calendar","Kalender","Calendario","Calendrier","カレンダー","Календарь","行事曆","캘린더","Calendário","التقويم","Calendario","कैलेंडर","Kalender"],
 };
 
 export const activityMessages: Record<Locale, Record<string, string>> = Object.fromEntries(

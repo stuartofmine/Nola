@@ -1407,6 +1407,7 @@ impl Store {
         let name = path.file_name().ok_or_else(|| StoreError::Other("Missing database name".into()))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut conn = Connection::open_with_flags(parent.canonicalize()?.join(name), flags)?;
+        conn.execute_batch("PRAGMA busy_timeout = 15000; PRAGMA query_only = ON;")?;
         let tx = conn.transaction()?;
         if read_pragma_u32(&tx, "PRAGMA application_id;")? != NOLA_SQLITE_APPLICATION_ID
             || read_pragma_u32(&tx, "PRAGMA user_version;")? != NOLA_SQLITE_USER_VERSION

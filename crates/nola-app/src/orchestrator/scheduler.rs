@@ -133,7 +133,7 @@ impl ExternalAgentOrchestrator {
         impl Drop for Ownership {
             fn drop(&mut self) {
                 let mut cancels = self.orch.run_cancels.lock().unwrap_or_else(|e| e.into_inner());
-                if cancels.get(&self.run_id).is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) { cancels.remove(&self.run_id); }
+                if cancels.get(&self.run_id).is_some_and(|(_, flag)| Arc::ptr_eq(flag, &self.cancel)) { cancels.remove(&self.run_id); }
                 drop(cancels);
                 let key = owner_key(&self.run_id);
                 let _ = self.store.with_write_tx(|tx| if tx.get_kv(&key)?.as_ref() == Some(&self.owner) { tx.delete_kv(&key).map(|_| ()) } else { Ok(()) });
@@ -171,6 +171,9 @@ impl ExternalAgentOrchestrator {
             if run.status == OrchestrationRunStatus::Cancelled { cancel.store(true, Ordering::Relaxed); }
             if cancel.load(Ordering::Relaxed) {
                 if !running.is_empty() { wait_for_change(epoch, POLL); continue; }
+                if run.status == OrchestrationRunStatus::Running {
+                    let _ = stop_persisted_run_preserving_owner(&store, &run_id, &owner);
+                }
                 give_back_copies(&store, &run, items);
                 break;
             }
@@ -322,6 +325,11 @@ impl ExternalAgentOrchestrator {
             let mut next = item.clone();
             let saved = store.with_write_tx(|tx| {
                 let Some(stored) = tx.get_module_record::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, &next.id)? else { return Ok(false) };
+                // Never clobber an item that was already discarded, merged, or re-queued as a newer follow-up.
+                if matches!(stored.status, WorkItemStatus::Discarded | WorkItemStatus::Merged | WorkItemStatus::Queued | WorkItemStatus::WaitingQuota) {
+                    next = stored;
+                    return Ok(true);
+                }
                 // Cancelled in the meantime. Work that already reached the workspace stays merged.
                 if stored.status == WorkItemStatus::Cancelled && next.status != WorkItemStatus::Merged {
                     (next.status, next.error, next.finished_at_ms) = (stored.status, stored.error, stored.finished_at_ms);

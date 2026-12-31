@@ -1762,11 +1762,29 @@ fn is_readonly_safe_segment(
             (a0, a1),
             (Some("--version" | "--find" | "--show-sdk-path"), _) | (Some("simctl"), Some("list"))
         ),
-        "kubectl" => matches!(
-            (a0, a1),
-            (Some("version" | "get" | "describe" | "api-resources" | "cluster-info"), _)
-                | (Some("config"), Some("view" | "get-contexts" | "current-context" | "get-clusters"))
-        ),
+        "kubectl" => {
+            if has_any_flag_or_eq(args, &["--kubeconfig"]) {
+                return false;
+            }
+            match (a0, a1) {
+                (Some("version" | "api-resources" | "cluster-info"), _) => true,
+                (Some("get" | "describe"), _) => {
+                    let touches_secret = args.iter().skip(1).any(|arg| {
+                        arg.split(',').any(|part| {
+                            let head = part.split('/').next().unwrap_or(part).trim().to_ascii_lowercase();
+                            matches!(head.as_str(), "secret" | "secrets")
+                        })
+                    });
+                    let dumps_all_structured = args.iter().skip(1).any(|arg| {
+                        arg.split(',').any(|p| p.trim().eq_ignore_ascii_case("all"))
+                    }) && has_any_flag_or_eq(args, &["-o", "--output"]);
+                    !touches_secret && !dumps_all_structured
+                }
+                (Some("config"), Some("view")) => !has_any_flag_or_eq(args, &["--raw"]),
+                (Some("config"), Some("get-contexts" | "current-context" | "get-clusters")) => true,
+                _ => false,
+            }
+        }
         "gh" => matches!(
             (a0, a1),
             (Some("--version" | "version"), _)

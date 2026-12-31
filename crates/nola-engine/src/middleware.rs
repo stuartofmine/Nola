@@ -227,10 +227,12 @@ impl ToolExecutionMiddleware {
         if has_persisted_profile {
             effective_ctx.permission_profile = latest.profile;
         }
+        effective_ctx.network_allowed &= latest.network_allowed;
         let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
         let require_escalated = is_shell_tool
             && ["require_escalated", "escalate"].iter().any(|key| args.get(*key).and_then(Value::as_bool) == Some(true));
-        // It cannot do its work in the sandbox. The policy lets it through only after a yes, or when it only reads.
+        // It cannot do its work in the sandbox. Never disable the sandbox unless explicitly authorized,
+        // and never bypass an active `network_allowed = false` sandbox restriction for outbound commands.
         let reaches_out = is_shell_tool
             && args.get("command").and_then(Value::as_str).is_some_and(|cmd| crate::policy::command_reach(cmd).is_some());
         let external_cwd = is_shell_tool
@@ -251,13 +253,27 @@ impl ToolExecutionMiddleware {
                         &nola_tools::canonicalize_nearest_ancestor(&joined),
                     )
                 });
-        if is_shell_tool
-            && ((approved_decision.is_some() && (require_escalated || external_cwd || reaches_out))
-                || (!external_cwd
-                    && (reaches_out
-                        || require_escalated
-                            && (latest.allows_sandbox_escalation(&args, &ctx.workspace_root)
-                                || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root)))))
+        let is_readonly_safe_shell = is_shell_tool
+            && !require_escalated
+            && !external_cwd
+            && args
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|cmd| crate::policy::is_readonly_safe_shell_command(cmd, &ctx.workspace_root));
+        let explicit_rule_allows_reach = reaches_out
+            && !is_readonly_safe_shell
+            && decision.reason.starts_with("matched ");
+        let allow_unsandboxed_escalation = (approved_decision.is_some()
+            && (require_escalated
+                || external_cwd
+                || (reaches_out && effective_ctx.network_allowed)))
+            || (!external_cwd
+                && effective_ctx.network_allowed
+                && (explicit_rule_allows_reach
+                    || ((require_escalated || reaches_out)
+                        && (latest.allows_sandbox_escalation(&args, &ctx.workspace_root)
+                            || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root)))));
+        if is_shell_tool && allow_unsandboxed_escalation
         {
             effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
             if approved_decision.is_some() && external_cwd {

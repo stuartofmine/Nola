@@ -57,7 +57,8 @@
   Pop $0
   Pop $0
   ${If} ${FileExists} "$INSTDIR\bin\nola.exe"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$root = [IO.Path]::GetFullPath(''$INSTDIR'') + [IO.Path]::DirectorySeparatorChar; Get-CimInstance Win32_Process -Filter \"Name=''nola.exe'' OR Name=''srt-win.exe'' OR Name=''llama-server.exe''\" -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and ([IO.Path]::GetFullPath($$_.ExecutablePath)).StartsWith($$root, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+    System::Call 'Kernel32::SetEnvironmentVariable(t "NOLA_INSTDIR", t "$INSTDIR")'
+    nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$root = [IO.Path]::GetFullPath($$env:NOLA_INSTDIR).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar; Get-CimInstance Win32_Process -Filter \"Name='nola.exe' OR Name='srt-win.exe' OR Name='llama-server.exe'\" -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and ([IO.Path]::GetFullPath($$_.ExecutablePath)).StartsWith($$root, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
     Pop $0
     Pop $0
   ${EndIf}

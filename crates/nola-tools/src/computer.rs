@@ -247,14 +247,21 @@ fn load_and_scale_screenshot(
     max_width: u32,
     logical: Option<LogicalScreenRect>,
 ) -> Option<(Vec<u8>, Value)> {
-    let orig_bytes = fs::read(path).ok()?;
+    const MAX_SCREENSHOT_BYTES: u64 = 20 * 1024 * 1024;
+    let (_, orig_bytes) = crate::file_pipeline::read_regular_file_bounded(path, MAX_SCREENSHOT_BYTES).ok()?;
     let (orig_w, orig_h) = png_dimensions(&orig_bytes)?;
     #[allow(unused_variables)]
     let clamped_max = max_width.clamp(320, 4096);
 
     #[cfg(windows)]
     if orig_w > clamped_max || orig_bytes.len() > 20 * 1024 * 1024 {
-        let image = image::load_from_memory_with_format(&orig_bytes, image::ImageFormat::Png).ok()?;
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&orig_bytes), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader.decode().ok()?;
         let scaled = image.resize(clamped_max.min(orig_w), 4096, image::imageops::FilterType::Triangle);
         let mut data = std::io::Cursor::new(Vec::new());
         scaled.write_to(&mut data, image::ImageFormat::Png).ok()?;
@@ -411,12 +418,7 @@ impl ComputerWorker {
     }
 
     fn kill_group(&mut self) {
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::process_util::kill_process_group(&mut self.child, Duration::from_millis(150));
     }
 
     fn call(

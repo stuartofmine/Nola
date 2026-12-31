@@ -53,11 +53,11 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                 let acct_linked = val["account"]["linked"].as_bool().unwrap_or(false);
                 let acct_label = val["account"]["account_label"].as_str().unwrap_or("");
                 let acct_text = if acct_linked && !acct_label.is_empty() {
-                    format!("linked ({acct_label})")
+                    format!("{} ({acct_label})", say("linked"))
                 } else if acct_linked {
-                    "linked".to_owned()
+                    say("linked").to_owned()
                 } else {
-                    "not linked".to_owned()
+                    say("not linked").to_owned()
                 };
                 let total_mb = val["traffic"]["today_total_bytes"].as_u64().unwrap_or(0) as f64 / 1_000_000.0;
                 let limit_mb = val["traffic"]["official_daily_limit_bytes"].as_u64().unwrap_or(100_000_000) as f64 / 1_000_000.0;

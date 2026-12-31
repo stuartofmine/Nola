@@ -2512,3 +2512,7 @@
 "chat.video.loading" = "Caricamento video…";
 "chat.video.load_failed" = "Impossibile caricare il video";
 "chat.video.save_unsupported" = "Questo formato video non può essere salvato in Foto";
+"tools.notice.tool_updated" = "Strumento personalizzato aggiornato.";
+"tools.sheet.edit_tool.title" = "Modifica strumento personalizzato";
+"tools.action.edit" = "Modifica";
+"tools.action.save" = "Salva";

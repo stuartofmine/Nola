@@ -2512,3 +2512,7 @@
 "chat.video.loading" = "Memuat video…";
 "chat.video.load_failed" = "Tidak dapat memuat video";
 "chat.video.save_unsupported" = "Format video ini tidak dapat disimpan ke Foto";
+"tools.notice.tool_updated" = "Alat kustom diperbarui.";
+"tools.sheet.edit_tool.title" = "Edit Alat Kustom";
+"tools.action.edit" = "Edit";
+"tools.action.save" = "Simpan";

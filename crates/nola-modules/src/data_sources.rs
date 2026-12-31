@@ -110,11 +110,11 @@ pub fn is_sensitive_local_path(path: &Path) -> bool {
 pub fn data_source_vault_key(source_id: &str) -> String { format!("data_source_secret:{source_id}") }
 
 fn load_data_source_secret_from_store(store: &Store, source_id: &str) -> Option<String> {
-    let vault_path = store.get_kv("nola_vault_path").ok().flatten()
-        .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from))
-        .or_else(|| std::env::var("NOLA_VAULT_PATH").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from))
-        .or_else(|| store.database_path().ok().flatten().and_then(|p| p.parent().map(|d| d.join("vault.enc"))))?;
-    nola_store::Vault::open(vault_path).ok()?.get_secret(&data_source_vault_key(source_id)).ok().flatten().filter(|s| !s.trim().is_empty())
+    crate::scheduler::open_store_vault(store)?
+        .get_secret(&data_source_vault_key(source_id))
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
 }
 
 // A packaged source can be replaced between installation and a later validation

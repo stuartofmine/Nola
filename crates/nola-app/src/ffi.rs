@@ -91,7 +91,10 @@ fn enrich_ffi_error_value(mut val: Value) -> Value {
 }
 
 fn to_owned_c_json(val: Value) -> *mut c_char { to_owned_c_string(enrich_ffi_error_value(val).to_string()) }
-fn to_owned_c_string(s: String) -> *mut c_char { CString::new(s).unwrap_or_else(|_| CString::new("{}").unwrap()).into_raw() }
+fn to_owned_c_string(s: String) -> *mut c_char {
+    let sanitized = if s.as_bytes().contains(&0) { s.replace('\0', "") } else { s };
+    CString::new(sanitized).unwrap_or_else(|_| CString::new("").unwrap()).into_raw()
+}
 
 fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
     payload.downcast_ref::<&str>().map(|s| (*s).to_string())
@@ -238,7 +241,12 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
 /// Return a borrowed pointer to the last error message from `nola_core_application_open` on the current thread.
 #[no_mangle]
 pub extern "C" fn nola_core_application_last_open_error() -> *const c_char {
-    LAST_OPEN_ERROR.with(|slot| slot.borrow().as_ref().map_or(std::ptr::null(), |c| c.as_ptr()))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        LAST_OPEN_ERROR
+            .try_with(|slot| slot.borrow().as_ref().map_or(std::ptr::null(), |c| c.as_ptr()))
+            .unwrap_or(std::ptr::null())
+    }))
+    .unwrap_or(std::ptr::null())
 }
 
 /// Free a handle returned by `nola_core_application_open` or `nola_core_mobile_mcp_retain`.

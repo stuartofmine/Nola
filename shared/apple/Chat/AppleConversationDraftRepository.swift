@@ -44,7 +44,9 @@ nonisolated enum AppleDraftStorage {
         let descriptor = Darwin.open(directory.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw lockError() }
         defer { Darwin.close(descriptor) }
-        guard flock(descriptor, LOCK_EX) == 0 else { throw lockError() }
+        while flock(descriptor, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw lockError() }
+        }
         defer { flock(descriptor, LOCK_UN) }
         return try body()
     }

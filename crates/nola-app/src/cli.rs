@@ -146,7 +146,8 @@ fn tui_launch_opts(db_path: &Path, opts: &CliOptions) -> TuiLaunchOptions {
         db_path: db_path.to_path_buf(),
         model: opts.model.clone(),
         endpoint: opts.endpoint.clone(),
-        permission_profile: opts.permission_profile,
+        permission_profile: resolve_explicit_cli_profile(opts),
+        network_policy: opts.network_policy.clone(),
         yes: opts.yes,
         resume: opts.resume,
         session_id: opts.session_id.clone(),
@@ -873,10 +874,12 @@ fn print_command_help(cmd: &str, lang: Option<&str>) {
 }
 
 fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {
-    let candidate = project_opt.map(Path::to_path_buf)
+    let raw = project_opt.map(Path::to_path_buf)
         .or_else(|| std::env::var_os("NOLA_PROJECT_ROOT").filter(|v| !v.is_empty()).map(PathBuf::from))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    if candidate.parent().is_none() || candidate == Path::new("/") {
+    let candidate = std::path::absolute(&raw).unwrap_or(raw);
+    let canonical = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+    if canonical.parent().is_none() || canonical == Path::new("/") {
         let scratch = default_home_dir().join("scratch");
         if fs::create_dir_all(&scratch).is_ok() { return scratch; }
         let fallback = std::env::temp_dir().join("nola-scratch");

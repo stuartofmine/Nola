@@ -301,6 +301,7 @@ struct EdgeBorder: Shape {
 struct ChatNavigationView: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Binding var requestedConversationID: UUID?
     private enum Destination: Hashable {
         case compose
@@ -315,7 +316,9 @@ struct ChatNavigationView: View {
     @State private var search = ""
     @State private var expertContinuation: IOSExpertHistoryContinuation?
 
-    private var isRegularSplit: Bool { horizontalSizeClass == .regular }
+    private var isRegularSplit: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
 
     private func prepareConversationSelection(_ id: UUID?) {
         guard let manager = container.chatManager else { return }
@@ -420,8 +423,8 @@ struct ChatNavigationView: View {
                 .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
             }
         }
-        .onChange(of: horizontalSizeClass) { _, next in
-            if next == .regular {
+        .onChange(of: isRegularSplit) { _, split in
+            if split {
                 if let active = path.last {
                     splitSelection = active
                 } else if let currentID = container.chatManager.currentConversationId {

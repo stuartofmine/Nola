@@ -46,6 +46,13 @@ object AndroidHostReadGate {
     private val lock = Any()
     private val origins = HashMap<Origin, State>()
 
+    /** Clear cached offline cooldowns immediately on network change or foreground resume. */
+    fun clearOfflineCooldown() {
+        synchronized(lock) {
+            origins.entries.removeIf { (_, state) -> state is State.Offline }
+        }
+    }
+
     fun isOfflineException(error: Throwable): Boolean {
         var current: Throwable? = error
         var depth = 0

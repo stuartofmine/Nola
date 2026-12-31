@@ -169,51 +169,6 @@ fn parse_http_url_no_creds(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !v4.is_loopback()
-                && !v4.is_private()
-                && !v4.is_link_local()
-                && !v4.is_unspecified()
-                && !v4.is_broadcast()
-                && !v4.is_multicast()
-                && !v4.is_documentation()
-                && !(a == 100 && (64..=127).contains(&b))
-                && !(a == 198 && (18..=19).contains(&b))
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(mapped));
-            }
-            let seg0 = v6.segments()[0];
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (seg0 & 0xfe00) != 0xfc00
-                && (seg0 & 0xffc0) != 0xfe80
-        }
-    }
-}
-
-fn validate_public_http_url(raw: &str) -> Result<Url, String> {
-    let parsed = parse_http_url_no_creds(raw)?;
-    let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or("missing url host")?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("dns resolution failed: {e}"))?
-        .collect();
-    if addrs.is_empty() {
-        return Err("dns returned no addresses".into());
-    }
-    if addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
-        return Err("url resolves to non-public ip".into());
-    }
-    Ok(parsed)
-}
-
 fn is_safe_path_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -245,7 +200,10 @@ fn is_loopback_http_url(raw: &str) -> bool {
     }
 }
 
-fn validate_weixin_url_origin(raw: &str, saved_base_url: Option<&str>) -> Result<Url, String> {
+fn validate_weixin_url_origin(
+    raw: &str,
+    saved_base_url: Option<&str>,
+) -> Result<(Url, Option<(String, Vec<std::net::SocketAddr>)>), String> {
     let parsed = parse_http_url_no_creds(raw)?;
     if let Some(saved_raw) = saved_base_url.map(str::trim).filter(|s| !s.is_empty()) {
         if is_loopback_http_url(saved_raw) {
@@ -254,12 +212,29 @@ fn validate_weixin_url_origin(raw: &str, saved_base_url: Option<&str>) -> Result
                     && parsed.host_str() == saved.host_str()
                     && parsed.port_or_known_default() == saved.port_or_known_default()
                 {
-                    return Ok(parsed);
+                    return Ok((parsed, None));
                 }
             }
         }
     }
-    validate_public_http_url(raw)
+    let (validated, host, addrs) = nola_tools::web::resolve_and_validate_public_url(raw)?;
+    Ok((validated, Some((host, addrs))))
+}
+
+fn weixin_pinned_client(
+    fallback: &reqwest::blocking::Client,
+    pin: Option<(String, Vec<std::net::SocketAddr>)>,
+    timeout_secs: u64,
+) -> Result<reqwest::blocking::Client, String> {
+    let Some((host, addrs)) = pin else {
+        return Ok(fallback.clone());
+    };
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_secs))
+        .resolve_to_addrs(&host, &addrs)
+        .build()
+        .map_err(|e| format!("failed to build DNS-pinned weixin media client: {e}"))
 }
 
 fn truncate_upstream_error(raw: &str) -> String {
@@ -2419,6 +2394,34 @@ pub(crate) fn im_language_system_hint(binding: Option<&ImThreadBinding>, channel
     }
 }
 
+thread_local! {
+    static CURRENT_IM_TURN_CANCEL: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+struct ImTurnCancelScope(Option<Arc<AtomicBool>>);
+
+impl ImTurnCancelScope {
+    fn enter(cancel: Arc<AtomicBool>) -> Self {
+        let prev = CURRENT_IM_TURN_CANCEL.with(|slot| slot.borrow_mut().replace(cancel));
+        Self(prev)
+    }
+}
+
+impl Drop for ImTurnCancelScope {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        CURRENT_IM_TURN_CANCEL.with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
+
+fn current_im_turn_cancel() -> Arc<AtomicBool> {
+    CURRENT_IM_TURN_CANCEL
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+}
+
 /// All native IM connections and webhooks execute the same bound turn. Only
 /// delivery, attachment handling and streaming differ between transports.
 #[allow(clippy::too_many_arguments)]
@@ -2454,6 +2457,9 @@ pub(crate) fn run_bound_im_turn(
     ctx.sandbox_mode = SandboxMode::from_env();
 
     let hooks = crate::local_models_plugins::load_configured_hooks(store, &effective_workspace, user_home.as_deref(), policy.workspace_trusted);
+    let turn_cancel = current_im_turn_cancel();
+    let mut ctx = ctx;
+    ctx.cancel = Some(Arc::clone(&turn_cancel));
     let run_cfg = AgentRunConfig {
         session_id: Some(session_id.clone()),
         resume: true,
@@ -2473,7 +2479,7 @@ pub(crate) fn run_bound_im_turn(
         force_tool_set: ForceToolSet::Auto,
         stream,
         json_schema: None,
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel: turn_cancel,
         auto_recall_memory: crate::memory::brings_memories(store, Some(session_id)),
         inbox: None,
     };
@@ -3618,9 +3624,14 @@ fn run_feishu_ws_session_with_vault(
         })
     };
 
+    let mut last_rx = Instant::now();
     while !shutdown.load(Ordering::Relaxed)
         && !global_shutdown.is_some_and(|g| g.load(Ordering::Relaxed))
     {
+        let pong_deadline = Duration::from_secs(ping_interval_secs.saturating_mul(2).max(30));
+        if last_rx.elapsed() > pong_deadline {
+            return Err("feishu ws pong timeout (silent network blackhole)".into());
+        }
         if last_ping.elapsed() >= Duration::from_secs(ping_interval_secs) {
             send_ping(&mut ws, &mut seq_counter)?;
             last_ping = Instant::now();
@@ -3628,9 +3639,15 @@ fn run_feishu_ws_session_with_vault(
         match ws.read_message()? {
             None => continue,
             Some(WsMessage::Close) => break,
-            Some(WsMessage::Ping(p)) => { let _ = ws.send_pong(&p); }
-            Some(WsMessage::Pong(_)) | Some(WsMessage::Text(_)) => {}
+            Some(WsMessage::Ping(p)) => {
+                last_rx = Instant::now();
+                let _ = ws.send_pong(&p);
+            }
+            Some(WsMessage::Pong(_)) | Some(WsMessage::Text(_)) => {
+                last_rx = Instant::now();
+            }
             Some(WsMessage::Binary(raw)) => {
+                last_rx = Instant::now();
                 let Ok(frame) = FeishuPbFrame::decode(&raw) else { continue };
                 if frame.method == FEISHU_FRAME_CONTROL {
                     if frame.header("type") == Some("pong") {
@@ -3924,9 +3941,10 @@ pub fn weixin_ilink_send_video(
                 url_encode(&filekey)
             )
         });
-    let valid_upload_url = validate_weixin_url_origin(&upload_url, saved_base_url)
+    let (valid_upload_url, upload_pin) = validate_weixin_url_origin(&upload_url, saved_base_url)
         .map_err(|e| format!("weixin video upload URL rejected: {e}"))?;
-    let upload_resp = client
+    let upload_client = weixin_pinned_client(client, upload_pin, 120)?;
+    let upload_resp = upload_client
         .post(valid_upload_url)
         .header("Content-Type", "application/octet-stream")
         .body(encrypted)
@@ -4009,10 +4027,11 @@ pub fn weixin_ilink_send_image(
                 url_encode(&filekey)
             )
         });
-    let valid_upload_url = validate_weixin_url_origin(&upload_url, saved_base_url)
+    let (valid_upload_url, upload_pin) = validate_weixin_url_origin(&upload_url, saved_base_url)
         .map_err(|e| format!("weixin upload URL rejected: {e}"))?;
 
-    let upload_resp = client
+    let upload_client = weixin_pinned_client(client, upload_pin, 60)?;
+    let upload_resp = upload_client
         .post(valid_upload_url)
         .header("Content-Type", "application/octet-stream")
         .body(encrypted)
@@ -4067,15 +4086,17 @@ fn weixin_download_pending_image(
     let fname = format!("weixin-image-{}.png", idx + 1);
     match pending {
         WeixinPendingImage::DirectUrl(raw_url) => {
-            let valid_url = validate_weixin_url_origin(raw_url, saved_base_url).ok()?;
-            let mut resp = media_client.get(valid_url).send().ok()?;
+            let (valid_url, pin) = validate_weixin_url_origin(raw_url, saved_base_url).ok()?;
+            let dl_client = weixin_pinned_client(media_client, pin, 30).ok()?;
+            let mut resp = dl_client.get(valid_url).send().ok()?;
             let bytes = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES)?;
             build_image_media_attachment(&bytes, &fname)
         }
         WeixinPendingImage::EncryptedCdn { encrypt_query_param, aes_key, cdn_base } => {
             let download_url = format!("{cdn_base}/download?encrypted_query_param={}", url_encode(encrypt_query_param));
-            let valid_url = validate_weixin_url_origin(&download_url, saved_base_url).ok()?;
-            let mut resp = media_client.get(valid_url).send().ok()?;
+            let (valid_url, pin) = validate_weixin_url_origin(&download_url, saved_base_url).ok()?;
+            let dl_client = weixin_pinned_client(media_client, pin, 30).ok()?;
+            let mut resp = dl_client.get(valid_url).send().ok()?;
             let enc_bytes = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES + 31)?;
             let plain = aes128_ecb_pkcs7_decrypt(&enc_bytes, aes_key).ok()?;
             build_image_media_attachment(&plain, &fname)
@@ -4292,6 +4313,23 @@ fn sleep_interruptible(secs: u64, a: &AtomicBool, b: &AtomicBool) {
 struct ActiveChannelWorker {
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    config_fingerprint: String,
+}
+
+fn channel_worker_fingerprint(kind: &str, secret_val: &str, cfg: &ImChannelConfig) -> String {
+    let mut h = Sha256::new();
+    h.update(kind.as_bytes());
+    h.update(b"\0");
+    h.update(secret_val.as_bytes());
+    h.update(b"\0");
+    h.update(cfg.telegram_api_base.as_deref().unwrap_or("").trim().as_bytes());
+    h.update(b"\0");
+    h.update(cfg.feishu_app_id.as_deref().unwrap_or("").trim().as_bytes());
+    h.update(b"\0");
+    h.update(cfg.feishu_domain.as_deref().unwrap_or("").trim().as_bytes());
+    h.update(b"\0");
+    h.update(cfg.weixin_base_url.as_deref().unwrap_or("").trim().as_bytes());
+    hex::encode(h.finalize())
 }
 
 struct WorkerExitGuard {
@@ -4337,17 +4375,24 @@ impl ImGatewaySupervisor {
         F: Fn() -> Option<ModelRouteConfig> + Send + Sync + 'static,
     {
         let channels: Vec<MessagingChannel> = store.list_module_records(KIND_MESSAGING).unwrap_or_default();
-        let enabled_ids: std::collections::BTreeSet<String> = channels.iter().filter(|c| c.enabled).map(|c| c.id.clone()).collect();
+        let mut desired_fingerprints: HashMap<String, String> = HashMap::new();
+        for ch in channels.iter().filter(|c| c.enabled) {
+            let kind = ch.kind.trim().to_ascii_lowercase();
+            if let Some(secret_val) = resolve_channel_secret(store, vault.as_ref(), &ch.id) {
+                let cfg = load_im_channel_config(store, &ch.id);
+                desired_fingerprints.insert(ch.id.clone(), channel_worker_fingerprint(&kind, &secret_val, &cfg));
+            }
+        }
 
         let Ok(mut guard) = self.active.lock() else { return };
-        // Remove exited workers; for disabled channels whose thread is still finishing
-        // a long-poll or turn, signal stop and keep the entry until it exits so
-        // re-enabling never spawns a competing duplicate poller.
+        // Remove exited workers; for disabled channels or channels whose credentials/config changed
+        // (e.g. WeChat QR re-login after -14 or token rotation), signal stop and keep the entry until
+        // the old thread exits so re-spawning never creates a competing duplicate poller.
         guard.retain(|id, worker| {
             if worker.finished.load(Ordering::Acquire) {
                 return false;
             }
-            if !enabled_ids.contains(id) {
+            if desired_fingerprints.get(id).map(String::as_str) != Some(worker.config_fingerprint.as_str()) {
                 worker.stop.store(true, Ordering::Relaxed);
             }
             true
@@ -4360,6 +4405,7 @@ impl ImGatewaySupervisor {
             let kind = ch.kind.trim().to_ascii_lowercase();
             let Some(secret_val) = resolve_channel_secret(store, vault.as_ref(), &ch.id) else { continue };
             let cfg = load_im_channel_config(store, &ch.id);
+            let config_fingerprint = channel_worker_fingerprint(&kind, &secret_val, &cfg);
             let supported = match kind.as_str() {
                 "telegram" | "weixin" | "wechat" => true,
                 "feishu" | "lark" => cfg.feishu_app_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
@@ -4392,6 +4438,7 @@ impl ImGatewaySupervisor {
                         lease: Some(channel_lease),
                         finished: worker_finished,
                     };
+                    let _cancel_scope = ImTurnCancelScope::enter(Arc::clone(&worker_stop));
                     if kind == "telegram" {
                         let api_base = cfg.telegram_api_base.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_TELEGRAM_API_BASE);
                         telegram_register_bot_commands(api_base, &secret_val);
@@ -4419,7 +4466,17 @@ impl ImGatewaySupervisor {
                             "weixin" | "wechat" => {
                                 match poll_weixin_ilink_once_with_vault(&store_c, vault_c.as_deref(), caller, route, &ws_root_c, &ch, &secret_val, wx_timeout_ms, extra_tools_c.as_ref()) {
                                     Ok((_, next_ms)) => wx_timeout_ms = next_ms,
-                                    Err(err) if err.contains("-14") => sleep_interruptible(60, &global_stop, &worker_stop),
+                                    Err(err) if err.contains("-14") => {
+                                        for _ in 0..60 {
+                                            if is_im_stopped(&global_stop, &worker_stop) {
+                                                break;
+                                            }
+                                            if resolve_channel_secret(&store_c, vault_c.as_ref(), &ch.id).as_deref() != Some(secret_val.as_str()) {
+                                                break;
+                                            }
+                                            std::thread::sleep(Duration::from_secs(1));
+                                        }
+                                    }
                                     Err(_) => sleep_interruptible(3, &global_stop, &worker_stop),
                                 }
                             }
@@ -4428,7 +4485,7 @@ impl ImGatewaySupervisor {
                     }
                 });
             if spawned.is_ok() {
-                guard.insert(ch_id, ActiveChannelWorker { stop: ch_stop, finished: ch_finished });
+                guard.insert(ch_id, ActiveChannelWorker { stop: ch_stop, finished: ch_finished, config_fingerprint });
             }
         }
     }

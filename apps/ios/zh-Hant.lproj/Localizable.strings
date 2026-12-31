@@ -2546,3 +2546,7 @@
 "chat.video.loading" = "正在載入影片…";
 "chat.video.load_failed" = "無法載入影片";
 "chat.video.save_unsupported" = "此影片格式暫不支援儲存至相簿";
+"tools.notice.tool_updated" = "自訂工具已更新。";
+"tools.sheet.edit_tool.title" = "編輯自訂工具";
+"tools.action.edit" = "編輯";
+"tools.action.save" = "儲存";

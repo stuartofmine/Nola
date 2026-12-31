@@ -2,9 +2,13 @@ package com.nola.data.local.security
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -18,6 +22,7 @@ class SecureTokenStore @Inject constructor(
     @ApplicationContext context: Context
 ) {
     private val preferences = context.getSharedPreferences("nola_secure_tokens", Context.MODE_PRIVATE)
+    private val keyLock = Any()
 
     fun saveWebHostToken(token: String): Boolean = saveSecret(WEB_HOST_TOKEN, token)
 
@@ -117,9 +122,11 @@ class SecureTokenStore @Inject constructor(
 
     fun clearAll() {
         preferences.edit().clear().commit()
-        runCatching {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
+        synchronized(keyLock) {
+            runCatching {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
+            }
         }
     }
 
@@ -132,11 +139,26 @@ class SecureTokenStore @Inject constructor(
     }.getOrDefault(false)
 
     private fun encryptSecret(value: String): String {
+        return try {
+            encryptWithKey(value, key())
+        } catch (error: Exception) {
+            if (!isRecoverableKeystoreError(error)) throw error
+            encryptWithKey(value, resetKey())
+        }
+    }
+
+    private fun encryptWithKey(value: String, secretKey: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         return Base64.getEncoder().encodeToString(cipher.iv + ciphertext)
     }
+
+    private fun isRecoverableKeystoreError(error: Throwable): Boolean =
+        error is KeyPermanentlyInvalidatedException ||
+            error is UnrecoverableKeyException ||
+            error is InvalidKeyException ||
+            error is KeyStoreException
 
     private fun readSecret(name: String): String? = runCatching {
         val encoded = preferences.getString(name, null) ?: return null
@@ -153,9 +175,23 @@ class SecureTokenStore @Inject constructor(
         preferences.edit().remove(name).apply()
     }
 
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(keyLock) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
+        generateNewKey()
+    }
+
+    private fun resetKey(): SecretKey = synchronized(keyLock) {
+        runCatching {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
+        }
+        // Clear old ciphertexts that can no longer decrypt under the rotated key.
+        preferences.edit().clear().commit()
+        generateNewKey()
+    }
+
+    private fun generateNewKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(

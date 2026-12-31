@@ -190,27 +190,8 @@ pub fn custom_tool_secret_key(id: &str) -> String {
     format!("{SECRET_PREFIX}{id}")
 }
 
-fn open_store_vault(store: &Store) -> Option<nola_store::Vault> {
-    let vault_path = store
-        .get_kv("nola_vault_path")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(std::path::PathBuf::from))
-        .or_else(|| {
-            std::env::var_os("NOLA_VAULT_PATH").map(std::path::PathBuf::from)
-        })
-        .or_else(|| {
-            store
-                .database_path()
-                .ok()
-                .flatten()
-                .and_then(|p| p.parent().map(|d| d.join("vault.enc")))
-        })?;
-    nola_store::Vault::open(vault_path).ok()
-}
-
 fn load_custom_tool_secret(store: &Store, id: &str) -> Option<String> {
-    open_store_vault(store)?
+    crate::scheduler::open_store_vault(store)?
         .get_secret(&custom_tool_secret_key(id))
         .ok()
         .flatten()
@@ -218,14 +199,14 @@ fn load_custom_tool_secret(store: &Store, id: &str) -> Option<String> {
 }
 
 fn save_custom_tool_secret(store: &Store, id: &str, secret: &str) -> Result<(), String> {
-    let vault = open_store_vault(store).ok_or_else(|| "vault unavailable".to_string())?;
+    let vault = crate::scheduler::open_store_vault(store).ok_or_else(|| "vault unavailable".to_string())?;
     vault
         .set_secret(&custom_tool_secret_key(id), secret)
         .map_err(|e| format!("failed to save secret to vault: {e}"))
 }
 
 fn delete_custom_tool_secret(store: &Store, id: &str) {
-    if let Some(vault) = open_store_vault(store) {
+    if let Some(vault) = crate::scheduler::open_store_vault(store) {
         let _ = vault.delete_secret(&custom_tool_secret_key(id));
     }
 }

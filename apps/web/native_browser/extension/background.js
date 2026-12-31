@@ -698,15 +698,44 @@ async function diagnosticsEvents(kind, args = {}) {
   const level = String(args.level || (kind === "network_events" ? "warnings" : "all"));
   const maxEntries = intArg(args, "max_entries", 50, 1, 300);
   const matching = events.filter((event) => diagnosticEventMatches(kind, event, level));
-  return {
+  // Enforce a <= 16 KiB UTF-8 byte budget so routine diagnostics stay well below Rust's 24 KiB spill threshold.
+  const MAX_DIAGNOSTICS_BYTES = 16 * 1024;
+  const encoder = new TextEncoder();
+  const recent = matching.slice(-maxEntries);
+  const budgeted = [];
+  let bytesUsed = 0;
+  let truncated = matching.length > recent.length;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const raw = recent[i];
+    const compact = {};
+    for (const [k, v] of Object.entries(raw || {})) {
+      if (v === "" || v === null || v === undefined) continue;
+      if (typeof v === "string" && v.length > 512) {
+        compact[k] = `${v.slice(0, 509)}...`;
+      } else {
+        compact[k] = v;
+      }
+    }
+    const cost = encoder.encode(JSON.stringify(compact)).length + 2;
+    if (budgeted.length > 0 && bytesUsed + cost > MAX_DIAGNOSTICS_BYTES) {
+      truncated = true;
+      break;
+    }
+    bytesUsed += cost;
+    budgeted.push(compact);
+  }
+  budgeted.reverse();
+  const result = {
     ok: true,
     kind,
     level,
     total_count: events.length,
     matching_count: matching.length,
-    events: matching.slice(-maxEntries),
-    warnings,
+    events: budgeted,
+    truncated,
   };
+  if (warnings.length > 0) result.warnings = warnings;
+  return result;
 }
 
 async function collectPages() {

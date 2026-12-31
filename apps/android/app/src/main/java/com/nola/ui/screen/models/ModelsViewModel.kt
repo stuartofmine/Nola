@@ -1101,7 +1101,9 @@ class ModelsViewModel @Inject constructor(
     }
 
     fun renameSavedWebHost(hostId: String, name: String) {
-        viewModelScope.launch {
+        launchCancellable(
+            onError = { publishStatus(context.getString(R.string.chat_save_failed), false) },
+        ) {
             prefs.renameWebHost(hostId, name)
             _uiState.update { it.copy(savedWebHosts = prefs.listSavedWebHosts()) }
         }

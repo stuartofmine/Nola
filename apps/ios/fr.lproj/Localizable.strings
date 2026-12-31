@@ -2786,3 +2786,7 @@
 "chat.video.loading" = "Chargement de la vidéo…";
 "chat.video.load_failed" = "Impossible de charger la vidéo";
 "chat.video.save_unsupported" = "Ce format vidéo ne peut pas être enregistré dans Photos";
+"tools.notice.tool_updated" = "Outil personnalisé mis à jour.";
+"tools.sheet.edit_tool.title" = "Modifier l’outil personnalisé";
+"tools.action.edit" = "Modifier";
+"tools.action.save" = "Enregistrer";

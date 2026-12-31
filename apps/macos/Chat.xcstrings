@@ -4873,6 +4873,12 @@
             "state" : "translated",
             "value" : "選擇…"
           }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose..."
+          }
         }
       }
     },
