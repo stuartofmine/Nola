@@ -986,23 +986,6 @@ extension ChatManager {
             contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
             goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, automationLease: automationLease
         )
-        let applicationStore = container.applicationRuntime
-        let canonicalConversationID = conversationId?.uuidString ?? sessionId ?? ""
-        if !canonicalConversationID.isEmpty {
-            let scheduler = container.scheduler
-            let log = logger
-            Task.detached(priority: .utility) {
-                let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
-                do {
-                    if try !IOSConversationAccess.policy(canonicalConversationID, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue),
-                       try memoryWorker.hasClaimableJobs(conversationID: canonicalConversationID) {
-                        await MainActor.run { scheduler.scheduleMemoryWorkerWake() }
-                    }
-                } catch {
-                    log.log(.warn, "ChatManager", "Unable to inspect deferred Memory Worker queue", metadata: ["conversationId": canonicalConversationID, "error": error.localizedDescription])
-                }
-            }
-        }
         if result.completed { onConfirmedCompletion?() }
         return result.text
     }

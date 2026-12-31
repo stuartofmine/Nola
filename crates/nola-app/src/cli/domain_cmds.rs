@@ -557,7 +557,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             let raw_id = args.get(1).ok_or("usage: nola sessions delete <id>")?;
             let session = resolve_session_id_prefix(store, raw_id)?;
             crate::continuity::authorize(store, &session.id).map_err(|(_, msg)| msg)?;
-            let deleted = store.delete_session_tree(&session.id).map_err(|e| e.to_string())?;
+            let deleted = crate::runtime_state::delete_conversation_control_state(store, &crate::shared_conversation_runtime(), &session.id).map_err(|e| e.to_string())?;
             if deleted.is_empty() {
                 return Err(format!("session '{}' not found", session.id));
             }

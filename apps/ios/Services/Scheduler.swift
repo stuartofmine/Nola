@@ -16,24 +16,16 @@
 import Foundation
 import CryptoKit
 
-nonisolated struct MemoryWorkerWakeSchedulingPolicy {
+nonisolated struct BackgroundWakePolicy {
     static let minimumLeadTime: TimeInterval = 60
     static let scheduledActionLeadTime: TimeInterval = 10 * 60
-    static let retryDelay: TimeInterval = 60
-    static let maximumRetryAttempts = 3
 
-    static func nextRefreshDate(now: Date, daily: Date, scheduledAction: Date?, memoryWorker: Date?) -> Date {
-        [daily, scheduledAction, memoryWorker].compactMap { $0 }.map { max(now.addingTimeInterval(minimumLeadTime), $0) }.min() ?? daily
+    static func nextRefreshDate(now: Date, daily: Date, scheduledAction: Date?) -> Date {
+        [daily, scheduledAction].compactMap { $0 }.map { max(now.addingTimeInterval(minimumLeadTime), $0) }.min() ?? daily
     }
 
-    static func nextProcessingDate(now: Date, scheduledAction: Date?, memoryWorker: Date?) -> Date? {
-        guard let earliest = [scheduledAction?.addingTimeInterval(-scheduledActionLeadTime), memoryWorker].compactMap({ $0 }).min() else { return nil }
-        return max(now.addingTimeInterval(minimumLeadTime), earliest)
-    }
-
-    static func nextMemoryWorkerAttempt(now: Date, report: IOSMemoryWorkerRunReport, jobBudget: Int, retryAttemptCount: Int) -> Date? {
-        if report.retryScheduled > 0 { return retryAttemptCount <= maximumRetryAttempts ? now.addingTimeInterval(retryDelay) : nil }
-        return report.attempted >= jobBudget ? now.addingTimeInterval(retryDelay) : nil
+    static func nextProcessingDate(now: Date, scheduledAction: Date) -> Date {
+        max(now.addingTimeInterval(minimumLeadTime), scheduledAction.addingTimeInterval(-scheduledActionLeadTime))
     }
 }
 
@@ -78,9 +70,6 @@ public final class Scheduler {
     private static var backgroundRegistrationAttempted = false
     private static var refreshTaskRegistered = false
     private static var processingTaskRegistered = false
-    private static let memoryWorkerWakeDateKey = "scheduler.memory_worker.wake_date"
-    private static let memoryWorkerRetryAttemptCountKey = "scheduler.memory_worker.retry_attempt_count"
-    private static let memoryWorkerJobBudget = 2
     
     private let container: ServiceContainer
     private let preprocessor: EventPreprocessor
@@ -203,8 +192,7 @@ public final class Scheduler {
         let now = Date()
         let nextDaily = nextDailySummaryDate(targetHour: targetHour, from: now)
         let nextScheduled = nextScheduledURLActionDate(from: now)
-        let nextMemoryWorker = pendingMemoryWorkerWakeDate()
-        let nextRun = MemoryWorkerWakeSchedulingPolicy.nextRefreshDate(now: now, daily: nextDaily, scheduledAction: nextScheduled, memoryWorker: nextMemoryWorker)
+        let nextRun = BackgroundWakePolicy.nextRefreshDate(now: now, daily: nextDaily, scheduledAction: nextScheduled)
         let request = BGAppRefreshTaskRequest(identifier: Self.taskIdentifier)
         request.earliestBeginDate = nextRun
 
@@ -231,7 +219,6 @@ public final class Scheduler {
             "untilNextRunSec": String(Int(max(0, nextRun.timeIntervalSince(now)).rounded())),
             "nextDaily": AppleJSONCodec.iso8601String(from: nextDaily),
             "nextScheduledAction": nextScheduled.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
-            "nextMemoryWorker": nextMemoryWorker.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
             "hasURLFetcher": "\(container.urlFetcher != nil)", "targetHour": "\(targetHour)",
             "backgroundRefreshStatus": bgRefreshStatusRaw, "backgroundRefreshStatusName": bgRefreshStatusName,
             "lowPowerMode": lowPowerMode, "appState": appState
@@ -270,16 +257,15 @@ public final class Scheduler {
             ])
         }
 
-        if shouldAttemptBGTaskScheduling, Self.processingTaskRegistered,
-           let processingDate = MemoryWorkerWakeSchedulingPolicy.nextProcessingDate(now: now, scheduledAction: nextScheduled, memoryWorker: nextMemoryWorker) {
+        if shouldAttemptBGTaskScheduling, Self.processingTaskRegistered, let nextScheduled {
+            let processingDate = BackgroundWakePolicy.nextProcessingDate(now: now, scheduledAction: nextScheduled)
             let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskIdentifier)
             processingRequest.requiresNetworkConnectivity = true
             processingRequest.requiresExternalPower = false
             processingRequest.earliestBeginDate = processingDate
             container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.67c471a2", comment: "AUTOGEN"), metadata: [
                 "now": AppleJSONCodec.iso8601String(from: now),
-                "nextScheduledAction": nextScheduled.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
-                "nextMemoryWorker": nextMemoryWorker.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+                "nextScheduledAction": AppleJSONCodec.iso8601String(from: nextScheduled),
                 "earliestBeginISO": AppleJSONCodec.iso8601String(from: processingDate),
                 "untilEarliestSec": String(Int(max(0, processingDate.timeIntervalSince(now)).rounded())), "requiresNetwork": "true"
             ])
@@ -433,44 +419,6 @@ public final class Scheduler {
         }
     }
 
-    /// Persist a near-term wake independently of daily summaries and URL actions.
-    /// BGTask requests are best-effort, while this deadline survives app relaunches
-    /// and is re-submitted whenever the scheduler recalculates its next run.
-    public func scheduleMemoryWorkerWake(after delay: TimeInterval = 60) {
-        let defaults = UserDefaults.standard
-        let requested = Date().addingTimeInterval(max(delay, MemoryWorkerWakeSchedulingPolicy.minimumLeadTime))
-        let existing = pendingMemoryWorkerWakeDate()
-        defaults.set(min(existing ?? requested, requested).timeIntervalSince1970, forKey: Self.memoryWorkerWakeDateKey)
-        defaults.set(0, forKey: Self.memoryWorkerRetryAttemptCountKey)
-        scheduleNextRefresh()
-    }
-
-    private func pendingMemoryWorkerWakeDate() -> Date? {
-        let timestamp = UserDefaults.standard.double(forKey: Self.memoryWorkerWakeDateKey)
-        guard timestamp > 0 else { return nil }
-        return Date(timeIntervalSince1970: timestamp)
-    }
-
-    private func recordMemoryWorkerAttempt(_ report: IOSMemoryWorkerRunReport) {
-        guard pendingMemoryWorkerWakeDate() != nil else { return }
-        let defaults = UserDefaults.standard
-        let retryAttempts = report.retryScheduled > 0
-            ? defaults.integer(forKey: Self.memoryWorkerRetryAttemptCountKey) + 1
-            : 0
-        if let next = MemoryWorkerWakeSchedulingPolicy.nextMemoryWorkerAttempt(
-            now: Date(),
-            report: report,
-            jobBudget: Self.memoryWorkerJobBudget,
-            retryAttemptCount: retryAttempts
-        ) {
-            defaults.set(next.timeIntervalSince1970, forKey: Self.memoryWorkerWakeDateKey)
-            defaults.set(retryAttempts, forKey: Self.memoryWorkerRetryAttemptCountKey)
-        } else {
-            defaults.removeObject(forKey: Self.memoryWorkerWakeDateKey)
-            defaults.removeObject(forKey: Self.memoryWorkerRetryAttemptCountKey)
-        }
-    }
-    
     private func runBackgroundTask(
         _ task: BGTask, reason: String, startKey: String, expireKey: String, expiredSkipKey: String,
         body: @escaping () async throws -> Void
@@ -515,14 +463,12 @@ public final class Scheduler {
             self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d5152143", comment: "AUTOGEN"),
                                       metadata: ["quietHours": "\(self.rules.isQuietHours())", "hasURLFetcher": "\(self.container.urlFetcher != nil)"])
             try await self.performSummary(isBackground: true)
-            await self.processPendingMemoryWorkers(reason: "BGAppRefresh")
             self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c9e93c9b", comment: "AUTOGEN"))
         }
     }
 
     private func handleBackgroundProcessing(task: BGProcessingTask) {
         runBackgroundTask(task, reason: "BGProcessing", startKey: "autogen.Scheduler.ed22106a", expireKey: "autogen.Scheduler.7e3b2c88", expiredSkipKey: "autogen.Scheduler.aae7761e") {
-            await self.processPendingMemoryWorkers(reason: "BGProcessing")
             let now = Date()
             if let next = self.nextScheduledURLActionDate(from: now), now < next.addingTimeInterval(-60) {
                 self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7704a080", comment: "AUTOGEN"),
@@ -681,34 +627,6 @@ public final class Scheduler {
                 _ = await container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil)
                 rules.markSent(candidate.dedupeKey)
             }
-        }
-    }
-
-    private func processPendingMemoryWorkers(reason: String) async {
-        do {
-            let report = try await container.chatManager.processPendingMemoryWorkerReport(
-                maximumJobCount: Self.memoryWorkerJobBudget
-            )
-            recordMemoryWorkerAttempt(report)
-            container.logger.log(
-                .debug,
-                "Scheduler",
-                "Processed deferred Memory Workers",
-                metadata: [
-                    "reason": reason,
-                    "attempted": "\(report.attempted)",
-                    "completed": "\(report.completed)",
-                    "retryScheduled": "\(report.retryScheduled)",
-                ]
-            )
-        } catch {
-            recordMemoryWorkerAttempt(IOSMemoryWorkerRunReport(retryScheduled: 1))
-            container.logger.log(
-                .warn,
-                "Scheduler",
-                "Deferred Memory Worker execution failed",
-                metadata: ["reason": reason, "error": error.localizedDescription]
-            )
         }
     }
 

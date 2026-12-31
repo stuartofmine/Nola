@@ -220,7 +220,7 @@ pub(crate) fn verified_tailcat_command_pub(
     tailcat::verified_tailcat_command(program, expected_sha256)
 }
 
-pub use auth::{validate_native_browser_token, validate_same_origin, BoundedNonceCache};
+pub use auth::{validate_same_origin, BoundedNonceCache};
 
 use activity::*;
 use attachments::*;
@@ -3044,7 +3044,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Delete, p) if p.strip_prefix("/api/chat/conversations/").is_some_and(|r| !r.contains('/')) => {
             let id = conv_path_id(p, "");
             match crate::runtime_state::delete_conversation_control_state(&store, conversation_runtime, &id) {
-                Ok(()) => {
+                Ok(_) => {
                     if let Some(mgr) = subagent_manager.lock().unwrap().as_ref().cloned() { mgr.forget_deleted_parent(&id); }
                     browser_manager.close_for_conversation(&id);
                     pty_manager.close_for_conversation(&id);

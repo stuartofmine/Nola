@@ -5,6 +5,7 @@
 //! All platforms (Web, macOS, iOS, Android, CLI/TUI) read and patch conversation control state
 //! through this module so no client needs to maintain divergent local draft/mode state machines.
 
+mod message_queue;
 pub(crate) mod queue;
 
 use crate::json_args::JsonValueExt;
@@ -333,14 +334,6 @@ fn task_state(task: &Value) -> String {
 fn task_is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "succeeded" | "done" | "failed" | "interrupted" | "cancelled"
         | "timed_out" | "canceled" | "stopped" | "sealed")
-}
-
-/// Load the latest background summaries for one session, running first.
-pub fn load_conversation_background_tasks(
-    store: &Store,
-    conversation_id: &str,
-) -> Vec<BackgroundTaskSummary> {
-    try_load_conversation_background_tasks(store, conversation_id, None).unwrap_or_default()
 }
 
 pub(crate) fn try_load_conversation_background_tasks(
@@ -1310,7 +1303,7 @@ pub fn delete_conversation_control_state(
     store: &Store,
     runtime: &ConversationRuntime,
     conversation_id: &str,
-) -> Result<(), nola_store::StoreError> {
+) -> Result<Vec<String>, nola_store::StoreError> {
     let owners = {
         // Always take verification first. Waiting for a Git operation must not
         // block unrelated conversation creation or control-state changes.
@@ -1331,7 +1324,11 @@ pub fn delete_conversation_control_state(
     // patches or conversation creation on their termination.
     crate::external_pty::close_conversations(store, &owners);
     crate::orchestrator::stop_runs_of(store, &owners);
-    Ok(())
+    if let Some(outputs) = nola_engine::tool_outputs(store) {
+        for owner in &owners { outputs.remove_session(owner); }
+        if let Ok(ids) = store.all_session_ids() { outputs.remove_orphans(ids.iter().map(String::as_str)); }
+    }
+    Ok(owners)
 }
 
 pub(crate) fn change_plan(

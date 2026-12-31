@@ -184,7 +184,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 241 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 238 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
@@ -216,7 +216,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `bot_upsert` | 修改 |
 | `bots_list` | 读取 |
 | `branch_conversation` | 修改 |
-| `build_memory_worker_plan` | 读取 |
 | `canonical_run_terminal` | 读取 |
 | `changes_since` | 读取 |
 | `chatgpt_plan_action` | 修改 |
@@ -353,7 +352,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `put_product_setting` | 修改 |
 | `put_product_setting_checked` | 修改 |
 | `query_canonical_history` | 读取 |
-| `query_claimable_memory_jobs` | 读取 |
 | `read_admitted_remote_run_identity` | 读取 |
 | `read_assistant_journal` | 读取 |
 | `read_assistant_journal_part_changes` | 读取 |
@@ -377,7 +375,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `receive_assistant_journal_record` | 修改 |
 | `receive_run_message_admissions` | 修改 |
 | `reconcile_automation_execution` | 修改 |
-| `reduce_and_commit_idle_submission` | 修改 |
 | `relay_client_start` | 修改 |
 | `relay_client_stop` | 修改 |
 | `release_agent_command_lease` | 修改 |

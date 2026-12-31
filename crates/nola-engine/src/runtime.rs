@@ -327,10 +327,6 @@ impl InteractionHub {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).session_grants.contains(&Self::grant_key(conv_id, tool_name, target_key))
     }
 
-    pub fn grant_session(&self, conv_id: &str, tool_name: &str, target_key: &str) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).session_grants.insert(Self::grant_key(conv_id, tool_name, target_key));
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn register_approval(
         &self, request_id: String, conversation_id: String, tool_name: String,
@@ -403,13 +399,6 @@ impl InteractionHub {
             };
             (view, InteractionResponder::Approval { tool_name, target_key, tx: delivery(tx) })
         })
-    }
-
-    pub fn register_question(
-        &self, request_id: String, conversation_id: String,
-        question: String, options: Vec<String>, expires_at_ms: Option<i64>,
-    ) -> mpsc::Receiver<Option<String>> {
-        self.register_question_for_run(request_id, conversation_id, None, question, options, expires_at_ms)
     }
 
     pub fn register_question_for_run(
@@ -624,14 +613,6 @@ impl InteractionHub {
         self.with_pruned(|st, _| {
             st.queues.iter().filter(|(_, q)| !q.is_empty()).map(|(id, _)| id.clone()).collect()
         })
-    }
-
-    pub fn conversation_needs_response(&self, conversation_id: &str) -> bool {
-        self.with_pruned(|st, _| st.queues.get(conversation_id).is_some_and(|q| !q.is_empty()))
-    }
-
-    pub fn any_needs_response(&self) -> bool {
-        self.with_pruned(|st, _| !st.queues.is_empty())
     }
 }
 
@@ -1225,23 +1206,6 @@ pub struct CompletedTurnArtifact {
 }
 
 impl CompletedTurnArtifact {
-    /// Canonical JSON `meta` block preserving reasoning + tool calls for message persistence.
-    pub fn to_canonical_meta(&self) -> Value {
-        let mut obj = serde_json::Map::new();
-        if let Some(progress) = self.reply_progress {
-            obj.insert("reply_progress".into(), json!(progress));
-        }
-        if !self.reasoning.trim().is_empty() {
-            obj.insert("reasoning".into(), Value::String(self.reasoning.clone()));
-            obj.insert("thinking".into(), Value::String(self.reasoning.clone()));
-        }
-        if !self.tool_calls.is_empty() { obj.insert("tool_calls".into(), json!(self.tool_calls)); }
-        if !self.ui_surfaces.is_empty() { obj.insert("ui_surfaces".into(), Value::Array(self.ui_surfaces.clone())); }
-        if !self.expert_replies.is_empty() { obj.insert("expert_replies".into(), Value::Array(self.expert_replies.clone())); }
-        if self.cancelled { obj.insert("cancelled".into(), Value::Bool(true)); }
-        if let Some(ref err) = self.error { obj.insert("error".into(), Value::String(err.clone())); }
-        Value::Object(obj)
-    }
 }
 
 /// The owning model loop is the only strong holder between submissions. A late
@@ -1275,8 +1239,6 @@ impl TurnGuidance {
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuidanceAdmission { Accepted, Unavailable, Full }
 
-mod message_queue;
-pub use message_queue::MessageQueue;
 
 struct ConversationEntry {
     guidance: std::sync::Weak<TurnGuidance>,
@@ -1290,9 +1252,6 @@ struct ConversationEntry {
     committed_reasoning_len: usize,
     reasoning_utf16_len: usize,
     control: ConversationControlState,
-    // Standalone engine users keep an in-process queue. Nola hosts use the
-    // same MessageQueue in a Store transaction scoped to their database.
-    queue: MessageQueue,
     last_error: Option<String>,
     last_error_detail: Option<CanonicalError>,
     updated_at_ms: i64,
@@ -1305,7 +1264,7 @@ impl ConversationEntry {
             guidance: std::sync::Weak::new(),
             active_run_id: None, cancel_flag: None, turn_slot_owner: None, live_turn: None,
             committed_text_len: 0, committed_reasoning_len: 0, reasoning_utf16_len: 0,
-            control: ConversationControlState::default(), queue: MessageQueue::default(),
+            control: ConversationControlState::default(),
             last_error: None, last_error_detail: None, updated_at_ms: now_ms(),
         }
     }
@@ -1317,10 +1276,6 @@ impl ConversationEntry {
     fn touch(&mut self) {
         self.revision = self.revision.saturating_add(1);
         self.updated_at_ms = now_ms();
-    }
-
-    fn queued_vec(&self) -> Vec<QueuedMessageItem> {
-        self.queue.messages()
     }
 
     /// Empty means "send now only while idle". A delayed click must never
@@ -1422,7 +1377,6 @@ impl ConversationRuntime {
                 id.as_str() != keep_id
                     && !e.is_active()
                     && e.live_turn.is_none()
-                    && e.queued_vec().is_empty()
             })
             .map(|(id, e)| (e.updated_at_ms, id.clone()))
             .collect();
@@ -1456,21 +1410,6 @@ impl ConversationRuntime {
         }
         entry.touch();
         entry.revision
-    }
-
-    fn mutate_queue<R>(
-        &self,
-        conversation_id: &str,
-        default: R,
-        f: impl FnOnce(&mut ConversationEntry) -> (R, bool),
-    ) -> (R, Vec<QueuedMessageItem>) {
-        let mut map = self.lock_convs();
-        let Some(entry) = map.get_mut(conversation_id) else {
-            return (default, Vec::new());
-        };
-        let (res, changed) = f(entry);
-        if changed { entry.touch(); }
-        (res, entry.queued_vec())
     }
 
     /// Atomically reserve an exclusive turn slot for `conversation_id`.
@@ -1508,7 +1447,6 @@ impl ConversationRuntime {
             let owns_cancel = entry.cancel_flag.as_ref().is_some_and(|f| Arc::ptr_eq(f, cancel_flag));
             if !owns_slot && !owns_cancel { return; }
             if owns_slot {
-                entry.queue.settle_turn(false);
                 entry.turn_slot_owner = None;
             }
             if owns_cancel || (owns_slot && entry.cancel_flag.is_none()) {
@@ -1924,124 +1862,10 @@ impl ConversationRuntime {
         entry.revision
     }
 
-    /// Mutate the control plane state in place and bump revision.
-    pub fn update_control_state<F>(&self, conversation_id: &str, f: F) -> (u64, ConversationControlState)
-    where
-        F: FnOnce(&mut ConversationControlState),
-    {
-        let mut map = self.lock_convs();
-        let entry = Self::entry_mut(&mut map, conversation_id);
-        f(&mut entry.control);
-        entry.control.updated_at_ms = now_ms();
-        entry.touch();
-        (entry.revision, entry.control.clone())
-    }
-
     pub fn snapshot_with_control(
         &self, conversation_id: &str, control: ConversationControlState,
     ) -> ConversationSnapshot {
         self.snapshot_inner(conversation_id, Some(control))
-    }
-
-    /// Compare ID and original text while holding the same lock as remove,
-    /// pop and steer. The turn guard releases the claim on any pre-commit exit.
-    pub fn reserve_queued_turn(
-        &self, conversation_id: &str, cancel: &Arc<AtomicBool>, item_id: &str, content: &str,
-    ) -> bool {
-        self.lock_convs().get_mut(conversation_id).is_some_and(|entry| {
-            entry.owns_slot(cancel) && !cancel.load(Ordering::Acquire)
-                && entry.queue.reserve_turn(item_id, content)
-        })
-    }
-
-    pub fn commit_queued_turn(&self, conversation_id: &str, cancel: &Arc<AtomicBool>) {
-        if let Some(entry) = self.lock_convs().get_mut(conversation_id) {
-            if entry.owns_slot(cancel) && entry.queue.settle_turn(true) {
-                entry.touch();
-            }
-        }
-    }
-
-    /// Separate-process runners must reserve before dispatch and settle on
-    /// acceptance or rejection. An abandoned reservation never deletes a draft.
-    pub fn queue_runner_admission(
-        &self, conversation_id: &str, item_id: &str, submission_id: &str, action: &str, content: &str,
-    ) -> Result<Vec<QueuedMessageItem>, &'static str> {
-        let mut map = self.lock_convs();
-        let entry = map.get_mut(conversation_id).ok_or("queued_message_stale")?;
-        if action == "reserve" && entry.is_active() { return Err("queued_message_stale"); }
-        entry.queue.runner_admission(item_id, submission_id, action, content)?;
-        if action == "commit" { entry.touch(); }
-        Ok(entry.queued_vec())
-    }
-
-    /// Enqueue a user message while a conversation is active (`"steer"` or `"queue"`).
-    pub fn enqueue_message(
-        &self, conversation_id: &str, content: String, mode: &str,
-    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
-        self.enqueue_message_for_run(conversation_id, content, mode, None)
-    }
-
-    pub fn enqueue_message_for_run(
-        &self, conversation_id: &str, content: String, mode: &str, expected_run_id: Option<&str>,
-    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
-        let steer = mode.eq_ignore_ascii_case("steer");
-        let (item, list, cancelled, run) = {
-            let mut map = self.lock_convs();
-            let entry = Self::entry_mut(&mut map, conversation_id);
-            if steer && !entry.matches_queue_target(expected_run_id) { return Err("queued_message_stale"); }
-            let item = entry.queue.enqueue(&content, steer)?;
-            entry.touch();
-            let cancelled = steer && entry.mark_cancel();
-            (item, entry.queued_vec(), cancelled, entry.active_run_id.clone())
-        };
-        if let Some(id) = run.filter(|_| cancelled) {
-            self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
-        }
-        Ok((item, list, cancelled))
-    }
-
-    /// Promote an existing queued message to the front and immediately cancel any active run.
-    pub fn steer_queued_message_now(
-        &self, conversation_id: &str, item_id: &str,
-    ) -> Option<(QueuedMessageItem, Vec<QueuedMessageItem>, bool)> {
-        self.steer_queued_message_for_run(conversation_id, item_id, None).ok()
-    }
-
-    pub fn steer_queued_message_for_run(
-        &self, conversation_id: &str, item_id: &str, expected_run_id: Option<&str>,
-    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
-        let (promoted, list, cancelled, run) = {
-            let mut map = self.lock_convs();
-            let missing = if expected_run_id.is_some() { "queued_message_stale" } else { "not_found" };
-            let entry = map.get_mut(conversation_id).ok_or(missing)?;
-            if !entry.matches_queue_target(expected_run_id) { return Err("queued_message_stale"); }
-            let item = entry.queue.steer(item_id, missing)?;
-            entry.touch();
-            let cancelled = entry.mark_cancel();
-            (item, entry.queued_vec(), cancelled, entry.active_run_id.clone())
-        };
-        if let Some(id) = run.filter(|_| cancelled) {
-            self.interactions.cancel_conversation_for_run(conversation_id, Some(&id), false);
-        }
-        Ok((promoted, list, cancelled))
-    }
-
-    pub fn remove_queued_message(&self, conversation_id: &str, item_id: &str) -> (bool, Vec<QueuedMessageItem>) {
-        self.mutate_queue(conversation_id, false, |entry| {
-            let removed = entry.queue.remove(item_id);
-            (removed, removed)
-        })
-    }
-
-    pub fn pop_next_queued_message(
-        &self, conversation_id: &str,
-    ) -> (Option<QueuedMessageItem>, Vec<QueuedMessageItem>) {
-        self.mutate_queue(conversation_id, None, |entry| {
-            let next = entry.queue.pop();
-            let changed = next.is_some();
-            (next, changed)
-        })
     }
 
     /// Capture the exact run before a durable queue write. A delayed steer
@@ -2057,10 +1881,6 @@ impl ConversationRuntime {
 
     pub fn note_queue_change(&self, id: &str) {
         Self::entry_mut(&mut self.lock_convs(), id).touch();
-    }
-
-    pub fn queued_messages(&self, conversation_id: &str) -> Vec<QueuedMessageItem> {
-        self.lock_convs().get(conversation_id).map(ConversationEntry::queued_vec).unwrap_or_default()
     }
 
     pub fn active_run_id(&self, conversation_id: &str) -> Option<String> {
@@ -2128,7 +1948,7 @@ impl ConversationRuntime {
             handoff: None,
             pending_interactions: pending,
             control: override_control.unwrap_or_else(|| entry.map(|e| e.control.clone()).unwrap_or_default()),
-            queued_messages: entry.map(ConversationEntry::queued_vec).unwrap_or_default(),
+            queued_messages: Vec::new(),
             background_tasks: Vec::new(),
             last_error: entry.and_then(|e| e.last_error.clone()),
             last_error_detail: entry.and_then(|e| e.last_error_detail.clone()),

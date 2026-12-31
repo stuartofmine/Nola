@@ -523,33 +523,6 @@ fn send_http_html(stream: &mut TcpStream, status_line: &str, body: &str) {
     write_http_response(stream, status_line, "text/html; charset=utf-8", body);
 }
 
-/// Run an interactive OAuth 2.1 Authorization Code + PKCE flow against `server_url`:
-/// 1. Discovers RFC 9728 / RFC 8414 metadata
-/// 2. Binds a loopback listener on `127.0.0.1:0`
-/// 3. Registers a dynamic client (RFC 7591) if needed
-/// 4. Invokes `on_auth_url(url)` so the caller/UI can open the browser
-/// 5. Waits for `/callback?code=...&state=...` with strict constant-time state verification
-/// 6. Exchanges the code for tokens and persists them into `Vault` under `mcp_oauth:<server_id>`
-pub fn run_interactive_oauth_flow<F>(
-    server_id: &str,
-    server_url: &str,
-    vault: Arc<Vault>,
-    on_auth_url: F,
-) -> Result<OAuthTokenSet, McpError>
-where
-    F: FnOnce(&str),
-{
-    run_interactive_oauth_flow_with_options(
-        server_id,
-        server_url,
-        vault,
-        None,
-        &[],
-        DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-        on_auth_url,
-    )
-}
-
 /// Interactive OAuth 2.1 flow with explicit optional `client_id`, `scopes`, and callback `timeout`.
 pub fn run_interactive_oauth_flow_with_options<F>(
     server_id: &str,
@@ -785,11 +758,6 @@ impl McpOAuthManager {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
             None => Ok(None),
         }
-    }
-
-    /// Return a valid access token, automatically performing a single-flight refresh if expiring.
-    pub fn valid_access_token(&self, server_id: &str) -> Result<Option<String>, McpError> {
-        self.valid_access_token_with_policy(server_id, None)
     }
 
     /// Return a valid access token with an explicit loopback trust policy from the originating MCP server.

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
-use nola_store::{extract_bilingual_terms, EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
+use nola_store::{extract_bilingual_terms, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_tools::turn_activity::{Activity, TurnActivities};
 use nola_types::{
@@ -117,7 +117,6 @@ pub trait ModelCaller: Send + Sync {
     }
 }
 
-pub type LlmClientModelCaller = HttpModelCaller;
 pub type ExpertRouteResolver = fn(&Store, &ModelRouteConfig, &str) -> Result<ModelRouteConfig, String>;
 pub type FallbackResolver = Arc<dyn Fn(&ModelRouteConfig) -> Vec<ModelRouteConfig> + Send + Sync>;
 
@@ -824,6 +823,8 @@ impl AgentEngine {
             })
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
+        // Later turns still mention these outputs, so they are kept with the chat.
+        if let Some(outputs) = crate::tool_outputs(&self.store) { run_ctx.output_store = Arc::new(outputs); }
         let activities = Arc::new(TurnActivities::default());
         let _activity_guard = CancelTurnActivities(&activities, &cfg.cancel);
         // A nested turn must not inherit its parent's leases.
@@ -1693,10 +1694,6 @@ impl AgentEngine {
         }, &mut on_event);
 
         Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, tool_media: all_tool_media, cancelled, stop_reason, verification: verification_summary })
-    }
-
-    pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
-        self.store.events_after(session_id, after_seq, 500)
     }
 
     fn emit_and_persist(&self, session_id: &str, event: AgentEvent, on_event: &mut impl FnMut(AgentEvent)) {

@@ -179,11 +179,6 @@ impl FileAccessState {
         }
     }
 
-    pub fn last_seen(&self, path: &Path) -> Option<String> {
-        let key = Self::key(path);
-        self.records.lock().ok().and_then(|g| g.get(&key).map(|r| r.sha256.clone()))
-    }
-
     fn verify_record<'a>(
         records: &'a BTreeMap<PathBuf, FileAccessRecord>, path: &Path, current_sha: &str,
     ) -> Result<&'a FileAccessRecord, FileCoverageError> {

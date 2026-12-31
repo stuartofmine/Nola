@@ -590,7 +590,6 @@ pub(super) fn execute_agent_turn(
 
     let mut ctx = ToolContext::new(workspace);
     ctx.locale = crate::tui::tool_locale(opts.lang.as_deref());
-    ctx.output_store = Arc::new(OutputStore::new(PathBuf::from(format!("{}.outputs", db_path.display()))));
     ctx.network_allowed = network_allowed;
     ctx.interactive_user_input = opts.host_request_stdin || interactive_tty;
     ctx.permission_profile = profile;

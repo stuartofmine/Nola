@@ -61,11 +61,6 @@ pub fn cron_matches_tz<Tz: TimeZone>(expr: &str, dt: DateTime<Tz>) -> bool {
         && field_matches(fields[4], dt.weekday().num_days_from_sunday(), 0, 7, true)
 }
 
-/// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against UTC `dt`.
-pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
-    cron_matches_tz(expr, dt)
-}
-
 /// Check every comma-separated member with the same grammar used by the scheduler.
 pub fn valid_cron_syntax(expression: &str) -> bool {
     let mut fields = expression.split_whitespace();
@@ -523,15 +518,6 @@ impl ModelCaller for LlmClientCaller {
 /// config/model changes made after startup take effect).
 pub type SchedulerRouteResolver = Arc<dyn Fn() -> Option<ModelRoute> + Send + Sync>;
 
-/// Run one scheduler tick: resolve the route dynamically, then dispatch due automations.
-pub fn scheduler_tick(
-    suite: &Arc<ModulesSuite>,
-    llm: &Option<Arc<LlmClient>>,
-    resolver: &SchedulerRouteResolver,
-) {
-    scheduler_tick_with_cancel(suite, llm, resolver, &Arc::new(AtomicBool::new(false)));
-}
-
 /// Run one scheduler tick with cooperative cancellation, spawning due automations in
 /// background threads so long-running jobs (>60s) never starve subsequent cron minutes.
 pub fn scheduler_tick_with_cancel(
@@ -559,36 +545,6 @@ pub fn scheduler_tick_with_cancel(
         Utc::now(),
         Arc::clone(cancel),
     );
-}
-
-/// Spawn a clean background daemon thread ticking every 30s until the returned `stop` flag is set.
-/// The route is a startup snapshot; prefer [`spawn_background_scheduler_dynamic`].
-pub fn spawn_background_scheduler(
-    store: Store,
-    workspace_root: PathBuf,
-    llm: Option<Arc<LlmClient>>,
-    route: Option<ModelRoute>,
-) -> Arc<AtomicBool> {
-    spawn_background_scheduler_dynamic(
-        store,
-        workspace_root,
-        llm,
-        Arc::new(move || route.clone()),
-    )
-}
-
-/// Like [`spawn_background_scheduler`], but resolves the model route on every job run.
-pub fn spawn_background_scheduler_dynamic(
-    store: Store,
-    workspace_root: PathBuf,
-    llm: Option<Arc<LlmClient>>,
-    resolver: SchedulerRouteResolver,
-) -> Arc<AtomicBool> {
-    spawn_host_scheduler(
-        Arc::new(ModulesSuite::new(store, workspace_root, None)),
-        llm,
-        resolver,
-    )
 }
 
 pub fn spawn_host_scheduler(
@@ -1024,20 +980,6 @@ impl AutomationScheduler {
             results.extend(completed.into_iter().map(|(_, id, outcome)| (id, outcome)));
         }
         results
-    }
-
-    /// Dispatch due automations in spawned background threads so long-running jobs never block
-    /// the scheduler tick loop. Timestamps are stamped synchronously before spawning to avoid
-    /// duplicate triggers on subsequent ticks within the same minute.
-    pub fn spawn_due_with_cancel(
-        suite: &Arc<ModulesSuite>,
-        caller: Arc<dyn ModelCaller>,
-        route: ModelRouteConfig,
-        policy: EffectivePolicy,
-        at: DateTime<Utc>,
-        cancel: Arc<AtomicBool>,
-    ) -> Vec<std::thread::JoinHandle<()>> {
-        Self::spawn_due_with_optional_llm(suite, Some((caller, route)), policy, at, cancel)
     }
 
     /// Skip model discovery and HTTP client setup on idle desktop wakeups.

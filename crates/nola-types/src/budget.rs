@@ -608,17 +608,4 @@ impl ContextBudget {
     pub fn history_budget(&self, fixed_overhead_tokens: usize, limit_tokens: usize) -> usize {
         limit_tokens.saturating_sub(fixed_overhead_tokens).max(512)
     }
-
-    /// Recompute a halved `ContextBudget` after an upstream context-length-exceeded error.
-    pub fn halve_on_overflow(
-        &self,
-        reasoning_enabled: bool,
-        explicit_output: Option<usize>,
-    ) -> Self {
-        let next_window = halve_context_window_on_overflow(self.context_window_tokens);
-        Self::for_window(next_window, reasoning_enabled)
-            .with_explicit_output_limit(explicit_output)
-            .with_auto_compact_percent(Some(self.auto_compact_percent))
-            .with_explicit_compact_threshold(self.explicit_compact_threshold_tokens)
-    }
 }

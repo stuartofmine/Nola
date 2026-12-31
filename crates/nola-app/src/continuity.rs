@@ -314,7 +314,6 @@ pub(crate) fn guard_command(store: &Store, kind: &str, args: &Value) -> Result<(
             | "prepare_goal_execution"
             | "step_goal"
             | "prepare_remote_submission"
-            | "reduce_and_commit_idle_submission"
     ) {
         return Ok(());
     }

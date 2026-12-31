@@ -61,17 +61,6 @@ impl StoreTx<'_> {
             .unwrap_or_else(|| format!("{owner}:{resource}"));
         self.put_module_record(RESOURCE, &key, record)
     }
-
-    pub fn delete_conversation_resource(
-        &self,
-        owner: &str,
-        resource: &str,
-    ) -> Result<bool, StoreError> {
-        match self.owned_resource(owner, resource)? {
-            Some((key, _)) => self.delete_module_record(RESOURCE, &key),
-            None => Ok(false),
-        }
-    }
 }
 
 impl Store {

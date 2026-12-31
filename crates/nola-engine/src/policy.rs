@@ -3933,17 +3933,6 @@ fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Ve
     out
 }
 
-/// Canonical narrow target key for session-scoped approval grants across Web, CLI, and TUI.
-pub fn approval_target_key(args: &Value) -> String {
-    for key in ["path", "file_path", "target_path", "command", "url", "endpoint"] {
-        if let Some(s) = arg_str(args, key) {
-            return format!("{key}:{s}");
-        }
-    }
-    let serialized = serde_json::to_string(args).unwrap_or_default();
-    format!("args:{}", nola_types::sha256_hex(serialized.as_bytes()))
-}
-
 /// Workspace-canonical narrow target key for session-scoped approval grants.
 pub fn approval_target_key_for_workspace(
     tool_name: &str,

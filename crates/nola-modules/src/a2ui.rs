@@ -620,11 +620,6 @@ fn evaluate_pure_function(name: &str, args: &Map<String, Value>, data: &Value, s
     }
 }
 
-pub fn project_nodes(base_nodes: &BTreeMap<String, UiNodeSnapshot>, data_model: &Value) -> BTreeMap<String, UiNodeSnapshot> {
-    let budget = Rc::new(Cell::new(MAX_EVAL_OPS));
-    base_nodes.iter().filter_map(|(id, node)| project_single_node(node, data_model, "", &budget, false).ok().map(|p| (id.clone(), p))).collect()
-}
-
 fn project_single_node(
     node: &UiNodeSnapshot, data_model: &Value, scope: &str, budget: &Rc<Cell<usize>>, read_only: bool,
 ) -> Result<UiNodeSnapshot, String> {
@@ -1498,13 +1493,6 @@ fn push_revision(
     trim_revisions(revisions);
     live_revisions.insert(revision, snapshot.clone());
     trim_revisions(live_revisions);
-}
-
-pub fn upsert_ui_surface(
-    store: &Store, owner: UiSurfaceOwner, surface_id: &str, summary: &str,
-    root_instance_id: Option<String>, raw_nodes: BTreeMap<String, UiNodeSnapshot>, data_model: Value,
-) -> Result<UiSnapshot, String> {
-    upsert_ui_surface_with_options(store, owner, surface_id, summary, root_instance_id, raw_nodes, data_model, false)
 }
 
 #[allow(clippy::too_many_arguments)]

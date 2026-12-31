@@ -19,8 +19,6 @@ use serde_json::{json, Value};
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, Args};
 use crate::ModulesSuite;
 
-pub const KIND_CODE_MEMORY_INDEX: &str = "code_memory_index";
-
 const MAX_INDEXED_FILES: usize = 5_000;
 const MAX_INDEXED_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SNIPPET_CONTEXT_LINES: usize = 120;
@@ -39,30 +37,6 @@ const SKIP_DIR_NAMES: &[&str] = &[
     ".git", "target", "node_modules", "build", "dist", "DerivedData", ".build", ".swiftpm",
     ".gradle", ".next", ".svelte-kit", ".cache", ".venv", "venv", "Pods", "vendor", "__pycache__",
 ];
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodeSymbol {
-    pub name: String,
-    pub kind: String,
-    pub file: String,
-    pub line: usize,
-    pub signature: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IndexedFileEntry {
-    pub path: String,
-    pub mtime_ms: i64,
-    pub size: u64,
-    pub symbols: Vec<CodeSymbol>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceCodeIndex {
-    pub workspace_root: String,
-    pub indexed_at_ms: i64,
-    pub files: BTreeMap<String, IndexedFileEntry>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexStats {

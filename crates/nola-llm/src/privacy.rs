@@ -741,13 +741,6 @@ impl PrivacyRedactor {
         (out, count)
     }
 
-    /// Sanitize a `StructuredModelRequest` before sending to `endpoint`.
-    /// Credential redaction is ALWAYS enforced (even on loopback/LAN); PII redaction
-    /// follows `should_redact_pii(endpoint)`.
-    pub fn sanitize_request(endpoint: &str, req: &StructuredModelRequest) -> StructuredModelRequest {
-        Self::sanitize_request_with_secrets(endpoint, req, &[])
-    }
-
     /// Sanitize a `StructuredModelRequest` before sending to `endpoint`, also scrubbing
     /// any live `extra_secrets` (such as the active route's `api_key`).
     pub fn sanitize_request_with_secrets(

@@ -581,17 +581,6 @@ pub(crate) fn for_store<'a>(store: &Store, id: &'a str) -> TerminalAccess<'a> {
 impl<'a> TerminalAccess<'a> {
     // Preserve the original single-store Rust entry points. Transport commands
     // always supply the store and never select a terminal by id alone.
-    fn unscoped(id: &'a str) -> Self {
-        let map = registry().lock().unwrap_or_else(|e| e.into_inner());
-        let mut matches = map
-            .iter()
-            .filter(|((_, key), _)| key.eq_ignore_ascii_case(id));
-        let entry = matches
-            .next()
-            .map(|(_, entry)| entry.clone())
-            .filter(|_| matches.next().is_none());
-        Self { id, entry }
-    }
 
     fn state(&self) -> Option<std::sync::MutexGuard<'_, Terminal>> {
         let state = self
@@ -668,22 +657,6 @@ impl<'a> TerminalAccess<'a> {
         drop(previous);
         Ok(snapshot)
     }
-}
-
-pub fn snapshot_external_terminal(conversation_id: &str) -> Value {
-    TerminalAccess::unscoped(conversation_id).snapshot()
-}
-
-pub fn write_external_pty(conversation_id: &str, input: &str) -> TerminalResult {
-    TerminalAccess::unscoped(conversation_id).write(input)
-}
-
-pub fn resize_external_pty(conversation_id: &str, cols: u16, rows: u16) -> TerminalResult {
-    TerminalAccess::unscoped(conversation_id).resize(cols, rows)
-}
-
-pub fn stop_external_pty(conversation_id: &str) -> TerminalResult {
-    TerminalAccess::unscoped(conversation_id).stop()
 }
 
 /// Start or resume the selected external CLI in the owning conversation.

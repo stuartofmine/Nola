@@ -908,10 +908,6 @@ pub fn uncommitted_files_for(run: &OrchestrationRun, items: &[WorkItem]) -> Vec<
     if items.iter().any(checks_out) { workspace::uncommitted_files(Path::new(&run.workspace_root)) } else { Vec::new() }
 }
 
-pub fn list_background_task_summaries(store: &Store, conversation_id: &str) -> Vec<BackgroundTaskSummary> {
-    store.with_read_snapshot(|view| background_task_summaries(view, conversation_id, None)).unwrap_or_default()
-}
-
 pub(crate) fn background_task_summaries(
     view: &StoreSnapshot<'_>, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {

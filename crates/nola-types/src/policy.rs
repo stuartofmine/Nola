@@ -54,11 +54,6 @@ impl PermissionProfile {
         }
     }
 
-    /// Returns true if this profile is one of the strict canonical profiles.
-    pub fn is_strict_canonical(self) -> bool {
-        matches!(self, Self::WorkspaceAuto | Self::Cautious | Self::AllowAll)
-    }
-
     /// Returns the strict canonical wire name (`"workspace_auto"`, `"cautious"`, or `"allow_all"`).
     pub fn as_canonical_str(self) -> &'static str {
         match self {

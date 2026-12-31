@@ -677,12 +677,6 @@ pub(crate) fn try_evaluate_sender_access(
     }).map_err(|e| e.to_string())
 }
 
-/// Retain the v2 two-state API. An unavailable code never authorizes a sender.
-pub fn evaluate_sender_access(store: &Store, channel_id: &str, sender_id: &str) -> ImAccessDecision {
-    try_evaluate_sender_access(store, channel_id, sender_id)
-        .unwrap_or_else(|_| ImAccessDecision::PairingRequired { code: String::new() })
-}
-
 pub fn list_pending_pairings(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
     store.with_read_snapshot(|view| read_pairings(view, channel_id)).unwrap_or_default()
 }
@@ -734,10 +728,6 @@ pub fn approve_pairing_or_sender(store: &Store, channel_id: &str, code_or_sender
         ChannelApproval::Sender(raw.strip_prefix("sender:").filter(|s| is_code(s)).unwrap_or(raw))
     };
     approve_channel_access(store, channel_id, target).map_err(|e| e.to_string())
-}
-
-pub fn pairing_notice_text(channel_id: &str, sender_id: &str, code: &str) -> String {
-    pairing_notice_text_for_locale("en", channel_id, sender_id, code)
 }
 
 pub fn pairing_notice_text_for_channel(channel_kind: &str, channel_id: &str, sender_id: &str, code: &str) -> String {

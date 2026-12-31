@@ -237,14 +237,6 @@ impl CallParams {
         self
     }
 
-    pub fn with_stream_reset<F>(mut self, on_reset: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.on_stream_reset = Some(Arc::new(on_reset));
-        self
-    }
-
     pub fn with_retry_notice<F>(mut self, on_retry: F) -> Self
     where
         F: Fn(RetryNotice) + Send + Sync + 'static,
@@ -524,11 +516,6 @@ impl LlmClient {
             }
             b.build().expect("failed to build blocking HTTP client")
         })
-    }
-
-    pub fn with_privacy_redaction(mut self, enabled: bool) -> Self {
-        self.privacy_redaction = enabled;
-        self
     }
 
     pub fn with_max_retries(mut self, max_retries: usize) -> Self {

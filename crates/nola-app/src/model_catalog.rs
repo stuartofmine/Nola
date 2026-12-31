@@ -290,18 +290,6 @@ pub fn infer_model_capabilities(
     }
 }
 
-/// Single authoritative default execution capabilities document exposed to all clients.
-pub fn default_execution_capabilities_json() -> Value {
-    let d = ModelCapabilities::default();
-    json!({
-        "toolCalls": d.tool_calls, "imageInput": d.image_input,
-        "imageGeneration": d.image_generation, "image_generation": d.image_generation,
-        "videoGeneration": d.video_generation, "video_generation": d.video_generation,
-        "reasoning": d.reasoning, "samplingParameters": d.sampling_parameters,
-        "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto",
-    })
-}
-
 fn parse_bool(v: Option<&Value>) -> Option<bool> {
     match v? {
         Value::Bool(b) => Some(*b),
@@ -949,13 +937,6 @@ pub fn resolve_model_output_limit(
         lookup_for_resolution(endpoint, model_id, allow_network_refresh)
             .and_then(|m| m.output_limit).filter(|&v| v > 0)
     })
-}
-
-/// Ingest a live provider `/models` JSON response into the in-memory metadata cache.
-pub fn ingest_provider_models_json(endpoint: &str, wire_protocol: &str, raw_json: &[u8]) {
-    if let Ok(entries) = parse_provider_models_catalog(raw_json, wire_protocol) {
-        ingest_catalog(endpoint, &entries);
-    }
 }
 
 pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {

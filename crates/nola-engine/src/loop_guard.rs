@@ -349,22 +349,6 @@ impl LoopGuard {
         LoopGuardVerdict::Continue
     }
 
-    /// Observe a completed batch of `(tool_name, args, result)` and optionally return
-    /// an ephemeral tail `RuntimeReminder` nudging the model to change strategy.
-    pub fn observe_batch(
-        &mut self,
-        batch: &[(String, Value, ToolExecutionResult)],
-    ) -> Option<RuntimeReminder> {
-        match self.observe_batch_verdict(batch) {
-            LoopGuardVerdict::Continue => None,
-            LoopGuardVerdict::Remind(reminder) => Some(reminder),
-            LoopGuardVerdict::TerminateNoProgress(summary) => Some(RuntimeReminder {
-                tag: "loop_guard_circuit_breaker".into(),
-                text: summary,
-            }),
-        }
-    }
-
     pub fn reset(&mut self) {
         self.last_signature = None;
         self.identical_streak = 0;

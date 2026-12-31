@@ -19,7 +19,7 @@ use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
 
 use nola_types::{
-    estimate_continuation_item_tokens, sha256_hex, estimate_text_tokens, new_id, now_ms,
+    sha256_hex, estimate_text_tokens, new_id, now_ms,
 };
 use serde_json::{json, Value};
 
@@ -262,23 +262,6 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_retain(app: *mut NolaCoreApplicati
     ffi_catch_ptr(|| {
         if app.is_null() { return std::ptr::null_mut(); }
         Box::into_raw(Box::new(NolaCoreApplication { inner: Arc::clone(&unsafe { &*app }.inner) }))
-    })
-}
-
-/// Execute a JSON envelope against an opened `NolaCoreApplication` and return an owned JSON C string.
-/// # Safety
-/// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_application_execute(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
-    ffi_catch_cstr(|| {
-        let rej = |msg: &str| to_owned_c_json(json!({
-            "status": "rejected", "error": {"code": "invalid_argument", "message": msg},
-            "error_detail": ffi_canonical_error("invalid_argument", msg)
-        }));
-        if app.is_null() || json_ptr.is_null() { return rej("null pointer"); }
-        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return rej("invalid json"); };
-        let inner = &unsafe { &*app }.inner;
-        to_owned_c_json(handle_envelope(&inner.store, &inner.suite, &req))
     })
 }
 
@@ -822,57 +805,6 @@ ffi_json_fn!(nola_core_compose_agent_prompt_json, |req| {
     })
 });
 
-ffi_json_opt_fn!(nola_core_parse_agent_model_output, |req| {
-    let raw_content = req.str_or(&["content"], "");
-    let mut reasoning = req.str_or(&["reasoning"], "").to_string();
-    let allowed = req.str_vec(&["allowed_tool_names"]);
-    let (mut clean_content, inline_reasoning) = nola_llm::adapter::extract_inline_thinking(raw_content);
-    if let Some(ir) = inline_reasoning {
-        if !reasoning.is_empty() { reasoning.push('\n'); }
-        reasoning.push_str(&ir);
-    }
-    let mut raw_calls = req.arr_any(&["native_tool_calls"]).cloned().unwrap_or_default();
-    let mut warnings: Vec<String> = Vec::new();
-    if raw_calls.is_empty() && ["<tool_call>", "<minimax:tool_call>", "<function_calls>", "<｜tool▁call▁begin｜>", "[TOOL_CALLS]"]
-        .iter().any(|m| clean_content.contains(m))
-    {
-        let (cleaned, extracted) = nola_llm::adapter::extract_inline_tool_calls(&clean_content);
-        if !extracted.is_empty() {
-            clean_content = cleaned;
-            for tc in extracted {
-                raw_calls.push(json!({"id": tc.call_id, "name": tc.name, "arguments": tc.arguments}));
-            }
-        } else {
-            warnings.push("invalid inline tool_call payload".to_string());
-        }
-    }
-    let mut filtered_calls = Vec::new();
-    for call in raw_calls {
-        let name = call.str_or(&["name"], "");
-        if !allowed.is_empty() && !allowed.iter().any(|a| a == name) {
-            warnings.push(format!("disallowed tool call '{name}' dropped"));
-            continue;
-        }
-        filtered_calls.push(call);
-    }
-    json!({
-        "content": clean_content.trim(), "reasoning": reasoning.trim(),
-        "tool_calls": filtered_calls,
-        "finish_reason": if filtered_calls.is_empty() { "stop" } else { "tool_calls" },
-        "warnings": warnings
-    })
-});
-
-ffi_json_opt_fn!(nola_core_stitch_agent_model_continuation, |req| {
-    let acc = req.str_or(&["accumulated"], "");
-    let cont = req.str_or(&["continuation"], "");
-    let overlap = (1..=acc.len().min(cont.len()).min(256))
-        .rev()
-        .find(|&k| acc.is_char_boundary(acc.len() - k) && cont.is_char_boundary(k) && acc.ends_with(&cont[..k]))
-        .unwrap_or(0);
-    json!({"append": &cont[overlap..]})
-});
-
 struct McpCancelGuard { keys: Vec<String> }
 
 impl Drop for McpCancelGuard {
@@ -1303,11 +1235,6 @@ pub unsafe extern "C" fn nola_core_tool_metadata_json(name_ptr: *const u8, name_
     })
 }
 
-#[no_mangle]
-pub extern "C" fn nola_core_default_capabilities_json() -> *mut c_char {
-    ffi_catch_cstr(|| to_owned_c_string(crate::model_catalog::default_execution_capabilities_json().to_string()))
-}
-
 ffi_json_fn!(nola_core_model_catalog_parse_json, |req| {
     let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
     let raw_bytes: Vec<u8> = match req.get("raw_json") {
@@ -1401,11 +1328,6 @@ ffi_json_fn!(nola_core_web_tool_execute_json, |req| {
     let out = reg.execute(tool, &ctx, req.get("arguments").cloned().unwrap_or_else(|| json!({})));
     json!({"ok": !out.is_error, "is_error": out.is_error, "summary": out.payload.ui_summary(), "payload": out.payload.to_model_value()})
 });
-
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_estimate_json_tokens(json_ptr: *const u8, json_len: usize) -> usize {
-    ffi_catch_usize(|| unsafe { parse_json_slice(json_ptr, json_len) }.map_or(0, |v| estimate_continuation_item_tokens(&v)))
-}
 
 /// The Markdown a client gives to its parser. `live` is true while the reply is arriving.
 /// Null means the text can be used as it is. Free the result with `nola_core_free_c_string`.

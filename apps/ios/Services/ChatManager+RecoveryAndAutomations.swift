@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
-// - Purpose: Pending memory workers, turns that run without this chat, and scheduled automation execution for ChatManager.
+// - Purpose: Turns that run without this chat, and scheduled automation execution for ChatManager.
 //
 import Foundation
 import Combine
@@ -10,73 +10,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension ChatManager {
-    /// Processes Core-authored memory jobs without blocking the visible reply.
-    @discardableResult
-    public func processPendingMemoryWorkers(
-        sessionId: String? = nil,
-        maximumJobCount: Int = 2
-    ) async throws -> Int {
-        try await processPendingMemoryWorkerReport(
-            sessionId: sessionId,
-            maximumJobCount: maximumJobCount
-        ).completed
-    }
-
-    func processPendingMemoryWorkerReport(
-        sessionId: String? = nil,
-        maximumJobCount: Int = 2
-    ) async throws -> IOSMemoryWorkerRunReport {
-        guard maximumJobCount > 0 else { return IOSMemoryWorkerRunReport() }
-        let requestedSessionId = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelClient = effectiveLLMClient
-        guard let applicationStore = IOSApplicationRuntime.shared else {
-            throw IOSApplicationRuntimeError.applicationUnavailable
-        }
-        guard let selectedModel = selectedModelInfo ?? ModelSelectionManager.getLastSelectedModel() else {
-            throw ChatManagerError.noModelSelected
-        }
-        let memoryCoreConfig: (String) -> AgentCoreJSONValue = { sessionID in
-            .object([
-                "session_id": .string(sessionID),
-                "model": .string(selectedModel.id),
-                "context_window": .object([
-                    "context_window_tokens": .number(Double(self.currentContextTokenLimit())),
-                    "reserved_output_tokens": .number(16_384),
-                ]),
-            ])
-        }
-        let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
-        if let requestedSessionId, !requestedSessionId.isEmpty {
-            guard try !IOSConversationAccess.policy(requestedSessionId, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) else {
-                return IOSMemoryWorkerRunReport()
-            }
-            return try await memoryWorker.runReport(
-                conversationID: requestedSessionId,
-                coreConfig: memoryCoreConfig(requestedSessionId),
-                modelClient: modelClient,
-                maximumJobCount: maximumJobCount
-            )
-        }
-
-        var sessionIds = try applicationStore.listConversations().map(\.id)
-        if let currentSessionId = currentConversationId?.uuidString,
-           !sessionIds.contains(currentSessionId) {
-            sessionIds.insert(currentSessionId, at: 0)
-        }
-        return try await processClaimableMemoryWorkerSessions(
-            conversationIDs: sessionIds,
-            maximumJobCount: maximumJobCount
-        ) { persistedSessionId, remainingJobCount in
-            guard try !IOSConversationAccess.policy(persistedSessionId, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) else { return IOSMemoryWorkerRunReport() }
-            return try await memoryWorker.runReport(
-                conversationID: persistedSessionId,
-                coreConfig: memoryCoreConfig(persistedSessionId),
-                modelClient: modelClient,
-                maximumJobCount: remainingJobCount
-            )
-        }
-    }
-
     /// A turn that runs in this chat although this chat did not start it, for example a scheduled task.
     /// Core runs it and keeps its reply. The chat shows the reply as it grows, and Stop reaches the turn by its identity.
     func followLocalRun() {

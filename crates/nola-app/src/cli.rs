@@ -29,7 +29,7 @@ use nola_modules::{
     ExtendedGoalRecord, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
-use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolRegistry};
+use nola_tools::{SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
     ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
@@ -108,11 +108,6 @@ struct CliOptions {
     github_skills: Vec<String>,
     double_dash_pos: Option<usize>,
     positional: Vec<String>,
-}
-
-pub fn run_from_env() -> Result<u8, String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    run_with_args(&args)
 }
 
 const SHARED_VALUE_FLAGS: &[&str] = &[

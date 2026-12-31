@@ -41,7 +41,7 @@ pub mod updater;
 pub use automations_messaging::{
     build_outbound_webhook_payload, handle_inbound_webhook_turn, hmac_sha256,
     parse_inbound_webhook_payload, send_channel_message, sign_dingtalk_webhook_url,
-    spawn_messaging_channel_worker, verify_inbound_webhook_token,
+    verify_inbound_webhook_token,
 };
 pub use data_sources::{
     index_data_source, list_data_source_usage, record_data_source_usage, split_text_into_chunks,
@@ -56,13 +56,13 @@ pub use local_models_plugins::{
     active_desktop_plugin_pages, available_llama_cpp_variants, available_llama_cpp_variants_for,
     cancel_managed_engine_setup, current_engine_setup_status, effective_default_local_context,
     effective_mcp_servers, effective_min_local_context, install_plugin_package,
-    list_desktop_plugin_pages, list_harness_plugins, list_plugin_model_providers, list_plugin_pages,
+    list_harness_plugins, list_plugin_model_providers, list_plugin_pages,
     PluginModelEntrySpec, PluginModelProviderSpec,
     managed_engine_runtime_dir, patch_plugin_page_sidebar, plugin_storage_delete,
     plugin_storage_get, plugin_storage_set, probe_engine_status, probe_hardware,
     read_plugin_page_asset, read_plugin_page_document, recommend_local_models, recommend_local_models_for_source,
     recommend_vllm_models_for_source, reconcile_enabled_plugins, remove_managed_engine_runtime,
-    run_engine_setup, run_engine_setup_with_opt_in, run_engine_setup_with_opt_in_and_variant,
+    run_engine_setup_with_opt_in_and_variant,
     search_hub_models, start_managed_engine_setup_async, test_plugin, EngineSetupState,
     LlamaRuntimeVariant, LocalModelProcessManager, ManagedEngineSetupManager,
     ModelDownloadManager, ModelDownloadPlan, ModelDownloadState, PluginRuntimeSummary,
@@ -85,11 +85,11 @@ pub use notifications::{
 };
 pub use rooms_peers::{
     attach_conversation, built_in_role_templates, deactivate_participant,
-    delegate_remote_expert_peer, join_room, list_active_room_experts, parse_expert_mentions,
+    join_room, list_active_room_experts, parse_expert_mentions,
     rejoin_room, RoomRuntime,
 };
 pub use scheduler::{
-    automation_stats_summary, cron_matches, spawn_background_scheduler, spawn_background_scheduler_dynamic, scheduler_tick,
+    automation_stats_summary,
     SchedulerRouteResolver, AutomationScheduler,
 };
 pub use skills::{
@@ -98,8 +98,8 @@ pub use skills::{
     SkillSkipTool,
 };
 pub use updater::{
-    check_for_update, current_update_target, download_update_package, is_newer_version,
-    verify_artifact_sha256, UpdateCheckResult, UpdateManifest,
+    check_for_update, current_update_target, download_update_package,
+    UpdateCheckResult, UpdateManifest,
 };
 
 use std::path::PathBuf;

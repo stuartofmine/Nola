@@ -412,32 +412,6 @@ impl WorkerScope {
     }
 }
 
-pub fn upsert_worker_heartbeat(
-    store: &Store,
-    worker: &VerifyWorkerTokenRecord,
-    capabilities: Vec<String>,
-    max_slots: usize,
-    busy_slots: usize,
-    lockfile_hashes: Vec<String>,
-) -> Result<(VerifyNodeRecord, Vec<String>), (&'static str, String)> {
-    upsert_worker_heartbeat_scoped(store, worker, capabilities, max_slots, busy_slots,
-        lockfile_hashes, if worker.os=="windows" {WorkerScope::Models}else{WorkerScope::All}, worker.secure_source.as_deref())
-}
-
-pub fn upsert_worker_heartbeat_scoped(
-    store: &Store,
-    worker: &VerifyWorkerTokenRecord,
-    capabilities: Vec<String>,
-    max_slots: usize,
-    busy_slots: usize,
-    lockfile_hashes: Vec<String>,
-    scope: WorkerScope,
-    source: Option<&str>,
-) -> Result<(VerifyNodeRecord, Vec<String>), (&'static str, String)> {
-    register_worker(store, worker, capabilities, max_slots, busy_slots, lockfile_hashes,
-                    scope, source, Directory::default())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn register_worker(
     store: &Store, worker: &VerifyWorkerTokenRecord, capabilities: Vec<String>,
@@ -524,10 +498,6 @@ fn validated_capabilities(
         }
     }
     Ok(online_capabilities_for(nodes.iter().map(|n| &n.node), now))
-}
-
-pub fn online_capability_set(store: &Store) -> BTreeSet<String> {
-    online_capabilities_for(&list_nodes(store), now_ms())
 }
 
 fn online_capabilities_for<'a>(nodes: impl IntoIterator<Item = &'a VerifyNodeRecord>, now: i64) -> BTreeSet<String> {
@@ -799,21 +769,6 @@ impl VerifySelection<'_> {
     }
 }
 
-pub fn dispatch_verify_jobs(
-    store: &Store,
-    run_id: &str,
-    specs: Vec<SubtaskDispatchSpec>,
-    current_depth: u8,
-    max_depth: u8,
-    remaining_budget_usd: f64,
-    lockfile_hash: Option<String>,
-) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
-    dispatch_selected_run(
-        store, VerifySelection { id: run_id, fields: &Value::Null }, specs,
-        current_depth, max_depth, remaining_budget_usd, lockfile_hash,
-    )
-}
-
 pub(crate) fn dispatch_selected_run(
     store: &Store,
     selection: VerifySelection<'_>,
@@ -935,17 +890,6 @@ fn make_job_record(
         artifacts: Vec::new(),
         updated_at_ms: now_ms(),
     }
-}
-
-pub fn pull_next_worker_job(
-    store: &Store,
-    worker: &VerifyWorkerTokenRecord,
-    slot_id: usize,
-    lockfile_hashes: &[String],
-    fenced: bool,
-    model_source: Option<&str>,
-) -> Result<Option<VerifyJobRecord>, (&'static str, String)> {
-    pull_worker_job_scoped(store,worker,slot_id,lockfile_hashes,fenced,model_source,"all",false,false)
 }
 
 pub(crate) fn pull_worker_job_scoped(
@@ -1815,10 +1759,6 @@ pub fn parse_dispatch_specs(val: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'
         out.push(spec);
     }
     Ok(out)
-}
-
-pub fn summarize_nodes_json(store: &Store) -> Value {
-    try_summarize_nodes_json(store, false, &crate::shared_conversation_runtime()).unwrap_or_else(error_json)
 }
 
 pub(crate) fn try_summarize_nodes_json(

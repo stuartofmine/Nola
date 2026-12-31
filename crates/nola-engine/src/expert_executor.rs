@@ -40,15 +40,6 @@ pub struct ExternalExpertTurnResponse {
     pub usage: TokenUsage,
 }
 
-pub type ExternalExpertRunnerFn = Arc<
-    dyn Fn(
-            ExternalExpertTurnRequest,
-            &mut dyn FnMut(ModelStreamDelta),
-        ) -> Result<ExternalExpertTurnResponse, String>
-        + Send
-        + Sync,
->;
-
 pub type ScopedExternalExpertRunnerFn = Arc<
     dyn Fn(
             Option<(&Store, &str)>,
@@ -76,13 +67,6 @@ static TIER_ROUTE_RESOLVER: OnceLock<TierRouteResolverFn> = OnceLock::new();
 pub type ExecutionTargetsProviderFn = Arc<dyn Fn(&Store) -> Value + Send + Sync>;
 
 static EXECUTION_TARGETS_PROVIDER: OnceLock<ExecutionTargetsProviderFn> = OnceLock::new();
-
-/// Register Core's external execution backend runner so `delegate_expert`, `spawn_agent`,
-/// and room/peer expert calls execute external-backend targets directly through
-/// `execution_backends.rs` without ever falling back to Nola's chat model.
-pub fn register_external_runner(runner: ExternalExpertRunnerFn) {
-    register_scoped_external_runner(Arc::new(move |_, req, delta| runner(req, delta)));
-}
 
 /// Pass the actual owner to the CLI adapter so its optional Host bridge can
 /// recheck Bot limits at execution time, including for queued subagents.

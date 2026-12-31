@@ -11,7 +11,6 @@ import com.nola.llm.ModelService
 import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.provider.LocalLlamaProvider
 import com.nola.llm.provider.OpenAiProvider
-import com.nola.work.MemoryWorkerScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,13 +57,12 @@ class AndroidAgentTurnService @Inject constructor(
     private val modelParametersStore: ModelParametersStore, private val preferences: PreferenceDataStore,
     private val openAiProvider: OpenAiProvider, private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore, private val memoryProfileDataStore: MemoryProfileDataStore,
-    private val memoryWorkerScheduler: MemoryWorkerScheduler, private val dataTools: AndroidConversationDataTools,
+    private val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
     @ApplicationContext context: Context,
 ) {
     internal val permissionBroker = AndroidAgentPermissionBroker(context)
     internal val hostExecutor = AndroidAgentHostExecutor(context, memoryProfileDataStore)
-    private val memoryWorker = AndroidCanonicalMemoryWorkerService(applicationRuntime)
     private val applicationContext = context.applicationContext
     private val defaultModel = com.nola.data.local.AppDefaultModel(preferences, applicationRuntime)
 
@@ -108,7 +106,6 @@ class AndroidAgentTurnService @Inject constructor(
             request.canonicalTurn.conversationId,
             flow {
                 emitAll(started.events)
-                memoryWorkerScheduler.enqueue(request.canonicalTurn.conversationId)
                 // The turn may have written an automation while the app is in the background.
                 try {
                     automations.sync()
@@ -189,17 +186,5 @@ class AndroidAgentTurnService @Inject constructor(
         }
         val id = modelService.currentModelId; val pid = modelService.currentProfileId
         return captureModel(ModelInfo(id, id, source, profileId = pid), modelParametersStore.loadParameters(pid ?: id))
-    }
-
-    suspend fun runPendingMemoryWorkersReport(sessionId: String, maximumJobCount: Int = 2): AndroidMemoryWorkerRunReport {
-        val model = captureActiveModel()
-        val cfg = buildJsonObject {
-            put("session_id", sessionId); put("model", model.model.id); put("memory_policy", automaticMemoryPolicyConfig())
-            putJsonObject("context_window") {
-                put("context_window_tokens", model.parameters.maxContextTokens)
-                put("reserved_output_tokens", ModelParameterLimits.validatedOutputTokens(model.parameters.maxCompletionTokens))
-            }
-        }
-        return memoryWorker.run(sessionId, cfg, TextAgentModelClient(model.client, enableThinking = false), maximumJobCount)
     }
 }

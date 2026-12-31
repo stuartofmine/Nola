@@ -76,13 +76,6 @@ impl HookRunner {
         self.hooks.len()
     }
 
-    pub fn from_configs(workspace_root: PathBuf, hooks: Vec<CommandHookConfig>) -> Self {
-        Self {
-            hooks,
-            workspace_root,
-        }
-    }
-
     pub fn run_event(
         &self,
         event: HookEvent,

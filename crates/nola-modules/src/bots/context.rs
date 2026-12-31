@@ -18,10 +18,6 @@ fn load_docs(
     })
 }
 
-pub fn read_bot_workspace_docs(workspace: &Path) -> BotWorkspaceDocs {
-    load_docs(|kind| Ok(read_bot_doc(workspace, kind).unwrap_or_default())).unwrap_or_default()
-}
-
 pub fn try_read_bot_workspace_docs(workspace: &Path) -> Result<BotWorkspaceDocs, String> {
     load_docs(|kind| read_bot_doc(workspace, kind))
 }
@@ -61,10 +57,6 @@ pub fn prepare_visible_context<'a>(
     })
     .unwrap_or_default();
     render_context(bot, &docs, prompt, visible, unreadable)
-}
-
-pub fn render_bot_context_block(bot: &BotRecord, docs: &BotWorkspaceDocs) -> String {
-    render_context(bot, docs, "", std::iter::empty(), Vec::new()).text
 }
 
 fn render_context<'a>(

@@ -5548,13 +5548,7 @@ fn real_e2e_universal_model_provider_plugin_builder_skill_and_steer_slot_handoff
     let rt = Arc::new(ConversationRuntime::new());
     let flag1 = Arc::new(AtomicBool::new(false));
     assert!(rt.try_reserve_turn("conv-steer", Arc::clone(&flag1)));
-    let (item, _, _) = rt
-        .enqueue_message("conv-steer", "urgent follow-up".into(), "queue")
-        .expect("enqueue");
-    let (_, _, cancelled) = rt
-        .steer_queued_message_now("conv-steer", &item.id)
-        .expect("steer now");
-    assert!(cancelled, "steer now must cancel active turn");
+    assert!(rt.request_cancel("conv-steer"), "steer now must cancel active turn");
 
     let rt_bg = Arc::clone(&rt);
     let flag1_bg = Arc::clone(&flag1);
@@ -10498,8 +10492,8 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
 fn real_heterogeneous_verify_runtime_e2e() {
     let os = std::env::consts::OS; // A real worker only accepts the platform it runs on.
     use nola_engine::{
-        audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, CapabilityGrant,
-        ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
+        audit_git_patch, normalize_rel_path, preflight_cross_platform_paths,
+        ClusterGateSnapshot, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
         VerifyTaskMode,
     };
     use std::collections::BTreeSet;
@@ -10540,34 +10534,6 @@ fn real_heterogeneous_verify_runtime_e2e() {
     run_git_ok(&repo_dir, &["commit", "-m", "init"]);
     let base_oid = run_git_ok(&repo_dir, &["rev-parse", "HEAD"]);
     let base_branch = run_git_ok(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-
-    let parent_grant = CapabilityGrant {
-        role: RoleProfile::SuperAgent,
-        workspace_root: repo_dir.canonicalize().unwrap(),
-        allowed_tools: [
-            "read_file",
-            "edit_file",
-            "write_file",
-            "bash",
-            "dispatch_subtasks",
-            "request_human_gate",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect(),
-        writable_prefixes: vec!["*".into()],
-        depth: 0,
-        max_depth: 1,
-    };
-    let child_grant = parent_grant
-        .attenuate_for_child(RoleProfile::FixerRw, repo_dir.clone(), &["src".into()])
-        .expect("attenuate child fixer");
-    assert!(child_grant.check_tool("dispatch_subtasks").is_err());
-    assert!(child_grant.check_tool("request_human_gate").is_err());
-    assert!(child_grant.check_write_rel_path(".GIT/config").is_err());
-    assert!(child_grant.check_write_rel_path("src/../.git/hooks").is_err());
-    assert!(child_grant.check_write_rel_path("Cargo.toml").is_err());
-    assert!(child_grant.check_write_rel_path("src/hello.txt").is_ok());
 
     let mut online_caps = BTreeSet::new();
     online_caps.insert(format!("{os}:headless"));
@@ -15320,13 +15286,13 @@ fn real_round3_stability_smoothness_stress_e2e() {
     );
     runtime.release_turn_slot(&active_cid, &active_cancel);
 
-    // 4. OutputStore bounded spill, cleanup_session, and Drop cleanup
+    // 4. OutputStore bounded spill and cleanup
     let spill_root = tmp.path().join("spill-root");
     let out_store = nola_tools::OutputStore::new(spill_root.clone());
     let meta = out_store.save_scoped("sess-clean-1", "bash", &"line\n".repeat(100)).expect("save_scoped");
     assert!(meta.path.is_file(), "spilled file must exist on disk");
-    out_store.cleanup_session("sess-clean-1");
-    assert!(!meta.path.exists(), "cleanup_session must delete spilled session directory");
+    out_store.remove_session("sess-clean-1");
+    assert!(!meta.path.exists(), "remove_session must delete the spilled session directory");
 
     // 5. `cmd_receipt:*` pruning on startup reconciliation (cap at 2,000 newest entries)
     store

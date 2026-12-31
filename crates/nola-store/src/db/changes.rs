@@ -90,18 +90,6 @@ pub(super) fn install(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// A restored file starts a new epoch, otherwise a client could continue a
-/// position that belonged to the replaced database.
-pub(super) fn reset_epoch(conn: &Connection) -> Result<(), StoreError> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'change_feed_epoch')", [], |row| row.get(0),
-    )?;
-    if exists {
-        conn.execute("UPDATE change_feed_epoch SET epoch = lower(hex(randomblob(8)))", [])?;
-    }
-    Ok(())
-}
-
 impl Store {
     /// Topics committed after `cursor`. A missing, foreign or future cursor resets.
     pub fn changes_since(&self, cursor: Option<&str>) -> Result<ChangeSet, StoreError> {

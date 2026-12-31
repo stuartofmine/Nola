@@ -230,14 +230,6 @@ pub fn load_paired_devices(store: &Store) -> BTreeMap<String, RelayPairedDevice>
         .unwrap_or_default()
 }
 
-pub fn save_paired_devices(
-    store: &Store,
-    devices: &BTreeMap<String, RelayPairedDevice>,
-) -> Result<(), String> {
-    let val = serde_json::to_value(devices).map_err(|e| e.to_string())?;
-    store.set_kv(KV_RELAY_DEVICES, &val).map_err(|e| e.to_string())
-}
-
 fn encode_relays_param(relays: &[String]) -> String {
     // Older clients resolve "default" to the original port 443 nodes. Carry
     // the host's exact URLs using the existing explicit-list wire format.
@@ -722,13 +714,6 @@ pub(crate) fn client_tunnel_info(store: &Store, id: &str) -> Option<Value> {
         .map(|client| client.tunnel.info_json(id))
 }
 
-/// Canonical Core command: `relay_client_start`
-/// Starts an in-process loopback HTTP/SSE proxy backed by Rust Core `RelayClientTunnel`
-/// so native iOS, Android, macOS, and CLI clients connect via standard HTTP to `127.0.0.1:<port>`.
-pub fn cmd_relay_client_start(args: &Value) -> Result<Value, (&'static str, String)> {
-    start_client(None, args)
-}
-
 pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {
     let pairing_url = args
         .get("pairing_url")
@@ -771,11 +756,6 @@ pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value,
         .unwrap_or_else(|e| e.into_inner())
         .insert(id, ActiveClient { owner, tunnel });
     Ok(info)
-}
-
-/// Canonical Core command: `relay_client_stop`
-pub fn cmd_relay_client_stop(args: &Value) -> Result<Value, (&'static str, String)> {
-    stop_client(None, args)
 }
 
 pub(crate) fn stop_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {

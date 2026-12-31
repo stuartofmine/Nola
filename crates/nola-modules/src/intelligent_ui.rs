@@ -167,14 +167,6 @@ impl StreamingUiCompiler {
         }
     }
 
-    pub fn with_throttle_bytes(min_delta_bytes: usize) -> Self {
-        Self {
-            min_delta_bytes,
-            min_interval: Duration::ZERO,
-            ..Self::new()
-        }
-    }
-
     pub fn with_surface_prefix(prefix: impl Into<String>) -> Self {
         let clean = sanitize_id(&prefix.into());
         Self {

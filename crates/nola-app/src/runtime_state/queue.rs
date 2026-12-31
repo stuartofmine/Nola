@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Queue storage is scoped to the conversation database, not a process.
 //! A phone may enqueue through the HTTP Host and return to an embedded client.
+use super::message_queue::MessageQueue;
 use nola_engine::{
-    runtime::{HostSend, MessageQueue, QueuedMessageItem},
+    runtime::{HostSend, QueuedMessageItem},
     ConversationRuntime,
 };
 use nola_store::{Store, StoreError, StoreTx};

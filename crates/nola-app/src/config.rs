@@ -92,8 +92,6 @@ pub struct LlmSection {
     pub connections: Vec<ConnectionConfig>,
 }
 
-pub type LlmConfig = LlmSection;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DefaultModelSelection {
     pub connection: String,
@@ -706,18 +704,6 @@ fn sync_model_slot(tx: &nola_store::StoreTx<'_>, key: &str, llm: &LlmSection) ->
         return Ok(());
     }
     tx.set_kv(&name, &product_setting_envelope(key, existing.as_ref(), val)?)
-}
-
-pub fn sync_subagent_routing_setting(store: &Store, llm: &LlmSection) {
-    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_SUBAGENT_ROUTING, llm));
-}
-
-pub fn sync_image_model_setting(store: &Store, llm: &LlmSection) {
-    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_IMAGE_MODEL, llm));
-}
-
-pub fn sync_video_model_setting(store: &Store, llm: &LlmSection) {
-    let _ = store.with_write_tx(|tx| sync_model_slot(tx, PRODUCT_SETTING_VIDEO_MODEL, llm));
 }
 
 fn load_discovered_or_default_config(store: &Store) -> AppliedConfig {

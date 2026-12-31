@@ -955,8 +955,6 @@ fn tool_definition<T: serde::Serialize + serde::de::DeserializeOwned>(
     serde_json::from_value(value).map_err(|e| ("invalid_params", format!("invalid {kind} payload: {e}")))
 }
 
-fn i64_loose(v: Option<&Value>) -> Option<i64> { v.and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))) }
-
 fn owner_triplet(root: &Value) -> (&str, &str, &str) {
     (
         root.str_or(&["conversation_id", "conversationID"], ""),
@@ -1044,6 +1042,7 @@ pub(crate) fn fork_conversation(
     };
     store.branch_session(id, &copy, through)
         .map_err(|e| (if e.is_missing_row() { "not_found" } else { "storage_error" }, e.to_string()))?;
+    if let Some(outputs) = nola_engine::tool_outputs(store) { outputs.copy_session(id, &copy.id); }
     Ok(copy)
 }
 
@@ -4470,117 +4469,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 obj.insert("execution_ownership".into(), ownership);
             }
             Ok(resp)
-        },
-        "query_claimable_memory_jobs" => {
-            let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let now_epoch_ms = i64_loose(input.get("now_epoch_ms").or_else(|| args.get("now_epoch_ms"))).unwrap_or_else(now_ms);
-            let claimable: Vec<Value> = store.kv_arr(&format!("memory_jobs:{conv_id}")).into_iter().filter(|j| {
-                match j.str_or(&["status"], "pending") {
-                    "pending" | "queued" => true,
-                    "retry_scheduled" => j.i64_any(&["next_retry_at_ms"]).is_none_or(|t| t <= now_epoch_ms),
-                    "claimed" => j.i64_any(&["lease_until_epoch_ms"]).is_some_and(|t| t <= now_epoch_ms),
-                    _ => false,
-                }
-            }).collect();
-            Ok(Value::Array(claimable))
-        },
-        "build_memory_worker_plan" => {
-            let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let job_id = pick_str_non_empty(&[input, args], &["job_id"]).ok_or(("invalid_argument", "missing 'job_id'".into()))?;
-            let (messages, events) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-            let last_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
-            let existing_memories: Vec<_> = nola_modules::memory::public_recall(store, "", None, 50)
-                .storage_err()?.iter().map(|m| crate::memory_control::memory_record(&m.item, Some(m))).collect();
-            Ok(json!({
-                "job_id": job_id, "conversation_id": conv_id, "input_watermark": format!("seq:{last_seq}"),
-                "messages": messages, "existing_memories": existing_memories,
-                "instructions": "Extract durable user preferences, facts, and project context."
-            }))
-        },
-        "reduce_and_commit_idle_submission" => {
-            let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let submission = input.get("submission").or_else(|| args.get("submission")).ok_or(("invalid_argument", "missing 'submission'".into()))?;
-            let sub_type = submission.str_or(&["type"], "");
-            let job_id = submission.str_or(&["job_id"], "");
-            let committed_at_ms = i64_loose(input.get("committed_at_ms").or_else(|| submission.get("now_epoch_ms"))).unwrap_or_else(now_ms);
-            let jobs_key = format!("memory_jobs:{conv_id}");
-            let mut jobs = store.kv_arr(&jobs_key);
-            let mut updated_status = "committed".to_string();
-            match sub_type {
-                "claim_memory_worker" => {
-                    let (worker_id, token) = (submission.str_or(&["worker_id"], ""), submission.str_or(&["ownership_token"], ""));
-                    let lease_until = i64_loose(submission.get("lease_until_epoch_ms")).unwrap_or(committed_at_ms + 15 * 60 * 1_000);
-                    if let Some(job) = jobs.iter_mut().find(|j| j.str_any(&["id"]) == Some(job_id)) {
-                        job["status"] = json!("claimed");
-                        job["worker_id"] = json!(worker_id);
-                        job["ownership_token"] = json!(token);
-                        job["claimed_at_ms"] = json!(committed_at_ms);
-                        job["lease_until_epoch_ms"] = json!(lease_until);
-                    } else if !job_id.is_empty() {
-                        jobs.push(json!({"id": job_id, "conversation_id": conv_id, "status": "claimed", "worker_id": worker_id,
-                            "ownership_token": token, "claimed_at_ms": committed_at_ms, "lease_until_epoch_ms": lease_until}));
-                    }
-                    updated_status = "claimed".to_string();
-                }
-                "heartbeat_memory_worker" => {
-                    let token = submission.str_or(&["ownership_token"], "");
-                    let lease_until = i64_loose(submission.get("lease_until_epoch_ms")).unwrap_or(committed_at_ms + 15 * 60 * 1_000);
-                    if let Some(job) = jobs.iter_mut().find(|j| j.str_any(&["id"]) == Some(job_id)) {
-                        if token.is_empty() || job.str_any(&["ownership_token"]) == Some(token) {
-                            job["lease_until_epoch_ms"] = json!(lease_until);
-                            job["last_heartbeat_ms"] = json!(committed_at_ms);
-                        }
-                    }
-                    updated_status = "claimed".to_string();
-                }
-                "memory_worker_completed" => {
-                    let watermark = submission.str_or(&["completion_watermark"], "");
-                    if let Some(job) = jobs.iter_mut().find(|j| j.str_any(&["id"]) == Some(job_id)) {
-                        job["status"] = json!("completed");
-                        job["completion_watermark"] = json!(watermark);
-                        job["completed_at_ms"] = json!(committed_at_ms);
-                    }
-                    for raw in submission.get("output").and_then(|o| o.arr_any(&["memories", "items", "records"])).into_iter().flatten() {
-                        let content = raw.str_or(&["content"], "").trim();
-                        if content.is_empty() { continue; }
-                        let kind = raw.str_or(&["kind"], "fact");
-                        let _ = store.upsert_memory(&MemoryItem {
-                            id: raw.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(new_id),
-                            namespace: format!("{}:{kind}", raw.str_or(&["scope"], "global")),
-                            title: raw.str_any(&["summary", "title"]).unwrap_or(kind).to_string(), content: content.to_string(),
-                            tags: raw.str_vec(&["tags"]), created_at_ms: committed_at_ms, updated_at_ms: committed_at_ms,
-                        });
-                    }
-                    updated_status = "completed".to_string();
-                }
-                "memory_worker_failed" => {
-                    let retry_after = i64_loose(submission.get("retry_after_ms")).unwrap_or(60_000);
-                    let max_retries = i64_loose(submission.get("max_retry_count")).unwrap_or(3);
-                    let err_msg = submission.str_or(&["error"], "memory worker failed");
-                    if let Some(job) = jobs.iter_mut().find(|j| j.str_any(&["id"]) == Some(job_id)) {
-                        let retries = job.i64_any(&["retry_count"]).unwrap_or(0) + 1;
-                        job["retry_count"] = json!(retries);
-                        job["last_error"] = json!(err_msg);
-                        if retries >= max_retries {
-                            job["status"] = json!("failed");
-                            updated_status = "failed".to_string();
-                        } else {
-                            job["status"] = json!("retry_scheduled");
-                            job["next_retry_at_ms"] = json!(committed_at_ms + retry_after);
-                            updated_status = "retry_scheduled".to_string();
-                        }
-                    }
-                }
-                other => return Err(("unsupported_command", format!("unsupported idle submission type '{other}'"))),
-            }
-            store.set_kv(&jobs_key, &Value::Array(jobs)).storage_err()?;
-            Ok(json!({
-                "ok": true, "conversation_id": conv_id, "submission_type": sub_type,
-                "job_id": job_id, "status": updated_status, "committed_at_ms": committed_at_ms
-            }))
         },
         other => Err(("unsupported_command", format!("unsupported daemon command '{other}'"))),
     }

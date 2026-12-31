@@ -657,11 +657,6 @@ fn temp_sibling_path(base: &Path, tag: &str) -> Result<std::path::PathBuf, Store
     Ok(std::path::PathBuf::from(format!("{}.{tag}.{hex}", base.display())))
 }
 
-fn remove_sqlite_sidecars(path: &Path) {
-    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-}
-
 fn read_pragma_u32(conn: &Connection, pragma: &str) -> Result<u32, StoreError> {
     Ok(conn.query_row(pragma, [], |r| Ok(r.get::<_, i64>(0)? as u32))?)
 }
@@ -1030,17 +1025,6 @@ impl StoreTx<'_> {
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         get_session_conn(self.tx, id)
-    }
-
-    pub fn update_session_model(&self, id: &str, model: Option<&str>) -> Result<(), StoreError> {
-        let ts = now_ms();
-        if self.tx.execute(
-            "UPDATE sessions SET model_id = ?2, model_connection = NULL, updated_at_ms = ?3 WHERE id = ?1 AND (model_id IS NOT ?2 OR model_connection IS NOT NULL)",
-            params![id, model, ts],
-        )? > 0 {
-            Store::bump_conversations_projection_tx(self.tx, "session_upserted", id, ts)?;
-        }
-        Ok(())
     }
 
     /// An older binding may point to a pre-existing standalone goal, so detach it without removing that record.
@@ -1526,11 +1510,6 @@ impl Store {
         })
     }
 
-    /// Returns true if a previous transaction commit failed and fenced this store read-only.
-    pub fn is_poisoned(&self) -> bool {
-        self.poisoned.load(Ordering::SeqCst)
-    }
-
     fn check_write_fence(&self) -> Result<(), StoreError> {
         if self.poisoned.load(Ordering::SeqCst) {
             return Err(StoreError::Other(
@@ -1721,6 +1700,9 @@ impl Store {
         })
     }
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> { self.with_read_conn(|conn| get_session_conn(conn, id)) }
+    pub fn all_session_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.with_read_conn(|conn| query_vec(conn, "SELECT id FROM sessions", [], |row| row.get(0)))
+    }
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_page(limit, 0, false) }
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> { self.list_session_rows(limit, 0, true, true, false) }
@@ -2022,9 +2004,6 @@ impl Store {
         self.read_opt(&format!("SELECT {MEMORY_COLS} FROM memory_items WHERE id = ?1"), [id], row_to_memory_item)
     }
     pub fn upsert_memory(&self, item: &MemoryItem) -> Result<(), StoreError> { self.write_memory(item, None).map(|_| ()) }
-    pub fn revise_memory(&self, item: &MemoryItem, expected_updated_at_ms: i64) -> Result<bool, StoreError> {
-        self.write_memory(item, Some(expected_updated_at_ms))
-    }
     fn write_memory(&self, item: &MemoryItem, expected_updated_at_ms: Option<i64>) -> Result<bool, StoreError> {
         self.with_write_tx(|tx| tx.write_memory(item, expected_updated_at_ms))
     }
@@ -2144,13 +2123,6 @@ impl Store {
         self.with_read_conn(|conn| Self::list_memory_for_namespaces(conn, None, i64::MAX as usize))
     }
     pub fn delete_memory(&self, id: &str) -> Result<bool, StoreError> { self.with_write_tx(|tx| tx.delete_memory(id)) }
-
-    /// Store or replace a vector embedding for a memory item.
-    pub fn upsert_memory_embedding(&self, memory_id: &str, model: &str, vector: &[f32]) -> Result<(), StoreError> {
-        if vector.is_empty() { return Ok(()); }
-        let ts = now_ms();
-        self.run_write_tx(|tx| upsert_memory_embedding_conn(tx, memory_id, model, vector, ts))
-    }
 
     /// Backfill local semantic embeddings for any `memory_items` missing a `memory_embeddings` row.
     pub fn backfill_missing_memory_embeddings(&self) -> Result<usize, StoreError> {
@@ -2354,26 +2326,6 @@ impl Store {
         self.get_product_setting(organization::ARCHIVE_DAYS)
             .and_then(|v| organization::archive_days(&v))
             .unwrap_or(organization::DEFAULT_ARCHIVE_DAYS)
-    }
-
-    /// Persist the auto-archive threshold in days (`0` = disabled, `0..=365`).
-    pub fn set_conversation_auto_archive_days(&self, days: u16) -> Result<u16, StoreError> {
-        let clamped = days.min(organization::MAX_ARCHIVE_DAYS);
-        self.set_product_setting(organization::ARCHIVE_DAYS, Value::from(clamped))?;
-        Ok(clamped)
-    }
-
-    /// Read whether conversations should be grouped by workspace in the sidebar (default `true`).
-    pub fn get_group_conversations_by_workspace(&self) -> bool {
-        self.get_product_setting(organization::GROUP_WORKSPACES)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
-    }
-
-    /// Persist whether conversations should be grouped by workspace in the sidebar.
-    pub fn set_group_conversations_by_workspace(&self, enabled: bool) -> Result<bool, StoreError> {
-        self.set_product_setting(organization::GROUP_WORKSPACES, Value::from(enabled))?;
-        Ok(enabled)
     }
 
     /// Atomically write a JSON KV value only if the stored JSON object's `"revision"` field
@@ -2737,65 +2689,6 @@ impl Store {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(e);
         }
-        Ok(())
-    }
-
-    /// Validate a backup SQLite file (`PRAGMA integrity_check`, Nola `application_id`, and
-    /// presence of the `sessions` table) before atomically copying & renaming it to `dest_path`.
-    pub fn restore_from_backup(backup_path: &Path, dest_path: &Path) -> Result<(), StoreError> {
-        if !backup_path.is_file() {
-            return Err(StoreError::Other(format!("backup file does not exist: {}", backup_path.display())));
-        }
-        ensure_parent_dir(dest_path)?;
-        let tmp_dest = temp_sibling_path(dest_path, "restore")?;
-        if let Err(e) = std::fs::copy(backup_path, &tmp_dest) {
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(StoreError::Io(e));
-        }
-        // Validate the staged copy so `backup_path` stays untouched while running full FTS5 integrity checks.
-        let validation: Result<(), StoreError> = (|| {
-            let conn = Connection::open_with_flags(&tmp_dest, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let results = query_vec(&conn, "PRAGMA integrity_check;", [], |r| r.get::<_, String>(0))?;
-            if results.is_empty() || !results.iter().all(|s| s.eq_ignore_ascii_case("ok")) {
-                return Err(StoreError::Other(format!("backup integrity_check failed: {}", results.join("; "))));
-            }
-            let app_id = read_pragma_u32(&conn, "PRAGMA application_id;")?;
-            if app_id != NOLA_SQLITE_APPLICATION_ID {
-                return Err(StoreError::IncompatibleSchema(format!("backup has foreign application_id 0x{app_id:08X}")));
-            }
-            let user_ver = read_pragma_u32(&conn, "PRAGMA user_version;")?;
-            if user_ver > NOLA_SQLITE_USER_VERSION {
-                return Err(StoreError::IncompatibleSchema(format!(
-                    "backup schema user_version {user_ver} is newer than supported version {NOLA_SQLITE_USER_VERSION}"
-                )));
-            }
-            if user_ver != NOLA_SQLITE_USER_VERSION {
-                return Err(StoreError::IncompatibleSchema(format!(
-                    "backup schema user_version {user_ver} is incompatible with supported version {NOLA_SQLITE_USER_VERSION}"
-                )));
-            }
-            let has_sessions: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'", [], |r| r.get(0),
-            )?;
-            if has_sessions == 0 {
-                return Err(StoreError::IncompatibleSchema("backup database is missing required 'sessions' table".into()));
-            }
-            changes::reset_epoch(&conn)?;
-            Ok(())
-        })();
-        remove_sqlite_sidecars(&tmp_dest);
-        if let Err(e) = validation {
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(e);
-        }
-        if let Ok(f) = std::fs::File::open(&tmp_dest) { let _ = f.sync_all(); }
-        // Remove stale WAL/SHM sidecars BEFORE replacing the DB so pre-restore WAL frames never replay.
-        remove_sqlite_sidecars(dest_path);
-        if let Err(e) = crate::vault::rename_with_windows_retry(&tmp_dest, dest_path) {
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(StoreError::Io(e));
-        }
-        remove_sqlite_sidecars(dest_path);
         Ok(())
     }
 }

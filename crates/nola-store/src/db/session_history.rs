@@ -174,40 +174,6 @@ fn digest_revision_words(words: &[i64]) -> (i64, i64) {
 }
 
 impl Store {
-    /// Snapshot-consistent revision stamp over transcript tables (`event_watermarks`, `events`,
-    /// and paired-input `kv` ledgers) executed on the WAL reader pool with zero write-lock
-    /// contention. Unrelated KV mutations do not invalidate this stamp.
-    pub fn transcript_revision(&self) -> Result<(i64, i64), StoreError> {
-        self.with_read_conn(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT
-                    COALESCE((SELECT COUNT(*) FROM event_watermarks), 0),
-                    COALESCE((SELECT SUM(max_seq) FROM event_watermarks), 0),
-                    COALESCE((SELECT SUM(min_retained_seq) FROM event_watermarks), 0),
-                    COALESCE((SELECT MAX(rowid) FROM events), 0),
-                    COALESCE((SELECT COUNT(*) FROM kv
-                              WHERE (key >= 'remote_sub_' AND key < 'remote_sub`')
-                                 OR (key >= 'msg_admission:' AND key < 'msg_admission;')
-                                 OR (key >= 'conversation_tombstone:' AND key < 'conversation_tombstone;')), 0),
-                    COALESCE((SELECT MAX(updated_at_ms) FROM kv
-                              WHERE (key >= 'remote_sub_' AND key < 'remote_sub`')
-                                 OR (key >= 'msg_admission:' AND key < 'msg_admission;')
-                                 OR (key >= 'conversation_tombstone:' AND key < 'conversation_tombstone;')), 0)",
-            )?;
-            let words: [i64; 6] = stmt.query_row([], |row| {
-                Ok([
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ])
-            })?;
-            Ok(digest_revision_words(&words))
-        })
-    }
-
     /// Per-scope snapshot-consistent revision stamp executed on the WAL reader pool.
     /// Captures `event_watermarks`, `events` (`COUNT`, `MAX(seq)`, `MAX(created_at_ms)`),
     /// and paired-input / tombstone / admission `kv` metadata strictly for `scope` so writes

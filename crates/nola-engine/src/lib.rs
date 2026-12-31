@@ -28,6 +28,12 @@ pub mod toolsets;
 pub mod verify_gate;
 
 pub use atif::AtifRecorder;
+
+/// Where the large tool outputs of this database's chats are kept. In memory there is no such place.
+pub fn tool_outputs(store: &nola_store::Store) -> Option<nola_tools::OutputStore> {
+    store.database_path().ok().flatten().map(|path| nola_tools::OutputStore::of_database(&path))
+}
+
 pub use catalog::{ForceToolSet, ToolCatalog};
 pub use cluster_bus::{
     register_cluster_tools, AgentMessage, AgentMessageTool, BlackboardEntry, ClusterBlackboard,
@@ -35,7 +41,7 @@ pub use cluster_bus::{
     KIND_CLUSTER_BLACKBOARD, KIND_CLUSTER_MESSAGE,
 };
 pub use compaction::{
-    compact_history, compact_history_force, CompactionLoopBreaker, CompactionReport,
+    compact_history_force, CompactionLoopBreaker, CompactionReport,
     CompactionSummaryMetadata,
 };
 pub use expert_executor::{
@@ -52,7 +58,7 @@ pub use loop_runner::{
     FallbackResolver,
     compact_session_now, load_session_usage, validate_json_output, workspace_memory_namespace,
     AgentEngine, AgentError, AgentEvent, AgentRunConfig, AgentRunResult, HttpModelCaller,
-    LlmClientModelCaller, ModelCaller, ModifiedFileRecord, SourceDeliveryCheck,
+    ModelCaller, ModifiedFileRecord, SourceDeliveryCheck,
     VerificationCheckRecord, VerificationSummary,
 };
 pub use middleware::{ApprovalCallback, MiddlewareOutcome, ToolExecutionMiddleware};
@@ -81,7 +87,7 @@ pub use subagents::{
 };
 pub use verify_gate::{
     audit_git_patch, clean_subprocess_env, is_hard_protected_rel_path, is_subpath_ci,
-    normalize_rel_path, paths_overlap_ci, preflight_cross_platform_paths, CapabilityGrant,
-    ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
+    normalize_rel_path, paths_overlap_ci, preflight_cross_platform_paths,
+    ClusterGateSnapshot, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
     VerifyTaskMode, HARD_PROTECTED_PREFIXES,
 };

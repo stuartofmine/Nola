@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use nola_store::NOLA_SQLITE_USER_VERSION;
 use nola_tools::web::resolve_and_validate_public_url;
-use nola_types::{new_id, sha256_hex};
+use nola_types::new_id;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -204,19 +204,6 @@ fn parse_semver(s: &str) -> (u64, u64, u64) {
     let b = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let c = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     (a, b, c)
-}
-
-/// Compare two semver strings (`major.minor.patch`, stripping optional `-prerelease`/`+build`).
-pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    parse_semver(candidate) > parse_semver(current)
-}
-
-/// Verify downloaded update bytes against expected lowercase hex SHA-256 digest.
-pub fn verify_artifact_sha256(bytes: &[u8], expected_hex: &str) -> bool {
-    let exp = expected_hex.trim();
-    exp.len() == 64
-        && exp.bytes().all(|b| b.is_ascii_hexdigit())
-        && sha256_hex(bytes).eq_ignore_ascii_case(exp)
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {

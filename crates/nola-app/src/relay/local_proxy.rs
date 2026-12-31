@@ -297,10 +297,6 @@ impl RelayPeerSession {
             .unwrap_or_default()
     }
 
-    pub fn active_relay_index(&self) -> usize {
-        self.active_relay_idx.load(Ordering::Acquire)
-    }
-
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
     }
@@ -316,36 +312,6 @@ impl RelayPeerSession {
             &self.pairing.device_id,
             &self.pairing.cap_ticket,
         )
-    }
-
-    /// Sends `mobile.hello` and waits for `state.snapshot` from Desktop.
-    pub fn send_mobile_hello(&self, active_conversation_id: Option<&str>) -> Result<Value, String> {
-        if self.pairing.role != "mobile" {
-            return Err("relay request outside paired role".into());
-        }
-        *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let subject = format!("nola.r.{}.cmd", self.pairing.room_id);
-        let _ = self.out_tx.send(OutboundFrame {
-            subject,
-            payload: json!({
-                "kind": "mobile.hello",
-                "last_seq": self.tx_seq.load(Ordering::Acquire),
-                "active_conversation_id": active_conversation_id,
-            }),
-        });
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline {
-            if let Some(snap) = self
-                .last_snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                return Ok(snap);
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        Err("timed out waiting for desktop state.snapshot".into())
     }
 
     fn enqueue_request(

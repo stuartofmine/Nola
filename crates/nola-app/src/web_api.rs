@@ -115,21 +115,6 @@ pub fn effective_conversation_permission_profile(store: &Store, conversation_id:
     nola_types::PermissionProfile::parse_strict(&raw).unwrap_or(nola_types::PermissionProfile::WorkspaceAuto)
 }
 
-/// Persist an "Always allow" (`allow_always`) rule into KV `"permission_rules"`:
-/// - For sandbox escalation (`require_escalated` / sandbox-failure escalation):
-///   - Under `PermissionProfile::Cautious`: strictly refused (never persisted).
-///   - Under `WorkspaceAuto` / `AllowAll`: persists what the button says, commands of this kind in this
-///     workspace, else this one command (still subject to sensitive/dangerous guards).
-/// - For non-escalation `bash`/`pty_exec`: persists a safe non-chaining `bash_prefix:<prefix>` rule
-///   when `suggest_command_prefix` returns `Some`, or a short single-line `exact:` rule (<= 240
-///   chars) — never polluting `permission_rules` with multi-line/kilobyte scripts.
-/// - For other tools: persists a narrow single-target resource rule.
-/// - Strictly refuses to persist rules for sensitive paths, protected workspace metadata,
-///   dangerous commands, or wildcard/unscoped targets.
-pub fn persist_always_allow_rule(store: &Store, workspace: &Path, tool_name: &str, args: &Value) {
-    persist_always_allow_rule_with_context(store, workspace, tool_name, args, "", nola_types::PermissionProfile::WorkspaceAuto);
-}
-
 pub fn persist_always_allow_rule_with_context(
     store: &Store,
     workspace: &Path,

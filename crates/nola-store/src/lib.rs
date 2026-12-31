@@ -17,7 +17,7 @@ pub use db::{
     NOLA_SQLITE_USER_VERSION,
 };
 pub use service_lock::{
-    database_identity_hash, default_socket_path, discovery_path, read_discovery, ServiceDiscovery,
+    database_identity_hash, default_socket_path, discovery_path, ServiceDiscovery,
     ServiceLock, PROTOCOL_VERSION,
 };
 pub use vault::{atomic_write_restricted, protect_private_path, Vault};

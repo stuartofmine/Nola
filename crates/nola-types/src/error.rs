@@ -280,19 +280,6 @@ impl CanonicalError {
         self
     }
 
-    pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms = Some(retry_after_ms);
-        self
-    }
-
-    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
-        let request_id = request_id.into();
-        if !request_id.is_empty() {
-            self.request_id = Some(request_id);
-        }
-        self
-    }
-
     pub fn with_metadata(mut self, key: impl Into<String>, value: Value) -> Self {
         self.metadata.insert(key.into(), value);
         self

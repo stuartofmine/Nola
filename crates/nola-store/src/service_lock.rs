@@ -90,39 +90,6 @@ pub fn discovery_path(db_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.service.json", db_path.display()))
 }
 
-/// Read and validate `<db_path>.service.json` (protocol version, EUID, live PID).
-pub fn read_discovery(db_path: &Path) -> Result<Option<ServiceDiscovery>, StoreError> {
-    let path = discovery_path(db_path);
-    let raw = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(StoreError::Io(e)),
-    };
-    let disc: ServiceDiscovery = serde_json::from_slice(&raw)?;
-    if disc.protocol_version != PROTOCOL_VERSION || disc.socket_path.is_empty() {
-        return Ok(None);
-    }
-    #[cfg(unix)]
-    {
-        if disc.euid != unsafe { libc::geteuid() } {
-            return Ok(None);
-        }
-        if disc.pid == 0
-            || disc.pid > libc::pid_t::MAX as u32
-            || unsafe { libc::kill(disc.pid as libc::pid_t, 0) } != 0
-        {
-            return Ok(None);
-        }
-    }
-    #[cfg(windows)]
-    {
-        if disc.pid == 0 || windows_pid_alive(disc.pid) != Some(true) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(disc))
-}
-
 #[cfg(windows)]
 pub fn windows_pid_alive(pid: u32) -> Option<bool> {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};

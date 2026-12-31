@@ -4,11 +4,11 @@
 //! (`<root>/<sha256(session_id)[..16]>/`) via atomic temp+rename writes, while giving the model
 //! a compact head+tail preview plus `output_id` for on-demand line/byte-offset/regex inspection.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use nola_types::{
     sha256_hex, CapabilityDomain, ToolExecutionResult, ToolModelPayload, ToolSchema, ToolSpec,
@@ -24,6 +24,7 @@ pub const DEFAULT_SPILL_THRESHOLD_BYTES: usize = 24 * 1024;
 const PREVIEW_HEAD_CHARS: usize = 2_400;
 const PREVIEW_TAIL_CHARS: usize = 1_600;
 const MAX_READ_RESPONSE_BYTES: usize = 24 * 1024;
+const MAX_LISTED_OUTPUTS: usize = 64;
 
 static OUTPUT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -120,9 +121,7 @@ fn render_spillable_text(payload: &ToolModelPayload) -> (String, serde_json::Map
 #[derive(Debug, Clone)]
 pub struct StoredOutputMeta {
     pub output_id: String,
-    pub tool_name: String,
     pub total_bytes: usize,
-    pub total_lines: usize,
     pub path: PathBuf,
 }
 
@@ -135,74 +134,92 @@ fn session_scope_key(session_id: &str) -> String {
     sha256_hex(sid.as_bytes())[..16].to_string()
 }
 
-const MAX_STORED_OUTPUT_ENTRIES: usize = 512;
-
-/// Content-addressed, session-isolated spill store for large tool outputs.
-pub struct OutputStore {
-    root_dir: PathBuf,
-    default_session_id: String,
-    owns_root: bool,
-    entries: Mutex<BTreeMap<(String, String), StoredOutputMeta>>,
+/// These files hold what the tools read, so only their owner may open them.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
+const MAX_OUTPUTS_PER_SESSION: usize = 512;
+/// How long a folder without a chat stays, so that a chat that is just being created is safe.
+const ORPHAN_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Large tool outputs, one folder per chat. The files are the only record, so a later turn,
+/// another process or a restarted app finds them the same way.
+pub struct OutputStore {
+    root_dir: PathBuf,
+    owns_root: bool,
+}
+
+/// For a context without a database. The folder is its own: another turn that ends must not
+/// take these files with it.
 impl Default for OutputStore {
     fn default() -> Self {
-        let dir = std::env::temp_dir().join(format!("nola-v2-outputs-{}", std::process::id()));
-        Self {
-            root_dir: dir,
-            default_session_id: "default".to_string(),
-            owns_root: true,
-            entries: Mutex::new(BTreeMap::new()),
-        }
+        Self { root_dir: std::env::temp_dir().join(format!("nola-outputs-{}", nola_types::new_id())), owns_root: true }
     }
 }
 
 impl Drop for OutputStore {
     fn drop(&mut self) {
-        if self.owns_root {
-            let _ = fs::remove_dir_all(&self.root_dir);
-        }
+        if self.owns_root { let _ = fs::remove_dir_all(&self.root_dir); }
     }
 }
 
 impl OutputStore {
     pub fn new(root_dir: PathBuf) -> Self {
-        Self {
-            root_dir,
-            default_session_id: "default".to_string(),
-            owns_root: false,
-            entries: Mutex::new(BTreeMap::new()),
+        Self { root_dir, owns_root: false }
+    }
+
+    /// The outputs of the chats in this database.
+    pub fn of_database(database: &Path) -> Self {
+        let mut name = database.as_os_str().to_owned();
+        name.push(".outputs");
+        Self::new(PathBuf::from(name))
+    }
+
+    pub fn remove_session(&self, session_id: &str) {
+        let _ = fs::remove_dir_all(self.session_dir(session_id));
+    }
+
+    /// Removes old folders whose chat no longer exists.
+    pub fn remove_orphans<'a>(&self, sessions: impl IntoIterator<Item = &'a str>) {
+        let Ok(folders) = fs::read_dir(&self.root_dir) else { return };
+        let kept: HashSet<String> = sessions.into_iter().map(session_scope_key).collect();
+        for folder in folders.flatten() {
+            let old = folder.metadata().and_then(|m| m.modified()).is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > ORPHAN_AGE));
+            if old && !kept.contains(folder.file_name().to_string_lossy().as_ref()) { let _ = fs::remove_dir_all(folder.path()); }
         }
     }
 
-    /// Return a session-scoped view rooted at the same directory, isolating all reads & writes
-    /// under `<root>/<sha256(session_id)[..16]>/`.
-    pub fn store_for_session(&self, session_id: &str) -> Self {
-        Self {
-            root_dir: self.root_dir.clone(),
-            default_session_id: session_id.to_string(),
-            owns_root: false,
-            entries: Mutex::new(BTreeMap::new()),
+    /// A copied chat mentions the same outputs. The files never change, so a link is enough.
+    pub fn copy_session(&self, from: &str, to: &str) {
+        let (source, dest) = (self.session_dir(from), self.session_dir(to));
+        let Ok(files) = fs::read_dir(source) else { return };
+        if create_private_dir(&dest).is_err() { return; }
+        for file in files.flatten() {
+            let target = dest.join(file.file_name());
+            if fs::hard_link(file.path(), &target).is_err() { let _ = fs::copy(file.path(), target); }
         }
     }
 
-    /// Remove all spilled output files for a deleted/completed session.
-    pub fn cleanup_session(&self, session_id: &str) {
-        let (scope, dir) = self.session_dir(session_id);
-        if let Ok(mut guard) = self.entries.lock() {
-            guard.retain(|(s, _), _| s != &scope);
-        }
-        let _ = fs::remove_dir_all(&dir);
+    fn session_dir(&self, session_id: &str) -> PathBuf {
+        self.root_dir.join(session_scope_key(session_id))
     }
 
-    fn session_dir(&self, session_id: &str) -> (String, PathBuf) {
-        let scope = session_scope_key(session_id);
-        let dir = self.root_dir.join(&scope);
-        (scope, dir)
-    }
-
-    pub fn store_text(&self, tool_name: &str, text: &str) -> Result<StoredOutputMeta, String> {
-        self.save_scoped(&self.default_session_id, tool_name, text)
+    /// The outputs of one chat, oldest first: id, tool and file.
+    fn stored(&self, session_id: &str) -> Vec<(String, String, PathBuf, SystemTime, u64)> {
+        let mut found: Vec<_> = fs::read_dir(self.session_dir(session_id)).into_iter().flatten().flatten().filter_map(|file| {
+            let name = file.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".txt").filter(|stem| !stem.starts_with('.'))?;
+            let (id, tool) = stem.split_once('.').unwrap_or((stem, ""));
+            let meta = file.metadata().ok()?;
+            Some((id.to_owned(), tool.to_owned(), file.path(), meta.modified().ok()?, meta.len()))
+        }).collect();
+        found.sort_by(|a, b| (a.3, &a.0).cmp(&(b.3, &b.0)));
+        found
     }
 
     pub fn save_scoped(
@@ -211,12 +228,12 @@ impl OutputStore {
         tool_name: &str,
         text: &str,
     ) -> Result<StoredOutputMeta, String> {
-        let (scope, dir) = self.session_dir(session_id);
-        fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create output store dir: {e}"))?;
+        let dir = self.session_dir(session_id);
+        create_private_dir(&dir).map_err(|e| format!("failed to create output store dir: {e}"))?;
         let hash = sha256_hex(text.as_bytes());
         let output_id = format!("out_{}", &hash[..16]);
-        let path = dir.join(format!("{output_id}.txt"));
+        let tool: String = tool_name.chars().take(64).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' }).collect();
+        let path = dir.join(format!("{output_id}.{tool}.txt"));
         // Atomic write via sibling temp file + rename
         let seq = OUTPUT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!(".{output_id}.tmp.{}.{seq}", std::process::id()));
@@ -226,37 +243,14 @@ impl OutputStore {
             let _ = fs::remove_file(&tmp);
             return Err(format!("failed to commit spilled output: {e}"));
         }
-        let meta = StoredOutputMeta {
-            output_id: output_id.clone(),
-            tool_name: tool_name.to_string(),
-            total_bytes: text.len(),
-            total_lines: text.lines().count(),
-            path,
-        };
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert((scope, output_id), meta.clone());
-        if guard.len() > MAX_STORED_OUTPUT_ENTRIES {
-            let excess = guard.len() - MAX_STORED_OUTPUT_ENTRIES;
-            let stale_keys: Vec<(String, String)> = guard.keys().take(excess).cloned().collect();
-            for k in stale_keys {
-                if let Some(evicted) = guard.remove(&k) {
-                    let _ = fs::remove_file(&evicted.path);
-                }
-            }
+        let stored = self.stored(session_id);
+        for (_, _, old, ..) in stored.iter().take(stored.len().saturating_sub(MAX_OUTPUTS_PER_SESSION)) {
+            let _ = fs::remove_file(old);
         }
-        Ok(meta)
+        Ok(StoredOutputMeta { output_id, total_bytes: text.len(), path })
     }
 
     /// Spill oversized `ToolModelPayload` if serialized bytes exceed `threshold_bytes`.
-    pub fn maybe_spill_payload(
-        &self,
-        tool_name: &str,
-        payload: &ToolModelPayload,
-        threshold_bytes: usize,
-    ) -> Option<(ToolModelPayload, StoredOutputMeta)> {
-        self.maybe_spill_payload_scoped(&self.default_session_id, tool_name, payload, threshold_bytes)
-    }
-
     pub fn maybe_spill_payload_scoped(
         &self,
         session_id: &str,
@@ -336,9 +330,7 @@ impl OutputStore {
                 );
                 let fallback_meta = StoredOutputMeta {
                     output_id: String::new(),
-                    tool_name: tool_name.to_string(),
                     total_bytes: full.len(),
-                    total_lines: full.lines().count(),
                     path: PathBuf::new(),
                 };
                 let compact = ToolModelPayload::structured(
@@ -353,35 +345,12 @@ impl OutputStore {
         }
     }
 
-    pub fn list(&self) -> Vec<Value> {
-        self.list_scoped(&self.default_session_id)
-    }
-
+    /// The newest outputs, last one last.
     pub fn list_scoped(&self, session_id: &str) -> Vec<Value> {
-        let scope = session_scope_key(session_id);
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|((s, _), _)| s == &scope)
-            .map(|(_, m)| {
-                json!({
-                    "output_id": m.output_id,
-                    "tool_name": m.tool_name,
-                    "total_bytes": m.total_bytes,
-                    "total_lines": m.total_lines
-                })
-            })
+        let stored = self.stored(session_id);
+        stored[stored.len().saturating_sub(MAX_LISTED_OUTPUTS)..].iter()
+            .map(|(id, tool, _, _, bytes)| json!({"output_id": id, "tool_name": tool, "total_bytes": bytes}))
             .collect()
-    }
-
-    pub fn read_range(
-        &self,
-        output_id: &str,
-        start_line: usize,
-        end_line: usize,
-    ) -> Result<Value, String> {
-        self.read_range_scoped(&self.default_session_id, output_id, start_line, end_line)
     }
 
     fn read_stored_text(&self, session_id: &str, output_id: &str) -> Result<String, String> {
@@ -459,10 +428,6 @@ impl OutputStore {
         }))
     }
 
-    pub fn read_tail(&self, output_id: &str, tail_lines: usize) -> Result<Value, String> {
-        self.read_tail_scoped(&self.default_session_id, output_id, tail_lines)
-    }
-
     pub fn read_tail_scoped(
         &self,
         session_id: &str,
@@ -474,15 +439,6 @@ impl OutputStore {
         let count = tail_lines.clamp(1, 400);
         let start = total.saturating_sub(count).saturating_add(1).max(1);
         self.read_range_scoped(session_id, output_id, start, total.max(1))
-    }
-
-    pub fn search(
-        &self,
-        output_id: &str,
-        pattern: &str,
-        max_matches: usize,
-    ) -> Result<Value, String> {
-        self.search_scoped(&self.default_session_id, output_id, pattern, max_matches)
     }
 
     pub fn search_scoped(
@@ -533,15 +489,6 @@ impl OutputStore {
         session_id: &str,
         output_id: &str,
     ) -> Result<PathBuf, String> {
-        let (scope, dir) = self.session_dir(session_id);
-        if let Some(meta) = self
-            .entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(scope, output_id.to_string()))
-        {
-            return Ok(meta.path.clone());
-        }
         if output_id.is_empty()
             || !output_id
                 .chars()
@@ -549,9 +496,8 @@ impl OutputStore {
         {
             return Err(format!("invalid output_id '{output_id}'"));
         }
-        let disk_path = dir.join(format!("{output_id}.txt"));
-        if disk_path.is_file() {
-            return Ok(disk_path);
+        if let Some((_, _, path, ..)) = self.stored(session_id).into_iter().find(|(id, ..)| id == output_id) {
+            return Ok(path);
         }
         Err(format!("unknown output_id '{output_id}'"))
     }

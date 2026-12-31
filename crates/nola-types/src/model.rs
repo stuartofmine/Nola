@@ -28,9 +28,6 @@ pub enum ModelProtocol {
     AntigravityAcp,
 }
 
-/// Alias for `ModelProtocol` used by callers referring to wire protocol contracts.
-pub type WireProtocol = ModelProtocol;
-
 /// Semantic model tier for subagent and expert execution routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -257,10 +254,6 @@ pub struct GenerationParams {
 
 impl GenerationParams {
     pub fn is_unset(&self) -> bool { *self == Self::default() }
-
-    pub fn apply_seed_override(&mut self, override_seed: SeedOverride) {
-        self.seed = override_seed.resolve(self.seed);
-    }
 
     /// The values of one request, completed with what the person set for the model.
     pub fn for_route(&self, route: &ModelRouteConfig) -> Self {

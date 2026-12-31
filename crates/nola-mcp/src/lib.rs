@@ -24,7 +24,7 @@ use thiserror::Error;
 
 pub use oauth::{
     discover_oauth_metadata, exchange_authorization_code, register_dynamic_client,
-    run_interactive_oauth_flow, run_interactive_oauth_flow_with_options,
+    run_interactive_oauth_flow_with_options,
     validate_browser_launch_url, DynamicClientRegistration, McpOAuthManager, OAuthMetadata,
     OAuthTokenSet, PkceChallenge, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
 };
@@ -291,16 +291,6 @@ impl McpManager {
         arguments: Option<BTreeMap<String, String>>,
     ) -> Result<Vec<McpPromptMessage>, McpError> {
         self.connect(cfg)?.get_prompt(name, arguments)
-    }
-
-    /// Create a deferred `ToolHandler` exposing MCP resources (`list` / `templates` / `read`).
-    pub fn resource_tool(self: &Arc<Self>, cfg: &McpServerConfig) -> Arc<dyn ToolHandler> {
-        Arc::new(McpResourceTool::new(Arc::clone(self), cfg.clone()))
-    }
-
-    /// Create a deferred `ToolHandler` exposing MCP prompts (`list` / `get`).
-    pub fn prompt_tool(self: &Arc<Self>, cfg: &McpServerConfig) -> Arc<dyn ToolHandler> {
-        Arc::new(McpPromptTool::new(Arc::clone(self), cfg.clone()))
     }
 
     /// Limit the caller's wait. A timed-out worker keeps its slot until the transport returns.

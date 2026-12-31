@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The same FIFO and admission rules apply to a standalone in-memory runtime
-//! and to the transactional queue shared by the app's host and native runners.
-use super::{now_ms, HostSend, QueuedMessageItem};
-use nola_types::CanonicalError;
+//! The messages waiting in one chat, as they are stored in its database.
+use nola_engine::runtime::{HostSend, QueuedMessageItem};
+use nola_types::{now_ms, CanonicalError};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -12,7 +11,7 @@ const STALE: &str = "queued_message_stale";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MessageQueue {
+pub(super) struct MessageQueue {
     items: VecDeque<QueuedMessageItem>,
     admission: Option<QueueAdmission>,
 }
@@ -26,8 +25,6 @@ struct QueueAdmission {
 
 #[derive(Serialize, Deserialize)]
 enum QueueOwner {
-    #[serde(skip)]
-    Turn,
     Runner {
         submission_id: String,
         expires_at_ms: i64,
@@ -35,19 +32,15 @@ enum QueueOwner {
 }
 
 impl MessageQueue {
-    pub fn messages(&self) -> Vec<QueuedMessageItem> {
-        self.items.iter().cloned().collect()
-    }
-
-    pub fn into_messages(self) -> Vec<QueuedMessageItem> {
+    pub(super) fn into_messages(self) -> Vec<QueuedMessageItem> {
         self.items.into()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    pub fn enqueue(
+    pub(super) fn enqueue(
         &mut self,
         content: &str,
         steer: bool,
@@ -76,7 +69,7 @@ impl MessageQueue {
         Ok(item)
     }
 
-    pub fn steer(
+    pub(super) fn steer(
         &mut self,
         id: &str,
         missing: &'static str,
@@ -99,7 +92,7 @@ impl MessageQueue {
     }
 
     /// Leave a message to the host, which sends it when its turn comes.
-    pub fn hand_to_host(&mut self, id: &str, sender: HostSend) -> Option<QueuedMessageItem> {
+    pub(super) fn hand_to_host(&mut self, id: &str, sender: HostSend) -> Option<QueuedMessageItem> {
         let item = self.items.iter_mut().find(|item| item.id == id)?;
         item.host_send = Some(sender);
         item.error = None;
@@ -108,7 +101,7 @@ impl MessageQueue {
 
     /// The host sends nothing more on its own until the person asks again. A
     /// message that was moved ahead of a stopped reply is what they asked for.
-    pub fn hold(&mut self, keep_steered: bool, error: Option<CanonicalError>) {
+    pub(super) fn hold(&mut self, keep_steered: bool, error: Option<CanonicalError>) {
         for (index, item) in self.items.iter_mut().enumerate() {
             if index == 0 {
                 if keep_steered && item.mode == "steer" { continue; }
@@ -118,7 +111,7 @@ impl MessageQueue {
         }
     }
 
-    pub fn remove(&mut self, id: &str) -> bool {
+    pub(super) fn remove(&mut self, id: &str) -> bool {
         if self.claimed_id() == Some(id) {
             return false;
         }
@@ -127,7 +120,7 @@ impl MessageQueue {
         self.items.len() != before
     }
 
-    pub fn pop(&mut self) -> Option<QueuedMessageItem> {
+    pub(super) fn pop(&mut self) -> Option<QueuedMessageItem> {
         if self.claimed_id().is_some() {
             return None;
         }
@@ -135,9 +128,7 @@ impl MessageQueue {
     }
 
     fn claimed_id(&mut self) -> Option<&str> {
-        if let Some(QueueOwner::Runner { expires_at_ms, .. }) =
-            self.admission.as_ref().map(|a| &a.owner)
-        {
+        if let Some(QueueAdmission { owner: QueueOwner::Runner { expires_at_ms, .. }, .. }) = &self.admission {
             let now = now_ms();
             if *expires_at_ms <= now || *expires_at_ms > now.saturating_add(ADMISSION_MS) {
                 self.admission = None;
@@ -146,7 +137,7 @@ impl MessageQueue {
         self.admission.as_ref().map(|a| a.item_id.as_str())
     }
 
-    pub fn matches_head(&mut self, item_id: &str, content: &str) -> bool {
+    pub(super) fn matches_head(&mut self, item_id: &str, content: &str) -> bool {
         self.claimed_id().is_none()
             && self
                 .items
@@ -172,24 +163,9 @@ impl MessageQueue {
         }
     }
 
-    pub(super) fn reserve_turn(&mut self, id: &str, content: &str) -> bool {
-        self.reserve(id, content, QueueOwner::Turn)
-    }
-
-    pub(super) fn settle_turn(&mut self, committed: bool) -> bool {
-        if matches!(
-            self.admission.as_ref().map(|a| &a.owner),
-            Some(QueueOwner::Turn)
-        ) {
-            self.settle(committed);
-            return true;
-        }
-        false
-    }
-
     /// Split runners reserve before dispatch. An abandoned reservation must
     /// never delete a draft. Only the original submission can settle it.
-    pub fn runner_admission(
+    pub(super) fn runner_admission(
         &mut self,
         item_id: &str,
         submission_id: &str,
@@ -207,8 +183,10 @@ impl MessageQueue {
                 }
             }
             "commit" | "release" => {
-                if !self.admission.as_ref().is_some_and(|a| a.item_id == item_id &&
-                    matches!(&a.owner, QueueOwner::Runner { submission_id: owner, .. } if owner == submission_id))
+                if !self.admission.as_ref().is_some_and(|a| {
+                    let QueueOwner::Runner { submission_id: owner, .. } = &a.owner;
+                    a.item_id == item_id && owner == submission_id
+                })
                 {
                     return Err(STALE);
                 }

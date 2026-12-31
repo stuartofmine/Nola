@@ -1449,3 +1449,56 @@ fn real_phone_scheduled_task_has_a_result_e2e() {
     assert_eq!(result("wednesday")["terminal"]["result"]["value"]["kind"], "incomplete");
     assert_eq!(row("wednesday")["status"], "failed");
 }
+
+/// A long tool result is kept with its chat. A later turn, and a copy of the chat, can still read
+/// it, whatever other chats do meanwhile. It goes when the chat goes.
+#[test]
+fn real_long_tool_output_stays_with_its_chat_e2e() {
+    let app = App::new();
+    // One turn that uses one tool. Returns what the model was told about the result.
+    let turn = |chat: &str, tool: &str, arguments: Value| {
+        let pump = nola_app::core_agent_turn::CoreAgentTurnPump::start(
+            app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+                "conversation_id": chat, "route": {"mode": "local_host", "model": "device"},
+                "prompt": "Go on", "permission_profile": "allow_all", "resume": app.store.get_session(chat).unwrap().is_some(),
+            })).unwrap();
+        let (mut called, mut told) = (false, String::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "{tool} stalled");
+            let event = pump.poll(100);
+            let request = &event["request_id"];
+            match event["kind"].as_str().unwrap() {
+                "local_model_request" => {
+                    let reply = if called {
+                        told = event.to_string();
+                        json!({"request_id": request, "kind": "completed", "content": "Done"})
+                    } else {
+                        json!({"request_id": request, "kind": "completed", "tool_calls": [{"id": nola_types::new_id(), "name": tool, "arguments": arguments}]})
+                    };
+                    called = true;
+                    assert_eq!(pump.respond(&reply)["ok"], true);
+                }
+                "turn_completed" | "turn_failed" | "eof" => { assert!(called, "{event}"); return told; }
+                _ => {}
+            }
+        }
+    };
+    let chat = nola_types::new_id();
+    let told = turn(&chat, "bash", json!({"command": "seq 100001 130000"}));
+    let id = told.split("out_").nth(1).unwrap_or_else(|| panic!("{told}"))[..16].to_owned();
+    let look = |chat: &str| turn(chat, "tool_output", json!({"action": "search", "output_id": format!("out_{id}"), "pattern": "^117345$"}));
+    let found = |told: &str| told.contains("117345") && told.contains("17346");
+    turn(&nola_types::new_id(), "bash", json!({"command": "seq 1 20000"}));
+    assert!(found(&look(&chat)));
+    assert!(turn(&chat, "tool_output", json!({"action": "list"})).contains(&id));
+
+    let copy = app.native("branch_conversation", json!({"conversation_id": chat}));
+    let copy = copy["conversation"]["id"].as_str().or_else(|| copy["conversation_id"].as_str()).unwrap_or_else(|| panic!("{copy}")).to_owned();
+    assert!(found(&look(&copy)));
+    let kept = || std::fs::read_dir(app._root.path().join("chat.db.outputs")).unwrap().count();
+    let before = kept();
+    app.native("delete_conversation", json!({"conversation_id": chat}));
+    assert_eq!(kept(), before - 1);
+    assert!(found(&look(&copy)));
+}

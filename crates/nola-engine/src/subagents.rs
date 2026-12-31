@@ -185,17 +185,7 @@ impl SubagentManager {
 
     pub fn cluster_bus(&self) -> Arc<ClusterBus> { Arc::clone(&self.cluster_bus) }
     pub fn cluster_blackboard(&self) -> Arc<ClusterBlackboard> { Arc::clone(&self.cluster_blackboard) }
-    pub fn with_store(mut self, store: Store) -> Self {
-        self.cluster_bus = Arc::new(ClusterBus::new(store.clone()));
-        self.cluster_blackboard = Arc::new(ClusterBlackboard::new(store.clone()));
-        self.store = store;
-        self
-    }
-    pub fn with_parent_inbox(self, inbox: Arc<Mutex<Vec<String>>>) -> Self { *self.default_parent_inbox.lock().unwrap() = Some(inbox); self }
-    pub fn set_parent_inbox(&self, inbox: Option<Arc<Mutex<Vec<String>>>>) { *self.default_parent_inbox.lock().unwrap() = inbox; }
     pub fn set_parent_inbox_for(&self, parent_session_id: &str, inbox: Arc<Mutex<Vec<String>>>) { self.parent_inboxes.lock().unwrap().insert(parent_session_id.to_string(), inbox); }
-    pub fn clear_parent_inbox_for(&self, parent_session_id: &str) { self.parent_inboxes.lock().unwrap().remove(parent_session_id); }
-    pub fn with_tool_factory(self, factory: SubagentToolFactory) -> Self { *self.tool_factory.lock().unwrap() = Some(factory); self }
     pub fn set_tool_factory(&self, factory: Option<SubagentToolFactory>) { *self.tool_factory.lock().unwrap() = factory; }
     pub fn with_source_delivery_check(self, check: SourceDeliveryCheck) -> Self { *self.source_delivery_check.lock().unwrap() = Some(check); self }
     pub fn with_atif_recorder(self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { *self.atif_recorder.lock().unwrap() = Some(recorder); self }
@@ -207,7 +197,6 @@ impl SubagentManager {
     pub fn configure_parent_for(&self, parent_session_id: &str, cfg: ParentSessionConfig) { self.parent_configs.lock().unwrap().insert(parent_session_id.to_string(), cfg); }
     pub fn clear_parent_for(&self, parent_session_id: &str) { self.parent_configs.lock().unwrap().remove(parent_session_id); self.parent_inboxes.lock().unwrap().remove(parent_session_id); }
     pub fn configure_runtime(&self, hooks: HookRunner, parent_cancel: Option<Arc<AtomicBool>>) { *self.base_hooks.lock().unwrap() = hooks; *self.parent_cancel.lock().unwrap() = parent_cancel; }
-    pub fn with_approval_callback(self, approval: ApprovalCallback) -> Self { *self.approval_callback.lock().unwrap() = Some(approval); self }
     pub fn set_approval_callback(&self, approval: Option<ApprovalCallback>) { *self.approval_callback.lock().unwrap() = approval; }
 
     pub fn reconcile_orphaned_tasks(&self) -> usize {
@@ -228,15 +217,6 @@ impl SubagentManager {
 
     pub fn spawn(self: &Arc<Self>, ctx: &ToolContext, role: String, system_prompt: String, task_prompt: String, background: bool, max_steps: usize) -> Result<SubagentTaskSnapshot, String> {
         self.spawn_with_full_options(ctx, role, system_prompt, task_prompt, background, max_steps, SubagentSpawnOptions::default())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_with_options(
-        self: &Arc<Self>, ctx: &ToolContext, role: String, system_prompt: String, task_prompt: String,
-        background: bool, max_steps: usize, model_override: Option<String>, allowed_tools: Option<Vec<String>>,
-    ) -> Result<SubagentTaskSnapshot, String> {
-        self.spawn_with_full_options(ctx, role, system_prompt, task_prompt, background, max_steps,
-            SubagentSpawnOptions { model_override, allowed_tools, ..SubagentSpawnOptions::default() })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -756,10 +736,6 @@ impl SubagentManager {
             .into_iter().next().ok_or_else(|| format!("unknown task '{task_id}'"))
     }
 
-    pub fn wait_many(&self, task_ids: &[String], wait_mode: WaitMode, timeout_ms: u64) -> Result<Vec<SubagentTaskSnapshot>, String> {
-        self.wait_many_cancellable(task_ids, wait_mode, timeout_ms, None)
-    }
-
     pub fn wait_many_cancellable(&self, task_ids: &[String], wait_mode: WaitMode, timeout_ms: u64, cancel: Option<&AtomicBool>) -> Result<Vec<SubagentTaskSnapshot>, String> {
         if task_ids.is_empty() { return Err("wait requires at least one task_id".into()); }
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) { return Err("wait cancelled".into()); }
@@ -898,43 +874,6 @@ impl SubagentManager {
             self.cluster_bus.cleanup_cluster(&cid);
             self.cluster_blackboard.cleanup_cluster(&cid);
         }
-    }
-
-    pub fn cleanup_parent_session(&self, parent_session_id: &str) -> usize {
-        let (subtree_sessions, _) = self.collect_subtree_tasks_and_sessions(parent_session_id);
-        for entry in self.tasks.lock().unwrap().values() {
-            if entry.snapshot.lock().unwrap().parent_session_id.as_deref().is_some_and(|p| subtree_sessions.contains(p)) {
-                entry.deleted.store(true, Ordering::SeqCst);
-                entry.cancel.store(true, Ordering::SeqCst);
-            }
-        }
-        let _ = self.stop_all_for_parent(parent_session_id);
-        let mut to_remove: HashMap<String, String> = HashMap::new();
-        {
-            let mut guard = self.tasks.lock().unwrap();
-            let matching: Vec<(String, String)> = guard.iter().filter_map(|(id, entry)| {
-                let s = entry.snapshot.lock().unwrap();
-                let owned = s.parent_session_id.as_deref().is_some_and(|p| subtree_sessions.contains(p));
-                if owned { entry.deleted.store(true, Ordering::SeqCst); entry.cancel.store(true, Ordering::SeqCst); }
-                owned.then_some((id.clone(), s.session_id.clone()))
-            }).collect();
-            for (tid, csid) in matching { guard.remove(&tid); to_remove.insert(tid, csid); }
-        }
-        let owner_refs: Vec<&str> = subtree_sessions.iter().map(String::as_str).collect();
-        for snap in self.store.list_module_records_matching::<SubagentTaskSnapshot>("durable_task", "$.parent_session_id", &owner_refs).unwrap_or_default() {
-            to_remove.entry(snap.task_id).or_insert(snap.session_id);
-        }
-        let removed_count = to_remove.len();
-        for (task_id, child_sid) in to_remove {
-            let _ = self.store.delete_module_record("durable_task", &task_id);
-            if child_sid.starts_with("sub_") { let _ = self.store.delete_session(&child_sid); }
-        }
-        if !parent_session_id.starts_with("sub_") {
-            let cid = format!("cluster_{parent_session_id}");
-            self.cluster_bus.cleanup_cluster(&cid);
-            self.cluster_blackboard.cleanup_cluster(&cid);
-        }
-        removed_count
     }
 
     pub fn send_message(&self, task_id: &str, message: String) -> Result<usize, String> {

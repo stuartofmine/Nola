@@ -4,7 +4,6 @@
         "archive_directory_revision",
         "assistant_defaults",
         "assistant_journal_reception_state",
-        "build_memory_worker_plan",
         "canonical_run_terminal",
         "changes_since",
         "chatgpt_plan_status",
@@ -88,7 +87,6 @@
         "projection_cursor_wait",
         "projection_snapshot",
         "query_canonical_history",
-        "query_claimable_memory_jobs",
         "read_admitted_remote_run_identity",
         "read_assistant_journal",
         "read_assistant_journal_part_changes",
@@ -196,7 +194,6 @@
         "receive_assistant_journal_record",
         "receive_run_message_admissions",
         "reconcile_automation_execution",
-        "reduce_and_commit_idle_submission",
         "relay_client_start",
         "relay_client_stop",
         "release_agent_command_lease",
@@ -385,7 +382,6 @@
         ],
         "input.conversation_id": [
             "prepare_remote_submission",
-            "reduce_and_commit_idle_submission",
             "request_run_cancellation",
             "respond_to_conversation_wait",
             "revert_conversation"
