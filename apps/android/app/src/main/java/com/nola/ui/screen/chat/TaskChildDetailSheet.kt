@@ -11,40 +11,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.nola.R
-import kotlinx.coroutines.launch
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.ConversationProjectionWindowV1
 import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaCardCompact
 
-internal typealias TaskRecoveryCommand = suspend (com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectionWindowV1, recovery: TaskRecoveryCommand? = null, close: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var recoverySnapshot by remember { mutableStateOf<UnknownEffectRecoveryPresentation?>(null) }
-    var recoveryBusy by remember { mutableStateOf(false) }
-    var recoveryStatus by remember { mutableStateOf<String?>(null) }
-    val noRecoveryText = stringResource(R.string.task_recovery_none)
-    val blockedText = stringResource(R.string.chat_unknown_blocked)
-    fun recover(decision: com.nola.data.local.UnknownEffectRecoveryDecision?, submit: Boolean) {
-        val action = recovery ?: return
-        if (recoveryBusy) return
-        recoveryBusy = true
-        scope.launch {
-            try {
-                val result = action(decision, submit)
-                recoverySnapshot = result.first
-                recoveryStatus = if (result.second) blockedText else if (result.first == null) noRecoveryText else null
-            } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                recoveryStatus = failure.message
-                // Refresh only the original saved intent; this read never submits another decision.
-                try { recoverySnapshot = action(null, false).first } catch (_: Exception) { }
-            } finally { recoveryBusy = false }
-        }
-    }
+internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectionWindowV1, close: () -> Unit) {
     var messages by remember { mutableStateOf(emptyList<ConversationProjectionV1.Message>()) }
     var conversationId by remember { mutableStateOf<String?>(null) }
     var before by remember { mutableStateOf<Long?>(null) }
@@ -74,13 +48,6 @@ internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectio
         Column(Modifier.fillMaxWidth().weight(1f, false).imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = close, modifier = Modifier.testTag("chat.task.detail.back")) { Text(stringResource(R.string.chat_task_details_back)) }
             Text(stringResource(R.string.chat_task_details), style = MaterialTheme.typography.titleMedium)
-            if (recovery != null) {
-                TextButton(onClick = { recover(null, false) }, enabled = !recoveryBusy) { Text(stringResource(R.string.chat_unknown_check)) }
-                recoverySnapshot?.let { snapshot ->
-                    UnknownEffectRecoveryCard(snapshot, recoveryBusy, { _, decision -> recover(decision, true) }, allowsRiskRetry = false)
-                }
-                recoveryStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error); TextButton(onClick = { request++ }) { Text(stringResource(R.string.common_retry)) } }
             if (hasMore && !loading) TextButton(onClick = { request++ }) { Text(stringResource(R.string.chat_task_details_earlier)) }

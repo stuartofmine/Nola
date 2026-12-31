@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_permission_state_saving">Trocando permissões…</string>
+    <string name="chat_permission_state_pending">Salvo; aguardando a tarefa em andamento</string>
+    <string name="chat_permission_state_checking">Verificando as permissões da tarefa…</string>
+    <string name="chat_permission_state_failed">Permissão não confirmada. Tente de novo ou escolha um modo antes de enviar.</string>
+    <string name="chat_context_estimated_request">Próxima solicitação estimada</string>
+    <string name="chat_context_measured_request">Contexto medido da solicitação</string>
+    <string name="chat_cache_conversation_rate">Taxa de acerto do cache da conversa</string>
+    <string name="chat_cache_request_identity">Solicitação: %1$s</string>
+    <string name="chat_cache_coverage">Informado: %1$d · Não informado: %2$d</string>
+    <string name="chat_permission_inactive">Este pedido de aprovação não está mais ativo.</string>
+</resources>

@@ -80,7 +80,6 @@ struct DesignTokens {
     static let radius_xl: CGFloat = 18
     static let radius_card: CGFloat = 20
     static let radius_message: CGFloat = 22
-    static let radius_floating: CGFloat = 26
     static let radius_pill: CGFloat = 999
 
     static let rowHeightCompact: CGFloat = 44

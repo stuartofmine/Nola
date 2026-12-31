@@ -19,7 +19,6 @@ data class AndroidTurnModelSnapshot(
     val client: LlmClient,
     internal val route: kotlinx.serialization.json.JsonObject? = null,
     internal val resolvedRuntime: kotlinx.serialization.json.JsonObject? = null,
-    internal val editedResendModel: com.nola.data.local.AndroidFrozenResendModel? = null,
     internal val openAiConfig: OpenAiProvider.Config? = null,
 )
 

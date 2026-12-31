@@ -22,8 +22,8 @@ export type DataSource = {
     metadata?: Record<string, unknown>;
 };
 export type SourceUsage = {
-    id: string; sourceId: string; sourceTitle: string; consumer: string; purpose: string;
-    conversationId?: string; usedAt: string; disclosedToCloud?: boolean | null;
+    id: string; source_id: string; source_title: string; consumer: 'chat' | 'automation';
+    conversation_id: string | null; disclosed_to_cloud: boolean | null; used_at_ms: number;
 };
 export type SourceDraft = {
     name: string; kind: string; location: string; accessPolicy: string; maximumAgeMinutes: string; cloud: boolean;
@@ -63,9 +63,8 @@ export function parseUsage(value: unknown): SourceUsage[] {
     if (!Array.isArray(rows)) throw new DataSourceError('data_sources.error.response');
     return rows.map(row => {
         const record = object(row);
-        if (!['id', 'sourceId', 'sourceTitle', 'consumer', 'purpose', 'usedAt'].every(key => typeof record[key] === 'string')
-            || record.disclosedToCloud != null && typeof record.disclosedToCloud !== 'boolean'
-            || record.conversationId != null && typeof record.conversationId !== 'string') throw new DataSourceError('data_sources.error.response');
+        if (!['id', 'source_id', 'source_title', 'consumer'].every(key => typeof record[key] === 'string')
+            || typeof record.used_at_ms !== 'number') throw new DataSourceError('data_sources.error.response');
         return structuredClone(record) as SourceUsage;
     });
 }
@@ -117,9 +116,6 @@ export function sourceState(source: DataSource): string {
     if (source.validationContract?.validationState === 'verifiedEmpty') return 'empty';
     if (source.validationContract?.validationState === 'verified') return 'verified';
     return 'not_tested';
-}
-export function disclosureKey(record: SourceUsage): string {
-    return record.disclosedToCloud === true ? 'data_sources.usage.cloud' : record.disclosedToCloud === false ? 'data_sources.usage.local' : 'data_sources.usage.unknown';
 }
 export function replaceSource(sources: DataSource[], receipt: DataSource): DataSource[] {
     return sources.some(source => source.id === receipt.id)

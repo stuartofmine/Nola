@@ -84,6 +84,27 @@ nonisolated struct AppleSavedPermissionRule: Decodable, Identifiable, Equatable,
     let action: String
     let toolPattern: String
     let resourcePattern: String?
+    /// What the rule covers. A connected computer with an older version sends only the pattern.
+    let covers: Coverage?
+
+    struct Coverage: Decodable, Equatable, Sendable {
+        let subject: String?
+        let prefix, outsideSandbox, oneChat: Bool
+        let workspace, automation, toolDomain: String?
+    }
+
+    var toolTitle: String {
+        covers?.toolDomain.map { words("domain." + $0) } ?? AppleToolDisplayName.localized(toolPattern) ?? toolPattern
+    }
+    var subject: String? {
+        guard let covers else { return resourcePattern }
+        return covers.subject.map { covers.prefix ? $0 + " …" : $0 }
+    }
+    var scope: String {
+        [action == "allow" ? nil : actionTitle, covers?.outsideSandbox == true ? words("rules.outsideSandbox") : nil,
+         covers?.oneChat == true ? words("rules.oneChat") : nil,
+         covers?.automation.map { words("rules.automation") + " · " + $0 }, covers?.workspace].compactMap { $0 }.joined(separator: " · ")
+    }
 
     /// Core writes an action that a client may not know yet.
     var actionTitle: String { ["allow", "ask", "deny"].contains(action) ? words("rules.action." + action) : action }

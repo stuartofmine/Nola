@@ -220,10 +220,6 @@ class SettingsViewModel @Inject constructor(
 
     fun changeSecurityPolicy(key: String, value: JsonElement) = securityPolicy { changePolicy(key, value) }
 
-    fun editCommandPrefixes(edit: (List<String>) -> List<String>) = securityPolicy {
-        changePolicy("bash_prefixes", JsonArray(edit(it.prefixes).map(::JsonPrimitive)))
-    }
-
     fun revokePermissionRule(ruleId: String?) = securityPolicy {
         buildJsonObject { put("type", "security_policy_revoke_rule"); ruleId?.let { put("rule_id", it) } }
     }

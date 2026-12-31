@@ -61,11 +61,6 @@ pub fn cron_matches_tz<Tz: TimeZone>(expr: &str, dt: DateTime<Tz>) -> bool {
         && field_matches(fields[4], dt.weekday().num_days_from_sunday(), 0, 7, true)
 }
 
-/// Evaluate a standard 5-field cron expression (`min hour dom month dow`) against UTC `dt`.
-pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
-    cron_matches_tz(expr, dt)
-}
-
 /// Check every comma-separated member with the same grammar used by the scheduler.
 pub fn valid_cron_syntax(expression: &str) -> bool {
     let mut fields = expression.split_whitespace();
@@ -523,15 +518,6 @@ impl ModelCaller for LlmClientCaller {
 /// config/model changes made after startup take effect).
 pub type SchedulerRouteResolver = Arc<dyn Fn() -> Option<ModelRoute> + Send + Sync>;
 
-/// Run one scheduler tick: resolve the route dynamically, then dispatch due automations.
-pub fn scheduler_tick(
-    suite: &Arc<ModulesSuite>,
-    llm: &Option<Arc<LlmClient>>,
-    resolver: &SchedulerRouteResolver,
-) {
-    scheduler_tick_with_cancel(suite, llm, resolver, &Arc::new(AtomicBool::new(false)));
-}
-
 /// Run one scheduler tick with cooperative cancellation, spawning due automations in
 /// background threads so long-running jobs (>60s) never starve subsequent cron minutes.
 pub fn scheduler_tick_with_cancel(
@@ -559,36 +545,6 @@ pub fn scheduler_tick_with_cancel(
         Utc::now(),
         Arc::clone(cancel),
     );
-}
-
-/// Spawn a clean background daemon thread ticking every 30s until the returned `stop` flag is set.
-/// The route is a startup snapshot; prefer [`spawn_background_scheduler_dynamic`].
-pub fn spawn_background_scheduler(
-    store: Store,
-    workspace_root: PathBuf,
-    llm: Option<Arc<LlmClient>>,
-    route: Option<ModelRoute>,
-) -> Arc<AtomicBool> {
-    spawn_background_scheduler_dynamic(
-        store,
-        workspace_root,
-        llm,
-        Arc::new(move || route.clone()),
-    )
-}
-
-/// Like [`spawn_background_scheduler`], but resolves the model route on every job run.
-pub fn spawn_background_scheduler_dynamic(
-    store: Store,
-    workspace_root: PathBuf,
-    llm: Option<Arc<LlmClient>>,
-    resolver: SchedulerRouteResolver,
-) -> Arc<AtomicBool> {
-    spawn_host_scheduler(
-        Arc::new(ModulesSuite::new(store, workspace_root, None)),
-        llm,
-        resolver,
-    )
 }
 
 pub fn spawn_host_scheduler(
@@ -1026,20 +982,6 @@ impl AutomationScheduler {
         results
     }
 
-    /// Dispatch due automations in spawned background threads so long-running jobs never block
-    /// the scheduler tick loop. Timestamps are stamped synchronously before spawning to avoid
-    /// duplicate triggers on subsequent ticks within the same minute.
-    pub fn spawn_due_with_cancel(
-        suite: &Arc<ModulesSuite>,
-        caller: Arc<dyn ModelCaller>,
-        route: ModelRouteConfig,
-        policy: EffectivePolicy,
-        at: DateTime<Utc>,
-        cancel: Arc<AtomicBool>,
-    ) -> Vec<std::thread::JoinHandle<()>> {
-        Self::spawn_due_with_optional_llm(suite, Some((caller, route)), policy, at, cancel)
-    }
-
     /// Skip model discovery and HTTP client setup on idle desktop wakeups.
     pub fn has_scheduled_work(suite: &ModulesSuite, at: DateTime<Utc>) -> bool {
         !Self::find_due(suite, at).is_empty()
@@ -1174,6 +1116,39 @@ pub fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<Strin
     if status.is_success() { Ok(message) } else { Err(format!("webhook returned {message}")) }
 }
 
+/// What every turn of a scheduled task is told, whoever runs it: that it is due now, and the Skills chosen for it.
+/// A Skill that is gone or off does not stop the task, but the result has to say so.
+pub fn turn_blocks(suite: &ModulesSuite, definition: &Value, workspace: &Path) -> Result<Vec<FrozenSystemBlock>, nola_store::StoreError> {
+    let name = definition["name"].as_str().or(definition["title"].as_str()).unwrap_or("Automation");
+    let mut blocks = vec![FrozenSystemBlock {
+        id: "automation".into(),
+        text: format!(
+            "The scheduler has fired an existing automation named '{name}'. This is its due execution. \
+             Carry out the saved work now and report observable results. Scheduling and deferral \
+             instructions in its original setup request have already been fulfilled. Do not recreate \
+             or reschedule this automation."
+        ),
+    }];
+    let chosen: Vec<&str> = ["/executionSpec/spec/skill_refs", "/execution_spec/spec/skill_refs"].iter()
+        .find_map(|path| definition.pointer(path)?.as_array()).into_iter().flatten()
+        .filter_map(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).collect();
+    if chosen.is_empty() { return Ok(blocks); }
+    let known = crate::skills::try_discover_skills(&suite.store, workspace, suite.user_home.as_deref(), true)?;
+    let mut text = "The user chose these Skills for this task. Follow their instructions.".to_owned();
+    for id in chosen {
+        let found = known.iter().find(|skill| skill["id"] == id || skill["name"] == id).filter(|skill| skill["enabled"] != false);
+        match found.and_then(|skill| Some((skill["name"].as_str()?, skill["body"].as_str()?.trim()))) {
+            Some((name, body)) => text.push_str(&format!("\n\n## {name}\n{}", body.chars().take(SKILL_TEXT_LIMIT).collect::<String>())),
+            None => text.push_str(&format!("\n\n## {id}\nThis Skill is no longer available. Do the task without it and say so in the result.")),
+        }
+    }
+    blocks.push(FrozenSystemBlock { id: "automation_skills".into(), text });
+    Ok(blocks)
+}
+
+/// More than the longest Skill that comes with Nola, and little enough for a small model.
+const SKILL_TEXT_LIMIT: usize = 24_000;
+
 fn execute_automation_turn(
     suite: &Arc<ModulesSuite>,
     llm_route: Option<(&Arc<dyn ModelCaller>, &ModelRouteConfig)>,
@@ -1292,16 +1267,7 @@ fn execute_automation_turn(
             session_id: Some(format!("auto_{occurrence_id}")),
             resume: false,
             route: route.clone(),
-            frozen_system_blocks: vec![FrozenSystemBlock {
-                id: "automation".into(),
-                text: format!(
-                    "The scheduler has fired an existing automation named '{}'. This is its due execution. \
-                     Carry out the saved work now and report observable results. Scheduling and deferral \
-                     instructions in its original setup request have already been fulfilled. Do not recreate \
-                     or reschedule this automation.",
-                    rec.name
-                ),
-            }],
+            frozen_system_blocks: turn_blocks(suite, raw_def.as_ref().unwrap(), rec_ws).map_err(|e| e.to_string())?,
             host_capabilities: HostCapabilities {
                 interactive_user_input: false,
                 network_allowed,

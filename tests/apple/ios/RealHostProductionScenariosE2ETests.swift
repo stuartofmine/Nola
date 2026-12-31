@@ -193,22 +193,9 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
             attachments: attachments
         )
 
-        let rawPayload = provider.makeHostAgentPayload(input: input)
-        let semanticRequest: [String: Any]
-        do {
-            semanticRequest = try await provider.prepareHostToolPlan(
-                rawPayload,
-                sourceRunID: sourceWitness?.run_id,
-                sourceAssistantMessageID: sourceWitness?.assistant_message_id
-            )
-        } catch {
-            _ = try? convStore.abandonPreparedSubmission(intent.identity)
-            log("[PROD \(label)] prepareHostToolPlan failed: \(error)")
-            throw error
-        }
+        let semanticRequest = provider.makeHostAgentPayload(input: input)
 
         let frontierParent = semanticRequest["expected_parent_message_id"] as? String
-        log("[PROD \(label)] Frontier prepared: expected_parent_message_id=\(frontierParent ?? "nil") config_rev=\(String(describing: semanticRequest["expected_configuration_revision"]))")
 
         let frozenPayload = try JSONDecoder().decode(
             AgentCoreJSONValue.self,
@@ -696,8 +683,8 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
             try obs6.validate(conversation: convIDStr, client: clientID, previous: nil)
             XCTAssertNotEqual(obs6.worker.state, "running", "After SIGKILL + restart, worker MUST NOT be stuck in 'running' state!")
             XCTAssertTrue(
-                obs6.worker.state == "absent" || obs6.status == "sealed" || obs6.recovery == "resume_required" || obs6.recovery == "terminal",
-                "Post-crash observation must cleanly report absent/resume_required/terminal: worker=\(obs6.worker.state) recovery=\(obs6.recovery)"
+                obs6.worker.state == "absent" || obs6.status == "sealed" || obs6.recovery == "terminal",
+                "Post-crash observation must cleanly report absent/terminal: worker=\(obs6.worker.state) recovery=\(obs6.recovery)"
             )
             // If the Host sealed or persisted partial journal on restart, recover it locally
             if obs6.terminal_seal != nil {

@@ -6,10 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,7 +67,7 @@ internal interface ExpertManagementDataSource {
         conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String,
         description: String, snapshot: AgentDirectory,
     ): AgentDirectory
-    fun refreshConversationExperts(restoreSelection: Boolean)
+    fun refreshConversationExperts()
 }
 
 /** Directory management only: no room creation or independent chat admission. */
@@ -91,7 +90,7 @@ internal fun ExpertManagementPanel(viewModel: ChatViewModel, localDirectory: Boo
                 withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).createAgent(name, defaults, snapshot, description, agentId, color) }
             override suspend fun updateAgent(conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String, description: String, snapshot: AgentDirectory) =
                 withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).updateAgent(original, name, description, snapshot) }
-            override fun refreshConversationExperts(restoreSelection: Boolean) { if (!localDirectory) viewModel.refreshConversationExperts(restoreSelection) }
+            override fun refreshConversationExperts() { if (!localDirectory) viewModel.refreshConversationExperts() }
         }
     }
     ExpertManagementPanel(state, dataSource, viewModel::availableToolsets, isFullScreen = localDirectory, onBack = onBack)
@@ -452,13 +451,14 @@ internal fun ExpertManagementPanel(
                         onSearch = { focusManager.clearFocus() }, onClear = { searchQuery = "" }, modifier = Modifier.padding(bottom = 12.dp))
                 }
                 if (unaddedRoles.isNotEmpty() && catalogReady && directory != null) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 20.dp),
-                        modifier = Modifier.nolaBleed(20.dp).fillMaxWidth().padding(bottom = 14.dp)) {
-                        items(unaddedRoles, key = { it.id }, contentType = { "starter_role_card" }) { role ->
+                    // All cards are as tall as the tallest one.
+                    Row(Modifier.nolaBleed(20.dp).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 14.dp)
+                        .height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (role in unaddedRoles) key(role.id) {
                             val roleTitle = expertRoleText(role.name, language)
                             Surface(
                                 shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.width(224.dp).clickable(enabled = !busy) { beginCreate(role) }.testTag("expert.starter.${role.id}"),
+                                modifier = Modifier.width(224.dp).fillMaxHeight().clickable(enabled = !busy) { beginCreate(role) }.testTag("expert.starter.${role.id}"),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -507,7 +507,7 @@ internal fun ExpertManagementPanel(
                                             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                             Icon(NolaIcons.More, stringResource(R.string.expert_actions, agent.shownName(language)))
                                         }
-                                        DropdownMenu(actionsID == agent.id, { actionsID = null }) {
+                                        NolaMenu(actionsID == agent.id, { actionsID = null }) {
                                             val archived = agent.availability == "archived"
                                             val conflictMsg = stringResource(R.string.expert_conflict_refresh)
                                             DropdownMenuItem(
@@ -522,7 +522,7 @@ internal fun ExpertManagementPanel(
                                                         check(orig.revision == agent.revision && orig.availability == agent.availability) { conflictMsg }
                                                         directory = dataSource.updateAgent(state.conversationId, editorScope?.storeEpoch,
                                                             orig.copy(availability = if (archived) "active" else "archived"), orig.name, orig.description, snap)
-                                                        dataSource.refreshConversationExperts(false)
+                                                        dataSource.refreshConversationExperts()
                                                     }
                                                 },
                                             )
@@ -588,7 +588,7 @@ internal fun ExpertManagementPanel(
                                 if (recovered?.agents?.any { confirmsExpertDefinition(it, attempted) } != true) throw f
                                 recovered
                             }
-                            dataSource.refreshConversationExperts(false); editing = false; editingID = null
+                            dataSource.refreshConversationExperts(); editing = false; editingID = null
                         }
                     },
                 ) { Text(stringResource(R.string.common_save)) }

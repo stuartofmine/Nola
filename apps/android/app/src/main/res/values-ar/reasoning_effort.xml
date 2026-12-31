@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reasoning_effort_title">جهد التفكير</string>
+    <string name="reasoning_effort_automatic">الافتراضي</string>
+    <string name="reasoning_effort_none">لا شيء</string>
+    <string name="reasoning_effort_minimal">بسيط</string>
+    <string name="reasoning_effort_low">منخفض</string>
+    <string name="reasoning_effort_medium">متوسط</string>
+    <string name="reasoning_effort_high">مرتفع</string>
+    <string name="reasoning_effort_xhigh">مرتفع جدًا</string>
+    <string name="reasoning_effort_max">الحد الأقصى</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">Questa voce esiste già.</string>
+    <string name="schedule_future_required">Scegli un orario futuro.</string>
+    <string name="model_unlisted_file">File di modello non in elenco · %1$s (%2$s)</string>
+</resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">Esfuerzo de razonamiento</string>
-    <string name="reasoning_effort_automatic">Valor del proveedor</string>
+    <string name="reasoning_effort_automatic">Predeterminado</string>
     <string name="reasoning_effort_none">Ninguno</string>
     <string name="reasoning_effort_minimal">Mínimo</string>
     <string name="reasoning_effort_low">Bajo</string>

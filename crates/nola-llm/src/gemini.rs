@@ -613,6 +613,12 @@ impl ProviderWireAdapter for GeminiAdapter {
             if let Some(seed) = params.seed {
                 gen_cfg.insert("seed".into(), json!(seed));
             }
+            if let Some(penalty) = params.presence_penalty {
+                gen_cfg.insert("presencePenalty".into(), json!(penalty));
+            }
+            if let Some(penalty) = params.frequency_penalty {
+                gen_cfg.insert("frequencyPenalty".into(), json!(penalty));
+            }
         }
         if !params.stop.is_empty() {
             gen_cfg.insert("stopSequences".into(), json!(params.stop));

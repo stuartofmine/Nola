@@ -17,7 +17,7 @@
     import { onCoreChange } from '../lib/changes';
     import { onMount, tick, type Snippet } from 'svelte';
     import { api as base, ApiError, errorMessage } from '../lib/api';
-    import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
+    import { desktopPluginCatalog, desktopPluginPath, desktopPluginsChanged, localizedPluginPageTitle } from '../lib/desktopPluginPages';
     import { locale, t } from '../lib/i18n';
     import { anchoredPopover } from '../lib/anchoredPopover';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -115,23 +115,14 @@
     const entries = $derived(profiles?.flatMap(profile => profile.packages.map(plugin => ({profile,plugin}))) ?? []);
     const usable = $derived(profiles?.some(profile => profile.available));
     const profileErrors = $derived(profiles?.filter(profile => profile.error) ?? []);
+    const unused = $derived(!!profiles && !entries.length && !error && !readError && !profileErrors.length);
 
-    const openUiLabels: Record<string, string> = { 'zh-Hans': '打开界面', 'zh-Hant': '開啟介面', en: 'Open UI', ja: 'UI を開く', ko: 'UI 열기', de: 'UI öffnen', es: 'Abrir interfaz', fr: 'Ouvrir l’interface', ru: 'Открыть UI', 'pt-BR': 'Abrir interface', ar: 'فتح الواجهة', it: 'Apri interfaccia', hi: 'UI खोलें', id: 'Buka UI' };
-    const detailsLabels: Record<string, string> = { 'zh-Hans': '详情', 'zh-Hant': '詳情', en: 'Details', ja: '詳細', ko: '세부 정보', de: 'Details', es: 'Detalles', fr: 'Détails', ru: 'Подробнее', 'pt-BR': 'Detalhes', ar: 'التفاصيل', it: 'Dettagli', hi: 'विवरण', id: 'Detail' };
-    const autoDetectLabels: Record<string, string> = { 'zh-Hans': '自动识别（推荐）', 'zh-Hant': '自動識別（推薦）', en: 'Auto-detect (Recommended)', ja: '自動検出（推奨）', ko: '자동 감지(권장)', de: 'Automatisch erkennen (Empfohlen)', es: 'Detección automática (Recomendado)', fr: 'Détection automatique (Recommandé)', ru: 'Автоопределение (рекомендуется)', 'pt-BR': 'Detecção automática (Recomendado)', ar: 'اكتشاف تلقائي (موصى به)', it: 'Rilevamento automatico (Consigliato)', hi: 'स्वतः पहचानें (अनुशंसित)', id: 'Deteksi otomatis (Disarankan)' };
-    const setupRequiredLabels: Record<string, string> = { 'zh-Hans': '待配置', 'zh-Hant': '待設定', en: 'Setup required', ja: '要設定', ko: '설정 필요', de: 'Einrichtung nötig', es: 'Configuración pendiente', fr: 'Configuration requise', ru: 'Требуется настройка', 'pt-BR': 'Configuração necessária', ar: 'يتطلب الإعداد', it: 'Configurazione richiesta', hi: 'सेटअप आवश्यक', id: 'Perlu pengaturan' };
-    const mcpPausedLabels: Record<string, string> = { 'zh-Hans': '待配置 · MCP 已暂停', 'zh-Hant': '待設定 · MCP 已暫停', en: 'Setup required · MCP paused', ja: '要設定・MCP 一時停止中', ko: '설정 필요 · MCP 일시 중지됨', de: 'Einrichtung nötig · MCP pausiert', es: 'Configuración pendiente · MCP en pausa', fr: 'Configuration requise · MCP en pause', ru: 'Требуется настройка · MCP на паузе', 'pt-BR': 'Configuração necessária · MCP pausado', ar: 'يتطلب الإعداد · MCP متوقف مؤقتًا', it: 'Configurazione richiesta · MCP in pausa', hi: 'सेटअप आवश्यक · MCP रोका गया', id: 'Perlu pengaturan · MCP dijeda' };
-    const hooksActiveLabels: Record<string, string> = { 'zh-Hans': 'Hook 已激活', 'zh-Hant': 'Hook 已啟用', en: 'Hooks active', ja: 'Hook 有効', ko: 'Hook 활성', de: 'Hooks aktiv', es: 'Hooks activos', fr: 'Hooks actifs', ru: 'Hooks активны', 'pt-BR': 'Hooks ativos', ar: 'الخطافات نشطة', it: 'Hook attivi', hi: 'Hooks सक्रिय', id: 'Hook aktif' };
-    const hooksInactiveLabels: Record<string, string> = { 'zh-Hans': '请在「设置 → 生命周期 Hook」中启用插件 Hook 以生效', 'zh-Hant': '請在「設定 → 生命週期 Hook」中啟用外掛 Hook 以生效', en: 'Enable plugin hooks in Settings → Lifecycle Hooks to activate', ja: '設定 → ライフサイクル Hook でプラグイン Hook を有効化してください', ko: '설정 → 수명 주기 Hook에서 플러그인 Hook을 활성화하세요', de: 'Aktiviere Plugin-Hooks unter Einstellungen → Lifecycle-Hooks', es: 'Activa los hooks de plugins en Ajustes → Hooks de ciclo de vida', fr: 'Activez les hooks d’extension dans Paramètres → Hooks de cycle de vie', ru: 'Включите хуки плагинов в Настройки → Хуки жизненного цикла', 'pt-BR': 'Ative os hooks do plugin em Configurações → Hooks de ciclo de vida', ar: 'فعّل خطافات الإضافة من الإعدادات ← خطافات دورة الحياة للتنشيط', it: 'Attiva gli hook del plugin in Impostazioni → Hook del ciclo di vita', hi: 'सक्रिय करने के लिए सेटिंग्स → लाइफ़साइकिल Hooks में प्लगइन hooks सक्षम करें', id: 'Aktifkan hook plugin di Pengaturan → Hook Siklus Hidup' };
-    const skillsWord: Record<string, string> = { 'zh-Hans': '技能', 'zh-Hant': '技能', en: 'Skills', ja: 'スキル', ko: '스킬', de: 'Skills', es: 'Habilidades', fr: 'Compétences', ru: 'Навыки', 'pt-BR': 'Habilidades', ar: 'المهارات', it: 'Competenze', hi: 'कौशल', id: 'Keahlian' };
-    const hooksWord: Record<string, string> = { 'zh-Hans': 'Hook', 'zh-Hant': 'Hook', en: 'Hooks', ja: 'Hook', ko: 'Hook', de: 'Hooks', es: 'Hooks', fr: 'Hooks', ru: 'Хуки', 'pt-BR': 'Hooks', ar: 'الخطافات', it: 'Hook', hi: 'Hooks', id: 'Hook' };
-    const uiWord: Record<string, string> = { 'zh-Hans': '界面', 'zh-Hant': '介面', en: 'UI', ja: 'UI', ko: 'UI', de: 'UI', es: 'Interfaz', fr: 'UI', ru: 'UI', 'pt-BR': 'Interface', ar: 'الواجهة', it: 'Interfaccia', hi: 'UI', id: 'UI' };
     function pluginCapabilitiesSummary(plugin: Plugin): string[] {
         const chips: string[] = [];
-        if ((plugin.skills_count ?? 0) > 0) chips.push(`${plugin.skills_count} ${skillsWord[$locale] ?? 'Skills'}`);
+        if ((plugin.skills_count ?? 0) > 0) chips.push(t($locale, 'plugin.countSkills', { count: plugin.skills_count! }));
         if ((plugin.mcp_count ?? 0) > 0) chips.push(`${plugin.mcp_count} MCP`);
-        if ((plugin.hooks_count ?? 0) > 0) chips.push(`${plugin.hooks_count} ${hooksWord[$locale] ?? 'Hooks'}`);
-        if ((plugin.pages_count ?? plugin.pages.length) > 0) chips.push(`${plugin.pages_count ?? plugin.pages.length} ${uiWord[$locale] ?? 'UI'}`);
+        if ((plugin.hooks_count ?? 0) > 0) chips.push(t($locale, 'plugin.countHooks', { count: plugin.hooks_count! }));
+        if ((plugin.pages_count ?? plugin.pages.length) > 0) chips.push(t($locale, 'plugin.countPages', { count: plugin.pages_count ?? plugin.pages.length }));
         return chips;
     }
     function label(profile: Profile) {
@@ -144,6 +135,9 @@
               : profile.profile;
         return suffix ? `${baseLabel} · ${suffix}` : baseLabel;
     }
+    /** The page list has the names in every language. */
+    const pageTitle = (page: { id: string; title: string }) =>
+        localizedPluginPageTitle($desktopPluginCatalog.pages.find(item => item.id === page.id) ?? page, $locale);
     function linkHost(url: string) {
         try { return new URL(url).host; }
         catch { return url; }
@@ -286,19 +280,21 @@
     });
 </script>
 <ConfirmationDialog bind:this={gate}/>
-{#snippet addAction()}
-    {#if !adding && usable}<PageAction primary label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
+{#snippet addAction()}{#if !unused}{@render addHere()}{/if}{/snippet}
+{#snippet addHere()}
+    {#if !adding && usable}<PageAction primary labelled={unused} label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
 {/snippet}
 <section class="library" aria-label={t($locale,'plugin.title')}>
-    <dialog use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
+    <dialog class="form-dialog" use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
         {#if configuration}
             {@const hasEditable = configuration.settings.length > 0 || configuration.providers.length > 0 || configuration.data_sources.length > 0}
             <form onsubmit={e => {e.preventDefault(); if (hasEditable) void applyConfiguration(); else dialog.close();}}>
-                <h2 id="bundle-title">{configuration.plugin?.name || editing}{#if configuration.plugin?.version}<small style="margin-inline-start:8px;font-weight:400">v{configuration.plugin.version}</small>{/if}</h2>
+                <h2 id="bundle-title" class="dialog-head">{configuration.plugin?.name || editing}{#if configuration.plugin?.version}<small style="margin-inline-start:8px;font-weight:400">v{configuration.plugin.version}</small>{/if}</h2>
+                <div class="dialog-body">
                 {#if configuration.pages?.length}
                     <div class="targets">
                         {#each configuration.pages as page (page.id)}
-                            <a class="page-link" href={desktopPluginPath(page.id)} onclick={() => dialog.close()}>{page.title} →</a>
+                            <a class="page-link" href={desktopPluginPath(page.id)} onclick={() => dialog.close()}>{pageTitle(page)} →</a>
                         {/each}
                     </div>
                 {/if}
@@ -310,15 +306,15 @@
                     </div>
                 {/if}
                 {#if configuration.mcp_paused_for_config}
-                    <div class="plugin-setup-alert" role="status">{mcpPausedLabels[$locale] ?? 'Setup required · MCP paused'}</div>
+                    <div class="plugin-setup-alert" role="status">{t($locale, 'plugin.mcpPaused')}</div>
                 {/if}
                 <div class="targets">
                     {#each configuration.providers as item}<strong>{item.name}</strong><small>{item.endpoint}</small>{/each}
-                    {#each configuration.data_sources as item}<strong>{item.name}</strong><small>{item.location}</small>{/each}
+                    {#each configuration.data_sources as item}<strong>{item.name}</strong><small><bdi>{item.location}</bdi></small>{/each}
                     {#each configuration.mcp_servers ?? [] as item}<strong>MCP · {item.name}</strong><small>{item.target}</small>{/each}
                     {#if (configuration.hooks_count ?? 0) > 0}
-                        <strong>{hooksWord[$locale] ?? 'Hooks'} · {configuration.hooks_count}</strong>
-                        <small>{configuration.hooks_active ? (hooksActiveLabels[$locale] ?? 'Hooks active') : (hooksInactiveLabels[$locale] ?? 'Enable plugin hooks in Settings → Lifecycle Hooks to activate')}</small>
+                        <strong>{t($locale, 'plugin.countHooks', { count: configuration.hooks_count ?? 0 })}</strong>
+                        <small>{configuration.hooks_active ? t($locale, 'plugin.hooksActive') : t($locale, 'plugin.hooksInactive')}</small>
                     {/if}
                     {#if configuration.requires.length}<small>{configuration.requires.join(' · ')}</small>{/if}
                 </div>
@@ -343,13 +339,14 @@
                 {#if hasEditable}
                     <small>{t($locale,'chatInspector.plugin_bundle_notice')}</small>
                 {/if}
-                {#if setupError}<div role="alert">{setupError}</div>{/if}
-                <div class="form-actions">
+                </div>
+                <div class="dialog-foot">{#if setupError}<div class="error" role="alert">{setupError}</div>{/if}
+                <div class="actions">
                     <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale, hasEditable ? 'shell.cancel' : 'credential.close')}</button>
                     {#if hasEditable}
                         <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
                     {/if}
-                </div>
+                </div></div>
             </form>
         {/if}
     </dialog>
@@ -364,7 +361,7 @@
             <p class="muted" style="margin:0;font-size:var(--text-detail);line-height:1.5">{t($locale,'plugin.addHint')}</p>
             <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="@scope/plugin · https://github.com/org/plugin · /path/to/plugin" required maxlength="512" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
             <label>{t($locale,'plugin.destination')}<select bind:value={chosen} disabled={busy}>
-                <option value="auto">{autoDetectLabels[$locale] ?? 'Auto-detect (Recommended)'}</option>
+                <option value="auto">{t($locale, 'plugin.autoDetect')}</option>
                 {#each profiles ?? [] as profile (profileKey(profile))}<option value={profileKey(profile)} disabled={!profile.available}>{label(profile)}{profile.available ? '' : ' · '+t($locale,'plugin.runtimeMissing')}</option>{/each}
             </select></label>
             <div class="form-actions"><button type="button" disabled={busy} onclick={end}>{t($locale,'shell.cancel')}</button><button class="primary" disabled={busy || !!readError || !selected?.available || !!selected.error || !draft.trim()}>{t($locale, busy ? 'plugin.installing' : 'plugin.install')}</button></div>
@@ -377,46 +374,45 @@
                     {@const enabled = pluginEnabled(plugin)}
                     <li tabindex="-1" data-source={plugin.source} data-runtime={profile.runtime} data-profile={profile.profile}>
                         <div class="resource">
-                            {#each plugin.pages as page (page.id)}<a class="page-link" href={desktopPluginPath(page.id)}>{page.title}</a>{/each}
-                            {#each plugin.links as link}
-                                {@const safeUrl = safeExternalHttpUrl(link.url)}
-                                {#if safeUrl}
-                                    <a class="site-link" href={safeUrl} target="_blank" rel="noopener noreferrer">{link.title}<small>{linkHost(safeUrl)}</small></a>
-                                {:else}
-                                    <span class="site-link">{link.title}</span>
-                                {/if}
-                            {/each}
-                            {#if !plugin.pages.length && !plugin.links.length}
-                                <button type="button" class="plugin-title-btn" disabled={busy} onclick={() => configure(pluginId(plugin))}>
-                                    <strong>{plugin.name || info.name}</strong>
-                                </button>
-                            {/if}
-                            <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === (plugin.name || info.name))}{' · '}{plugin.name || info.name}{/if}{#if plugin.version || info.version}{' · v'}{plugin.version || info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
+                            <button type="button" class="plugin-title-btn" disabled={busy} onclick={() => configure(pluginId(plugin))}>
+                                <strong>{plugin.name || info.name}</strong>
+                            </button>
+                            <small class="metadata">{label(profile)}{#if plugin.version || info.version}{' · v'}{plugin.version || info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
                             {#if (enabled && (plugin.mcp_paused_for_config || plugin.needs_configuration)) || pluginCapabilitiesSummary(plugin).length > 0}
                                 <div class="plugin-badges">
                                     {#if enabled && plugin.mcp_paused_for_config}
-                                        <span class="plugin-badge is-warning">{mcpPausedLabels[$locale] ?? 'Setup required · MCP paused'}</span>
+                                        <span class="plugin-badge is-warning">{t($locale, 'plugin.mcpPaused')}</span>
                                     {:else if enabled && plugin.needs_configuration}
-                                        <span class="plugin-badge is-warning">{setupRequiredLabels[$locale] ?? 'Setup required'}</span>
+                                        <span class="plugin-badge is-warning">{t($locale, 'plugin.setupRequired')}</span>
                                     {/if}
                                     {#each pluginCapabilitiesSummary(plugin) as chip (chip)}
                                         <span class="plugin-badge">{chip}</span>
                                     {/each}
                                 </div>
                             {/if}
+                            {#if (enabled && plugin.pages.length > 1) || plugin.links.length}
+                                <div class="plugin-links">
+                                    {#if enabled && plugin.pages.length > 1}{#each plugin.pages as page (page.id)}<a href={desktopPluginPath(page.id)}>{pageTitle(page)}</a>{/each}{/if}
+                                    {#each plugin.links as link}
+                                        {@const safeUrl = safeExternalHttpUrl(link.url)}
+                                        {#if safeUrl}<a href={safeUrl} target="_blank" rel="noopener noreferrer">{link.title}<small>{linkHost(safeUrl)}</small></a>
+                                        {:else}<span>{link.title}</span>{/if}
+                                    {/each}
+                                </div>
+                            {/if}
                         </div>
                         <div class="plugin-controls">
-                            {#if plugin.pages.length && enabled}
-                                <a class="open-ui-link" href={desktopPluginPath(plugin.pages[0].id)} title={plugin.pages[0].title}>{openUiLabels[$locale] ?? 'Open UI'}</a>
+                            {#if plugin.pages.length === 1 && enabled}
+                                <a class="button" href={desktopPluginPath(plugin.pages[0].id)} title={pageTitle(plugin.pages[0])}>{t($locale, 'plugin.openPage')}</a>
                             {/if}
-                            <button class="configure" disabled={busy} onclick={() => configure(pluginId(plugin))}>{plugin.configurable ? t($locale,'chatInspector.plugin_bundle_setup') : (detailsLabels[$locale] ?? 'Details')}</button>
+                            <button class="configure" disabled={busy} onclick={() => configure(pluginId(plugin))}>{plugin.configurable ? t($locale,'chatInspector.plugin_bundle_setup') : t($locale, 'plugin.details')}</button>
                             <label class="plugin-toggle">
                                 <input type="checkbox" role="switch" aria-label={t($locale, 'plugin.toggle', { name: info.name })} checked={enabled} disabled={busy || !!readError || !profile.available || !!profile.error} onchange={event => {
                                     event.currentTarget.checked = enabled;
                                     void togglePlugin(profile, plugin);
                                 }} />
                             </label>
-                            <ActionMenu label={t($locale,'plugin.more',{name:plugin.pages[0]?.title ?? plugin.links[0]?.title ?? info.name})}>
+                            <ActionMenu label={t($locale,'plugin.more',{name:plugin.name || info.name})}>
                                 {#if plugin.configurable && plugin.id}
                                     <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void change('update',profile,plugin.source,plugin.id); }}>{t($locale,'chatInspector.plugin_bundle_update')}</button>
                                 {/if}
@@ -427,8 +423,10 @@
                     </li>
                 {/each}
             </ul>
-        {:else if profiles && !error && !readError && !profileErrors.length}
-            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')} />
+        {:else if unused}
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}>
+                {@render addHere()}
+            </InformationEmpty>
         {/if}
     {/if}
     {#if busy || (refreshing && !profiles)}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}
@@ -439,7 +437,7 @@
     {/if}
 </section>
 <style>
-    dialog { padding: clamp(16px, 4vw, 24px); width: min(32rem, calc(100vw - 2rem)); margin: auto; overflow-wrap: anywhere; }
+    dialog { max-width: 32rem; }
     dialog small { color:var(--muted); line-height:1.5; }
     dialog input,dialog select,dialog label { min-width:0; }
     .targets { display: grid; gap: 4px; padding: 12px 16px; border-radius: var(--field-radius); background: var(--glass-track-bg); }
@@ -452,7 +450,7 @@
     header,.form-actions,li { display:flex;align-items:center;gap:.6rem; }
     header { flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
     h2 { margin: 0; font-size: var(--text-dialog); line-height: 1.4; }
-    .library button,.library input:not([role="switch"]),.library select { min-height:44px; }
+    .library :is(button,.button,input:not([role="switch"]),select) { min-height:var(--control-hit-size); }
     .plugin-controls { display: flex; align-items: center; gap: 8px; flex: none; max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
     .plugin-toggle { display:inline-flex;align-items:center;min-height:44px;padding:0; }
     .plugin-toggle input { width:auto;margin:0; }
@@ -460,13 +458,12 @@
     li { justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--row-divider); }
     li:last-child { border-bottom:0; }
     .resource { display: grid; gap: 2px; align-content: center; min-width: 0; overflow-wrap: anywhere; }
-    .resource strong,.page-link,.site-link { font-weight:600;line-height:1.4; }
-    .plugin-title-btn { display:inline-flex; align-items:center; width:fit-content; min-height:36px; padding:0; border:0; background:transparent; color:var(--content); text-align:start; cursor:pointer; }
+    .resource strong,.page-link { font-weight:600;line-height:1.4; }
+    .library .plugin-title-btn { display:inline-flex; align-items:center; width:fit-content; min-height:0; padding:2px 0; border:0; background:transparent; color:var(--content); text-align:start; cursor:pointer; }
     .plugin-title-btn:hover { color:var(--accent); text-decoration:underline; text-underline-offset:.24em; }
-    .open-ui-link { display:inline-flex; align-items:center; min-height:36px; padding:0 12px; border-radius:var(--radius-control); background:var(--accent-subtle); color:var(--accent); font-size:var(--text-detail); font-weight:600; text-decoration:none; }
-    .open-ui-link:hover { filter:brightness(0.96); }
+    .plugin-links { display:flex; flex-wrap:wrap; gap:0 18px; }
     .resource a { display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;width:fit-content;color:var(--content);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:.24em; }
-    .metadata,.site-link small,.feedback { color: var(--muted); }
+    .metadata,.plugin-links small,.feedback { color: var(--muted); }
     .plugin-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .plugin-badge {
         display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
@@ -494,12 +491,12 @@
     }
     small { font-size:.83rem;font-weight:400; }
     @media(hover:hover){.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}
-    .library :is(a,button,input,select):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+    .library :is(a,button):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
     form { display:grid;gap:1.25rem;max-width:32rem; }
     label { display:grid;gap:.45rem;font-size:.93rem; }
     .form-actions { justify-content: flex-end; flex-wrap: wrap; }
     .feedback { margin:.8rem 0; }
-    dialog form > small { color: var(--content); font-size: var(--text-panel); }
+    .dialog-body > small { color: var(--content); font-size: var(--text-panel); }
     @media (max-width: 580px) {
         .library .resource { flex: 1 1 160px; }
         .library li { flex-wrap: wrap; }

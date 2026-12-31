@@ -169,6 +169,8 @@ impl<'a> SourceAccess<'a> {
                 if default_enabled == Some(false) => "conversationOptIn",
             p => p,
         };
+        // Health data reaches a cloud model only in a chat where the person turned it on.
+        let policy = if self.cloud && id == "platform:health" && policy == "defaultEnabled" { "conversationOptIn" } else { policy };
         let mut current = source_policy_gate(policy, None).err();
         for (depth, (owner, bindings)) in self.scopes.iter().enumerate() {
             let raw = self

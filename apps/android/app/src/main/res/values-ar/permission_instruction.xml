@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_add_instruction">إضافة تعليمات</string>
+    <string name="permission_instruction_label">تعليمات إضافية</string>
+    <string name="permission_instruction_limit">أضف توجيهًا لهذه العملية. ستظل بحاجة إلى الموافقة عليها قبل تنفيذها.</string>
+    <string name="permission_send_instruction">إرسال التعليمات</string>
+    <string name="permission_instruction_history_full">سجل التعليمات ممتلئ. وافق أو ارفض صراحةً للمتابعة.</string>
+</resources>

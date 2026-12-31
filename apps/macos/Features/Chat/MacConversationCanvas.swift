@@ -33,7 +33,6 @@ struct MacConversationCanvas: View {
     @State private var selectionRange: NSRange?
     @State private var composing = false
     @State private var caretRequest: AppleMentionEditor.Caret?
-    @State private var pendingExpertReintroduction: ExpertMentionIntent?
     @State private var selectingExpertID: String?
     @State private var highlightedExpertID: String?
     @State private var dismissedExpertMention: String?
@@ -136,12 +135,7 @@ struct MacConversationCanvas: View {
                     }
                     .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.isTranscriptSearchVisible)
                     MacExecutionReadinessBanner(location: model.executionLocation)
-                    if let expertWorkspace, expertWorkspace.conversationAssociation?.conversationID == model.selectedConversationID {
-                        VStack(spacing: 0) {
-                            MacUnifiedExpertTranscript(model: model, workspace: expertWorkspace, width: viewport.size.width, viewportStore: viewportStore)
-                                .id(model.selectedConversationID)
-                        }
-                    } else if model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty {
+                    if model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty {
                         // Only the model's delayed indicator owns the loading animation.
                         if model.isSelectedConversationLoading { MacConversationLoadingView() }
                         else { Color.clear }
@@ -238,21 +232,12 @@ struct MacConversationCanvas: View {
             // Do not animate this ancestor: permission changes can coincide with streamed text reflow.
         }
         .onChange(of: model.selectedComposerState.conversationID) { _, _ in
-            pendingExpertReintroduction = nil; expertMentionFailure = nil; commandError = nil
+            expertMentionFailure = nil; commandError = nil
             pendingCommand = nil
             slashCommandOutput = nil
             showsCommandHelp = false
             selectionRange = nil; composing = false; caretRequest = nil
             highlightedCommand = nil; dismissedCommand = nil; highlightedExpertID = nil; dismissedExpertMention = nil
-        }
-        .confirmationDialog(String(localized: "Use the expert’s latest configuration?"), isPresented: expertReintroductionPresented) {
-            Button(String(localized: "Reintroduce expert")) {
-                guard let intent = pendingExpertReintroduction else { return }
-                pendingExpertReintroduction = nil; performExpertMention(intent, allowReintroduction: true)
-            }
-            Button(String(localized: "Cancel"), role: .cancel) { pendingExpertReintroduction = nil }
-        } message: {
-            Text(String(localized: "This adds a new expert context with the latest model and template. Previous replies stay in this conversation."))
         }
     }
 
@@ -276,7 +261,6 @@ struct MacConversationCanvas: View {
 
     @ViewBuilder
     private func interruptionContent(maxHeight: CGFloat) -> some View {
-        if let expertWorkspace { MacExpertPermissionDock(workspace: expertWorkspace, conversationID: model.selectedConversationID) }
         if let failure = model.localSubmissionFailure, failure.conversationID == model.selectedConversationID {
             let text = failure.message.isEmpty ? String(localized: "Message was not submitted", table: "Chat") : failure.message
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger, text: text) {
@@ -303,22 +287,6 @@ struct MacConversationCanvas: View {
                 }
             }.accessibilityIdentifier("chat.local.submissionFailure")
         }
-        if let recovery = model.localRunRecovery, recovery.conversationID == model.selectedConversationID {
-            let text = model.localRecoveryError ?? (model.isAwaitingUserInput ? String(localized: "Waiting for your answer") : recovery.title)
-            let icon = model.localRecoveryError != nil ? "exclamationmark.circle.fill" : (model.isAwaitingUserInput || recovery.restoredFromStorage ? "pause.circle" : "exclamationmark.triangle.fill")
-            VStack(alignment: .leading, spacing: 6) {
-                interruptionBanner(icon: icon, tint: model.localRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning, text: text) {
-                    HStack(spacing: 8) { localRecoveryActions }.font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
-                }
-                if let p = model.currentUnknownEffectRecovery {
-                    MacUnknownEffectRecoveryView(
-                        presentation: p, isBusy: model.isResolvingUnknownEffects,
-                        submit: { d in Task { await model.resolveUnknownEffects(d, presentation: p) } },
-                        recoverPending: { Task { await model.recoverUnknownEffectDecision(presentation: p) } }
-                    ).id(p.id)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
         if model.canCancelRejectedUIQueue {
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger,
                                text: model.remoteRecoveryError ?? String(localized: "Form action was not executed", table: "Chat")) {
@@ -337,30 +305,13 @@ struct MacConversationCanvas: View {
                     .accessibilityIdentifier("chat.remote.cancelSubmission")
             }
         }
-        if hostNotice == nil, let recovery = model.remoteRunRecovery, recovery.conversationID == model.selectedConversationID {
-            let text = model.remoteRecoveryError ?? (recovery.expectedRunID == nil
-                ? String(localized: "Remote run state needs confirmation. No canonical Run ID is available.", table: "Chat")
-                : model.remoteRecoveryIsCancellationPending
-                    ? String(localized: "Cancellation requested. Waiting for the remote run to confirm its final state.", table: "Chat")
-                    : String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat"))
-            interruptionBanner(icon: model.remoteRecoveryError != nil ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill",
-                               tint: model.remoteRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning, text: text) {
-                Button(model.remoteRecoveryIsCancellationPending
-                       ? String(localized: "Check cancellation status", table: "Chat")
-                       : String(localized: "Resume remote run", table: "Chat")) { Task { await model.resumeRemoteRun() } }
-                    .font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
-                    .disabled(!model.canRecoverRemoteRun).accessibilityIdentifier("chat.remote.resume")
+        if hostNotice == nil, let notice = model.remoteRunNotice {
+            let failed = model.remoteRecoveryError != nil
+            interruptionBanner(icon: failed ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill",
+                               tint: failed ? MacDesignColor.danger : MacDesignColor.warning, text: notice) {
                 Button(String(localized: "Check run status", table: "Chat")) { model.recheckRemoteRun() }
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).buttonStyle(.plain)
-                    .disabled(!model.canRecheckRemoteRun).accessibilityIdentifier("chat.remote.recheck")
-            }
-        }
-        if hostNotice == nil, model.remoteRunRecovery == nil, model.remoteObservationNeedsAttention {
-            interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger,
-                               text: model.remoteRecoveryError ?? String(localized: "Connection interrupted. Resume the existing remote run without sending a new message.", table: "Chat")) {
-                Button(String(localized: "Retry")) { model.recheckRemoteRun() }
                     .font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.remote.recheck")
+                    .disabled(!model.canRecheckRemoteRun).accessibilityIdentifier("chat.remote.recheck")
             }
         }
         if let err = model.selectedPermissionResolutionError {
@@ -380,7 +331,6 @@ struct MacConversationCanvas: View {
                 allowAlways: { model.resolvePermission(allow: true, scope: .always, requestID: request.id, expectedRequest: request) },
                 deny: { model.resolvePermission(allow: false, requestID: request.id, expectedRequest: request) },
                 isResolving: model.isResolvingPermission,
-                provideInstruction: { try await model.providePermissionInstruction($0, requestID: request.id, expectedRequest: request) },
                 availableHeight: maxHeight
             ).id(request.presentationIdentity).transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -517,38 +467,6 @@ struct MacConversationCanvas: View {
         }
     }
 
-    @ViewBuilder private var localRecoveryActions: some View {
-        if model.canCancelLocalRecovery {
-            Button(String(localized: "Cancel unfinished task", table: "Chat")) { model.stop() }
-                .accessibilityIdentifier("chat.local.cancelUnfinished")
-        }
-        Button { Task { await model.checkLocalRunRecovery() } } label: {
-            HStack(spacing: 6) {
-                if model.isCheckingLocalRunRecovery { ProgressView().controlSize(.small) }
-                Text(String(localized: "Check execution status", table: "Chat"))
-            }
-        }.disabled(!model.canCheckLocalRunRecovery).accessibilityIdentifier("chat.local.checkStatus")
-        if model.canRetryLocalRunCancellation || model.isDeliveringLocalCancellation {
-            Button { Task { await model.retryLocalRunCancellation() } } label: {
-                HStack(spacing: 6) {
-                    if model.isDeliveringLocalCancellation { ProgressView().controlSize(.small) }
-                    Text(String(localized: "Retry cancellation delivery", table: "Chat"))
-                }
-            }.disabled(!model.canRetryLocalRunCancellation).accessibilityIdentifier("chat.local.retryCancellation")
-        }
-        if model.canResumeLocalRun || model.isResumingLocalRun {
-            Button { Task { await model.resumeLocalRun() } } label: {
-                HStack(spacing: 6) {
-                    if model.isResumingLocalRun { ProgressView().controlSize(.small) }
-                    Text(String(localized: "Resume existing run", table: "Chat"))
-                }
-            }.disabled(!model.canResumeLocalRun).accessibilityIdentifier("chat.local.resume")
-        }
-    }
-
-    private var expertReintroductionPresented: Binding<Bool> {
-        Binding(get: { pendingExpertReintroduction != nil }, set: { if !$0 { pendingExpertReintroduction = nil } })
-    }
     private var expertMentionsVisible: Bool {
         composerFocused.wrappedValue && dismissedExpertMention != model.selectedComposerState.draft && currentQuery != nil
     }
@@ -569,10 +487,10 @@ struct MacConversationCanvas: View {
               expertMentionCandidates.contains(where: { $0.id == id }),
               let agent = workspace.directory.first(where: { $0.id == id }), let query = currentQuery else { return }
         performExpertMention(.init(query: query, agent: agent, owner: model.selectedComposerState.conversationID,
-                                   draft: draft, persisted: model.selectedConversation?.isPersisted == true), allowReintroduction: true)
+                                   draft: draft, persisted: model.selectedConversation?.isPersisted == true))
     }
 
-    private func performExpertMention(_ intent: ExpertMentionIntent, allowReintroduction: Bool) {
+    private func performExpertMention(_ intent: ExpertMentionIntent) {
         guard selectingExpertID == nil, let workspace = expertWorkspace,
               model.selectedComposerState.conversationID == intent.owner,
               model.selectedComposerState.draft == intent.draft else { return }
@@ -580,15 +498,9 @@ struct MacConversationCanvas: View {
         Task { @MainActor in
             defer { selectingExpertID = nil }
             do {
-                try await workspace.prepareExpertMention(
-                    agentID: intent.agent.id, expectedRevision: intent.agent.revision, conversationID: intent.owner,
-                    isPersisted: intent.persisted, allowReintroduction: allowReintroduction, useMemberSnapshot: false
-                )
+                let member = try await workspace.prepareExpertMention(intent.agent, conversationID: intent.owner, isPersisted: intent.persisted)
                 guard model.selectedComposerState.conversationID == intent.owner,
                       model.draft == intent.draft, currentQuery == intent.query else { return }
-                let member = workspace.conversationAssociation.flatMap {
-                    $0.conversationID == intent.owner ? $0.room.room.participants.first { $0.active && $0.agentID == intent.agent.id } : nil
-                }
                 let inserted = AppleDraftMention.insertion(
                     text: intent.draft, range: intent.query.range, name: member?.displayName ?? intent.agent.name,
                     expert: .init(agentID: intent.agent.id, agentRevision: member?.agentRevision ?? intent.agent.revision,
@@ -600,9 +512,6 @@ struct MacConversationCanvas: View {
                 caretRequest = .init(location: inserted.caret, before: previous)
                 selectionRange = NSRange(location: inserted.caret, length: 0)
                 highlightedExpertID = nil; localComposerFocusRequest &+= 1; composerFocused.wrappedValue = true
-            } catch MacExpertMentionPreparationError.reintroductionRequired {
-                guard model.selectedComposerState.conversationID == intent.owner else { return }
-                pendingExpertReintroduction = intent
             } catch {
                 expertMentionFailure = (intent.owner, error.localizedDescription)
                 await workspace.refreshExpertDirectory()
@@ -811,15 +720,12 @@ struct MacConversationCanvas: View {
     }
 
     private var hasInterruption: Bool {
-        model.localRunRecovery?.conversationID == model.selectedConversationID && model.localRunRecovery != nil
-            || model.localSubmissionFailure?.conversationID == model.selectedConversationID && model.localSubmissionFailure != nil
+        model.localSubmissionFailure?.conversationID == model.selectedConversationID && model.localSubmissionFailure != nil
             || model.remotePendingSubmission?.identity.conversation_id == model.selectedConversationID && model.remotePendingSubmission != nil
-            || hostNotice == nil && ((model.remoteRunRecovery?.conversationID == model.selectedConversationID && model.remoteRunRecovery != nil)
-                || (model.remoteRunRecovery == nil && model.remoteObservationNeedsAttention))
+            || hostNotice == nil && model.remoteRunNotice != nil
             || model.selectedPendingRemotePermission != nil || model.selectedPermissionResolutionError != nil
             || model.selectedPendingUserInputRequest != nil || model.hasDeferredUserInputWaits
             || model.selectedUserInputWaitError != nil || model.selectedUserInputSubmissionError != nil
             || model.canCancelRejectedUIQueue || model.v2CompactionSummary != nil
-            || MacExpertPermissionDock.hasControls(workspace: expertWorkspace, conversationID: model.selectedConversationID)
     }
 }

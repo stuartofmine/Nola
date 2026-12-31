@@ -2524,6 +2524,7 @@ pub(crate) fn persist_external_turn_session_state(
     if !has_usage && !has_user && !has_assistant {
         return;
     }
+    let _session_lock = nola_store::SessionTurnLock::acquire(store, conv_id, None);
     let state_key = format!("session_state:{conv_id}");
     let _ = store.with_write_tx(|tx| {
         if tx.conversation_deleted(conv_id)? {

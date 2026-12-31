@@ -13,22 +13,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nola.R
-import com.nola.data.repository.ExpertHistorySender
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.CanonicalConversationProjector
+import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.ConversationProjectionWindowV1
 import com.nola.ui.components.NolaTopAppBar
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal data class ReadOnlyHistoryWindow(
-    val window: ConversationProjectionWindowV1,
-    val senders: Map<String, ExpertHistorySender> = emptyMap(),
-)
+private const val FOLLOW_MS = 300L
 
-/** Read an existing Core journal without selecting a chat or creating a composer. */
+/** Read an existing Core journal without selecting a chat or creating a composer. A turn that still runs is followed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReadOnlyConversationHistory(
@@ -38,17 +36,19 @@ internal fun ReadOnlyConversationHistory(
     emptyText: String,
     failureText: String,
     transcriptTag: String,
-    load: suspend (Long?) -> ReadOnlyHistoryWindow,
+    load: suspend (Long?) -> ConversationProjectionWindowV1,
     onClose: () -> Unit,
     assistantName: String? = null,
     onContinue: (suspend () -> Unit)? = null,
+    onStop: (suspend (ConversationProjectionV1.ActiveRun) -> Unit)? = null,
 ) {
     var messages by remember(owner) { mutableStateOf(emptyList<ConversationMessage>()) }
     var window by remember(owner) { mutableStateOf<ConversationProjectionWindowV1?>(null) }
-    var senders by remember(owner) { mutableStateOf(emptyMap<String, ExpertHistorySender>()) }
     var loading by remember(owner) { mutableStateOf(false) }
     var error by remember(owner) { mutableStateOf<String?>(null) }
     var continuing by remember(owner) { mutableStateOf(false) }
+    var stopping by remember(owner) { mutableStateOf<String?>(null) }
+    val stopFailed = stringResource(R.string.chat_stop_unconfirmed)
     val scope = rememberCoroutineScope()
     suspend fun read(reset: Boolean = false) {
         if (loading) return
@@ -56,8 +56,7 @@ internal fun ReadOnlyConversationHistory(
         error = null
         val before = if (reset) null else window?.beforeOrdinal
         try {
-            val result = load(before)
-            val incoming = result.window
+            val incoming = load(before)
             check(incoming.projection.conversationId == owner)
             if (before != null) {
                 check(incoming.projection.revision == window?.projection?.revision && incoming.eventSequence == window?.eventSequence)
@@ -71,7 +70,6 @@ internal fun ReadOnlyConversationHistory(
                 val ids = earlier.mapTo(mutableSetOf()) { it.id }
                 earlier + messages.filterNot { it.id in ids }
             }
-            senders = if (before == null) result.senders else senders + result.senders
             window = incoming
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -82,7 +80,26 @@ internal fun ReadOnlyConversationHistory(
         }
     }
 
+    /** The reply grew or ended. The pages read before stay. */
+    suspend fun follow() {
+        if (loading) return
+        val incoming = load(null)
+        val shown = window ?: return
+        val latest = CanonicalConversationProjector.project(incoming.projection)
+        val ids = latest.mapTo(mutableSetOf()) { it.id }
+        messages = messages.filterNot { it.id in ids } + latest
+        window = incoming.copy(beforeOrdinal = shown.beforeOrdinal, hasMore = shown.hasMore)
+    }
+
     LaunchedEffect(owner) { read() }
+    val running = window?.projection?.activeRun
+    LaunchedEffect(owner, running?.runId) {
+        while (running != null) {
+            delay(FOLLOW_MS)
+            // The next read tries again. What is on the page stays.
+            try { follow() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        }
+    }
     Dialog(onDismissRequest = { if (!continuing) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Scaffold(
@@ -96,7 +113,17 @@ internal fun ReadOnlyConversationHistory(
                             subtitle = subtitle,
                             onBack = { if (!continuing) onClose() },
                         ) {
-                            IconButton(enabled = !continuing && !loading, onClick = { scope.launch { read(reset = true) } }) {
+                            if (running != null && onStop != null) IconButton(
+                                enabled = stopping != running.runId, modifier = Modifier.testTag("history.stop"),
+                                onClick = {
+                                    stopping = running.runId
+                                    scope.launch {
+                                        try { onStop(running) } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { stopping = null; error = stopFailed }
+                                    }
+                                },
+                            ) { Icon(NolaIcons.Stop, contentDescription = stringResource(R.string.chat_stop)) }
+                            else IconButton(enabled = !continuing && !loading, onClick = { scope.launch { read(reset = true) } }) {
                                 Icon(NolaIcons.Refresh, contentDescription = stringResource(R.string.common_refresh))
                             }
                         }
@@ -144,9 +171,8 @@ internal fun ReadOnlyConversationHistory(
                         if (!loading && error == null && window != null && messages.isEmpty()) Text(emptyText)
                     }
                     items(messages, key = { it.id }) { message ->
-                        val author = senders[message.id]?.name?.takeIf { it.isNotBlank() }
-                            ?: assistantName?.takeIf { message.role == ChatRole.assistant }
-                        MessageBubble(message = message, readOnlyHistory = true, historyAuthor = author)
+                        MessageBubble(message = message, readOnlyHistory = true,
+                            historyAuthor = assistantName?.takeIf { message.role == ChatRole.assistant })
                     }
                 }
             }

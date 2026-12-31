@@ -1,6 +1,6 @@
 /* hi Localizations for Nola */
 "reasoning.effort.title" = "सोचने का प्रयास";
-"reasoning.effort.automatic" = "प्रोवाइडर डिफ़ॉल्ट";
+"reasoning.effort.automatic" = "डिफ़ॉल्ट";
 "reasoning.effort.none" = "कोई नहीं";
 "reasoning.effort.minimal" = "न्यूनतम";
 "reasoning.effort.low" = "कम";

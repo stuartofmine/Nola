@@ -124,7 +124,7 @@ fun SettingsMain(
         onLoadBots = viewModel::loadBots,
         onStartBotConversation = { record -> viewModel.startBotConversation(record) { convId -> onOpenConversation?.invoke(convId) } },
         onLoadSecurityPolicy = viewModel::loadSecurityPolicy, onChangeSecurityPolicy = viewModel::changeSecurityPolicy,
-        onEditCommandPrefixes = viewModel::editCommandPrefixes, onRevokePermissionRule = viewModel::revokePermissionRule, detailState = detailState,
+        onRevokePermissionRule = viewModel::revokePermissionRule, detailState = detailState,
     )
 }
 
@@ -153,7 +153,6 @@ internal fun SettingsContent(
     onStartBotConversation: (MobileBotRecord) -> Unit = {},
     onLoadSecurityPolicy: () -> Unit = {},
     onChangeSecurityPolicy: (String, JsonElement) -> Unit = { _, _ -> },
-    onEditCommandPrefixes: ((List<String>) -> List<String>) -> Unit = {},
     onRevokePermissionRule: (String?) -> Unit = {},
     detailState: MutableState<String?> = rememberSaveable { mutableStateOf<String?>(null) },
 ) {
@@ -423,7 +422,7 @@ internal fun SettingsContent(
 
             if (activeDetail == "privacy") {
                 PermissionsAndDataSection(
-                    state.securityPolicy, state.securityPolicyFailed, onLoadSecurityPolicy, onChangeSecurityPolicy, onEditCommandPrefixes, onRevokePermissionRule,
+                    state.securityPolicy, state.securityPolicyFailed, onLoadSecurityPolicy, onChangeSecurityPolicy, onRevokePermissionRule,
                 ) { NolaGroup(stringResource(R.string.settings_data_management)) {
                     SettingsInfoRow(stringResource(R.string.settings_local_data_size), sizeStr, NolaIcons.Data)
                     NolaGroupDivider()
@@ -531,7 +530,7 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
                 Text(stringResource(R.string.settings_log_level))
                 Box {
                     TextButton({ levelMenu = true }) { Text(stringResource(level.labelResource())) }
-                    DropdownMenu(levelMenu, { levelMenu = false }) {
+                    NolaMenu(levelMenu, { levelMenu = false }) {
                         DiagnosticLevel.entries.forEach { choice ->
                             DropdownMenuItem({ Text(stringResource(choice.labelResource())) }, {
                                 DiagnosticLog.select(choice); level = DiagnosticLog.effectiveLevel(); levelMenu = false

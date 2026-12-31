@@ -60,11 +60,8 @@ struct MacMessageView: View {
     let onSendTaskGuidance: (String, String) -> Void
     let onRequestTaskCancellation: (String) -> Void
     var canControlTasks = true
-    var userDisplayName: String? = nil
     var botIdentity: AppleBotReplyIdentity? = nil
     var showsAnimatedStatusLight = true
-    var showsRoleAvatar = true
-    var assistantBubbleFill: Color? = nil
     var journalPresentationOwner: MacJournalPresentationOwner?
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
@@ -256,7 +253,7 @@ struct MacMessageView: View {
     }
     private var accessibleAuthor: String {
         switch message.role {
-        case .user: userDisplayName ?? String(localized: "You")
+        case .user: String(localized: "You")
         case .assistant: "Nola"
         case .system: String(localized: "System")
         }
@@ -307,7 +304,7 @@ struct MacMessageView: View {
         HStack(alignment: .top, spacing: 10) {
             if message.role == .user {
                 Spacer(minLength: min(96, max(48, transcriptWidth * 0.14)))
-            } else if showsRoleAvatar && message.role != .assistant {
+            } else if message.role != .assistant {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(MacDesignColor.brand.opacity(0.82))
@@ -320,32 +317,28 @@ struct MacMessageView: View {
                 if message.role == .assistant {
                     AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 10) {
-                        let hasHeaderIdentity = (message.replyAttribution != nil && message.replyAttribution?.isDefaultNola == false)
-                            || (showsRoleAvatar && assistantBubbleFill == nil)
                         let showsHeaderActivity = isActivelyResponding && activityWait == nil
-                        if hasHeaderIdentity || showsHeaderActivity {
-                            HStack(alignment: .center, spacing: 8) {
-                                if let attribution = message.replyAttribution, !attribution.isDefaultNola {
-                                    AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
-                                } else if showsRoleAvatar && assistantBubbleFill == nil {
-                                    AppleConversationSignature(botIdentity: botIdentity)
-                                }
-                                if showsHeaderActivity {
-                                    let hasVisibleProse = hasAssistantResponse && !showsInitialProgress
-                                    // From the first step or word on, the reply itself says what is happening.
-                                    let hasStarted = hasVisibleProse
-                                        || !MacAssistantArtifactPresentationPolicy.visibleProcessTraces(uncoveredTraceItems).isEmpty
-                                    MacAssistantHeaderActivityBadge(
-                                        activities: liveActivities,
-                                        hasResponseText: hasVisibleProse,
-                                        compactDotOnly: hasStarted,
-                                        showsAnimatedStatusLight: showsAnimatedStatusLight
-                                    )
-                                }
-                                Spacer(minLength: 0)
+                        HStack(alignment: .center, spacing: 8) {
+                            if let attribution = message.replyAttribution, !attribution.isDefaultNola {
+                                AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
+                            } else {
+                                AppleConversationSignature(botIdentity: botIdentity)
                             }
-                            .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
+                            if showsHeaderActivity {
+                                let hasVisibleProse = hasAssistantResponse && !showsInitialProgress
+                                // From the first step or word on, the reply itself says what is happening.
+                                let hasStarted = hasVisibleProse
+                                    || !MacAssistantArtifactPresentationPolicy.visibleProcessTraces(uncoveredTraceItems).isEmpty
+                                MacAssistantHeaderActivityBadge(
+                                    activities: liveActivities,
+                                    hasResponseText: hasVisibleProse,
+                                    compactDotOnly: hasStarted,
+                                    showsAnimatedStatusLight: showsAnimatedStatusLight
+                                )
+                            }
+                            Spacer(minLength: 0)
                         }
+                        .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
                         // Retire only exact Parts successfully adopted by the
                         // committed reader, not all traces of a broad kind.
                         let traces = uncoveredTraceItems
@@ -421,27 +414,8 @@ struct MacMessageView: View {
                     }
                     // Never animate this VStack on isActivelyResponding: animating the
                     // prose container causes a visible cross-fade/jump when streaming settles.
-                    // The journal/text reader uses an infinite maximum; give expert
-                    // prose a measured proposal so a short reply remains a short bubble.
-                    .frame(width: assistantBubbleFill == nil ? nil : MacExpertBubbleLayout.contentWidth(
-                        text: message.text, maximumWidth: transcriptWidth,
-                        requiresFullWidth: !message.uiSurfaceParts.isEmpty || !message.uiHistoryReferences.isEmpty
-                            || !(message.presentation?.traceItems.isEmpty ?? true)
-                            || !(message.presentation?.renderedTaskHandles.isEmpty ?? true)
-                    ), alignment: .leading)
-                    .padding(.horizontal, assistantBubbleFill == nil ? 2 : 18)
-                    .padding(.vertical, assistantBubbleFill == nil ? 4 : 16)
-                    .background {
-                        if let assistantBubbleFill {
-                            let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.message, style: .continuous)
-                            cardShape
-                                .fill(assistantBubbleFill)
-                                .overlay {
-                                    cardShape
-                                        .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
-                                }
-                        }
-                    }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(String(localized: "Response"))

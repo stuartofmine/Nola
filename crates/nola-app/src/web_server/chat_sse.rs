@@ -14,10 +14,9 @@ use nola_engine::{
     ApprovalCallback, ConversationRuntime, ForceToolSet, ModelCaller, PlanningState,
     SubagentManager, UserInputCallback,
 };
-use nola_mcp::McpManager;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
-use nola_tools::{BrowserManager, PtyManager, SandboxMode, ShellExecutionPipeline, ToolContext};
+use nola_tools::{SandboxMode, ToolContext};
 use nola_types::{new_id, HostCapabilities, PermissionProfile};
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
@@ -26,13 +25,14 @@ use crate::config::{build_frozen_system_blocks, load_active_config, resolve_mode
 use crate::turn_attachments::TurnAttachments;
 use crate::web_api::session_meta_key;
 
-use super::auth::{encode_sse_frame, encode_sse_serializable, respond_api_json};
+use super::auth::{canonical_error, encode_sse_frame, encode_sse_serializable, respond_api_json};
 use super::helpers::{
     apply_conversation_model_selection, collect_conversation_context_blocks,
     dispatch_selected_experts_parallel, extract_hybrid_device_tool_specs,
 };
 use super::interactions::{ChannelReader, DeviceToolProxy};
 use super::paired::PairedTurnJournal;
+use super::WebServerState;
 
 pub(super) struct TurnSlotGuard {
     runtime: Arc<ConversationRuntime>,
@@ -54,13 +54,8 @@ impl Drop for TurnSlotGuard {
     }
 }
 
-fn respond_sse_stream(
-    req: Request,
-    rx: mpsc::Receiver<Vec<u8>>,
-    cancel: Arc<AtomicBool>,
-    resumable: bool,
-    run_id: Option<String>,
-) {
+fn respond_sse_stream(req: Request, turn: StartedTurn) {
+    let StartedTurn { frames, cancel, resumable, run_id } = turn;
     let mut headers = vec![
         Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream; charset=utf-8"[..]).unwrap(),
         Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap(),
@@ -71,15 +66,13 @@ fn respond_sse_stream(
     if resumable {
         headers.push(Header::from_bytes(&b"X-Nola-Resumable"[..], &b"1"[..]).unwrap());
     }
-    // Only expose a locally generated ID. A signed paired submission already
-    // carries its identity inside the protected journal receipt.
     if let Some(header) = run_id.and_then(|id| Header::from_bytes(&b"X-Nola-Run-Id"[..], id.as_bytes()).ok()) {
         headers.push(header);
     }
     let resp = Response::new(
         StatusCode(200),
         headers,
-        ChannelReader::for_chat(rx, cancel, resumable),
+        ChannelReader::for_chat(frames, cancel, resumable),
         None,
         None,
     );
@@ -273,53 +266,79 @@ pub(crate) fn stage_binary_attachments_for_turn(
     (prepared, persisted)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Who asks for a turn, and what that allows.
+pub(super) struct TurnCaller {
+    pub(super) crypto_tok: Option<String>,
+    pub(super) paired_mobile: bool,
+    pub(super) local_trust: bool,
+    pub(super) via_handoff: bool,
+    pub(super) locale: crate::tui::i18n::TuiLocale,
+}
+
+/// A turn that the host accepted and runs on a thread of its own.
+pub(super) struct StartedTurn {
+    frames: mpsc::Receiver<Vec<u8>>,
+    cancel: Arc<AtomicBool>,
+    resumable: bool,
+    /// Only a locally generated ID. A signed paired submission already
+    /// carries its identity inside the protected journal receipt.
+    run_id: Option<String>,
+}
+
 pub(super) fn handle_sse_chat_turn(
-    req: Request,
-    store: Store,
-    suite: Arc<ModulesSuite>,
-    runtime: Arc<ConversationRuntime>,
-    browser_manager: Arc<BrowserManager>,
-    mcp_manager: Arc<McpManager>,
-    pty_manager: Arc<PtyManager>,
-    shell_pipeline: Arc<ShellExecutionPipeline>,
-    subagent_manager: Arc<Mutex<Option<Arc<SubagentManager>>>>,
-    host_id: String,
-    conversation_id: String,
-    body: Value,
-    crypto_tok: Option<String>,
-    paired_mobile: bool,
-    local_trust: bool,
+    req: Request, state: &WebServerState, conversation_id: &str, body: Value, caller: TurnCaller,
 ) {
-    let conversation_id = crate::runtime_state::resolve_canonical_session_id(&store, &conversation_id);
+    let crypto_tok = caller.crypto_tok.clone();
+    match start_chat_turn(state, conversation_id, body, caller) {
+        Ok(turn) => respond_sse_stream(req, turn),
+        Err((status, refusal)) => { let _ = respond_api_json(req, status, &refusal, crypto_tok.as_deref()); }
+    }
+}
+
+/// The one way into a turn of this host, for a client and for the queue. A
+/// refusal tells the reason in the language of the caller.
+pub(super) fn start_chat_turn(
+    state: &WebServerState, conversation_id: &str, body: Value, caller: TurnCaller,
+) -> Result<StartedTurn, (u16, Value)> {
+    let locale = caller.locale;
+    prepare_chat_turn(state, conversation_id, body, caller).map_err(|(status, mut refusal)| {
+        if let Some(error) = refusal.as_object().map(|map| canonical_error(status, map)) {
+            refusal["error_detail"] = json!(crate::reasons::told(error, locale));
+        }
+        (status, refusal)
+    })
+}
+
+fn prepare_chat_turn(
+    state: &WebServerState, conversation_id: &str, body: Value, caller: TurnCaller,
+) -> Result<StartedTurn, (u16, Value)> {
+    let TurnCaller { crypto_tok, paired_mobile, local_trust, via_handoff: caller_via_handoff, locale } = caller;
+    let WebServerState { store, suite, conversation_runtime: runtime, browser_manager, mcp_manager, pty_manager,
+        shell_pipeline, subagent_manager, host_id, .. } = state;
+    let (store, runtime, host_id) = (store.clone(), Arc::clone(runtime), host_id.clone());
+    let (suite, browser_manager, mcp_manager) = (Arc::clone(suite), Arc::clone(browser_manager), Arc::clone(mcp_manager));
+    let (pty_manager, shell_pipeline, subagent_manager) = (Arc::clone(pty_manager), Arc::clone(shell_pipeline), Arc::clone(subagent_manager));
+    let conversation_id = crate::runtime_state::resolve_canonical_session_id(&store, conversation_id);
     let cancel = Arc::new(AtomicBool::new(false));
     if !runtime.try_reserve_turn_wait_if_cancelling(&conversation_id, Arc::clone(&cancel), Duration::from_secs(3)) {
-        let _ = respond_api_json(req, 409, &json!({
+        return Err((409, json!({
             "error": "conversation_busy", "message": "a chat turn is already active for this conversation"
-        }), crypto_tok.as_deref());
-        return;
+        })));
     }
+    // Every refusal below gives the slot back before the client hears of it.
     let mut cancel_guard = TurnSlotGuard::new(Arc::clone(&runtime), conversation_id.clone(), Arc::clone(&cancel));
     // Ownership can change while waiting for cancellation of a preceding turn.
     match crate::continuity::TurnPermit::reserve(&store, &conversation_id) {
         Ok(permit) => cancel_guard.permit = Some(permit),
-        Err((code, _)) => {
-            drop(cancel_guard);
-            let _ = respond_api_json(req, super::code_http_status(code), &json!({"error":code}), crypto_tok.as_deref());
-            return;
-        }
+        Err((code, _)) => return Err((super::code_http_status(code), json!({"error":code}))),
     }
     if body.get("expected_run_id").is_some() && body.get("submission_id").is_none() {
-        drop(cancel_guard);
-        let _ = respond_api_json(req, 409, &json!({
+        return Err((409, json!({
             "error": "exact_run_resume_unavailable", "message": "The host has no resumable worker for this request."
-        }), crypto_tok.as_deref());
-        return;
+        })));
     }
     if let Err(err) = store.delete_kv(&format!("paired_worker:{conversation_id}")) {
-        drop(cancel_guard);
-        let _ = respond_api_json(req, 500, &json!({"error": err.to_string()}), crypto_tok.as_deref());
-        return;
+        return Err((500, json!({"error": err.to_string()})));
     }
 
     // This affects only the lifetime of the SSE reader. It grants no mobile
@@ -333,7 +352,7 @@ pub(super) fn handle_sse_chat_turn(
             .and_then(|c| nola_modules::a2ui::queued_ui_action_text(&store, &super::paired_ui_queue_key(&conversation_id, c), id));
         match text {
             Ok(t) => raw_prompt = t,
-            Err(error) => { let _ = respond_api_json(req, 409, &json!({"error": error}), crypto_tok.as_deref()); return; }
+            Err(error) => return Err((409, json!({"error": error}))),
         }
     }
 
@@ -361,9 +380,7 @@ pub(super) fn handle_sse_chat_turn(
         {
             Ok(reservation) => Some(reservation),
             Err(code) => {
-                let _ = respond_api_json(req, super::code_http_status(code),
-                    &json!({"error":code,"code":code}), crypto_tok.as_deref());
-                return;
+                return Err((super::code_http_status(code), json!({"error":code,"code":code})));
             }
         }
     } else { None };
@@ -388,34 +405,24 @@ pub(super) fn handle_sse_chat_turn(
     }) {
         Ok(v) => v,
         Err(error) => {
-            let _ = respond_api_json(req, 500, &json!({"error": "storage_error", "message": error.to_string()}), crypto_tok.as_deref());
-            return;
+            return Err((500, json!({"error": "storage_error", "message": error.to_string()})));
         }
     };
 
+    let via_handoff = caller_via_handoff || crate::continuity::holds_active_handoff(&store, &conversation_id);
     let live_bot = crate::bot_conversation::conversation_bot_record(&store, &conversation_id);
-    if let Some(ref bot) = live_bot {
-        if !bot.enabled {
-            drop(cancel_guard);
-            let _ = respond_api_json(req, 403, &json!({
-                "error": "bot_paused", "code": "bot_paused", "message": "This Bot is paused."
-            }), crypto_tok.as_deref());
-            return;
-        }
-        if paired_mobile && !bot.mobile_accessible {
-            drop(cancel_guard);
-            let _ = respond_api_json(req, 403, &json!({
-                "error": "forbidden", "code": "forbidden", "message": "Bot unavailable"
-            }), crypto_tok.as_deref());
-            return;
-        }
+    if let Some((code, message)) = crate::bot_conversation::turn_bot_access_error(
+        &store, &conversation_id, paired_mobile, via_handoff, locale,
+    ) {
+        return Err((403, json!({
+            "error": code, "code": code, "message": message
+        })));
     }
 
     let effective_workspace_root = match crate::turn_context::turn_workspace(&store, sess.as_ref(), &suite.workspace_root) {
         Ok(root) => root,
         Err((code, message)) => {
-            let _ = respond_api_json(req, 404, &json!({"error": code, "message": message}), crypto_tok.as_deref());
-            return;
+            return Err((404, json!({"error": code, "message": message})));
         }
     };
 
@@ -426,8 +433,7 @@ pub(super) fn handle_sse_chat_turn(
     let explicit_body_profile = match crate::runtime_state::request_permission_profile(&body) {
         Ok(v) => v,
         Err(error) => {
-            let _ = respond_api_json(req, 400, &json!({"error": "invalid_permission_profile", "message": error}), crypto_tok.as_deref());
-            return;
+            return Err((400, json!({"error": "invalid_permission_profile", "message": error})));
         }
     };
     let initial_profile = settings.get("permission_profile").and_then(Value::as_str)
@@ -438,8 +444,7 @@ pub(super) fn handle_sse_chat_turn(
     ) {
         Ok(policy) => policy,
         Err(error) => {
-            let _ = respond_api_json(req, 500, &json!({"error": "storage_error", "message": error.to_string()}), crypto_tok.as_deref());
-            return;
+            return Err((500, json!({"error": "storage_error", "message": error.to_string()})));
         }
     };
     let profile = turn_policy.effective_permission_profile;
@@ -451,7 +456,10 @@ pub(super) fn handle_sse_chat_turn(
     let live_bot_model = live_bot.as_ref().and_then(|b| b.model_override.as_deref()).map(str::trim).filter(|s| !s.is_empty());
     let live_bot_effort = live_bot.as_ref().and_then(|b| b.reasoning_effort.as_deref()).map(str::trim).filter(|s| !s.is_empty());
 
+    // A handed-off client continues the Host conversation's own backend/Bot settings
+    // rather than overwriting them with a mobile client's default `"nola"` field.
     let turn_execution_backend = body.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
+        .filter(|_| !via_handoff)
         .or_else(|| {
             if live_bot.is_some() && !explicit_conv_backend {
                 live_bot_backend
@@ -479,15 +487,12 @@ pub(super) fn handle_sse_chat_turn(
             }
         })
         .map(ToString::to_string);
-    let turn_external_session_id = body.str_non_empty(&["external_session_id", "externalSessionId"]).map(ToString::to_string);
     if is_external_turn {
         if let Err(err) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
-            drop(cancel_guard);
             let message = err.strip_prefix("external_agents_denied:").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&err);
-            let _ = respond_api_json(req, 403, &json!({
+            return Err((403, json!({
                 "error": "external_agents_denied", "code": "external_agents_denied", "message": message
-            }), crypto_tok.as_deref());
-            return;
+            })));
         }
     }
 
@@ -496,9 +501,7 @@ pub(super) fn handle_sse_chat_turn(
     let using_plan = !is_external_turn && plan_selection.is_some();
     if !using_plan && !is_external_turn {
         if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, effective.as_deref(), &body) {
-            drop(cancel_guard);
-            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e, "code": e}), crypto_tok.as_deref());
-            return;
+            return Err((400, json!({"ok": false, "error": e, "code": e})));
         }
     }
     let mut route = if is_external_turn {
@@ -516,14 +519,14 @@ pub(super) fn handle_sse_chat_turn(
         match result {
             Ok(r) => r,
             Err(e) => {
-                drop(cancel_guard);
-                let _ = respond_api_json(req, 400, &json!({"error": e, "code": "model_not_configured"}), crypto_tok.as_deref());
-                return;
+                return Err((400, json!({"error": e, "code": "model_not_configured"})));
             }
         }
     };
+    let mut left_to_model = false;
     if !is_external_turn {
-        crate::conversation_model::Selections::default().apply_limits(&store, &mut route, conversation_settings.as_ref());
+        left_to_model = crate::conversation_model::Selections::default().apply_overrides(&store, &mut route, conversation_settings.as_ref());
+        crate::conversation_model::apply_intent(&mut route, &body);
         crate::config::ensure_fresh_route_credentials(&store, &mut route);
     }
     let sse_route_model = route.model.clone();
@@ -531,7 +534,7 @@ pub(super) fn handle_sse_chat_turn(
         .map(str::trim).filter(|s| !s.is_empty())
         .or_else(|| {
             if live_bot.is_some() && !explicit_conv_effort {
-                live_bot_effort
+                live_bot_effort.filter(|_| !left_to_model)
             } else {
                 conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]).map(str::trim).filter(|s| !s.is_empty()).or(live_bot_effort)
             }
@@ -562,15 +565,32 @@ pub(super) fn handle_sse_chat_turn(
                 }
                 result => {
                     let detail = result.err().unwrap_or_else(|| format!("Unknown expert: {target}"));
-                    let _ = respond_api_json(req, 409, &json!({"code": "expert_unavailable", "error": detail}), crypto_tok.as_deref());
-                    return;
+                    return Err((409, json!({"code": "expert_unavailable", "error": detail})));
                 }
             }
         }
     }
+    // Known before the receipt is written: an edit of a chat that went on is refused, not half accepted.
+    let replaced = match body.get("replacement") {
+        None => None,
+        Some(turns) => {
+            let found = if let (Some(from), Some(latest)) = (turns["from_run_id"].as_str(), turns["latest_run_id"].as_str()) {
+                store.turns_between_runs(&conversation_id, from, latest)
+            } else if let (Some(from), Some(latest)) = (turns["fromSeq"].as_i64(), turns["latestUserSeq"].as_i64()) {
+                store.is_last_question(&conversation_id, from, latest).map(|last| last.then_some((from, latest)))
+            } else {
+                return Err((400, json!({"error": "invalid_edit_boundary"})));
+            };
+            match found {
+                Ok(Some(found)) => Some(found),
+                Ok(None) => return Err((409, json!({"code": "conversation_revision_conflict", "error": "conversation_revision_conflict"}))),
+                Err(error) => return Err((500, json!({"error": error.to_string()}))),
+            }
+        }
+    };
     let mut paired_turn = match PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt) {
         Ok(turn) => turn,
-        Err(error) => { let _ = respond_api_json(req, 409, &json!({"error": error}), crypto_tok.as_deref()); return; }
+        Err(error) => return Err((409, json!({"error": error}))),
     };
 
     let runtime_run_id = paired_turn.as_ref()
@@ -579,17 +599,11 @@ pub(super) fn handle_sse_chat_turn(
 
     let public_run_id = paired_turn.is_none().then(|| runtime_run_id.clone());
     let user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "attachments": &persisted_attachments, "expertMentions": &requested_experts});
-    let admitted = if let Some(replacement) = body.get("replacement") {
-        let (Some(from), Some(latest)) = (replacement["fromSeq"].as_i64(), replacement["latestUserSeq"].as_i64()) else {
-            let _ = respond_api_json(req, 400, &json!({"error": "invalid_edit_boundary"}), crypto_tok.as_deref());
-            return;
-        };
-        store.replace_user_turn(&conversation_id, from, latest, user_event)
+    let admitted = if let Some((from, latest)) = replaced {
+        crate::daemon::host_run::replace_question(&store, &conversation_id, from, latest, user_event)
     } else if let Some(reservation) = queued {
         if let Err(code) = reservation.append(user_event, 50_000) {
-            let _ = respond_api_json(req, super::code_http_status(code),
-                &json!({"error":code,"code":code}), crypto_tok.as_deref());
-            return;
+            return Err((super::code_http_status(code), json!({"error":code,"code":code})));
         }
         Ok(true)
     } else {
@@ -597,8 +611,13 @@ pub(super) fn handle_sse_chat_turn(
     };
     match admitted {
         Ok(true) => {}
-        Ok(false) => { let _ = respond_api_json(req, 409, &json!({"error": "conversation_revision_conflict"}), crypto_tok.as_deref()); return; }
-        Err(error) => { let _ = respond_api_json(req, 500, &json!({"error": error.to_string()}), crypto_tok.as_deref()); return; }
+        failed => {
+            PairedTurnJournal::finish(paired_turn, &store, "failed", "", "");
+            return Err(match failed {
+                Err(error) => (500, json!({"error": error.to_string()})),
+                _ => (409, json!({"code": "conversation_revision_conflict", "error": "conversation_revision_conflict"})),
+            });
+        }
     }
 
     let network_allowed = turn_policy.network_allowed;
@@ -636,9 +655,7 @@ pub(super) fn handle_sse_chat_turn(
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(c.with_fallbacks(fallback_routes)),
             Err(e) => {
-                drop(cancel_guard);
-                let _ = respond_api_json(req, 500, &json!({"error": e.user_friendly_message()}), crypto_tok.as_deref());
-                return;
+                return Err((500, json!({"error": e.user_friendly_message()})));
             }
         };
         let (tx_room, rx_room) = mpsc::channel::<Vec<u8>>();
@@ -726,15 +743,13 @@ pub(super) fn handle_sse_chat_turn(
             drop(turn_guard);
             let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
         });
-        respond_sse_stream(req, rx_room, cancel_for_reader, resumable, public_run_id);
-        return;
+        return Ok(StartedTurn { frames: rx_room, cancel: cancel_for_reader, resumable, run_id: public_run_id });
     }
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     if let Some(turn) = &paired_turn {
         send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
     }
-    let locale = super::reader_locale(&req);
     let (tx_ap_req, crypto_ap_req) = (tx.clone(), crypto_tok.clone());
     let (tx_ap_res, crypto_ap_res, cancel_ap_res) = (tx.clone(), crypto_tok.clone(), Arc::clone(&cancel));
     let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
@@ -749,7 +764,8 @@ pub(super) fn handle_sse_chat_turn(
                 "supports_intervention": false, "arguments": p.review_args
             });
             crate::approval_words::describe(&mut request, p.tool_name, p.reason, locale);
-            tx_ap_req.send(encode_sse_frame(&request, crypto_ap_req.as_deref())).is_ok()
+            // Without a reader the request still waits in the hub, where every client shows it.
+            tx_ap_req.send(encode_sse_frame(&request, crypto_ap_req.as_deref())).is_ok() || resumable
         },
         move |req_id, tool_name, decision, timed_out_or_cancelled| {
             let reason = if timed_out_or_cancelled {
@@ -1039,11 +1055,7 @@ pub(super) fn handle_sse_chat_turn(
                 &store, &conv_id_c, ext_backend, &prompt,
                 if auto_recall_memory { &raw_prompt } else { "" }, &effective_workspace_root,
                 turn_execution_model.as_deref(), turn_reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(), &permissions, &cancel, true, on_sse_event,
-                |sid| send_sse(&tx, &json!({
-                    "type": "status", "title": ext_backend,
-                    "detail": "external_session_started", "text": sid, "session_id": conv_id_c
-                }), crypto_ref),
+                &permissions, &cancel, true, on_sse_event,
             ).map(|(res, model)| {
                 if model.is_some() { external_reported_model = model; }
                 res
@@ -1184,7 +1196,7 @@ pub(super) fn handle_sse_chat_turn(
         let _ = tx.send(b"data: [DONE]\n\n".to_vec());
     });
 
-    respond_sse_stream(req, rx, cancel_for_reader, resumable, public_run_id);
+    Ok(StartedTurn { frames: rx, cancel: cancel_for_reader, resumable, run_id: public_run_id })
 }
 
 pub(crate) fn media_mime_for_path(path: &Path) -> Option<&'static str> {

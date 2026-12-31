@@ -379,6 +379,7 @@ pub(super) fn handle_task_guidance_http(store: &Store, host_id: &str, conv_id: &
 
 pub(super) fn handle_remote_submission_reconciliation(
     store: &Store, runtime: &ConversationRuntime, host_id: &str, conv_id: &str, body: &Value,
+    paired_mobile: bool, lang: crate::tui::i18n::TuiLocale,
 ) -> Value {
     let op = body.str_or(&["operation"], "observe");
     let identity = body.get("identity").cloned().unwrap_or_else(|| json!({}));
@@ -423,6 +424,12 @@ pub(super) fn handle_remote_submission_reconciliation(
         return saved;
     }
     if op != "prepare" { return Value::Null; }
+    let via_handoff = crate::continuity::holds_active_handoff(store, conv_id);
+    if let Some((code, message)) = crate::bot_conversation::turn_bot_access_error(
+        store, conv_id, paired_mobile, via_handoff, lang,
+    ) {
+        return json!({"error": code, "code": code, "message": message});
+    }
     let receipt = json!({"protocol_version": 1, "identity": identity, "request_digest": digest, "phase": "prepared", "admission": null, "rejection_code": null});
     if let Err(e) = store.set_kv(&key, &receipt) { return json!({"error": "storage_error", "message": e.to_string()}); }
     receipt
@@ -452,12 +459,13 @@ pub(super) fn paired_run_observation(
     let (status, worker, recovery) = if !seal.is_null() { ("sealed", "absent", "terminal") }
         else if active { ("running", "running", "observe") }
         else { ("running", "absent", "inconsistent") };
+    let usage = crate::daemon::local_context_usage_record(store, &saved["admission"]["identity"]).map_err(|(_, e)| e)?;
     Ok(envelope(json!({
         "protocol_version": 1, "client_id": client, "conversation_id": conv, "run_id": run,
         "assistant_message_id": id["assistant_message_id"], "status": status,
         "worker": {"state": worker, "generation": null}, "recovery": recovery,
         "permissions": permissions, "can_submit": !seal.is_null() && !worker_present,
-        "admission": saved["admission"], "terminal_seal": seal, "context_usage": null, "submission_receipt": saved
+        "admission": saved["admission"], "terminal_seal": seal, "context_usage": usage, "submission_receipt": saved
     })))
 }
 

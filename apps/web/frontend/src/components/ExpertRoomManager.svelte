@@ -405,7 +405,7 @@
     }
     .expert-templates summary::-webkit-details-marker { display: none; }
     .expert-templates .expand-icon { display: inline-flex; margin-inline-start: auto; transition: transform var(--motion-fast) ease; }
-    .expert-templates[open] .expand-icon { transform: rotate(90deg); }
+    .expert-templates[open] .expand-icon { transform: rotate(var(--arrow-open)); }
     .expert-templates .starter-rail { margin-inline: 12px; }
     .section-label { display: flex; align-items: center; gap: 8px; }
     .mgr-empty-card p { margin: 0; font-size: var(--text-panel); }
@@ -488,7 +488,7 @@
     @media (pointer: coarse), (max-width: 760px) { .compact-btn, .tool-chip { min-height: 44px; } .icon-close-btn { width: 44px; height: 44px; } }
     /* A phone shows the whole list, so an expert takes one short card. */
     @media (max-width: 760px) {
-        .entity-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 4px; padding: 12px 8px 12px 14px; }
+        .entity-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 4px; padding-block: 12px; padding-inline: 14px 8px; }
         .entity-card > :not(.entity-head, .entity-actions) { grid-column: 1 / -1; padding-inline-end: 6px; }
         .member-chips:empty { display: none; }
         .entity-actions { grid-area: 1 / 2; flex-wrap: nowrap; gap: 0; margin: 0; padding: 0; border: 0; }

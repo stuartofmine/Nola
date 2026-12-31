@@ -275,7 +275,6 @@
     <string name="models_inference_test_total">कुल: %1$d ms</string>
     <string name="models_inference_test_characters">वर्ण: %1$d</string>
     <string name="models_inference_test_start_local">इसे टेस्ट करने से पहले यह लोकल मॉडल शुरू करें।</string>
-    <string name="models_official_models">आधिकारिक मॉडल</string>
     <string name="models_configured_endpoint_models">कॉन्फ़िगर किए गए मॉडल</string>
     <string name="models_local_models">स्थानीय मॉडल</string>
     <string name="models_cloud_detail">क्लाउड · OpenAI-संगत एंडपॉइंट</string>
@@ -370,9 +369,7 @@
     <string name="chat_error_host_permission_protocol">कनेक्ट किया गया होस्ट एक असमर्थित अनुमति प्रोटोकॉल का उपयोग करता है। फिर से कनेक्ट करने से पहले Nola को अपडेट करें।</string>
     <string name="chat_hybrid_device_tools">होस्ट को डिवाइस टूल्स का अनुरोध करने की अनुमति दें</string>
     <string name="chat_hybrid_device_tools_hint">प्रत्येक अनुरोध के लिए अभी भी स्वीकृति आवश्यक है। डिवाइस के परिणाम केवल इसी होस्ट सत्र में वापस आ सकते हैं।</string>
-    <string name="chat_execution_device">डिवाइस पर</string>
     <string name="chat_execution_cloud">क्लाउड</string>
-    <string name="chat_execution_host">होस्ट</string>
     <string name="chat_execution_hybrid">होस्ट + डिवाइस</string>
     <string name="chat_hybrid_files">चयनित फ़ाइलें</string>
     <string name="chat_hybrid_clipboard">क्लिपबोर्ड</string>
@@ -491,8 +488,6 @@
     <string name="data_sources_records_count">%1$d रिकॉर्ड</string>
     <string name="data_sources_characters_count">%1$s वर्ण</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">क्लाउड</string>
-    <string name="data_sources_usage_local">लोकल</string>
     <string name="data_sources_editor_add_title">डेटा स्रोत जोड़ें</string>
     <string name="data_sources_editor_edit_title">डेटा स्रोत संपादित करें</string>
     <string name="data_sources_editor_subtitle">वार्तालाप में डेटा प्रवेश करने से पहले एक सफल परीक्षण आवश्यक है।</string>
@@ -715,20 +710,6 @@
     <string name="chat_model_defaults_entry">मॉडल डिफ़ॉल्ट</string>
     <string name="chat_model_defaults_scope">यहाँ किए गए बदलाव इस मॉडल का उपयोग करने वाली हर बातचीत पर लागू होते हैं।</string>
     <string name="chat_use_model_default">मॉडल डिफ़ॉल्ट का उपयोग करें</string>
-    <string name="chat_unknown_title">कुछ कार्रवाइयों का परिणाम अज्ञात है</string>
-    <string name="chat_unknown_detail">ये कार्रवाइयाँ शायद पहले ही लागू हो चुकी हैं। स्थिति की जाँच करने से ये फिर से नहीं चलती हैं।</string>
-    <string name="chat_unknown_pending">पुनर्प्राप्ति निर्णय की पुष्टि नहीं हुई है। कोई अन्य निर्णय लेने से पहले इसकी मूल रसीद पुनर्प्राप्त करें।</string>
-    <string name="chat_unknown_receipt">निर्णय रसीद पुनर्प्राप्त करें</string>
-    <string name="chat_unknown_reason">इस निर्णय का कारण</string>
-    <string name="chat_unknown_review_retry">पुनः प्रयास जोखिम की समीक्षा करें</string>
-    <string name="chat_unknown_block">अज्ञात रखें और ब्लॉक के रूप में बंद करें</string>
-    <string name="chat_unknown_independent">अन्य कार्य लंबित है। इस कार्य को अभी अवरुद्ध के रूप में बंद नहीं किया जा सकता।</string>
-    <string name="chat_unknown_confirm_title">अज्ञात परिणाम वाले ऑपरेशन का पुनः प्रयास करें?</string>
-    <string name="chat_unknown_risk">पिछले प्रयास ने पहले ही फ़ाइलों या बाहरी सिस्टम को बदल दिया हो सकता है। फिर से प्रयास करने से वे बदलाव दोहराए जा सकते हैं और पिछला प्रयास पूर्ववत नहीं किया जा सकता।</string>
-    <string name="chat_unknown_authorize">जोखिम स्वीकार करें और पुनः प्रयास करें</string>
-    <string name="chat_unknown_check">अनिश्चित ऑपरेशनों की जांच करें</string>
-    <string name="chat_unknown_check_failed">रिकवरी स्थिति सत्यापित नहीं की जा सकी। कोई भी कार्रवाई पुनः प्रयास नहीं की गई।</string>
-    <string name="chat_unknown_changed">रिकवरी स्थिति बदल गई है। दोबारा निर्णय लेने से पहले इसकी वर्तमान स्थिति जाँचें।</string>
     <string name="canonical_reader_open">रीडर में खोलें</string>
     <string name="canonical_reader_snapshot">खोलते समय लिया गया टेक्स्ट स्नैपशॉट। अपडेट देखने के लिए फिर से खोलें।</string>
     <string name="room_latest">नवीनतम संदेश</string>
@@ -792,7 +773,6 @@
     <string name="chat_edit_preserves_original">इस बातचीत में यह संदेश और इसके बाद का सब कुछ बदल दिया जाएगा। आपका इनपुट ड्राफ़्ट सुरक्षित रखा गया है।</string>
     <string name="chat_save_resend">सहेजें और पुनः भेजें</string>
     <string name="chat_message_copied">कॉपी किया गया</string>
-    <string name="chat_resume_expert_message">मूल विशेषज्ञ संदेश फिर से शुरू करें</string>
     <string name="expert_actions">%1$s के लिए कार्रवाइयां</string>
     <string name="expert_archive">संग्रहीत करें</string>
     <string name="expert_restore">पुनर्स्थापित करें</string>
@@ -816,10 +796,6 @@
     <string name="model_attempt_details">तकनीकी विवरण</string>
     <string name="model_attempt_provider_field">प्रोवाइडर फ़ील्ड: %1$s</string>
     <string name="model_attempt_next_provider_field">उत्तरवर्ती प्रदाता फ़ील्ड: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">विशेषज्ञ डिलीवरी की पुष्टि हुई: %1$d/%2$d। शेष विशेषज्ञ यही संपादन आशय बनाए रखेंगे।</string>
-    <string name="expert_host_check_original">मूल अनुरोध जांचें</string>
-    <string name="expert_host_awaiting_confirmation">पुष्टि की प्रतीक्षा में। मूल अनुरोध और ड्राफ़्ट सुरक्षित रखे गए हैं।</string>
-    <string name="expert_host_reopen_confirmation">पुष्टि की प्रतीक्षा में। स्थानीय कनेक्शन बहाल करने के लिए मूल अनुरोध जांचें।</string>
     <string name="chat_loading_conversation">बातचीत लोड हो रही है…</string>
     <string name="canonical_part_error">यह चरण विफल रहा।</string>
     <string name="canonical_message_owner_error">इस उत्तर का बातचीत स्वामी अमान्य है और इसे प्रदर्शित नहीं किया जा सकता।</string>
@@ -848,13 +824,6 @@
     <string name="models_reasoning_simple">सरल</string>
     <string name="models_reasoning_medium">मध्यम</string>
     <string name="models_reasoning_complex">जटिल</string>
-    <string name="execution_scope_local">टूल इस डिवाइस के उपलब्ध टूल और फ़ाइलों का उपयोग करके स्थानीय रूप से चलते हैं।</string>
-    <string name="execution_scope_host">टूल और फ़ाइलें चयनित Host से संबंधित हैं; कनेक्ट करने से स्थानीय अनुमतियाँ नहीं मिलतीं।</string>
-    <string name="execution_scope_child">चाइल्ड कार्य अलग संदर्भ में चलते हैं और अपनी प्रत्यायोजित अनुमतियों के भीतर रहते हैं।</string>
-    <string name="chat_unknown_blocked">कार्य अवरुद्ध के रूप में बंद कर दिया गया है। पिछले संचालन का परिणाम अज्ञात बना हुआ है।</string>
-    <string name="task_recovery_source_host">यह कार्य किसी Host से संबंधित है। इसके स्रोत Host पर रिकवरी की समीक्षा करें; कोई स्थानीय कार्रवाई नहीं की गई।</string>
-    <string name="chat_unknown_close_detail">बिना पुनः प्रयास किए इस कार्य को अवरुद्ध के रूप में बंद करें। बाहरी निष्पादन अभी भी चल रहा हो सकता है; यह ऑपरेशन को पूर्ववत या पुष्ट नहीं करता है।</string>
-    <string name="task_recovery_none">इस कार्य के लिए कोई रिकवरी निर्णय लंबित नहीं है।</string>
     <string name="chat_awaiting_recovery">रिकवरी की प्रतीक्षा में</string>
     <string name="software_update_title">सॉफ़्टवेयर अपडेट</string>
     <string name="software_update_check">अपडेट जांचें</string>
@@ -942,7 +911,6 @@
     <string name="expert_mention_needs_text">लिखें कि आप विशेषज्ञ से क्या करवाना चाहेंगे।</string>
     <string name="expert_mention_plain">सादे टेक्स्ट के रूप में उपयोग करें</string>
     <string name="expert_mention_upgrade_host">विशेषज्ञों का उल्लेख करने के लिए कनेक्टेड Host को अपडेट करें, या सामान्य टेक्स्ट भेजें।</string>
-    <string name="expert_executor_requires_host">इस कोडिंग एजेंट को चलाने वाले होस्ट से कनेक्ट करें, फिर होस्ट बातचीत में विशेषज्ञ चुनें।</string>
     <string name="chat_permission_install_github_skill">इस फ़ोन पर भविष्य की चैट के लिए %1$s से एक Skill डाउनलोड और सक्षम करें।</string>
     <string name="harness_plugins">प्लगइन्स</string>
     <string name="harness_device_note">अपने प्लगइन चलाने वाले कंप्यूटर को यहाँ उपयोग करने के लिए कनेक्ट करें।</string>
@@ -1016,6 +984,7 @@
     <string name="inspector_focus_main_session">वर्तमान फ़ोकस · मुख्य सत्र</string>
     <string name="dispatch_title">सौंपा गया कार्य</string>
     <string name="dispatch_continue_hint">आगे क्या होना चाहिए?</string>
+    <string name="dispatch_action_failed">वर्कस्पेस क्रिया विफल रही। रीफ़्रेश करें और Git स्थिति जांचें।</string>
     <string name="inspector_delegation_title">मुख्य सत्र और डेलिगेशन</string>
     <string name="inspector_delegation_running_total">%1$d चल रहे हैं · कुल %2$d</string>
     <string name="inspector_delegation_total">कुल %1$d</string>
@@ -1053,9 +1022,6 @@
     <string name="models_local_search_hint">GGUF मॉडल खोजें या URL / owner/repo पेस्ट करें</string>
     <string name="models_local_search_empty">कोई मिलान करने वाला GGUF मॉडल नहीं मिला।</string>
     <string name="models_local_import_url">कस्टम GGUF URL डाउनलोड करें</string>
-    <string name="expert_plain_text_only">केवल-विशेषज्ञ संदेश वर्तमान में केवल सादा टेक्स्ट समर्थित करते हैं। अटैचमेंट हटाएँ और पुनः प्रयास करें।</string>
-    <string name="expert_retrying_original_selection">इस संदेश को इसके मूल विशेषज्ञ चयन के साथ फिर से आज़माया जा रहा है।</string>
-    <string name="expert_messages_unconfirmed">विशेषज्ञ संदेशों की पुष्टि नहीं हो सकी</string>
     <string name="chat_save_failed_detail">सहेजना विफल रहा: %1$s</string>
     <string name="common_open_link_failed">लिंक या फ़ाइल खोली नहीं जा सकी।</string>
     <string name="settings_system_language">सिस्टम भाषा सेटिंग्स</string>
@@ -1107,10 +1073,6 @@
     <string name="host_roster_rename_title">कंप्यूटर का नाम बदलें</string>
     <string name="host_roster_rename_label">कंप्यूटर का नाम</string>
     <string name="host_time_just_now">अभी-अभी</string>
-    <string name="host_time_minutes_ago">%1$d मिनट पहले</string>
-    <string name="host_time_hours_ago">%1$d घंटे पहले</string>
-    <string name="host_time_yesterday">कल</string>
-    <string name="host_time_days_ago">%1$d दिन पहले</string>
     <string name="host_workspace_custom_path">कस्टम पथ दर्ज करें…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">लागू करें</string>
@@ -1142,8 +1104,6 @@
     <string name="skill_github_install_action">इंस्टॉल करें</string>
     <string name="skill_github_source_required">GitHub रिपॉज़िटरी या URL दर्ज करें।</string>
     <string name="skill_github_installed_success">स्किल “%1$s” इंस्टॉल हो गई।</string>
-    <string name="expert_host_expert_worker_unavailable">यह होस्ट इस विशेषज्ञ को नहीं चला सकता। मुख्य बातचीत में जारी रखें या ऐसे होस्ट पर स्विच करें जो विशेषज्ञ कार्यों का समर्थन करता हो।</string>
-    <string name="expert_host_configuration_unavailable">विशेषज्ञ लाइब्रेरी खोलें और इस विशेषज्ञ के लिए एक उपलब्ध मॉडल चुनें। फिर विशेषज्ञ को बातचीत में दोबारा जोड़ें।</string>
     <string name="activity_tab_attention">ध्यान देने की ज़रूरत है</string>
     <string name="activity_section_attention">आपके ध्यान की ज़रूरत है</string>
     <string name="activity_section_running">अभी चल रहा है</string>
@@ -1318,8 +1278,8 @@
     <string name="chat_error_select_conversation_first">पहले कोई बातचीत चुनें</string>
     <string name="chat_error_select_model_first">पहले एक मॉडल चुनें</string>
     <string name="chat_error_select_model_before_starting">शुरू करने से पहले एक मॉडल चुनें</string>
+    <string name="automation_error_no_default_model">पहले एक डिफ़ॉल्ट मॉडल चुनें, ताकि कार्य बैकग्राउंड में चल सकें</string>
     <string name="chat_error_config_changed">बातचीत कॉन्फ़िगरेशन बदल गया है। सबमिट करने से पहले रीलोड करें; आपका ड्राफ़्ट सुरक्षित है।</string>
-    <string name="chat_error_waiting_execution_resource">डिवाइस निष्पादन संसाधन की प्रतीक्षा है।</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">डिवाइस निष्पादन संसाधन की प्रतीक्षा है। आपका ड्राफ़्ट सुरक्षित है।</string>
     <string name="chat_conversation_copy_title">%1$s (प्रति)</string>
     <string name="chat_error_permission_denied">उपयोगकर्ता या सिस्टम द्वारा अनुमति अस्वीकृत</string>
@@ -1347,7 +1307,8 @@
     <string name="chat_queue_send">संदेश को कतार में जोड़ें</string>
     <string name="chat_queue_steer_now">अभी भेजें</string>
     <string name="chat_queue_interrupt_send">रोकें और भेजें</string>
-    <string name="chat_queue_stale">कतार बदल गई है। स्वचालित भेजना रोका गया है। अपने कतारबद्ध संदेशों की जाँच करें।</string>
+    <string name="chat_queue_paused">कतार रुकी हुई है · %1$d</string>
+    <string name="chat_queue_stale">नहीं भेजा गया: कतार अभी कहीं और से बदली है। उसे देखकर फिर कोशिश करें।</string>
     <string name="chat_queue_remove">कतार से हटाएं</string>
     <string name="models_subagent_routing_title">सब-एजेंट मॉडल</string>
     <string name="models_subagent_routing_subtitle">सब-एजेंट डिफ़ॉल्ट रूप से वर्तमान चैट मॉडल का उपयोग करते हैं। केवल उन विकल्पों को बदलें जिन्हें अलग मॉडल की आवश्यकता है।</string>
@@ -1378,8 +1339,6 @@
     <string name="activity_tab_running">चल रहा है</string>
     <string name="activity_tab_automation">ऑटोमेशन</string>
     <string name="activity_section_briefings">निष्पादन परिणाम</string>
-    <string name="activity_tag_briefing">ब्रीफ़िंग</string>
-    <string name="activity_tag_highlight">फ़ोकस</string>
     <string name="chat_queue_error">कतार अपडेट नहीं की जा सकी। रीफ़्रेश करें और फिर से प्रयास करें।</string>
     <string name="bot_context_title">नवीनतम Bot संदर्भ</string>
     <string name="bot_context_trimmed">सघन</string>

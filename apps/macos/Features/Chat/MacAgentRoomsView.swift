@@ -2,393 +2,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct MacRoomCanonicalMessage: View {
-    @Bindable var model: MacWorkspaceModel
-    let message: MacChatMessage
-    let contextID: String
-    let isCurrentOwner: () -> Bool
-    let participantName: String
-    let color: AppleIdentityColor
-    let showsSender: Bool
-    let width: CGFloat
-    @State private var journalResidency = MacJournalPresentationResidency()
-    @Environment(\.colorScheme) private var scheme
-    @ScaledMetric(relativeTo: .caption) private var identityColumnWidth: CGFloat = 48
-    var isExpert = true
-    var isSearchMatch = false
-    private var usesExpertIdentity: Bool { message.role != .user && isExpert }
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if usesExpertIdentity {
-                AppleExpertIdentityColumn(
-                    name: participantName, color: color, avatarSize: 32,
-                    columnWidth: identityColumnWidth, showsSender: showsSender, topPadding: 3
-                )
-            }
-            let context = contextID
-            let streaming = model.isSelectedConversationVisiblyRunning && message.role == .assistant && message.id == model.selectedMessages.last?.id
-            VStack(alignment: .leading, spacing: 6) {
-                MacMessageSurfaceContent(scope: .init(conversationID: context,
-                        messageID: message.canonicalMessageID ?? message.journalReference?.cursor.identity.assistant_message_id ?? "",
-                        runID: message.journalReference?.cursor.identity.run_id),
-                    context: .init(readChanges: model.readUISurfaceChanges, preview: model.previewUISurface,
-                        readRevision: model.readUISurfaceRevision, pendingSubmission: model.pendingUIInteraction,
-                        submit: model.submitUIInteraction, permitsFollowupActions: !isExpert,
-                        readLocalSource: { try model.isLocalConversationSource(context) }),
-                    isCurrent: { isCurrentOwner() && model.selectedConversationID == context }) {
-                let resolvedTaskRunID = model.taskParentRunID(for: context, message: message)
-                MacMessageView(conversationID: context, message: message,
-                    transcriptWidth: MacChatBubbleLayout.transcriptWidth(availableWidth: width - (usesExpertIdentity ? identityColumnWidth + 12 : 0)),
-                    isStreaming: streaming, liveActivities: streaming ? model.visibleActivity : [], isSearchMatch: isSearchMatch,
-                    onSendTaskGuidance: { taskID, text in
-                        guard let runID = resolvedTaskRunID else { return }
-                        model.sendTaskGuidance(conversationID: context, parentRunID: runID, taskID: taskID, message: text)
-                    },
-                    onRequestTaskCancellation: { taskID in
-                        guard let runID = resolvedTaskRunID else { return }
-                        model.requestTaskCancellation(conversationID: context, parentRunID: runID, taskID: taskID)
-                    },
-                    canControlTasks: resolvedTaskRunID != nil,
-                    showsRoleAvatar: !isExpert,
-                    assistantBubbleFill: isExpert ? color.fill(scheme) : nil,
-                    journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) })
-                }
-            }
-        }
-        .onDisappear { journalResidency.removeAll() }
-    }
-}
-
-private struct MacRoomOwnerControls: View {
-    @Bindable var model: MacWorkspaceModel
-    let name: String
-    let open: () -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if model.isRunning, let context = model.selectedConversationID {
-                Button(String(format: String(localized: "Stop response · %@"), name), role: .destructive) { _ = model.stopComposerRun(conversationID: context) }
-            }
-            if let request = model.selectedPendingRemotePermission {
-                MacHostPermissionCard(request: request,
-                    allowOnce: { model.resolvePermission(allow: true, scope: .once, requestID: request.id, expectedRequest: request) },
-                    allowConversation: { model.resolvePermission(allow: true, scope: .conversation, requestID: request.id, expectedRequest: request) },
-                    allowAlways: { model.resolvePermission(allow: true, scope: .always, requestID: request.id, expectedRequest: request) },
-                    deny: { model.resolvePermission(allow: false, requestID: request.id, expectedRequest: request) },
-                    isResolving: model.isResolvingPermission,
-                    provideInstruction: { try await model.providePermissionInstruction($0, requestID: request.id, expectedRequest: request) },
-                    availableHeight: 280)
-                    .id(request.presentationIdentity)
-            }
-            if let request = model.selectedPendingUserInputRequest {
-                MacUserInputCard(request: request, submit: { model.resolveUserInput(request: request, answers: $0) },
-                    cancel: { model.resolveUserInput(request: request, answers: [], decline: true) },
-                    later: { model.deferUserInputWait(request) },
-                    errorMessage: model.selectedUserInputSubmissionError,
-                    draft: model.userInputDraft(for: request))
-                    .id(request).disabled(model.resolvingUserInputWaits.contains(request))
-            } else if let error = model.selectedUserInputSubmissionError {
-                MacInlineNotice(message: error, kind: .failure, dismiss: { model.dismissUserInputSubmissionError() })
-            }
-            if model.hasDeferredUserInputWaits {
-                Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
-            }
-            if let presentation = model.currentUnknownEffectRecovery {
-                MacUnknownEffectRecoveryView(presentation: presentation,
-                    isBusy: model.isResolvingUnknownEffects,
-                    submit: { decision in
-                        Task { await model.resolveUnknownEffects(decision, presentation: presentation) }
-                    }, recoverPending: {
-                        Task { await model.recoverUnknownEffectDecision(presentation: presentation) }
-                    }).id(presentation.id)
-            }
-            if model.localRunRecovery != nil {
-                if let error = model.localRecoveryError { Text(error).font(.caption).foregroundStyle(MacDesignColor.danger) }
-                Button(String(format: String(localized: "Check execution status · %@"), name)) { Task { await model.checkLocalRunRecovery() } }
-                    .disabled(!model.canCheckLocalRunRecovery)
-                if model.canResumeLocalRun {
-                    Button(String(format: String(localized: "Resume response · %@"), name)) { Task { await model.resumeLocalRun() } }
-                }
-            }
-            if model.remoteRunRecovery != nil {
-                if let error = model.remoteRecoveryError { Text(error).font(.caption).foregroundStyle(MacDesignColor.danger) }
-                Button(String(format: String(localized: "Resume response · %@"), name)) { Task { await model.resumeRemoteRun() } }
-                    .disabled(!model.canRecoverRemoteRun)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(name)
-        .accessibilityIdentifier("room.owner.controls." + (model.selectedConversationID ?? ""))
-    }
-}
-
-
-struct MacUnifiedExpertTranscript: View {
-    @Bindable var model: MacWorkspaceModel
-    @ObservedObject var workspace: MacAgentRoomWorkspace
-    let width: CGFloat
-    var viewportStore: MacTranscriptViewportStore? = nil
-    @State private var scrollController = MacTranscriptScrollController()
-    @State private var compactionSourceNotice: String?
-    @State private var compactionNavigationID: UUID?
-
-    private var rows: [MacRoomTranscriptRow] {
-        MacExpertTranscriptProjector.rows(conversationID: model.selectedConversationID ?? "",
-            parentMessages: model.selectedMessages, association: workspace.conversationAssociation,
-            receipts: workspace.conversationAssociation.flatMap { workspace.submissions[$0.roomID] } ?? [],
-            contexts: workspace.transcriptOwners.mapValues(\.selectedMessages),
-            peerExchanges: workspace.peerExchanges)
-    }
-
-    private var visibleParentIDs: [String] {
-        model.selectedMessages.filter { $0.role == .user }.compactMap(\.canonicalMessageID).sorted()
-    }
-    var body: some View {
-        let transcriptRows = rows
-        let conversationID = model.selectedConversationID ?? ""
-        VStack(spacing: 0) {
-            if let compactionSourceNotice {
-                MacInlineNotice(
-                    title: String(localized: "Original context", table: "Chat"),
-                    message: compactionSourceNotice,
-                    kind: .failure,
-                    dismiss: { self.compactionSourceNotice = nil }
-                )
-                .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
-                .padding(.top, MacDesignTokens.Spacing.sm)
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    transcriptListContent(transcriptRows: transcriptRows)
-                }.background(MacDesignColor.canvas)
-                    .overlay(alignment: .bottomTrailing) { MacTranscriptFollowControl(controller: scrollController, bottomClearance: 0) }
-                    .onChange(of: model.transcriptSearchNavigationToken) { _, _ in
-                        handleSearchNavigation(proxy: proxy)
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: .macCompactionSourceRequested)) { notification in
-                        handleCompactionSource(notification, conversationID: conversationID, proxy: proxy)
-                    }
-                    .task(id: model.selectedConversationID) {
-                        compactionNavigationID = nil
-                        compactionSourceNotice = nil
-                        scrollController.reset(conversationID: model.selectedConversationID ?? "", viewportStore: viewportStore)
-                        let deadline = ContinuousClock.now + .milliseconds(400)
-                        while ContinuousClock.now < deadline {
-                            guard !Task.isCancelled else { return }
-                            scrollController.reconcileLayout()
-                            if scrollController.initialViewportReady { break }
-                            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
-                        }
-                        guard !Task.isCancelled else { return }
-                        scrollController.reconcileLayout()
-                        scrollController.markInitialViewportRevealed()
-                    }
-                    .task(id: [model.selectedConversationID ?? "", workspace.conversationAssociation?.roomID ?? ""] + visibleParentIDs) {
-                        guard let owner = model.selectedConversationID else { return }
-                        await workspace.refreshResumableExpertMessages(conversationID: owner, messageIDs: visibleParentIDs)
-                    }
-                    .onDisappear {
-                        scrollController.saveViewport()
-                        compactionNavigationID = nil
-                    }
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: compactionSourceNotice)
-    }
-
-    private func handleSearchNavigation(proxy: ScrollViewProxy) {
-        guard let targetID = model.transcriptSearchFocusedMessageID else { return }
-        _ = scrollController.beginNavigation()
-        Task { @MainActor in
-            await Task.yield()
-            withAnimation(.easeOut(duration: 0.18)) {
-                proxy.scrollTo(targetID, anchor: .center)
-            }
-        }
-    }
-
-    private func handleCompactionSource(
-        _ notification: Notification,
-        conversationID: String,
-        proxy: ScrollViewProxy
-    ) {
-        guard let request = notification.object as? MacCompactionSourceRequest,
-              !request.sourceItemIDs.isEmpty,
-              request.matches(conversationID: conversationID, messages: model.selectedMessages) else { return }
-        guard compactionNavigationID == nil else { return }
-        let requestID = UUID()
-        compactionNavigationID = requestID
-        let navigationGeneration = scrollController.beginNavigation()
-        Task { @MainActor in
-            let outcome = await model.locateCompactionSource(request: request)
-            guard compactionNavigationID == requestID else { return }
-            compactionNavigationID = nil
-            guard scrollController.acceptsNavigation(navigationGeneration) else { return }
-            switch outcome {
-            case .found(let target, _):
-                await Task.yield()
-                guard scrollController.acceptsNavigation(navigationGeneration) else { return }
-                proxy.scrollTo(target, anchor: .center)
-            case .end:
-                compactionSourceNotice = String(localized: "mac.chat.compaction_source.not_found")
-            case .stalled:
-                compactionSourceNotice = String(localized: "mac.chat.compaction_source.cursor_stalled")
-            case .snapshotChanged:
-                compactionSourceNotice = String(localized: "mac.chat.compaction_source.snapshot_changed")
-            case .readError:
-                compactionSourceNotice = String(localized: "mac.chat.compaction_source.read_failed")
-            case .cancelled:
-                break
-            }
-        }
-    }
-
-    private func transcriptListContent(transcriptRows: [MacRoomTranscriptRow]) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            historyNavigationControls
-            ForEach(Array(transcriptRows.enumerated()), id: \.element.id) { index, row in
-                transcriptRowView(index: index, row: row, transcriptRows: transcriptRows)
-            }
-            roomErrorSection
-            resumableExpertSection
-            if let error = workspace.expertResumeError {
-                Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
-            }
-            Color.clear.frame(height: 1).background { MacTranscriptLatestAnchor(controller: scrollController) }
-        }
-        .padding(24)
-        .frame(maxWidth: 720, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in scrollController.contentChanged() }
-        .background { MacTranscriptScrollObserver(controller: scrollController).frame(width: 0, height: 0) }
-    }
-
-    @ViewBuilder
-    private var historyNavigationControls: some View {
-        if model.isViewingStoredHistory {
-            Button {
-                Task { await model.returnToLatestStoredMessages() }
-            } label: {
-                Label(String(localized: "Go to Latest Message"), systemImage: "arrow.down.circle")
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .disabled(model.isLoadingHistoryPage)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("chat.history.returnToLatest")
-        }
-        if model.hasEarlierStoredMessages {
-            Button {
-                Task { await model.loadEarlierStoredMessages() }
-            } label: {
-                Label(String(localized: "Load earlier messages"), systemImage: "arrow.up.circle")
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 6)
-            .disabled(model.isLoadingHistoryPage)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("chat.history.loadEarlier")
-        }
-    }
-
-    @ViewBuilder
-    private func transcriptRowView(index: Int, row: MacRoomTranscriptRow, transcriptRows: [MacRoomTranscriptRow]) -> some View {
-        let message = row.message
-        let owner = row.name == nil ? model : workspace.executionService?.owners[row.context]
-        if let owner {
-            let parentID = model.selectedConversationID
-            let isMatch = !model.transcriptSearchText.isEmpty
-                && (message.text.localizedCaseInsensitiveContains(model.transcriptSearchText)
-                    || model.transcriptJournalMatchIDs.contains(message.id))
-            MacRoomCanonicalMessage(
-                model: owner,
-                message: message,
-                contextID: row.context,
-                isCurrentOwner: {
-                    model.selectedConversationID == parentID && owner.selectedConversationID == row.context
-                        && (row.name == nil || workspace.executionService?.owners[row.context] === owner)
-                },
-                participantName: row.name ?? "Nola",
-                color: .init(core: row.color),
-                showsSender: index == 0 || transcriptRows[index - 1].context != row.context || transcriptRows[index - 1].message.role != message.role,
-                width: min(720, width),
-                isExpert: row.name != nil,
-                isSearchMatch: isMatch
-            )
-            .id(message.id)
-            .background { MacTranscriptMessageAnchor(messageID: message.id, controller: scrollController) }
-        }
-    }
-
-    @ViewBuilder
-    private var roomErrorSection: some View {
-        if let association = workspace.conversationAssociation {
-            if let error = workspace.errors[association.roomID] {
-                Text(error).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
-                    .accessibilityIdentifier("chat.expert-execution-error")
-            }
-            ForEach(workspace.pending[association.roomID] ?? []) { item in
-                if let failure = item.failure {
-                    Text(failure).foregroundStyle(MacDesignColor.danger)
-                    Button("Retry expert reply") { workspace.retry(item) }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var resumableExpertSection: some View {
-        ForEach(workspace.resumableExpertMessages.keys.sorted(), id: \.self) { messageID in
-            if let manifest = workspace.resumableExpertMessages[messageID],
-               manifest.input.conversation_id == model.selectedConversationID,
-               !workspace.isDeliveringExpertMessage(manifest) {
-                AppleResumableExpertMessageCard(
-                    previewText: manifest.input.text,
-                    errorMessage: nil,
-                    isResuming: workspace.resumingExpertMessage != nil,
-                    resumeIdentifier: "mac-experts-resume-" + messageID,
-                    onResume: { Task { await workspace.resumeCompleteExpertMessage(messageID) } }
-                )
-            }
-        }
-    }
-}
-
-struct MacExpertPermissionDock: View {
-    @ObservedObject var workspace: MacAgentRoomWorkspace
-    let conversationID: String?
-
-    static func hasControls(workspace: MacAgentRoomWorkspace?, conversationID: String?) -> Bool {
-        guard let workspace,
-              let association = workspace.conversationAssociation,
-              association.conversationID == conversationID else { return false }
-        return association.room.room.participants.contains { participant in
-            guard let owner = workspace.executionService?.owners[participant.contextConversationID] else { return false }
-            return owner.isRunning
-                || owner.selectedPendingRemotePermission != nil
-                || owner.selectedPendingUserInputRequest != nil
-                || owner.hasDeferredUserInputWaits
-                || owner.currentUnknownEffectRecovery != nil
-                || owner.localRunRecovery != nil
-                || owner.remoteRunRecovery != nil
-        }
-    }
-
-    var body: some View {
-        if let association = workspace.conversationAssociation, association.conversationID == conversationID {
-            ForEach(association.room.room.participants) { participant in
-                if let owner = workspace.executionService?.owners[participant.contextConversationID] {
-                    MacRoomOwnerControls(model: owner, name: participant.displayName, open: {})
-                }
-            }
-        }
-    }
-}
-
-
 /// Directory management does not open conversations or change selected peers.
 struct MacExpertDirectoryManagementView: View {
     @ObservedObject var workspace: MacAgentRoomWorkspace
@@ -636,10 +249,10 @@ struct MacExpertDirectoryManagementView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Image(systemName: "chevron.right")
+                                        Image(systemName: "chevron.forward")
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(.secondary)
-                                            .rotationEffect(.degrees(showsAdvancedSettings ? 90 : 0))
+                                            .turnsDown(when: showsAdvancedSettings)
                                             .frame(width: 14)
                                         Text(botCopy("advancedSettings"))
                                             .font(.subheadline.weight(.semibold))
@@ -1682,10 +1295,10 @@ struct MacBotsCenterView: View {
                                         }
                                     } label: {
                                         HStack(spacing: 8) {
-                                            Image(systemName: "chevron.right")
+                                            Image(systemName: "chevron.forward")
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .foregroundStyle(.secondary)
-                                                .rotationEffect(.degrees(showsBotAdvanced ? 90 : 0))
+                                                .turnsDown(when: showsBotAdvanced)
                                                 .frame(width: 14)
                                             Text(botCopy("advancedSettings"))
                                                 .font(.subheadline.weight(.semibold))
@@ -2226,13 +1839,13 @@ struct MacBotsCenterView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let ms = conv.updated_at_ms, ms > 0 {
-                        Text(Self.formatRelativeTime(ms: ms))
+                        AppleRelativeTime(date: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(isHovered ? .secondary : .tertiary)
             }
@@ -2252,13 +1865,6 @@ struct MacBotsCenterView: View {
         .onHover { hovering in
             hoveredRecentConvID = hovering ? conv.conversation_id : (hoveredRecentConvID == conv.conversation_id ? nil : hoveredRecentConvID)
         }
-    }
-
-    private static func formatRelativeTime(ms: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func pickBotAvatarImage() {

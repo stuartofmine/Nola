@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">사고 수준</string>
-    <string name="reasoning_effort_automatic">제공업체 기본값</string>
+    <string name="reasoning_effort_automatic">기본값</string>
     <string name="reasoning_effort_none">없음</string>
     <string name="reasoning_effort_minimal">최소</string>
     <string name="reasoning_effort_low">낮음</string>

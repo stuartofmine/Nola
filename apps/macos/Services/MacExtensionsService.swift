@@ -252,19 +252,6 @@ nonisolated enum MacLocalSkillActivationStore {
         return urls
     }
 
-    static func activeSkillDirectories(workspaceURL: URL, globalSkillsURL: URL, store: MacApplicationPort? = .shared) -> [URL] {
-        let candidates = instructionURLs(root: workspaceURL, limit: 120, isDedicatedSkillsDirectory: false).map { (MacExtensionItem.Source.workspace, $0) }
-            + instructionURLs(root: globalSkillsURL, limit: 80, isDedicatedSkillsDirectory: true).map { (MacExtensionItem.Source.global, $0) }
-        var seen = Set<String>()
-        let canonical = Dictionary(uniqueKeysWithValues: ((try? store?.listSkills()) ?? []).map { ($0.id, $0) })
-        return candidates.compactMap { source, instructionURL in
-            let id = itemID(source: source, instructionURL: instructionURL)
-            guard canonical[id]?.enabled ?? isEnabled(itemID: id, store: store) else { return nil }
-            let directory = instructionURL.deletingLastPathComponent().standardizedFileURL
-            return seen.insert(directory.path).inserted ? directory : nil
-        }
-    }
-
     private struct Candidate {
         let id: String; let source: MacExtensionItem.Source; let url: URL; let digest: String; let text: String
         func input(enabled: Bool) -> MacCanonicalSkillInput {
@@ -331,44 +318,6 @@ nonisolated enum MacLocalMCPActivationStore {
     }
 
     static func serverNames(in url: URL) -> [String] { serverConfigurations(in: url).keys.sorted() }
-
-    static func activeServerConfigurationData(workspaceURL: URL, store: MacApplicationPort? = .shared) -> Data? {
-        let roots: [(MacExtensionItem.Source, URL)] = [
-            (.workspace, workspaceURL.standardizedFileURL),
-            (.global, FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL),
-        ]
-        var active: [[String: Any]] = []; var seen = Set<String>()
-        let records = (try? store?.listMCPServers())?.filter { $0.deletedAtMs == nil } ?? []
-        let canonical = Dictionary(records.map { (macExtensionStrippingLegacyDigest($0.id), $0) }, uniquingKeysWith: { _, latest in latest })
-        for (source, root) in roots {
-            for relativePath in configurationPaths {
-                let url = root.appendingPathComponent(relativePath).standardizedFileURL
-                for (name, _) in serverConfigurations(in: url).sorted(by: { $0.key < $1.key }) {
-                    let id = itemID(source: source, configurationURL: url, serverName: name)
-                    guard let approvedRecord = canonical[id], approvedRecord.enabled, seen.insert(id).inserted,
-                          let approvedData = approvedRecord.configurationJSON.data(using: .utf8),
-                          var configuration = (try? JSONSerialization.jsonObject(with: approvedData)) as? [String: Any] else { continue }
-                    configuration["name"] = name; configuration["server_id"] = serverID(for: id); configuration["enabled"] = true
-                    if configuration["cwd"] == nil { configuration["cwd"] = root.path }
-                    if configuration["endpoint"] == nil, let url = configuration["url"] as? String { configuration["endpoint"] = url }
-                    active.append(configuration)
-                }
-            }
-        }
-        for record in records.sorted(by: { $0.id < $1.id }) where record.enabled && !record.id.contains(":mcp:") {
-            guard seen.insert("managed-mcp:\(record.id)").inserted,
-                  let data = record.configurationJSON.data(using: .utf8),
-                  var configuration = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
-            configuration["name"] = record.displayName
-            if (configuration["server_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                configuration["server_id"] = record.id
-            }
-            configuration["enabled"] = true
-            if configuration["endpoint"] == nil, let url = configuration["url"] as? String { configuration["endpoint"] = url }
-            active.append(configuration)
-        }
-        return active.isEmpty ? nil : (try? JSONSerialization.data(withJSONObject: active, options: [.sortedKeys]))
-    }
 
     private struct Candidate {
         let id: String; let name: String; let source: MacExtensionItem.Source; let configurationURL: URL; let configuration: [String: Any]
@@ -766,7 +715,6 @@ actor MacExtensionsService {
         if item.source == .builtIn, let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
             url = try MacBuiltInSkillRegistry.saveOverride(content, for: skillID, store: store)
             try MacBuiltInSkillRegistry.synchronizeCatalog(store: store)
-            try MacBuiltInSkillRegistry.installTrustedRouter()
         } else if let path = item.path {
             url = URL(fileURLWithPath: path).standardizedFileURL
         } else { throw MacExtensionsServiceError.readOnly }

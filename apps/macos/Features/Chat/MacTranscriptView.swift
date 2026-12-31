@@ -87,7 +87,6 @@ struct MacTranscriptView: View {
     var submitUI: (AppleUISubmission<MacCanonicalJSONValue>) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> = { _ in .rejected(String(localized: "Interactive controls are unavailable.", table: "Chat")) }
     var readLocalSource: () throws -> Bool = { false }
     var permitsFollowupUIActions = true
-    var sourceAuthors: [String: String] = [:]
     var botIdentity: AppleBotReplyIdentity? = nil
     var activityWait: MacActivityWait? = nil
     var modelRetry: String? = nil
@@ -427,10 +426,6 @@ struct MacTranscriptView: View {
 
     private func messageRow(_ message: MacChatMessage, transcriptWidth: CGFloat, lastMessageID: UUID?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-        if let source = sourceAuthors[message.canonicalMessageID ?? ""] {
-            Text(source).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
-                .accessibilityIdentifier("expert.message.author." + (message.canonicalMessageID ?? ""))
-        }
         MacMessageSurfaceContent(scope: .init(conversationID: conversationID,
                 messageID: message.canonicalMessageID ?? message.journalReference?.cursor.identity.assistant_message_id ?? "",
                 runID: message.journalReference?.cursor.identity.run_id),
@@ -448,7 +443,6 @@ struct MacTranscriptView: View {
             isSearchMatch: !searchText.isEmpty && message.text.localizedCaseInsensitiveContains(searchText),
             resolvedTaskRunID: resolvedTaskRunID,
             canControlTasks: resolvedTaskRunID != nil,
-            userDisplayName: sourceAuthors[message.canonicalMessageID ?? ""],
             botIdentity: botIdentity,
             journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) },
             onSendTaskGuidance: onSendTaskGuidance,
@@ -476,7 +470,6 @@ private struct MacEquatableMessageRow: View, Equatable {
     let isSearchMatch: Bool
     let resolvedTaskRunID: String?
     let canControlTasks: Bool
-    let userDisplayName: String?
     let botIdentity: AppleBotReplyIdentity?
     let journalPresentationOwner: MacJournalPresentationOwner?
     let onSendTaskGuidance: (String, String, String) -> Void
@@ -491,7 +484,6 @@ private struct MacEquatableMessageRow: View, Equatable {
             && lhs.isSearchMatch == rhs.isSearchMatch
             && lhs.resolvedTaskRunID == rhs.resolvedTaskRunID
             && lhs.canControlTasks == rhs.canControlTasks
-            && lhs.userDisplayName == rhs.userDisplayName
             && lhs.botIdentity == rhs.botIdentity
             && lhs.journalPresentationOwner === rhs.journalPresentationOwner
     }
@@ -513,7 +505,6 @@ private struct MacEquatableMessageRow: View, Equatable {
                 onRequestTaskCancellation(taskID, runID)
             },
             canControlTasks: canControlTasks,
-            userDisplayName: userDisplayName,
             botIdentity: botIdentity,
             journalPresentationOwner: journalPresentationOwner
         )

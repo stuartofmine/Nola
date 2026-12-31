@@ -40,6 +40,5 @@ pub use privacy::{
     redacts_pii, should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,
 };
 pub use sse::{
-    should_stop_repetitive_output, ReasoningProgressGuard, SseEvent, SseReader, MAX_SSE_LINE_BYTES,
-    REPETITIVE_REASONING_CODE,
+    ReasoningProgressGuard, SseEvent, SseReader, MAX_SSE_LINE_BYTES,
 };

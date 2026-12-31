@@ -50,7 +50,7 @@ pub use file_pipeline::{
     canonicalize_clean, canonicalize_nearest_ancestor, path_within_workspace, FileAccessState,
     FileLockRegistry, FileMutationPipeline,
 };
-pub use lsp::{collect_post_edit_diagnostics, LspPool};
+pub use lsp::LspPool;
 pub use output_store::{OutputStore, DEFAULT_SPILL_THRESHOLD_BYTES};
 pub use process_util::hide_console_window;
 pub use pty::{PtyManager, PtySessionInfo};
@@ -58,7 +58,7 @@ pub use runtime_manager::{
     ExecutionEnvironmentPolicy, PreparedEnvironment, RuntimeEnvironmentSpec, RuntimeManager,
 };
 pub use sandbox::{probe_bwrap_available, probe_seatbelt_available, SandboxMode};
-pub use shell_pipeline::{validation_snapshot, ShellExecutionPipeline};
+pub use shell_pipeline::ShellExecutionPipeline;
 pub use workspace_isolation::{
     acquire_isolated_workspace, create_task_worktree, git_command, git_output,
     release_isolated_workspace, remove_task_worktree, repo_git_lock, task_worktree_changed,

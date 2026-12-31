@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use nola_modules::im_gateway::{
     list_pending_pairings, load_im_channel_config, poll_telegram_long_once,
     poll_weixin_ilink_once, resolve_im_effective_model_route, run_feishu_ws_session,
     save_im_channel_config, weixin_ilink_poll_qr_status, weixin_ilink_start_qr_login,
-    weixin_ilink_start_qr_login_for_channel, FeishuPbFrame, ImChannelConfig,
+    weixin_ilink_start_qr_login_for_channel, FeishuPbFrame, ImChannelConfig, ImGatewaySupervisor,
 };
 use nola_store::{Store, Vault};
 use nola_types::{
@@ -67,7 +67,7 @@ impl ModelCaller for StreamingEchoCaller {
 
 fn test_route() -> ModelRouteConfig {
     ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "test".into(),
         model: "test-im-model".into(),
         protocol: ModelProtocol::OpenAiChat,
@@ -1808,4 +1808,474 @@ fn im_model_override_cross_provider_isolation_and_weixin_qr_ssrf_e2e() {
     )
     .expect_err("unsaved loopback poll base_url must be rejected");
     assert!(poll_err.contains("invalid weixin base_url"));
+}
+
+struct SlowPromptEchoCaller {
+    delay: Duration,
+    calls: Arc<AtomicUsize>,
+}
+
+impl ModelCaller for SlowPromptEchoCaller {
+    fn call(
+        &self,
+        _route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        _stream: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, nola_llm::LlmError> {
+        let seq = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::sleep(self.delay);
+        let last_user = req
+            .history
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                nola_types::HistoryMessage::User { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        let reply = format!("reply#{seq}:{last_user}");
+        on_delta(ModelStreamDelta::Text(reply.clone()));
+        Ok(NormalizedModelResponse {
+            content: reply,
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            response_id: None,
+            response_model: None,
+            continuation: None,
+        })
+    }
+}
+
+#[test]
+fn weixin_concurrent_turns_dedup_and_single_owner_poller_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("wx-concurrency.db");
+    let store_a = Store::open(&db_path).unwrap();
+    let store_b = Store::open(&db_path).unwrap();
+
+    // Part 1: Two concurrent WeChat polls targeting the exact same session + concurrent compaction
+    // must serialize cleanly without ConcurrentSessionConflict, and duplicate message_id must be dropped.
+    let poll_seq = Arc::new(AtomicUsize::new(0));
+    let poll_seq_c = Arc::clone(&poll_seq);
+    let sent_replies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent_c = Arc::clone(&sent_replies);
+
+    let (base_url, stop_http) = spawn_http_server(move |_method, url, _headers, body| {
+        if url == "/ilink/bot/getupdates" {
+            let n = poll_seq_c.fetch_add(1, Ordering::SeqCst);
+            let (msg_id, text) = match n {
+                0 => (1001i64, "first concurrent wechat msg"),
+                1 => (1002i64, "second concurrent wechat msg"),
+                _ => (1001i64, "first concurrent wechat msg"), // duplicate redelivery
+            };
+            let payload = json!({
+                "ret": 0,
+                "get_updates_buf": format!("buf_{n}"),
+                "longpolling_timeout_ms": 5000,
+                "msgs": [{
+                    "message_id": msg_id,
+                    "from_user_id": "o9cq8063_user@im.wechat",
+                    "message_type": 1,
+                    "context_token": format!("ctx_{n}"),
+                    "item_list": [{ "type": 1, "text_item": { "text": text } }]
+                }]
+            });
+            return (200, payload.to_string());
+        }
+        if url == "/ilink/bot/sendmessage" {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            if let Some(txt) = v.pointer("/msg/item_list/0/text_item/text").and_then(Value::as_str) {
+                sent_c.lock().unwrap().push(txt.to_string());
+            }
+            return (200, json!({ "ret": 0, "message_id": 9001 }).to_string());
+        }
+        (404, "{}".into())
+    });
+
+    let ch = MessagingChannel {
+        id: "ch_weixin_race".into(),
+        kind: "weixin".into(),
+        name: "WeChat Race".into(),
+        endpoint: base_url.clone(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store_a.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store_a,
+        &ch.id,
+        &ImChannelConfig {
+            allowed_users: vec!["o9cq8063_user@im.wechat".into()],
+            weixin_base_url: Some(base_url.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let caller: Arc<dyn ModelCaller> = Arc::new(SlowPromptEchoCaller {
+        delay: Duration::from_millis(120),
+        calls: Arc::clone(&llm_calls),
+    });
+
+    let sid = "channel_ch_weixin_race_o9cq8063_user_im_wechat";
+    let (s1, c1, ch1, ws1) = (store_a.clone(), Arc::clone(&caller), ch.clone(), tmp.path().to_path_buf());
+    let (s2, c2, ch2, ws2) = (store_b.clone(), Arc::clone(&caller), ch.clone(), tmp.path().to_path_buf());
+    let s3 = store_b.clone();
+
+    let t1 = std::thread::spawn(move || {
+        poll_weixin_ilink_once(&s1, c1, test_route(), &ws1, &ch1, "tok_race", 5_000).unwrap()
+    });
+    let t2 = std::thread::spawn(move || {
+        poll_weixin_ilink_once(&s2, c2, test_route(), &ws2, &ch2, "tok_race", 5_000).unwrap()
+    });
+    let t3 = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        nola_engine::compact_session_now(&s3, None, None, sid).unwrap()
+    });
+
+    let (p1, _) = t1.join().unwrap();
+    let (p2, _) = t2.join().unwrap();
+    let _compact = t3.join().unwrap();
+    assert_eq!(p1, 1);
+    assert_eq!(p2, 1);
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 2);
+
+    let replies = sent_replies.lock().unwrap().clone();
+    assert_eq!(replies.len(), 2, "both concurrent turns must reply cleanly: {replies:?}");
+    assert!(
+        replies.iter().all(|r| !r.contains("Error:") && !r.contains("conflict") && !r.contains("revision")),
+        "must never emit ConcurrentSessionConflict to WeChat: {replies:?}"
+    );
+    assert!(replies.iter().any(|r| r.contains("first concurrent wechat msg")));
+    assert!(replies.iter().any(|r| r.contains("second concurrent wechat msg")));
+
+    // Persisted session_state must contain both user prompts in clean sequential history.
+    let persisted = store_a.get_kv(&format!("session_state:{sid}")).unwrap().unwrap();
+    let history = persisted["history"].as_array().unwrap();
+    let user_texts: Vec<&str> = history
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(user_texts.len(), 2, "both turns must persist in session_state: {user_texts:?}");
+    assert!(persisted["revision"].as_u64().unwrap_or(0) >= 2);
+
+    // Duplicate message_id=1001 redelivery must be skipped cleanly without calling LLM again.
+    let (dup_processed, _) =
+        poll_weixin_ilink_once(&store_a, Arc::clone(&caller), test_route(), tmp.path(), &ch, "tok_race", 5_000)
+            .unwrap();
+    assert_eq!(dup_processed, 0, "duplicate WeChat message_id must be deduplicated");
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 2);
+    stop_http.store(true, Ordering::Relaxed);
+
+    // Part 2: Two ImGatewaySupervisor instances + rapid disable/re-enable must enforce single-owner poller lease.
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let total_polls = Arc::new(AtomicUsize::new(0));
+    let (if_c, max_c, tot_c) = (Arc::clone(&in_flight), Arc::clone(&max_in_flight), Arc::clone(&total_polls));
+
+    let slow_server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let slow_base_url = format!("http://{}", slow_server.server_addr().to_ip().unwrap());
+    let stop_slow_http = Arc::new(AtomicBool::new(false));
+    {
+        let srv = Arc::clone(&slow_server);
+        let stop_c = Arc::clone(&stop_slow_http);
+        std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                let Ok(Some(req)) = srv.recv_timeout(Duration::from_millis(50)) else {
+                    continue;
+                };
+                let (if_t, max_t, tot_t) = (Arc::clone(&if_c), Arc::clone(&max_c), Arc::clone(&tot_c));
+                std::thread::spawn(move || {
+                    if req.url() == "/ilink/bot/getupdates" {
+                        let cur = if_t.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_t.fetch_max(cur, Ordering::SeqCst);
+                        tot_t.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(250));
+                        if_t.fetch_sub(1, Ordering::SeqCst);
+                        let body = json!({ "ret": 0, "get_updates_buf": "slow_buf", "longpolling_timeout_ms": 5000, "msgs": [] }).to_string();
+                        let _ = req.respond(tiny_http::Response::from_string(body));
+                    } else {
+                        let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+                    }
+                });
+            }
+        });
+    }
+
+    let ch_lease = MessagingChannel {
+        id: "ch_weixin_lease".into(),
+        kind: "weixin".into(),
+        name: "WeChat Lease".into(),
+        endpoint: slow_base_url.clone(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store_a.insert_module_record(KIND_MESSAGING, &ch_lease.id, &ch_lease).unwrap();
+    store_a.set_kv(&format!("messaging_secret:{}", ch_lease.id), &json!("tok_lease")).unwrap();
+    save_im_channel_config(
+        &store_a,
+        &ch_lease.id,
+        &ImChannelConfig {
+            weixin_base_url: Some(slow_base_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Disable first test channel so supervisors only manage ch_weixin_lease.
+    let mut ch_disabled = ch.clone();
+    ch_disabled.enabled = false;
+    store_a.insert_module_record(KIND_MESSAGING, &ch_disabled.id, &ch_disabled).unwrap();
+
+    let sup1 = ImGatewaySupervisor::new();
+    let sup2 = ImGatewaySupervisor::new();
+    let shut1 = Arc::new(AtomicBool::new(false));
+    let shut2 = Arc::new(AtomicBool::new(false));
+    let route_provider = Arc::new(|| Some(test_route()));
+    let caller_provider: Arc<dyn Fn() -> Arc<dyn ModelCaller> + Send + Sync> =
+        Arc::new(|| Arc::new(StreamingEchoCaller { reply: "ok".into() }));
+
+    sup1.reconcile(&store_a, None, tmp.path(), Arc::clone(&route_provider), Arc::clone(&caller_provider), &shut1);
+    std::thread::sleep(Duration::from_millis(60));
+    // Competing supervisor on a separate Store handle must NOT spawn a second poller.
+    sup2.reconcile(&store_b, None, tmp.path(), Arc::clone(&route_provider), Arc::clone(&caller_provider), &shut2);
+
+    // Rapid disable -> reconcile -> re-enable -> reconcile while slow poll is still in flight
+    // must NOT spawn a competing second poller either.
+    let mut ch_off = ch_lease.clone();
+    ch_off.enabled = false;
+    store_a.insert_module_record(KIND_MESSAGING, &ch_off.id, &ch_off).unwrap();
+    sup1.reconcile(&store_a, None, tmp.path(), Arc::clone(&route_provider), Arc::clone(&caller_provider), &shut1);
+    store_a.insert_module_record(KIND_MESSAGING, &ch_lease.id, &ch_lease).unwrap();
+    sup1.reconcile(&store_a, None, tmp.path(), Arc::clone(&route_provider), Arc::clone(&caller_provider), &shut1);
+
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        1,
+        "at most ONE poller may ever run concurrently for a WeChat channel"
+    );
+    assert!(total_polls.load(Ordering::SeqCst) >= 1);
+
+    // Stopping sup1 releases the lease so sup2 can seamlessly take over.
+    shut1.store(true, Ordering::Relaxed);
+    sup1.stop_all();
+    std::thread::sleep(Duration::from_millis(350));
+    let polls_before_takeover = total_polls.load(Ordering::SeqCst);
+    sup2.reconcile(&store_b, None, tmp.path(), Arc::clone(&route_provider), Arc::clone(&caller_provider), &shut2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline && total_polls.load(Ordering::SeqCst) <= polls_before_takeover {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(
+        total_polls.load(Ordering::SeqCst) > polls_before_takeover,
+        "sup2 must acquire channel lease once sup1 releases it"
+    );
+    assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
+
+    shut2.store(true, Ordering::Relaxed);
+    sup2.stop_all();
+    stop_slow_http.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn feishu_rapid_same_chat_messages_serialize_and_dedup_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("feishu-rapid.db")).unwrap();
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = ws_listener.accept() else { return };
+        let mut req_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_buf.ends_with(b"\r\n\r\n") {
+            if stream.read_exact(&mut byte).is_err() { return; }
+            req_buf.push(byte[0]);
+        }
+        let req_str = String::from_utf8_lossy(&req_buf);
+        let ws_key = req_str
+            .lines()
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-key")).map(|(_, v)| v.trim().to_string()))
+            .unwrap();
+        let accept = BASE64.encode(
+            ring::digest::digest(
+                &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                format!("{ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+            )
+            .as_ref(),
+        );
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+
+        let ping_raw = ws_server_read_client_binary(&mut stream).unwrap();
+        let ping_frame = FeishuPbFrame::decode(&ping_raw).unwrap();
+        let pong = FeishuPbFrame {
+            seq_id: ping_frame.seq_id,
+            service: 77,
+            method: 0,
+            headers: vec![("type".into(), "pong".into())],
+            payload: Some(br#"{"PingInterval":60}"#.to_vec()),
+            ..Default::default()
+        };
+        ws_server_send_binary(&mut stream, &pong.encode());
+
+        // Push 2 distinct messages + 1 duplicate redelivery back-to-back into the exact same chat.
+        for (seq, mid, text) in [
+            (301u64, "om_rapid_1", "rapid feishu one"),
+            (302u64, "om_rapid_2", "rapid feishu two"),
+            (303u64, "om_rapid_1", "rapid feishu one"),
+        ] {
+            let event_payload = json!({
+                "header": { "event_type": "im.message.receive_v1" },
+                "event": {
+                    "sender": { "sender_id": { "open_id": "ou_rapid_user" } },
+                    "message": {
+                        "message_id": mid,
+                        "message_type": "text",
+                        "chat_id": "oc_rapid_chat",
+                        "content": json!({ "text": text }).to_string()
+                    }
+                }
+            });
+            let data_frame = FeishuPbFrame {
+                seq_id: seq,
+                log_id: 77000 + seq,
+                service: 77,
+                method: 1,
+                headers: vec![("type".into(), "event".into())],
+                payload: Some(event_payload.to_string().into_bytes()),
+                ..Default::default()
+            };
+            ws_server_send_binary(&mut stream, &data_frame.encode());
+            let _ = ws_server_read_client_binary(&mut stream);
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+    });
+
+    let finished_cards: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let finished_c = Arc::clone(&finished_cards);
+    let card_counter = Arc::new(AtomicUsize::new(0));
+    let card_counter_c = Arc::clone(&card_counter);
+
+    let (domain, stop_http) = spawn_http_server(move |_method, url, _headers, body| {
+        if url == "/callback/ws/endpoint" {
+            return (
+                200,
+                json!({
+                    "code": 0,
+                    "data": {
+                        "URL": format!("ws://127.0.0.1:{ws_port}/ws?service_id=77"),
+                        "ClientConfig": { "PingInterval": 60 }
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if url == "/open-apis/auth/v3/tenant_access_token/internal" {
+            return (200, json!({ "code": 0, "tenant_access_token": "t-feishu-rapid" }).to_string());
+        }
+        if url == "/open-apis/cardkit/v1/cards" {
+            let id = card_counter_c.fetch_add(1, Ordering::SeqCst) + 1;
+            return (200, json!({ "code": 0, "data": { "card_id": format!("card_rapid_{id}") } }).to_string());
+        }
+        if url.contains("/cardkit/v1/cards/") && url.contains("/elements/") && url.ends_with("/content") {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            if let Some(c) = v["content"].as_str() {
+                finished_c.lock().unwrap().push(c.to_string());
+            }
+            return (200, json!({ "code": 0 }).to_string());
+        }
+        if url.contains("/cardkit/v1/cards/") || url.starts_with("/open-apis/im/v1/messages") {
+            return (200, json!({ "code": 0 }).to_string());
+        }
+        (404, "{}".into())
+    });
+
+    let ch = MessagingChannel {
+        id: "ch_feishu_rapid".into(),
+        kind: "feishu".into(),
+        name: "Feishu Rapid".into(),
+        endpoint: domain.clone(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store,
+        &ch.id,
+        &ImChannelConfig {
+            allowed_users: vec!["ou_rapid_user".into()],
+            feishu_app_id: Some("cli_rapid".into()),
+            feishu_domain: Some(domain.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let caller: Arc<dyn ModelCaller> = Arc::new(SlowPromptEchoCaller {
+        delay: Duration::from_millis(120),
+        calls: Arc::clone(&llm_calls),
+    });
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_c = Arc::clone(&shutdown);
+    let finished_wait = Arc::clone(&finished_cards);
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && finished_wait.lock().unwrap().len() < 2 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        shutdown_c.store(true, Ordering::Relaxed);
+    });
+
+    let _ = run_feishu_ws_session(
+        &store,
+        caller,
+        test_route(),
+        tmp.path(),
+        &ch,
+        "cli_rapid",
+        "sec_rapid",
+        &domain,
+        &shutdown,
+    );
+
+    // Wait briefly for the serialized turn threads to finish writing session_state.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline && finished_cards.lock().unwrap().len() < 2 {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 2, "duplicate Feishu message_id must be skipped");
+    let cards = finished_cards.lock().unwrap().clone();
+    assert_eq!(cards.len(), 2, "both rapid Feishu messages must finish cleanly: {cards:?}");
+    assert!(
+        cards.iter().all(|c| !c.contains("Error:") && !c.contains("conflict") && !c.contains("revision")),
+        "must never emit ConcurrentSessionConflict to Feishu: {cards:?}"
+    );
+    assert!(cards.iter().any(|c| c.contains("rapid feishu one")));
+    assert!(cards.iter().any(|c| c.contains("rapid feishu two")));
+
+    let sid = "channel_ch_feishu_rapid_oc_rapid_chat";
+    let persisted = store.get_kv(&format!("session_state:{sid}")).unwrap().unwrap();
+    let user_count = persisted["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .count();
+    assert_eq!(user_count, 2, "both Feishu turns must be persisted in session_state");
+
+    stop_http.store(true, Ordering::Relaxed);
 }

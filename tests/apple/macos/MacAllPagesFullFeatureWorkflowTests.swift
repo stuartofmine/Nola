@@ -93,13 +93,12 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let suiteName = "com.gaojc.Nola.allpages-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let bookmarkStore = MacSecurityScopedBookmarkStore(defaults: defaults)
         return MacWorkspaceModel(
             canonicalRepository: repository,
             localAgentRuntime: agentRuntime,
             remoteHost: E2ENoOpRemoteHost(),
             modelApplication: port,
-            bookmarkStore: bookmarkStore,
+            workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: resolvedActivity,
             completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
@@ -611,7 +610,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            authorizationResolver: { _ in true },
             activityStore: activityStore,
             completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
@@ -1140,68 +1138,16 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             let revision: Int64
             let templates: [MacCanonicalJSONValue]
         }
-        let readable: ReadableTemplatesResponse = try port.executeExpertHost(.readableTemplates(authority: .local()))
+        let readable: ReadableTemplatesResponse = try roomService.command(["type": .string("readable_templates")])
         XCTAssertGreaterThanOrEqual(readable.revision, 1)
         let roleCatalog = try roomService.roleTemplates()
         XCTAssertFalse(roleCatalog.templates.isEmpty, "Built-in expert role templates should be available")
 
-        // 4c. Create an AgentRoom, add/remove participants, post messages, load transcript
-        let room0 = try roomService.create(title: "Nola 2.0 Release Room")
-        XCTAssertEqual(room0.room.title, "Nola 2.0 Release Room")
-
-        let room1 = try roomService.join(agent: updatedArchitect, room: room0)
-        let room2 = try roomService.join(agent: updatedAuditor, room: room1)
-        let activeParticipants = room2.room.participants.filter(\.active)
-        XCTAssertEqual(activeParticipants.count, 2)
-        let architectPart = try XCTUnwrap(activeParticipants.first(where: { $0.agentID == updatedArchitect.id }))
-        let auditorPart = try XCTUnwrap(activeParticipants.first(where: { $0.agentID == updatedAuditor.id }))
-
-        // Post messages directed to participants & read back transcript
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        let sub1 = try roomService.submit(
-            MacRoomSubmissionInput(
-                roomID: room2.room.id,
-                submissionID: "sub-arch-\(UUID().uuidString.lowercased())",
-                expectedRoomRevision: room2.revision,
-                text: "Verify FFI ABI surface stability across all 8 crates.",
-                participantID: architectPart.id,
-                atMs: nowMs
-            )
-        )
-        let sub2 = try roomService.submit(
-            MacRoomSubmissionInput(
-                roomID: room2.room.id,
-                submissionID: "sub-sec-\(UUID().uuidString.lowercased())",
-                expectedRoomRevision: room2.revision,
-                text: "Audit MCP OAuth PKCE flow and SSRF blocklist.",
-                participantID: auditorPart.id,
-                atMs: nowMs + 10
-            )
-        )
-        XCTAssertEqual(sub1.state, "selected")
-        XCTAssertEqual(sub1.selectedParticipantID, architectPart.id)
-        XCTAssertEqual(sub2.state, "selected")
-        XCTAssertEqual(sub2.selectedParticipantID, auditorPart.id)
-
-        let transcript = try roomService.submissions(roomID: room2.room.id)
-        XCTAssertEqual(transcript.count, 2)
-        XCTAssertTrue(transcript.contains(where: { $0.id == sub1.id && $0.input.text.contains("FFI ABI") }))
-        XCTAssertTrue(transcript.contains(where: { $0.id == sub2.id && $0.input.text.contains("OAuth PKCE") }))
-        let loadedSingle = try XCTUnwrap(try roomService.submission(roomID: room2.room.id, submissionID: sub1.id))
-        XCTAssertEqual(loadedSingle.input.text, sub1.input.text)
-
-        // Remove (deactivate) one participant
-        let room3 = try roomService.deactivate(participantID: auditorPart.id, room: room2)
-        let remainingActive = room3.room.participants.filter(\.active)
-        XCTAssertEqual(remainingActive.count, 1)
-        XCTAssertEqual(remainingActive.first?.id, architectPart.id)
-
-        // 4d. Render REAL Expert & Room UI views
+        // 4c. A conversation and the experts the user names in it
         let roomWorkspace = MacAgentRoomWorkspace(service: roomService)
         roomWorkspace.directory = dir4.agents
-        roomWorkspace.rooms = [room3]
         let parentID = "expert-review"
-        let review = sub1.input.text
+        let review = "Verify FFI ABI surface stability across all 8 crates."
         let repository = MacCanonicalConversationRepository(store: port)
         try repository.restoreBackupSnapshot([
             MacStoredConversation(
@@ -1214,7 +1160,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         workspaceModel.selectedConversationID = parentID
         await workspaceModel.loadSelectedConversationIfNeeded()
         XCTAssertEqual(workspaceModel.selectedMessages.map(\.text), [review])
+        let member = try await roomWorkspace.prepareExpertMention(updatedArchitect, conversationID: parentID, isPersisted: true)
+        XCTAssertNil(member, "Naming an expert alone must not add it to the conversation")
+        do {
+            _ = try await roomWorkspace.prepareExpertMention(architect, conversationID: parentID, isPersisted: true)
+            XCTFail("An expert that changed since it was shown must be selected again")
+        } catch {}
 
+        // 4d. Render REAL Expert UI views
         try await renderHostedView(
             MacExpertDirectoryManagementView(workspace: roomWorkspace, showsCloseButton: false),
             label: "MacExpertDirectoryManagementView",
@@ -1244,31 +1197,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             try await self.click(x: 360, y: 32, in: root)
             XCTAssertTrue(openedLibrary)
         }
-        try await renderHostedView(
-            MacUnifiedExpertTranscript(model: workspaceModel, workspace: roomWorkspace, width: 760),
-            label: "MacUnifiedExpertTranscript",
-            colorScheme: .dark
-        )
 
-        // 4e. Delete the room & verify removal persists across cold reopen
-        let deleteResult = try port.executeAgentRoomEnvelope(
-            .object([
-                "type": .string("agent_room"),
-                "command": .object([
-                    "type": .string("delete_room"),
-                    "room_id": .string(room3.room.id)
-                ])
-            ])
-        )
-        if case .object(let fields) = deleteResult {
-            XCTAssertEqual(fields["deleted"], .bool(true))
-        } else {
-            XCTFail("Expected JSON object from delete_room, got \(deleteResult)")
-        }
-
-        let reopenedRooms = MacAgentRoomService(runtime: try MacApplicationPort(databaseURL: dbURL))
-        XCTAssertFalse(try reopenedRooms.list().contains(where: { $0.room.id == room3.room.id }))
-        XCTAssertEqual(try reopenedRooms.directory().agents.count, dir4.agents.count)
+        // 4e. The directory persists across a cold reopen
+        let reopened = MacAgentRoomService(runtime: try MacApplicationPort(databaseURL: dbURL))
+        XCTAssertEqual(try reopened.directory().agents.count, dir4.agents.count)
     }
 
     // MARK: - 5. Conversation Management, Edit-and-Resend, Context Snapshot & Inspector Tabs
@@ -1542,7 +1474,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("sidebar.db"))
         let model = try makeIsolatedWorkspaceModel(root: root, port: port)
         defer { model.presentationDidDetach() }
-        model.workspaceURL = repo
+        XCTAssertNotNil(model.switchWorkspace(to: repo))
         for scheme in [ColorScheme.light, .dark] {
             var opened: URL?
             var reviewing: URL?
@@ -2267,7 +2199,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                         transcriptWidth: 700, isStreaming: model.isRunning,
                         liveActivities: model.visibleActivity, isSearchMatch: false,
                         onSendTaskGuidance: { _, _ in }, onRequestTaskCancellation: { _ in },
-                        showsRoleAvatar: false, journalPresentationOwner: reader)
+                        journalPresentationOwner: reader)
                 }
                 Spacer(minLength: 0)
             }
@@ -2418,7 +2350,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: settings),
+            workspaceFolders: MacWorkspaceFolders(defaults: settings),
             activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
         defer { model.presentationDidDetach() }
         settings.set(260, forKey: "nola.mac.sidebar.width")
@@ -2721,35 +2653,20 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(wm.conversations.count, 4)
         XCTAssertFalse(try port.listConversations().contains(where: { $0.id == "conv-01" }))
 
-        // 5g. Edit-and-Resend preparation & readback (survives cold reopen)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        let opID = "edit-resend-\(UUID().uuidString.lowercased())"
-        let branchConvID = "conv-branch-\(UUID().uuidString.lowercased())"
+        // 5g. Editing a question waits for its replacement: nothing is cut before the edited turn starts
         do {
-            let prepared = try port.prepareEditedResend(
-                ApplePrepareEditedResend(
-                    operation_id: opID,
-                    source_conversation_id: "conv-05",
-                    source_message_id: "msg-orig-1",
-                    expected_source_revision: 1,
-                    expected_source_message_revision: 1,
-                    edited_text: "Confirm macOS notarization, export_public.py, and SHA-256 checksums.",
-                    target_conversation_id: branchConvID,
-                    title: "Release Checklist (Edited Branch)",
-                    created_at_ms: nowMs
-                )
-            )
-            XCTAssertEqual(prepared.run_id, opID)
-            XCTAssertEqual(prepared.input.target_conversation_id, branchConvID)
+            let before = try port.loadConversationProjectionPageV1("conv-05", offset: 0, limit: 20)
+            let question = try XCTUnwrap(wm.selectedMessages.first(where: { $0.role == .user }))
+            var draft = try await wm.editedResendDraft(conversationID: "conv-05", message: question)
+            draft.text = "Confirm macOS notarization, export_public.py, and SHA-256 checksums."
+            let prepared = try port.prepareInPlaceResend(XCTUnwrap(draft.inPlacePreparation()))
+            XCTAssertEqual(prepared.input.edited_text, draft.text)
             XCTAssertFalse(prepared.user_message_id.isEmpty)
-            XCTAssertFalse(prepared.assistant_message_id.isEmpty)
-
-            let reopenedPort = try MacApplicationPort(databaseURL: dbURL)
-            let loadedPrepared = try XCTUnwrap(try reopenedPort.loadPreparedEditedResend(branchConvID))
-            XCTAssertEqual(loadedPrepared.run_id, opID)
-            XCTAssertEqual(loadedPrepared.input.edited_text, "Confirm macOS notarization, export_public.py, and SHA-256 checksums.")
+            XCTAssertNil(prepared.replacement, "A chat on this Mac has no paired computer to tell")
+            let after = try MacApplicationPort(databaseURL: dbURL).loadConversationProjectionPageV1("conv-05", offset: 0, limit: 20)
+            XCTAssertEqual(after.messages.map(\.messageID), before.messages.map(\.messageID))
         } catch {
-            XCTFail("STEP 5g prepareEditedResend failed: \(error)")
+            XCTFail("STEP 5g prepareInPlaceResend failed: \(error)")
         }
 
         // 5h. Context snapshot inspection & ALL Inspector tabs rendered cleanly
@@ -3304,7 +3221,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let restoredAutomationStore = try MacAutomationStore(
             baseDirectory: restoredRoot.appendingPathComponent("Automations"),
             appEnvironment: restoredEnv,
-            authorizationResolver: { _ in true },
             activityStore: restoredActivityStore,
             completionNotifier: { _, _ in },
             dataSourceRegistry: restoredRegistry,
@@ -3695,48 +3611,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 )
             }
         }
-    }
-
-    // MARK: - 11. Permission Grant Upsert / Decode / Revoke Lifecycle (C ABI Envelope Regression)
-
-    func testPermissionGrantUpsertDecodeAndRevokeLifecycle() throws {
-        let root = try makeTempDirectory("permission-grant-e2e")
-        let dbURL = root.appendingPathComponent("permission-grant.db")
-        let port = try MacApplicationPort(databaseURL: dbURL)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
-        let conversationID = "conv-perm-\(UUID().uuidString.lowercased())"
-        let grantID = "grant-\(UUID().uuidString.lowercased())"
-
-        // Upsert must decode Rust Core's {"grant": ...} envelope cleanly without NSCocoaErrorDomain 4865.
-        let created = try port.upsertPermissionGrant(
-            MacCanonicalPermissionGrantInput(
-                id: grantID,
-                target: .conversation(id: conversationID),
-                capabilityPattern: "shell.exec",
-                resourcePattern: "/tmp/*",
-                decision: .allow,
-                createdAtMs: nowMs,
-                updatedAtMs: nowMs
-            )
-        )
-        XCTAssertEqual(created.id, grantID)
-        XCTAssertEqual(created.target, .conversation(id: conversationID))
-        XCTAssertEqual(created.capabilityPattern, "shell.exec")
-        XCTAssertEqual(created.resourcePattern, "/tmp/*")
-        XCTAssertEqual(created.decision, .allow)
-        XCTAssertNil(created.revokedAtMs)
-
-        let effective = try port.effectivePermissionRules(
-            conversationID: conversationID,
-            hostID: nil
-        )
-        XCTAssertTrue(
-            effective.rules.contains(where: { $0.capabilityPattern == "shell.exec" && $0.resourcePattern == "/tmp/*" && $0.decision == "allow" }),
-            "Upserted conversation grant must appear in effectivePermissionRules"
-        )
-
-        let revoked = try port.revokePermissionGrant(grantID, revokedAtMs: nowMs + 1_000)
-        XCTAssertTrue(revoked, "revokePermissionGrant must return true for existing grant")
     }
 
     // MARK: - 12. Real MacManagedNolaServer Start / Health / Stop / Restart Lifecycle
@@ -5019,7 +4893,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let frozen = try MacCanonicalJSONValue(foundationValue: body)
         let intent = try port.bindRemoteSubmissionRequest(identity: prepared.identity, request: frozen)
         let digest = try XCTUnwrap(intent.request_digest)
-        XCTAssertEqual(try port.remoteSubmissionRequest(identity: intent.identity, digest: digest), frozen)
         body["request_digest"] = digest
         let bytes = try await post("api/chat/conversations/\(conversation)/messages", body, sse: true)
         struct Frame: Decodable { let type: String; let receipt: MacSourceSubmissionReceipt? }
@@ -5759,7 +5632,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         let store = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations", isDirectory: true),
-            authorizationResolver: { _ in true },
             activityStore: activityStore,
             automationClient: port,
             skillCatalogClient: port
@@ -6391,7 +6263,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let autoStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            authorizationResolver: { _ in true },
             activityStore: activity,
             completionNotifier: { _, _ in },
             dataSourceRegistry: registry,

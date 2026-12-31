@@ -53,7 +53,7 @@ private enum AppleUIIconPathCache {
 
 nonisolated enum AppleUIIconSymbols {
     static let names: [String: String] = [
-        "accountCircle": "person.crop.circle", "add": "plus", "arrowBack": "arrow.left", "arrowForward": "arrow.right",
+        "accountCircle": "person.crop.circle", "add": "plus", "arrowBack": "arrow.backward", "arrowForward": "arrow.forward",
         "attachFile": "paperclip", "calendarToday": "calendar", "call": "phone.fill", "camera": "camera.fill",
         "check": "checkmark", "close": "xmark", "delete": "trash", "download": "arrow.down.to.line",
         "edit": "pencil", "event": "calendar.badge.clock", "error": "exclamationmark.circle.fill", "fastForward": "forward.fill",

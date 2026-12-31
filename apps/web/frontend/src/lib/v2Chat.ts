@@ -520,7 +520,6 @@ export interface V2ModelChoice {
 
 export interface V2SendOptions {
     keepRunningOnDisconnect?: boolean;
-    queuedMessageId?: string;
     replacement?: { fromSeq: number; latestUserSeq: number };
     modelId?: string;
     modelSource?: string;
@@ -1131,7 +1130,6 @@ export async function streamV2ChatMessage(
         body: JSON.stringify({
             content,
             ...(options.keepRunningOnDisconnect ? { keep_running_on_disconnect: true } : {}),
-            ...(options.queuedMessageId ? { queued_message_id: options.queuedMessageId } : {}),
             ...(options.replacement ? {replacement: options.replacement} : {}),
             ...(options.modelId ? { modelId: options.modelId } : {}),
             ...(options.modelSource !== undefined
@@ -1711,7 +1709,13 @@ export interface V2LiveTurnSnapshot {
     usage?: V2TokenUsage; stage?: string | null; stage_detail?: string | null; step_count?: number | null;
     stage_timeline?: V2StageTimelineEntry[]; started_at_ms: number; updated_at_ms: number;
 }
-export interface V2QueuedMessageItem { id: string; content: string; mode: 'queue' | 'steer' | string; created_at_ms: number; }
+export interface V2QueuedMessageItem {
+    id: string; content: string; mode: 'queue' | 'steer' | string; created_at_ms: number;
+    /** Set while the host sends this message by itself when its turn comes. */
+    host_send?: object | null;
+    /** Why the host could not send it. */
+    error?: CanonicalError | null;
+}
 export interface V2ConversationRuntimeSnapshot {
     handoff?: HandoffStatus;
     schema_version: number; conversation_id: string; revision: number; phase: V2ConversationPhase;
@@ -1722,14 +1726,11 @@ export interface V2ConversationRuntimeSnapshot {
 
 type QueueMutResult = { ok: boolean; item: V2QueuedMessageItem; queued_messages: V2QueuedMessageItem[]; cancelled_active: boolean };
 export const enqueueV2ConversationMessage = (id: string, content: string, mode: 'queue' | 'steer' = 'queue', expectedRunId?: string) =>
-    postJson<QueueMutResult>(`${conversationUrl(id)}/queue`, { content, mode, expected_run_id: expectedRunId });
+    postJson<QueueMutResult>(`${conversationUrl(id)}/queue`, { content, mode, expected_run_id: expectedRunId, host_send: true });
 export const steerV2QueuedMessageNow = (id: string, itemId: string, expectedRunId: string) =>
-    postJson<QueueMutResult>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}/steer`, { expected_run_id: expectedRunId });
+    postJson<QueueMutResult>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}/steer`, { expected_run_id: expectedRunId, host_send: true });
 export const removeV2QueuedMessage = (id: string, itemId: string) =>
     api<{ ok: boolean; removed: boolean; queued_messages: V2QueuedMessageItem[] }>(`${conversationUrl(id)}/queue/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
-export const popV2QueuedMessage = (id: string) =>
-    postJson<{ ok: boolean; item: V2QueuedMessageItem | null; queued_messages: V2QueuedMessageItem[] }>(`${conversationUrl(id)}/queue/pop`, {});
-
 export type V2PendingPrompt = { requestId: string; permission?: V2PermissionPrompt; question?: V2UserQuestion };
 
 /** InteractionHub defines a single FIFO, including device requests completed out of band. */
@@ -1829,7 +1830,10 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
     })() : null;
     const queued_messages = mapObjList<V2QueuedMessageItem>(pickArr(raw, 'queued_messages', 'queuedMessages'), o => {
         const id = pickTrim(o, 'id'), content = pickStr(o, 'content');
-        return id && content !== undefined ? { id, content, mode: pickStr(o, 'mode') ?? 'queue', created_at_ms: pickNum(o, 'created_at_ms', 'createdAtMs') ?? 0 } : null;
+        return id && content !== undefined ? {
+            id, content, mode: pickStr(o, 'mode') ?? 'queue', created_at_ms: pickNum(o, 'created_at_ms', 'createdAtMs') ?? 0,
+            host_send: pickObj(o, 'host_send'), error: parseCanonicalError(o.error) ?? null,
+        } : null;
     });
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
     return {

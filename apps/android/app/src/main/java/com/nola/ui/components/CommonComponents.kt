@@ -786,11 +786,13 @@ fun NolaSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier
         // The Mac size. The layout, and so the touch target, stays full size.
         modifier = modifier.graphicsLayer { scaleX = 0.82f; scaleY = 0.82f; transformOrigin = TransformOrigin(1f, 0.5f) },
         enabled = enabled,
+        // As on the Mac, the thumb is white and equally large on and off. Compose shrinks one without content.
+        thumbContent = { Spacer(Modifier.size(1.dp)) },
         colors = SwitchDefaults.colors(
-            checkedThumbColor = if (isDark) Color(0xFF0A2E1A) else Color.White,
+            checkedThumbColor = Color.White,
             checkedTrackColor = NolaColors.success,
             checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = if (isDark) Color(0xFFD4D4DC) else Color.White,
+            uncheckedThumbColor = Color.White,
             uncheckedTrackColor = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E4E9),
             uncheckedBorderColor = if (isDark) Color(0xFF484852) else Color(0xFFC4C4CC),
         ),

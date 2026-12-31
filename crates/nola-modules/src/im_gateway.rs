@@ -45,6 +45,8 @@ const IM_PAIRING_KV_PREFIX: &str = "im_pairing_codes:";
 const IM_BINDING_KV_PREFIX: &str = "im_thread_binding:";
 const WEIXIN_BUF_KV_PREFIX: &str = "weixin_ilink_buf:";
 const WEIXIN_CTX_KV_PREFIX: &str = "weixin_ilink_ctx:";
+const IM_SEEN_MSGS_KV_PREFIX: &str = "im_seen_msgs:";
+const MAX_IM_SEEN_MSGS: usize = 512;
 const PAIRING_TTL_MS: i64 = 3_600_000; // 1 hour
 const MAX_PENDING_PAIRINGS: usize = 32;
 const STREAM_EDIT_INTERVAL_MS: u64 = 650;
@@ -677,12 +679,6 @@ pub(crate) fn try_evaluate_sender_access(
     }).map_err(|e| e.to_string())
 }
 
-/// Retain the v2 two-state API. An unavailable code never authorizes a sender.
-pub fn evaluate_sender_access(store: &Store, channel_id: &str, sender_id: &str) -> ImAccessDecision {
-    try_evaluate_sender_access(store, channel_id, sender_id)
-        .unwrap_or_else(|_| ImAccessDecision::PairingRequired { code: String::new() })
-}
-
 pub fn list_pending_pairings(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
     store.with_read_snapshot(|view| read_pairings(view, channel_id)).unwrap_or_default()
 }
@@ -734,10 +730,6 @@ pub fn approve_pairing_or_sender(store: &Store, channel_id: &str, code_or_sender
         ChannelApproval::Sender(raw.strip_prefix("sender:").filter(|s| is_code(s)).unwrap_or(raw))
     };
     approve_channel_access(store, channel_id, target).map_err(|e| e.to_string())
-}
-
-pub fn pairing_notice_text(channel_id: &str, sender_id: &str, code: &str) -> String {
-    pairing_notice_text_for_locale("en", channel_id, sender_id, code)
 }
 
 pub fn pairing_notice_text_for_channel(channel_kind: &str, channel_id: &str, sender_id: &str, code: &str) -> String {
@@ -2138,6 +2130,84 @@ pub fn build_video_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
     })
 }
 
+fn claim_im_inbound_message(store: &Store, channel_id: &str, msg_key: &str) -> bool {
+    if msg_key.is_empty() {
+        return true;
+    }
+    let kv_key = format!("{IM_SEEN_MSGS_KV_PREFIX}{channel_id}");
+    store
+        .with_write_tx(|tx| {
+            let mut seen: Vec<String> = tx
+                .get_kv(&kv_key)?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            if seen.iter().any(|existing| existing == msg_key) {
+                return Ok(false);
+            }
+            seen.push(msg_key.to_string());
+            if seen.len() > MAX_IM_SEEN_MSGS {
+                let drop_count = seen.len() - MAX_IM_SEEN_MSGS;
+                seen.drain(0..drop_count);
+            }
+            tx.set_kv(&kv_key, &json!(seen))?;
+            Ok(true)
+        })
+        .unwrap_or(true)
+}
+
+fn claim_telegram_update_id(store: &Store, channel_id: &str, update_id: i64) -> bool {
+    let offset_key = format!("telegram_offset:{channel_id}");
+    store
+        .with_write_tx(|tx| {
+            let cur_offset = tx
+                .get_kv(&offset_key)?
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            if update_id < cur_offset {
+                return Ok(false);
+            }
+            tx.set_kv(&offset_key, &json!(update_id.saturating_add(1)))?;
+            Ok(true)
+        })
+        .unwrap_or(true)
+}
+
+fn im_session_conflict_text(locale: &str) -> &'static str {
+    im_t(locale, [
+        "该对话刚刚在另一处更新，请重新发送你的消息。",
+        "該對話剛剛在另一處更新，請重新傳送你的訊息。",
+        "この会話は別の場所で更新されたばかりです。もう一度メッセージを送信してください。",
+        "이 대화가 방금 다른 곳에서 업데이트되었습니다. 메시지를 다시 보내주세요.",
+        "Dieser Chat wurde gerade an anderer Stelle aktualisiert. Bitte sende deine Nachricht erneut.",
+        "Esta conversación se acaba de actualizar en otro lugar. Por favor, vuelve a enviar tu mensaje.",
+        "Cette conversation vient d'être mise à jour ailleurs. Veuillez renvoyer votre message.",
+        "Этот чат только что обновился в другом месте. Пожалуйста, отправьте сообщение ещё раз.",
+        "This conversation was just updated elsewhere. Please send your message again.",
+        "Esta conversa acabou de ser atualizada em outro lugar. Envie sua mensagem novamente.",
+        "تم تحديث هذه المحادثة للتو في مكان آخر. يرجى إرسال رسالتك مجدداً.",
+        "Questa conversazione è stata appena aggiornata altrove. Invia di nuovo il tuo messaggio.",
+        "यह बातचीत अभी किसी अन्य स्थान पर अपडेट हुई है। कृपया अपना संदेश फिर से भेजें।",
+        "Percakapan ini baru saja diperbarui di tempat lain. Silakan kirim ulang pesan Anda.",
+    ])
+}
+
+fn format_im_turn_error_reply(
+    store: &Store,
+    channel: &MessagingChannel,
+    thread_id: &str,
+    err: &str,
+) -> String {
+    eprintln!("[nola-im] turn error ({} / {}): {err}", channel.id, thread_id);
+    if err.contains("concurrent session update conflict")
+        || err.contains("advanced past expected revision")
+    {
+        let binding = load_im_thread_binding(store, &channel.id, thread_id);
+        return im_session_conflict_text(resolve_im_locale(binding.as_ref(), &channel.kind))
+            .to_string();
+    }
+    format!("Error: {err}")
+}
+
 fn im_image_download_failed_text(locale: &str) -> &'static str {
     im_t(locale, ["未能下载或解析这张图片（文件无效、过大或下载失败），请重新发送。", "未能下載或解析這張圖片（檔案無效、過大或下載失敗），請重新傳送。", "画像をダウンロードまたは解析できませんでした（無効な形式・サイズ超過・取得失敗）。もう一度送信してください。", "이미지를 다운로드하거나 해석하지 못했습니다(형식 오류, 크기 초과 또는 다운로드 실패). 다시 보내주세요.", "Das Bild konnte nicht heruntergeladen oder verarbeitet werden (ungültiges Format, zu groß oder Download fehlgeschlagen). Bitte erneut senden.", "No se pudo descargar o procesar la imagen (formato no válido, demasiado grande o error de descarga). Por favor, envíala de nuevo.", "Impossible de télécharger ou d'analyser cette image (format invalide, fichier trop volumineux ou échec du téléchargement). Veuillez la renvoyer.", "Не удалось загрузить или распознать изображение (неверный формат, слишком большой размер или ошибка загрузки). Пожалуйста, отправьте его снова.", "Could not download or decode the image (invalid format, too large, or download failed). Please send it again.", "Não foi possível baixar ou decodificar a imagem (formato inválido, muito grande ou falha no download). Envie novamente.", "تعذر تنزيل الصورة أو فك ترميزها (تنسيق غير صالح، أو حجم كبير جداً، أو فشل التنزيل). يرجى إرسالها مجدداً.", "Impossibile scaricare o decodificare l'immagine (formato non valido, troppo grande o download non riuscito). Inviala di nuovo.", "छवि डाउनलोड या डिकोड नहीं हो सकी (अमान्य फ़ॉर्मेट, बहुत बड़ी, या डाउनलोड विफल)। कृपया इसे फिर से भेजें।", "Tidak dapat mengunduh atau mendekode gambar (format tidak valid, terlalu besar, atau unduhan gagal). Silakan kirim lagi."])
 }
@@ -2688,12 +2758,13 @@ fn poll_telegram_long_once_with_vault(
     let body: Value = resp.json().map_err(|e| e.to_string())?;
     let updates = body.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
 
-    let mut max_id = next_offset;
     let mut processed = 0usize;
     for upd in updates {
         let uid = upd.get("update_id").and_then(Value::as_i64);
         if let Some(id) = uid {
-            max_id = max_id.max(id + 1);
+            if !claim_telegram_update_id(store, &channel.id, id) {
+                continue;
+            }
         }
         let text = first_str(&upd, &["/message/text", "/message/caption", "/text"]).unwrap_or("");
         let photo_file_id = upd
@@ -2766,7 +2837,7 @@ fn poll_telegram_long_once_with_vault(
         );
         let (final_text, outbound_images, outbound_videos) = match reply_res {
             Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-            Err(err) => (format!("Error: {err}"), Vec::new(), Vec::new()),
+            Err(err) => (format_im_turn_error_reply(store, channel, &chat_id, &err), Vec::new(), Vec::new()),
         };
         for (idx, chunk) in crate::messaging_format::split_markdown_chunks(&final_text, 3800).iter().enumerate() {
             if idx == 0 {
@@ -2792,9 +2863,6 @@ fn poll_telegram_long_once_with_vault(
         processed += 1;
     }
 
-    if max_id > next_offset {
-        let _ = store.set_kv(&offset_key, &json!(max_id));
-    }
     Ok(processed)
 }
 
@@ -3527,9 +3595,10 @@ pub fn run_feishu_ws_session(
     domain: &str,
     shutdown: &AtomicBool,
 ) -> Result<(), String> {
-    run_feishu_ws_session_with_vault(store, None, caller, route, workspace_root, channel, app_id, app_secret, domain, shutdown, None)
+    run_feishu_ws_session_with_vault(store, None, caller, route, workspace_root, channel, app_id, app_secret, domain, shutdown, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_feishu_ws_session_with_vault(
     store: &Store,
     vault: Option<Arc<Vault>>,
@@ -3541,6 +3610,7 @@ fn run_feishu_ws_session_with_vault(
     app_secret: &str,
     domain: &str,
     shutdown: &AtomicBool,
+    global_shutdown: Option<&AtomicBool>,
     extra_tools: Option<ExtraToolsHook>,
 ) -> Result<(), String> {
     let client = im_http_client(Duration::from_secs(20))?;
@@ -3570,7 +3640,9 @@ fn run_feishu_ws_session_with_vault(
     let mut last_ping = Instant::now();
     let mut frag_buf: HashMap<String, (Instant, usize, Vec<Option<Vec<u8>>>)> = HashMap::new();
 
-    while !shutdown.load(Ordering::Relaxed) {
+    while !shutdown.load(Ordering::Relaxed)
+        && !global_shutdown.is_some_and(|g| g.load(Ordering::Relaxed))
+    {
         if last_ping.elapsed() >= Duration::from_secs(ping_interval_secs) {
             send_ping(&mut ws, &mut seq_counter)?;
             last_ping = Instant::now();
@@ -3635,6 +3707,11 @@ fn run_feishu_ws_session_with_vault(
                 if chat_id.is_empty() || (text.is_empty() && image_keys.is_empty()) {
                     continue;
                 }
+                if !message_id.is_empty()
+                    && !claim_im_inbound_message(store, &channel.id, &format!("feishu:{message_id}"))
+                {
+                    continue;
+                }
 
                 if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
                     if let Ok(token) = feishu_get_cached_tenant_token(&client, &channel.id, domain, app_id, app_secret) {
@@ -3686,7 +3763,7 @@ fn run_feishu_ws_session_with_vault(
                     );
                     let (reply, outbound_images, outbound_videos) = match turn_res {
                         Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-                        Err(e) => (format!("Error: {e}"), Vec::new(), Vec::new()),
+                        Err(e) => (format_im_turn_error_reply(&store_c, &ch_c, &chat_id, &e), Vec::new(), Vec::new()),
                     };
                     if let Some(ref mut c) = card {
                         c.finish(&reply);
@@ -4127,6 +4204,58 @@ fn weixin_download_pending_image(
     }
 }
 
+fn weixin_non_zero_id_str(v: Option<&Value>) -> Option<String> {
+    let v = v?;
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if !t.is_empty() && t != "0" {
+            return Some(t.to_string());
+        }
+        return None;
+    }
+    if let Some(n) = v.as_i64().filter(|&n| n != 0) {
+        return Some(n.to_string());
+    }
+    if let Some(n) = v.as_u64().filter(|&n| n != 0) {
+        return Some(n.to_string());
+    }
+    None
+}
+
+fn weixin_inbound_dedup_key(
+    msg: &Value,
+    from_user: &str,
+    text: &str,
+    pending_images: &[WeixinPendingImage],
+) -> Option<String> {
+    if let Some(mid) = weixin_non_zero_id_str(msg.get("message_id").or_else(|| msg.get("msg_id"))) {
+        return Some(format!("mid:{mid}"));
+    }
+    if let Some(seq) = weixin_non_zero_id_str(msg.get("seq")) {
+        return Some(format!("seq:{from_user}:{seq}"));
+    }
+    if let Some(ts) = weixin_non_zero_id_str(msg.get("create_time_ms")) {
+        let mut hasher = Sha256::new();
+        hasher.update(from_user.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(ts.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(text.as_bytes());
+        for img in pending_images {
+            hasher.update(b"\0");
+            match img {
+                WeixinPendingImage::DirectUrl(u) => hasher.update(u.as_bytes()),
+                WeixinPendingImage::EncryptedCdn { encrypt_query_param, .. } => {
+                    hasher.update(encrypt_query_param.as_bytes());
+                }
+            }
+        }
+        let digest = hex::encode(hasher.finalize());
+        return Some(format!("ts:{from_user}:{ts}:{}", &digest[..12]));
+    }
+    None
+}
+
 /// Run one WeChat iLink `getupdates` long-poll cycle for a channel.
 /// Persists `get_updates_buf` and per-user `context_token` across restarts.
 pub fn poll_weixin_ilink_once(
@@ -4212,6 +4341,11 @@ fn poll_weixin_ilink_once_with_vault(
         if text.is_empty() && pending_images.is_empty() {
             continue;
         }
+        if let Some(dedup_key) = weixin_inbound_dedup_key(&msg, &from_user, &text, &pending_images) {
+            if !claim_im_inbound_message(store, &channel.id, &dedup_key) {
+                continue;
+            }
+        }
         if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &from_user)? {
             let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &from_user, &code);
             let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &notice);
@@ -4243,7 +4377,7 @@ fn poll_weixin_ilink_once_with_vault(
         );
         let (reply, outbound_images, outbound_videos) = match turn_res {
             Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-            Err(e) => (format!("Error: {e}"), Vec::new(), Vec::new()),
+            Err(e) => (format_im_turn_error_reply(store, channel, &from_user, &e), Vec::new(), Vec::new()),
         };
         let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &reply);
         for img in &outbound_images {
@@ -4279,10 +4413,29 @@ fn sleep_interruptible(secs: u64, a: &AtomicBool, b: &AtomicBool) {
     }
 }
 
+struct ActiveChannelWorker {
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+struct WorkerExitGuard {
+    lease: Option<nola_store::ExclusiveResourceLease>,
+    finished: Arc<AtomicBool>,
+}
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        // Release the cross-process/in-process channel lease BEFORE marking finished
+        // so the next reconcile pass can immediately acquire it cleanly.
+        drop(self.lease.take());
+        self.finished.store(true, Ordering::Release);
+    }
+}
+
 /// Maintain dedicated background threads for all enabled long-connection / long-poll
 /// IM channels (Telegram, Feishu/Lark WebSocket, WeChat iLink) without blocking each other.
 pub struct ImGatewaySupervisor {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    active: Mutex<HashMap<String, ActiveChannelWorker>>,
     extra_tools: Option<ExtraToolsHook>,
 }
 
@@ -4311,10 +4464,17 @@ impl ImGatewaySupervisor {
         let enabled_ids: std::collections::BTreeSet<String> = channels.iter().filter(|c| c.enabled).map(|c| c.id.clone()).collect();
 
         let Ok(mut guard) = self.active.lock() else { return };
-        guard.retain(|id, stop_flag| {
-            let keep = enabled_ids.contains(id);
-            if !keep { stop_flag.store(true, Ordering::Relaxed); }
-            keep
+        // Remove exited workers; for disabled channels whose thread is still finishing
+        // a long-poll or turn, signal stop and keep the entry until it exits so
+        // re-enabling never spawns a competing duplicate poller.
+        guard.retain(|id, worker| {
+            if worker.finished.load(Ordering::Acquire) {
+                return false;
+            }
+            if !enabled_ids.contains(id) {
+                worker.stop.store(true, Ordering::Relaxed);
+            }
+            true
         });
 
         for ch in channels {
@@ -4332,61 +4492,77 @@ impl ImGatewaySupervisor {
             if !supported {
                 continue;
             }
+            let Some(channel_lease) =
+                nola_store::ExclusiveResourceLease::try_acquire(store, "im-channel", &ch.id)
+            else {
+                continue;
+            };
 
             let ch_stop = Arc::new(AtomicBool::new(false));
-            guard.insert(ch.id.clone(), Arc::clone(&ch_stop));
+            let ch_finished = Arc::new(AtomicBool::new(false));
             let (store_c, vault_c, ws_root_c, route_fn, caller_fn, global_stop, extra_tools_c) = (
                 store.clone(), vault.clone(), workspace_root.to_path_buf(),
                 Arc::clone(&route_provider), Arc::clone(&caller_provider),
                 Arc::clone(global_shutdown), self.extra_tools.clone(),
             );
+            let worker_stop = Arc::clone(&ch_stop);
+            let worker_finished = Arc::clone(&ch_finished);
+            let ch_id = ch.id.clone();
 
-            let _ = std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name(format!("nola-im-{kind}-{}", ch.id.chars().take(8).collect::<String>()))
                 .spawn(move || {
+                    let _exit_guard = WorkerExitGuard {
+                        lease: Some(channel_lease),
+                        finished: worker_finished,
+                    };
                     if kind == "telegram" {
                         let api_base = cfg.telegram_api_base.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_TELEGRAM_API_BASE);
                         telegram_register_bot_commands(api_base, &secret_val);
                     }
                     let mut wx_timeout_ms = 35_000u64;
-                    while !is_im_stopped(&global_stop, &ch_stop) {
+                    while !is_im_stopped(&global_stop, &worker_stop) {
                         let Some(route) = route_fn() else {
-                            sleep_interruptible(3, &global_stop, &ch_stop);
+                            sleep_interruptible(3, &global_stop, &worker_stop);
                             continue;
                         };
                         let caller = caller_fn();
                         match kind.as_str() {
                             "telegram" => {
                                 if poll_telegram_long_once_with_vault(&store_c, vault_c.as_deref(), caller, route, &ws_root_c, &ch, &secret_val, 25, extra_tools_c.as_ref()).is_err() {
-                                    sleep_interruptible(3, &global_stop, &ch_stop);
+                                    sleep_interruptible(3, &global_stop, &worker_stop);
                                 }
                             }
                             "feishu" | "lark" => {
                                 let app_id = cfg.feishu_app_id.clone().unwrap_or_default();
                                 let default_dom = if kind == "lark" { DEFAULT_LARK_DOMAIN } else { DEFAULT_FEISHU_DOMAIN };
                                 let domain = cfg.feishu_domain.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default_dom);
-                                let _ = run_feishu_ws_session_with_vault(&store_c, vault_c.clone(), caller, route, &ws_root_c, &ch, &app_id, &secret_val, domain, &ch_stop, extra_tools_c.clone());
-                                sleep_interruptible(3, &global_stop, &ch_stop);
+                                let _ = run_feishu_ws_session_with_vault(&store_c, vault_c.clone(), caller, route, &ws_root_c, &ch, &app_id, &secret_val, domain, &worker_stop, Some(&global_stop), extra_tools_c.clone());
+                                sleep_interruptible(3, &global_stop, &worker_stop);
                             }
                             "weixin" | "wechat" => {
                                 match poll_weixin_ilink_once_with_vault(&store_c, vault_c.as_deref(), caller, route, &ws_root_c, &ch, &secret_val, wx_timeout_ms, extra_tools_c.as_ref()) {
                                     Ok((_, next_ms)) => wx_timeout_ms = next_ms,
-                                    Err(err) if err.contains("-14") => sleep_interruptible(60, &global_stop, &ch_stop),
-                                    Err(_) => sleep_interruptible(3, &global_stop, &ch_stop),
+                                    Err(err) if err.contains("-14") => sleep_interruptible(60, &global_stop, &worker_stop),
+                                    Err(_) => sleep_interruptible(3, &global_stop, &worker_stop),
                                 }
                             }
                             _ => break,
                         }
                     }
                 });
+            if spawned.is_ok() {
+                guard.insert(ch_id, ActiveChannelWorker { stop: ch_stop, finished: ch_finished });
+            }
         }
     }
 
     pub fn stop_all(&self) {
         if let Ok(mut guard) = self.active.lock() {
-            for (_, stop) in guard.drain() {
-                stop.store(true, Ordering::Relaxed);
-            }
+            guard.retain(|_, worker| {
+                worker.stop.store(true, Ordering::Relaxed);
+                !worker.finished.load(Ordering::Acquire)
+            });
         }
     }
 }

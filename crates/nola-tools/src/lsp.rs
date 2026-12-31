@@ -216,32 +216,6 @@ fn is_binary_available(bin: &str) -> bool {
     false
 }
 
-/// Optional best-effort post-edit diagnostics collector.
-/// Returns `None` immediately when no LSP server binary is configured/installed for `path`'s
-/// extension, avoiding stalls on hosts without external language servers.
-pub fn collect_post_edit_diagnostics(ctx: &ToolContext, path: &Path) -> Option<Value> {
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let spec = detect_lsp_server(&ext)?;
-    if !is_binary_available(&spec.bin) {
-        return None;
-    }
-    ctx.lsp
-        .query_scoped(
-            &ctx.session_id,
-            &ctx.workspace_root,
-            path,
-            "diagnostics",
-            0,
-            0,
-            None,
-        )
-        .ok()
-}
-
 fn path_to_uri(path: &Path) -> String {
     url::Url::from_file_path(path)
         .map(|u| u.to_string())

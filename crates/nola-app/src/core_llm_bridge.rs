@@ -314,15 +314,17 @@ pub(crate) fn native_route(
         prompt_cache_key,
         capabilities,
         headers,
-        data_tier,
+        data_tier, generation: Default::default(),
     })
 }
 
 pub(crate) fn parse_generation(obj: &serde_json::Map<String, Value>) -> Result<GenerationParams, String> {
-    let generation: GenerationParams = obj.get("generation").filter(|v| !v.is_null())
-        .map(|v| serde_json::from_value(v.clone()))
-        .transpose().map_err(|e| format!("invalid generation parameters: {e}"))?
-        .unwrap_or_default();
+    obj.get("generation").filter(|v| !v.is_null()).map_or_else(|| Ok(GenerationParams::default()), generation_params)
+}
+
+pub(crate) fn generation_params(raw: &Value) -> Result<GenerationParams, String> {
+    let generation: GenerationParams = serde_json::from_value(raw.clone())
+        .map_err(|e| format!("invalid generation parameters: {e}"))?;
     if [generation.presence_penalty, generation.frequency_penalty].into_iter()
         .flatten().any(|v| !(-2.0..=2.0).contains(&v)) {
         return Err("sampling penalty outside -2..2".into());

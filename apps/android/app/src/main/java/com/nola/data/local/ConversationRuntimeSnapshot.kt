@@ -185,6 +185,10 @@ data class QueuedMessageItem(
     val content: String,
     val mode: String = "queue",
     val createdAtMs: Long = 0L,
+    /** The computer sends it by itself when its turn comes. */
+    val hostSend: Boolean = false,
+    /** Why the computer could not send it. */
+    val error: String? = null,
 )
 
 data class ConversationQueueResponse(
@@ -392,31 +396,25 @@ internal object ConversationRuntimeSnapshotDecoder {
     }
 
     internal fun decodeQueuedMessages(element: JsonElement?): List<QueuedMessageItem> =
-        (element as? JsonArray).orEmpty().mapNotNull { item ->
-            val q = item as? JsonObject ?: return@mapNotNull null
-            val id = q.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            QueuedMessageItem(
-                id = id,
-                content = q.str("content").orEmpty(),
-                mode = q.str("mode") ?: "queue",
-                createdAtMs = q.long("created_at_ms") ?: 0L,
-            )
-        }
+        (element as? JsonArray).orEmpty().mapNotNull(::decodeQueuedMessage)
+
+    private fun decodeQueuedMessage(element: JsonElement?): QueuedMessageItem? {
+        val q = element as? JsonObject ?: return null
+        val id = q.str("id")?.takeIf { it.isNotBlank() } ?: return null
+        return QueuedMessageItem(
+            id = id,
+            content = q.str("content").orEmpty(),
+            mode = q.str("mode") ?: "queue",
+            createdAtMs = q.long("created_at_ms") ?: 0L,
+            hostSend = q["host_send"] is JsonObject,
+            error = (q["error"] as? JsonObject)?.str("user_message")?.takeIf { it.isNotBlank() },
+        )
+    }
 
     internal fun decodeQueueResponse(element: JsonElement): ConversationQueueResponse {
         val obj = element as? JsonObject ?: JsonObject(emptyMap())
-        val itemObj = obj["item"] as? JsonObject
-        val item = itemObj?.let { q ->
-            val id = q.str("id")?.takeIf { it.isNotBlank() } ?: return@let null
-            QueuedMessageItem(
-                id = id,
-                content = q.str("content").orEmpty(),
-                mode = q.str("mode") ?: "queue",
-                createdAtMs = q.long("created_at_ms") ?: 0L,
-            )
-        }
         return ConversationQueueResponse(
-            item = item,
+            item = decodeQueuedMessage(obj["item"]),
             queuedMessages = decodeQueuedMessages(obj["queued_messages"]),
             cancelledActiveRun = obj.bool("cancelled_active") ?: obj.bool("cancelled_active_run") ?: false,
             removed = obj.bool("removed") ?: false,

@@ -299,12 +299,6 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     }
 }
 
-/// Dispatch binary files (magic-byte sniffing first, then extension) to native extractors;
-/// returns `None` for normal UTF-8 text.
-pub fn try_read_binary_document(path: &Path, page: Option<usize>, max_rows: usize) -> Option<ToolExecutionResult> {
-    read_with_options(path, page, max_rows, "", None)
-}
-
 pub(crate) fn read_with_options(
     path: &Path, page: Option<usize>, max_rows: usize, query: &str, image: Option<usize>,
 ) -> Option<ToolExecutionResult> {

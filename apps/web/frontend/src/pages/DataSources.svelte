@@ -12,7 +12,7 @@
     import { listV2ConversationKnowledge } from '../lib/v2Chat';
     import { searchKnowledge } from '../lib/chatKnowledge';
     import { memoryRecords, memoryView } from '../lib/memoryCenter';
-    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
+    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
@@ -73,8 +73,7 @@
             consider({ tagKey: 'data_sources.hub.tag.memory', title: (item.content || item.summary || '').trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'memory' });
         }
         for (const item of usage) {
-            const ts = Date.parse(item.usedAt);
-            consider({ tagKey: 'data_sources.hub.tag.data', title: (item.sourceTitle || item.purpose || item.sourceId).trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'usage' });
+            consider({ tagKey: 'data_sources.hub.tag.data', title: item.source_title.trim(), timestampMs: item.used_at_ms, tab: 'usage' });
         }
         for (const item of conversations) {
             const ts = Date.parse(item.updatedAt);
@@ -116,6 +115,9 @@
     const invalidFreshness = $derived(formError instanceof DataSourceError && formError.key === 'data_sources.error.invalid_freshness');
     const localPath = $derived(['localFile', 'localFolder', 'directory', 'sqlite', 'git'].includes(draft.kind));
     let disposed = false, editorVersion = 0, sourcesVersion = 0, usageVersion = 0, editorOpener: HTMLElement | undefined;
+    let addSourceButton = $state<HTMLElement>();
+    const noSources = $derived(sourcesLoaded && !sources.length && !sourcesError);
+    const noUsage = $derived(usageLoaded && !usage.length && !usageError);
     const sourceRead = latestRequest<DataSource[]>(), usageRead = latestRequest<SourceUsage[]>();
     const memoryRead = latestRequest<{ records: MemoryRecord[]; profile?: CoreProfileItem[] }>(), conversationRead = latestRequest<ConversationKnowledge[]>();
     const busy = $derived(!!operation || confirming);
@@ -213,13 +215,6 @@
         selectTab(item, true, knowledgeId); focusSection('overview');
         if (!pageLocation.key) window.scrollTo(0, 0);
     }
-    function tabKey(event: KeyboardEvent, index: number) {
-        if (event.altKey || event.ctrlKey || event.metaKey) return;
-        const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
-        if (next === null) return;
-        event.preventDefault(); selectTab(tabs[next]);
-        (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-    }
     function applyImapPreset(preset: typeof imapProviderPresets[number]) {
         if (!draft.name.trim()) draft.name = preset.label;
         draft.location = preset.host; draft.imapMailbox = preset.mailbox;
@@ -309,7 +304,7 @@
         dialog.close(); editorId = ''; existing = undefined; formError = undefined; ++editorVersion;
         draft = sourceDraft(); baseline = '';
         const opener = editorOpener; editorOpener = undefined;
-        void tick().then(() => { if (!disposed && pageLocation.active() && opener?.isConnected) opener.focus(); });
+        void tick().then(() => { if (!disposed && pageLocation.active()) (opener?.isConnected ? opener : addSourceButton)?.focus(); });
     }
     async function close(event?: Event) {
         event?.preventDefault(); if (busy) return;
@@ -385,13 +380,22 @@
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, viewportWidth <= 760 && tab === 'overview' ? 'shell.mobileInformation' : 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if addingMemory}<MemoryEditor onclose={() => { addingMemory = false; }} onrefresh={loadMemories} />{/if}
-{#snippet addSource()}<PageAction primary label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} onclick={() => edit()} />{/snippet}
+{#snippet addSource()}<PageAction primary labelled={noSources} label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} bind:element={addSourceButton} onclick={() => edit()} />{/snippet}
 {#snippet usageItems(records: SourceUsage[])}
     {#each records as record, index (`${record.id}:${index}`)}
-        <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
+        {@const sent = record.disclosed_to_cloud}
+        <article class="usage-row">
+            <span class="usage-icon" class:cloud={sent === true} class:local={sent === false}><PrototypeIcon name={sent === false ? 'offline' : sent ? 'cloud' : conceptIcons.sources} size={16} /></span>
+            <span class="usage-text">
+                <strong>{record.source_title}</strong>
+                <small>{t($locale, record.consumer === 'automation' ? 'securityPolicy.dataSources.usedInAutomation' : 'securityPolicy.dataSources.usedInChat')} · {relativeTime(record.used_at_ms, $locale)}</small>
+            </span>
+            {#if sent != null}<small class="usage-sent">{t($locale, sent ? 'securityPolicy.dataSources.sentToCloud' : 'securityPolicy.dataSources.stayedLocal')}</small>{/if}
+            {#if record.conversation_id}<a class="button" href={conversationHref(record.conversation_id)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}
+        </article>
     {:else}
         {#if !usageError}
-        <InformationEmpty icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
+        <InformationEmpty page icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
     {/each}
 {/snippet}
 {#if viewportWidth <= 760 && tab !== 'overview'}<div class="mobile-back information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
@@ -402,7 +406,7 @@
         {#if tab !== 'knowledge' && !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
     </div>
     <div class="page-actions">
-        {#if tab === 'sources'}{@render addSource()}
+        {#if tab === 'sources'}{#if !noSources}{@render addSource()}{/if}
         {:else if tab === 'memory'}{@render memoryActions?.()}
         {:else if viewportWidth <= 760 && tab === 'overview'}
             <ActionMenu icon="plus" raised label={t($locale, 'data_sources.hub.quick_add')}>
@@ -560,9 +564,9 @@
     {#if viewportWidth > 760}
     <div class="data-toolbar">
         <div class="tabs data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
-            {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={e => tabKey(e, index)}>{t($locale, tabLabel(item))}</button>{/each}
+            {#each tabs as item}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)}>{t($locale, tabLabel(item))}</button>{/each}
         </div>
-        {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{@render addSource()}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
+        {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{#if !noSources}{@render addSource()}{/if}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
     </div>
     {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth > 760 ? 'data-tab-knowledge' : undefined} hidden={tab !== 'knowledge'}>
@@ -575,7 +579,7 @@
     </div>
     <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
-        <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
+        {#if !noSources}<div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>{/if}
         {#if sources.length}<p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>{/if}
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if sourcesLoading && !sourcesLoaded}<p class="initial-load-status" role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
@@ -586,7 +590,7 @@
                 <article class="source">
                     <div class="source-heading">
                         <span class="icon-tile"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
-                        <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location">{source.location}</p></div>
+                        <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location"><bdi>{source.location}</bdi></p></div>
                         <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
                     </div>
                     <div class="source-foot">
@@ -606,7 +610,7 @@
                     </div>
                 </article>
             {:else}
-                {#if !sourcesError}<InformationEmpty icon={conceptIcons.sources} title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
+                {#if !sourcesError}<InformationEmpty page icon={conceptIcons.sources} title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')}>{@render addSource()}</InformationEmpty>{/if}
             {/each}
         {/if}
     </div>
@@ -616,18 +620,20 @@
                 readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = memories.filter(m => m.id !== id); }} />
         {/if}
     </div>
-    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth <= 760 ? 'data-usage-heading' : 'data-tab-usage'} hidden={tab !== 'usage'} aria-busy={usageLoading}>
-        <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
-        {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
+    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-usage" hidden={tab !== 'usage'} aria-busy={usageLoading}>
+        {#if !noUsage}
+            <div class="row between"><h2>{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
+            {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
+        {/if}
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if usageLoading && !usageLoaded}<p class="initial-load-status" role="status">{t($locale, 'activity.refreshing')}</p>{/if}
-        {#if usageLoaded}{@render usageItems(usage)}{/if}
+        {#if usageLoaded}<div class="usage-list">{@render usageItems(usage)}</div>{/if}
     </div>
 </div>
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
     {#if editorId}<form onsubmit={e => { e.preventDefault(); void mutate('save'); }} aria-busy={!!operation}>
-        <h2 id="source-editor-title">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
-        <div class="source-fields">
+        <h2 id="source-editor-title" class="dialog-head">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
+        <div class="source-fields dialog-body">
             <fieldset disabled={busy}>
                 <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
                 <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric"
@@ -650,14 +656,14 @@
                 {/if}
                 <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
                 {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="source-guidance">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
-                <label class="toggle-row"><input type="checkbox" role="switch" bind:checked={draft.cloud} /><span>{t($locale, 'securityPolicy.dataSources.allowCloud')}</span></label>
+                <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.cloud} />{t($locale, 'securityPolicy.dataSources.allowCloud')}</label></div>
                 <p class="source-guidance">{t($locale, 'securityPolicy.dataSources.cloudHint')}</p>
             </fieldset>
             {#if existing?.validationContract}
                 <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>
             {/if}
         </div>
-        <div class="source-footer">
+        <div class="dialog-foot">
             {#if formError}
                 <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>
             {:else if operation}
@@ -676,20 +682,20 @@
        controls on either side of it are interactive. */
     .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
-    .data-panel.card { border-radius: var(--panel-radius); border: 0; background: var(--group-bg); box-shadow: none; }
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .source:first-of-type { border-top: 0; padding-top: 6px; }
     .source .muted { font-variant-numeric: tabular-nums; }
+    .usage-row { display: flex; align-items: center; gap: 2px 11px; min-width: 0; padding-block: 10px; border-top: 1px solid var(--row-divider); }
+    .usage-row:first-of-type { border-top: 0; padding-top: 0; } .usage-row:last-of-type { padding-bottom: 0; }
+    .usage-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--composer-pill-bg); color: var(--muted); }
+    .usage-icon.cloud { color: var(--info); } .usage-icon.local { color: var(--success); }
+    .usage-text { display: grid; gap: 2px; min-width: 0; flex: 1; } .usage-text strong { overflow-wrap: anywhere; font-weight: 600; }
+    .usage-row small { color: var(--muted); font-size: var(--text-detail); font-variant-numeric: tabular-nums; } .usage-sent { flex: none; }
+    @media (max-width: 760px) { .usage-row { flex-wrap: wrap; } .usage-sent { order: 1; flex-basis: 100%; padding-inline-start: 41px; } }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
-    dialog { max-width: 720px; padding: 0; overflow: hidden; }
-    dialog form { --inset: clamp(16px, 4vw, 24px); max-height: calc(100dvh - 36px); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); gap: 0; }
-    dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
-    .source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow: auto; overscroll-behavior: contain; padding: 18px var(--inset); overflow-wrap: anywhere; }
-    .source-guidance { color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
-    .source-footer { display: grid; gap: 10px; padding: 12px var(--inset); border-top: 1px solid var(--row-divider); }
-    .source-footer .danger { margin-inline-end: auto; }
-    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+    /* A note belongs to the field above it. */
+    .source-guidance { color: var(--muted); margin-top: -8px; } .source-guidance:empty { display: none; } .switch-rows + .source-guidance { margin-top: -14px; }
     p { margin: 0; } .source h2 { font-size: 1rem; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: var(--text-detail); }
     .data-panel.card > .row.between h2 { font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; }

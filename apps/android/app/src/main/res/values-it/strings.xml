@@ -275,7 +275,6 @@
     <string name="models_inference_test_total">Totale: %1$d ms</string>
     <string name="models_inference_test_characters">Caratteri: %1$d</string>
     <string name="models_inference_test_start_local">Avvia questo modello locale prima di testarlo.</string>
-    <string name="models_official_models">Modelli ufficiali</string>
     <string name="models_configured_endpoint_models">Modelli configurati</string>
     <string name="models_local_models">Modelli locali</string>
     <string name="models_cloud_detail">Cloud · Endpoint compatibile con OpenAI</string>
@@ -370,9 +369,7 @@
     <string name="chat_error_host_permission_protocol">L\'host connesso utilizza un protocollo di autorizzazione non supportato. Aggiorna Nola prima di riconnetterti.</string>
     <string name="chat_hybrid_device_tools">Consenti all\'host di richiedere strumenti del dispositivo</string>
     <string name="chat_hybrid_device_tools_hint">Ogni richiesta richiede comunque approvazione. I risultati del dispositivo possono tornare solo a questa sessione host.</string>
-    <string name="chat_execution_device">Sul dispositivo</string>
     <string name="chat_execution_cloud">Cloud</string>
-    <string name="chat_execution_host">Host</string>
     <string name="chat_execution_hybrid">Host + Dispositivo</string>
     <string name="chat_hybrid_files">File selezionati</string>
     <string name="chat_hybrid_clipboard">Appunti</string>
@@ -491,8 +488,6 @@
     <string name="data_sources_records_count">%1$d record</string>
     <string name="data_sources_characters_count">%1$s caratteri</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Cloud</string>
-    <string name="data_sources_usage_local">Locale</string>
     <string name="data_sources_editor_add_title">Aggiungi origine dati</string>
     <string name="data_sources_editor_edit_title">Modifica origine dati</string>
     <string name="data_sources_editor_subtitle">È necessario un test riuscito prima che i dati possano entrare in una conversazione.</string>
@@ -715,20 +710,6 @@
     <string name="chat_model_defaults_entry">Impostazioni predefinite del modello</string>
     <string name="chat_model_defaults_scope">Le modifiche qui si applicano a ogni conversazione che utilizza questo modello.</string>
     <string name="chat_use_model_default">Usa impostazione predefinita del modello</string>
-    <string name="chat_unknown_title">Alcune operazioni hanno un risultato sconosciuto</string>
-    <string name="chat_unknown_detail">Queste operazioni potrebbero aver già avuto effetto. Il controllo dello stato non le esegue nuovamente.</string>
-    <string name="chat_unknown_pending">La decisione di ripristino non è confermata. Recupera la ricevuta originale prima di prendere un\'altra decisione.</string>
-    <string name="chat_unknown_receipt">Recupera ricevuta della decisione</string>
-    <string name="chat_unknown_reason">Motivo di questa decisione</string>
-    <string name="chat_unknown_review_retry">Rivedi rischio nuovo tentativo</string>
-    <string name="chat_unknown_block">Mantieni sconosciuto e chiudi come bloccata</string>
-    <string name="chat_unknown_independent">Altro lavoro è in sospeso. Questa attività non può ancora essere chiusa come bloccata.</string>
-    <string name="chat_unknown_confirm_title">Ripetere un\'operazione con risultato sconosciuto?</string>
-    <string name="chat_unknown_risk">Il tentativo precedente potrebbe aver già modificato file o sistemi esterni. Riprovare può ripetere tali modifiche e non può annullare il tentativo precedente.</string>
-    <string name="chat_unknown_authorize">Accetta il rischio e riprova</string>
-    <string name="chat_unknown_check">Verifica operazioni incerte</string>
-    <string name="chat_unknown_check_failed">Impossibile verificare lo stato di ripristino. Nessuna operazione è stata ritentata.</string>
-    <string name="chat_unknown_changed">Lo stato di ripristino è cambiato. Controlla lo stato attuale prima di decidere di nuovo.</string>
     <string name="canonical_reader_open">Apri nel lettore</string>
     <string name="canonical_reader_snapshot">Istantanea del testo al momento dell\'apertura. Riapri per vedere gli aggiornamenti.</string>
     <string name="room_latest">Messaggi più recenti</string>
@@ -792,7 +773,6 @@
     <string name="chat_edit_preserves_original">Questo messaggio e tutto ciò che segue verranno sostituiti nella stessa conversazione. La tua bozza di input viene conservata.</string>
     <string name="chat_save_resend">Salva e invia di nuovo</string>
     <string name="chat_message_copied">Copiato</string>
-    <string name="chat_resume_expert_message">Riprendi il messaggio originale dell\'esperto</string>
     <string name="expert_actions">Azioni per %1$s</string>
     <string name="expert_archive">Archivia</string>
     <string name="expert_restore">Ripristina</string>
@@ -816,10 +796,6 @@
     <string name="model_attempt_details">Dettagli tecnici</string>
     <string name="model_attempt_provider_field">Campo provider: %1$s</string>
     <string name="model_attempt_next_provider_field">Campo del provider successivo: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Consegna agli esperti confermata: %1$d/%2$d. Gli esperti rimanenti mantengono lo stesso intento di modifica.</string>
-    <string name="expert_host_check_original">Verifica la richiesta originale</string>
-    <string name="expert_host_awaiting_confirmation">In attesa di conferma. La richiesta originale e la bozza vengono conservate.</string>
-    <string name="expert_host_reopen_confirmation">In attesa di conferma. Controlla la richiesta originale per ripristinare la connessione locale.</string>
     <string name="chat_loading_conversation">Caricamento conversazione…</string>
     <string name="canonical_part_error">Questo passaggio non è riuscito.</string>
     <string name="canonical_message_owner_error">Questa risposta ha un proprietario della conversazione non valido e non può essere visualizzata.</string>
@@ -848,13 +824,6 @@
     <string name="models_reasoning_simple">Semplice</string>
     <string name="models_reasoning_medium">Medio</string>
     <string name="models_reasoning_complex">Complesso</string>
-    <string name="execution_scope_local">Gli strumenti vengono eseguiti localmente, utilizzando gli strumenti e i file disponibili su questo dispositivo.</string>
-    <string name="execution_scope_host">Gli strumenti e i file appartengono all\'Host selezionato; la connessione non concede autorizzazioni locali.</string>
-    <string name="execution_scope_child">Le attività secondarie hanno un contesto separato e restano entro i limiti delle autorizzazioni delegate.</string>
-    <string name="chat_unknown_blocked">L\'attività è chiusa come bloccata. L\'esito dell\'operazione precedente rimane sconosciuto.</string>
-    <string name="task_recovery_source_host">Questa attività appartiene a un Host. Verifica il ripristino sul relativo Host di origine; non è stata eseguita alcuna operazione locale.</string>
-    <string name="chat_unknown_close_detail">Chiudi questa attività come bloccata senza riprovare. L\'esecuzione esterna potrebbe essere ancora in corso; questa azione non annulla né conferma l\'operazione.</string>
-    <string name="task_recovery_none">Nessuna decisione di ripristino in sospeso per questa attività.</string>
     <string name="chat_awaiting_recovery">In attesa di ripristino</string>
     <string name="software_update_title">Aggiornamento software</string>
     <string name="software_update_check">Verifica aggiornamenti</string>
@@ -942,7 +911,6 @@
     <string name="expert_mention_needs_text">Scrivi cosa vorresti che facesse l\'esperto.</string>
     <string name="expert_mention_plain">Usa come testo semplice</string>
     <string name="expert_mention_upgrade_host">Aggiorna l\'Host connesso per menzionare gli esperti oppure invia testo normale.</string>
-    <string name="expert_executor_requires_host">Connettiti all\'host che esegue questo agente di codifica, quindi seleziona l\'esperto in una conversazione dell\'host.</string>
     <string name="chat_permission_install_github_skill">Scarica e attiva una Skill da %1$s per le chat future su questo telefono.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Collega il computer che esegue i tuoi plugin per usarli qui.</string>
@@ -1016,6 +984,7 @@
     <string name="inspector_focus_main_session">Focus attuale · Sessione principale</string>
     <string name="dispatch_title">Lavoro delegato</string>
     <string name="dispatch_continue_hint">Cosa dovrebbe succedere dopo?</string>
+    <string name="dispatch_action_failed">Azione sull\'area di lavoro non riuscita. Aggiorna e controlla lo stato Git.</string>
     <string name="inspector_delegation_title">Sessione principale e deleghe</string>
     <string name="inspector_delegation_running_total">%1$d in esecuzione · %2$d totali</string>
     <string name="inspector_delegation_total">%1$d totali</string>
@@ -1053,9 +1022,6 @@
     <string name="models_local_search_hint">Cerca modelli GGUF o incolla URL / owner/repo</string>
     <string name="models_local_search_empty">Nessun modello GGUF corrispondente trovato.</string>
     <string name="models_local_import_url">Scarica URL GGUF personalizzato</string>
-    <string name="expert_plain_text_only">I messaggi solo per esperti attualmente supportano solo testo semplice. Rimuovi gli allegati e riprova.</string>
-    <string name="expert_retrying_original_selection">Nuovo tentativo per questo messaggio con la selezione originale di esperti.</string>
-    <string name="expert_messages_unconfirmed">Impossibile confermare i messaggi dell\'esperto</string>
     <string name="chat_save_failed_detail">Salvataggio non riuscito: %1$s</string>
     <string name="common_open_link_failed">Impossibile aprire il collegamento o il file.</string>
     <string name="settings_system_language">Impostazioni lingua di sistema</string>
@@ -1107,10 +1073,6 @@
     <string name="host_roster_rename_title">Rinomina computer</string>
     <string name="host_roster_rename_label">Nome computer</string>
     <string name="host_time_just_now">Adesso</string>
-    <string name="host_time_minutes_ago">%1$dm fa</string>
-    <string name="host_time_hours_ago">%1$dh fa</string>
-    <string name="host_time_yesterday">Ieri</string>
-    <string name="host_time_days_ago">%1$dg fa</string>
     <string name="host_workspace_custom_path">Inserisci percorso personalizzato…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Applica</string>
@@ -1142,8 +1104,6 @@
     <string name="skill_github_install_action">Installa</string>
     <string name="skill_github_source_required">Inserisci un repository GitHub o un URL.</string>
     <string name="skill_github_installed_success">Competenza “%1$s” installata.</string>
-    <string name="expert_host_expert_worker_unavailable">Questo host non può eseguire questo esperto. Continua nella conversazione principale o passa a un host che supporta le attività degli esperti.</string>
-    <string name="expert_host_configuration_unavailable">Apri la libreria degli esperti e seleziona un modello disponibile per questo esperto. Quindi aggiungi di nuovo l\'esperto alla conversazione.</string>
     <string name="activity_tab_attention">Richiede attenzione</string>
     <string name="activity_section_attention">Richiede la tua attenzione</string>
     <string name="activity_section_running">In esecuzione ora</string>
@@ -1318,8 +1278,8 @@
     <string name="chat_error_select_conversation_first">Seleziona prima una conversazione</string>
     <string name="chat_error_select_model_first">Seleziona prima un modello</string>
     <string name="chat_error_select_model_before_starting">Seleziona un modello prima di iniziare</string>
+    <string name="automation_error_no_default_model">Scegli prima un modello predefinito, così le attività possono essere eseguite in background</string>
     <string name="chat_error_config_changed">La configurazione della conversazione è cambiata. Ricarica prima di inviare; la tua bozza è conservata.</string>
-    <string name="chat_error_waiting_execution_resource">In attesa della risorsa di esecuzione del dispositivo.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">In attesa della risorsa di esecuzione del dispositivo. La tua bozza è conservata.</string>
     <string name="chat_conversation_copy_title">%1$s (copia)</string>
     <string name="chat_error_permission_denied">Autorizzazione negata dall\'utente o dal sistema</string>
@@ -1347,7 +1307,8 @@
     <string name="chat_queue_send">Metti il messaggio in coda</string>
     <string name="chat_queue_steer_now">Invia ora</string>
     <string name="chat_queue_interrupt_send">Interrompi e invia</string>
-    <string name="chat_queue_stale">La coda è cambiata. L\'invio automatico è in pausa. Controlla i messaggi in coda.</string>
+    <string name="chat_queue_paused">Coda in pausa · %1$d</string>
+    <string name="chat_queue_stale">Non inviato: la coda è appena cambiata altrove. Controllala e riprova.</string>
     <string name="chat_queue_remove">Rimuovi dalla coda</string>
     <string name="models_subagent_routing_title">Modelli subagente</string>
     <string name="models_subagent_routing_subtitle">I subagenti utilizzano il modello di chat attuale per impostazione predefinita. Modifica solo le opzioni che richiedono un modello diverso.</string>
@@ -1378,8 +1339,6 @@
     <string name="activity_tab_running">In esecuzione</string>
     <string name="activity_tab_automation">Automazione</string>
     <string name="activity_section_briefings">Risultati esecuzione</string>
-    <string name="activity_tag_briefing">Briefing</string>
-    <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Impossibile aggiornare la coda. Aggiorna e riprova.</string>
     <string name="bot_context_title">Ultimo contesto del Bot</string>
     <string name="bot_context_trimmed">Compatto</string>

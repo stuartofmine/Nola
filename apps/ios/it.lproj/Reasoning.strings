@@ -1,6 +1,6 @@
 /* it Localizations for Nola */
 "reasoning.effort.title" = "Intensità di ragionamento";
-"reasoning.effort.automatic" = "Predefinito del provider";
+"reasoning.effort.automatic" = "Predefinito";
 "reasoning.effort.none" = "Nessuno";
 "reasoning.effort.minimal" = "Minimale";
 "reasoning.effort.low" = "Basso";

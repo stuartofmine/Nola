@@ -3,17 +3,14 @@
 //! parallel multi-expert fan-out (`std::thread::scope`), and SSRF-safe remote peer delegation.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
 
 use nola_engine::{
     AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
 };
 use nola_store::{Store, DEFAULT_MAX_EVENTS_PER_SCOPE};
-use nola_tools::web::resolve_and_validate_public_url;
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, AgentRoom, CapabilityDomain, ExpertPeer, FrozenSystemBlock, HostCapabilities,
@@ -30,7 +27,6 @@ use crate::ModulesSuite;
 pub const KIND_EXPERT: &str = "expert_peer";
 pub const KIND_ROOM: &str = "agent_room";
 pub const KIND_ROOM_PARTICIPANTS: &str = "room_participant_state";
-const MAX_REMOTE_PEER_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
 impl ModulesSuite {
     /// Apply one expert edit and advance its directory revision in the same transaction.
@@ -533,47 +529,6 @@ pub fn list_active_room_experts(store: &Store, room: &AgentRoom) -> Vec<ExpertPe
         .filter(|e| room.participant_expert_ids.contains(&e.id))
         .filter(|e| states.get(&e.id).map(String::as_str) != Some("deactivated"))
         .collect()
-}
-
-/// Delegate a room expert turn to a remote HTTP peer with full DNS-pinned SSRF validation.
-pub fn delegate_remote_expert_peer(
-    endpoint: &str,
-    token: Option<&str>,
-    request: &Value,
-) -> Result<Value, String> {
-    let (parsed, host, addrs) = resolve_and_validate_public_url(endpoint)?;
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(&host, &addrs)
-        .user_agent("Nola/2.0")
-        .build()
-        .map_err(|e| format!("failed to build remote peer client: {e}"))?;
-    let mut req = client.post(parsed).json(request);
-    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(tok);
-    }
-    let resp = req
-        .send()
-        .map_err(|e| format!("remote peer request failed: {e}"))?;
-    let status = resp.status();
-    let mut buf = Vec::new();
-    resp.take(MAX_REMOTE_PEER_RESPONSE_BYTES)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("failed to read remote peer response: {e}"))?;
-    if !status.is_success() {
-        let snippet = String::from_utf8_lossy(&buf);
-        return Err(format!(
-            "remote peer returned HTTP {}: {}",
-            status.as_u16(),
-            snippet.chars().take(240).collect::<String>()
-        ));
-    }
-    Ok(serde_json::from_slice(&buf).unwrap_or_else(|_| {
-        json!({
-            "content": String::from_utf8_lossy(&buf).into_owned()
-        })
-    }))
 }
 
 /// Select experts inside a room based on explicit `target_recipient` (`--to`) or `@mentions`.

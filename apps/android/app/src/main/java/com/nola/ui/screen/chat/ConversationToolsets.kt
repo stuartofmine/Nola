@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.nola.ui.components.NolaMenu
 import com.nola.R
 import com.nola.data.local.ToolsetDef
 import com.nola.ui.screen.intelligence.localizedTitle
@@ -83,7 +84,7 @@ internal fun ConversationAccessMenu(
             }
         }
     }
-    DropdownMenu(
+    NolaMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = Modifier.widthIn(max = 296.dp),

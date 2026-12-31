@@ -299,7 +299,7 @@ pub(crate) fn external_backend_route(
         reasoning_effort,
         prompt_cache_key: None,
         headers: Default::default(),
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
     }
 }
 
@@ -419,7 +419,7 @@ fn build_external_agent_history_prompt(
 /// Execute an external agent backend turn (`codex`, `claude_code`, `antigravity`, `opencode`)
 /// with canonical session-id persistence, usage recording, and `AgentEvent` forwarding.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_external_agent_as_engine_turn<F, S>(
+pub(crate) fn run_external_agent_as_engine_turn<F>(
     store: &Store,
     conv_id: &str,
     backend: &str,
@@ -428,16 +428,13 @@ pub(crate) fn run_external_agent_as_engine_turn<F, S>(
     workspace: &Path,
     model: Option<&str>,
     reasoning_effort: Option<&str>,
-    external_session_id: Option<&str>,
     permissions: &crate::agent_permissions::AgentPermissions,
     cancel: &Arc<AtomicBool>,
     emit_turn_completed: bool,
     mut on_event: F,
-    mut on_session_started: S,
 ) -> Result<(AgentRunResult, Option<String>), AgentError>
 where
     F: FnMut(AgentEvent),
-    S: FnMut(&str),
 {
     crate::execution_backends::hydrate_external_provider_env_policies(store);
     let chosen_model = crate::execution_backends::turn_model(backend, model);
@@ -485,10 +482,15 @@ where
         model: initial_model,
     });
 
-    // Core follows the agent through edits and lost conversations. What a client noted counts only for a
-    // chat from before Core did.
-    let (mut session, last_synced_seq) = store.agent_session(conv_id, backend)?
-        .unwrap_or_else(|| (external_session_id.and_then(nola_store::AgentSession::whole), 0));
+    // Core follows the agent through edits and lost conversations. A chat from before Core did has the
+    // session that its client noted.
+    let (mut session, last_synced_seq) = match store.agent_session(conv_id, backend)? {
+        Some(known) => known,
+        None => {
+            let meta = store.get_kv(&crate::web_api::session_meta_key(conv_id))?.unwrap_or_default();
+            (meta["externalExecutionSessions"][backend].as_str().and_then(nola_store::AgentSession::whole), 0)
+        }
+    };
     let seen_seq = store.latest_event_sequence(conv_id).unwrap_or(0);
 
     let mut effective_prompt = build_external_agent_history_prompt(
@@ -600,7 +602,6 @@ where
                 crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
                     recorder.session(&sid);
                     let _ = store.remember_agent_session(conv_id, backend, &sid, last_synced_seq, seen_seq, None);
-                    on_session_started(&sid);
                 }
                 crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
                     if reported_model.is_none() {
@@ -870,6 +871,7 @@ where
                 &live_ws,
                 tool_name,
                 args,
+                reason,
             );
         }
         on_resolved(&req_id, tool_name, decision, timed_out_or_cancelled);
@@ -1086,8 +1088,8 @@ impl ChatAgent {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_agent_turn_in_terminal(
     store: &Store, conv_id: &str, agent: &ChatAgent, prompt: &str, asked: &str, workspace: &Path,
-    external_session_id: Option<&str>, run_cfg: AgentRunConfig, questions: Option<UserInputCallback>,
-    expert: Option<(&str, &str)>, emit_turn_completed: bool, mut on_event: impl FnMut(AgentEvent),
+    run_cfg: AgentRunConfig, questions: Option<UserInputCallback>, expert: Option<(&str, &str)>,
+    emit_turn_completed: bool, mut on_event: impl FnMut(AgentEvent),
 ) -> Result<AgentRunResult, AgentError> {
     let cancel = run_cfg.cancel;
     let effort = crate::runtime_state::normalize_reasoning_effort(run_cfg.route.reasoning_effort.as_deref());
@@ -1098,8 +1100,8 @@ pub(crate) fn run_agent_turn_in_terminal(
     record.begin_turn(conv_id, nola_types::new_id(), agent.id.clone(), Arc::clone(&cancel));
     let run = run_external_agent_as_engine_turn(
         store, conv_id, &agent.id, prompt, if run_cfg.auto_recall_memory { asked } else { "" }, workspace,
-        agent.model.as_deref(), effort.as_deref(), external_session_id, &permissions, &cancel, emit_turn_completed,
-        |event| { record.apply_event(conv_id, &event); on_event(event); }, |_| {},
+        agent.model.as_deref(), effort.as_deref(), &permissions, &cancel, emit_turn_completed,
+        |event| { record.apply_event(conv_id, &event); on_event(event); },
     );
     let (model, reply, status) = match &run {
         Ok((res, model)) => (model.as_deref(), record.finish_turn_ok(conv_id, &res.final_text, res.usage.clone(), res.cancelled),

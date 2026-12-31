@@ -10,10 +10,45 @@ struct MacExpertChildPresentation: Identifiable {
     var id: String { parentID + ":" + child.id + ":" + (remoteIdentity ?? String(describing: sourceID)) }
 }
 
+/// Reads one expert conversation from this Mac, or from the host the conversation was copied from.
+struct MacExpertHistorySource {
+    let repository: MacCanonicalConversationRepository
+    let remoteHost: any MacRemoteAgentRunning
+    var databaseURL: URL { repository.databaseURL }
+
+    private func target(childID: String, source: AppleConversationSourceOwner) throws -> MacRemoteSubmissionTarget? {
+        guard try repository.conversationSourceOwner(conversationID: childID) == source else { throw MacApplicationPortError.invalidResponse }
+        switch source {
+        case .local: return nil
+        case .unavailable: throw MacApplicationPortError.invalidResponse
+        case .remote(let hostID, let epoch):
+            let target = try remoteHost.captureSubmissionTarget()
+            guard target.configuration.expectedHostID == hostID else { throw MacApplicationPortError.invalidResponse }
+            return MacRemoteSubmissionTarget(configuration: target.configuration, clientID: target.clientID, expectedSourceStoreEpoch: epoch)
+        }
+    }
+    func uiChanges(childID: String, source: AppleConversationSourceOwner, identity: AppleUISurfaceIdentity, baseRevision: UInt64?) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> {
+        guard identity.owner.conversation_id == childID else { throw MacApplicationPortError.invalidResponse }
+        if let target = try target(childID: childID, source: source) {
+            return try await remoteHost.readUISurfaceChanges(identity: identity, baseRevision: baseRevision, target: target)
+        }
+        let database = databaseURL
+        return try await Task.detached { try MacApplicationPort.pooled(databaseURL: database).readUISurfaceChanges(identity: identity, baseRevision: baseRevision) }.value
+    }
+    func uiRevision(childID: String, source: AppleConversationSourceOwner, reference: AppleUISurfaceReference) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? {
+        guard reference.identity.owner.conversation_id == childID else { throw MacApplicationPortError.invalidResponse }
+        if let target = try target(childID: childID, source: source) {
+            return try await remoteHost.readUISurfaceRevision(reference, target: target)
+        }
+        let database = databaseURL
+        return try await Task.detached { try MacApplicationPort.pooled(databaseURL: database).readUISurfaceRevision(identity: reference.identity, revision: reference.revision) }.value
+    }
+}
+
 /// The existing canonical transcript reader, without a composer or execution actions.
 struct MacExpertChildHistoryView: View {
     let presentation: MacExpertChildPresentation
-    let execution: MacRoomExecutionService?
+    let source: MacExpertHistorySource?
     var remoteRead: ((Int64?) async throws -> MacExpertChildHistoryReader.Page)? = nil
     var remoteText: ((MacAssistantJournalCursor) async throws -> String?)? = nil
     let continueInParent: () async throws -> Void
@@ -42,15 +77,14 @@ struct MacExpertChildHistoryView: View {
                     hasEarlierStoredMessages: reader.hasMore, isLoadingHistoryPage: reader.isLoading,
                     onLoadEarlierHistory: { Task { await reader.load(earlier: true) } },
                     readUIChanges: { identity, revision in
-                        guard presentation.remoteIdentity == nil, let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
-                        return try await execution.readHistoryUIChanges(childID: presentation.child.id, source: source, identity: identity, baseRevision: revision)
+                        guard presentation.remoteIdentity == nil, let owner = reader.sourceOwner, let source else { throw MacApplicationPortError.invalidResponse }
+                        return try await source.uiChanges(childID: presentation.child.id, source: owner, identity: identity, baseRevision: revision)
                     },
                     readUIRevision: { reference in
-                        guard presentation.remoteIdentity == nil, let source = reader.sourceOwner, let execution else { throw MacApplicationPortError.invalidResponse }
-                        return try await execution.readHistoryUIRevision(childID: presentation.child.id, source: source, reference: reference)
+                        guard presentation.remoteIdentity == nil, let owner = reader.sourceOwner, let source else { throw MacApplicationPortError.invalidResponse }
+                        return try await source.uiRevision(childID: presentation.child.id, source: owner, reference: reference)
                     },
-                    readLocalSource: { presentation.remoteIdentity == nil && reader.sourceOwner == .local }, permitsFollowupUIActions: false,
-                    sourceAuthors: reader.sourceAuthors)
+                    readLocalSource: { presentation.remoteIdentity == nil && reader.sourceOwner == .local }, permitsFollowupUIActions: false)
                     .environment(\.macTranscriptReadOnly, true)
                     .overlay {
                         if reader.messages.isEmpty && !reader.isLoading && reader.error == nil {
@@ -95,8 +129,7 @@ struct MacExpertChildHistoryView: View {
                     await value.load()
                     return
                 }
-                guard let execution else { error = String(localized: "Expert history is unavailable"); return }
-                let database = execution.historyDatabaseURL
+                guard let database = source?.databaseURL else { error = String(localized: "Expert history is unavailable"); return }
                 let parent = presentation.parentID, child = presentation.child.id
                 let value = MacExpertChildHistoryReader(parentID: parent, childID: child, databaseURL: database) { before in
                     try await Task.detached {
@@ -124,7 +157,6 @@ struct MacExpertChildHistoryView: View {
     private var room: (id: String, revision: Int64)?
     private var before: Int64?
     private(set) var messages: [MacChatMessage] = []
-    private(set) var sourceAuthors: [String: String] = [:]
     private(set) var sourceOwner: AppleConversationSourceOwner?
     private(set) var hasMore = false
     private(set) var isLoading = false
@@ -167,25 +199,12 @@ struct MacExpertChildHistoryView: View {
                 }.value
             }
             guard generation == token, !Task.isCancelled else { return }
-            let authors = try Self.authors(page.expertExchanges, parentID: parentID, childID: childID,
-                userMessageIDs: Set(page.window.projection.messages.filter { $0.role == .user }.map(\.messageID)))
             if earlier {
                 guard Set(messages.map(\.id)).isDisjoint(with: projected.map(\.id)) else { throw MacApplicationPortError.invalidResponse }
-                messages = projected + messages; sourceAuthors.merge(authors) { old, _ in old }
-            } else { messages = projected; sourceAuthors = authors }
+                messages = projected + messages
+            } else { messages = projected }
             sourceOwner = page.sourceOwner; room = (page.roomID, page.roomRevision)
             before = page.window.beforeOrdinal; hasMore = page.window.hasMore
         } catch { if generation == token && !Task.isCancelled { self.error = error.localizedDescription } }
-    }
-    static func authors(_ exchanges: [AppleExpertPeerView], parentID: String, childID: String, userMessageIDs: Set<String>) throws -> [String: String] {
-        var result: [String: String] = [:]
-        for exchange in exchanges {
-            let messageID = exchange.exchangeID + ":user"
-            guard exchange.version == 1, exchange.parentConversationID == parentID,
-                  exchange.target.context_conversation_id == childID, userMessageIDs.contains(messageID),
-                  result[messageID] == nil else { throw MacApplicationPortError.invalidResponse }
-            result[messageID] = exchange.displayName(for: exchange.source) ?? (exchange.source.isMainAgent ? "Nola" : String(localized: "Expert"))
-        }
-        return result
     }
 }

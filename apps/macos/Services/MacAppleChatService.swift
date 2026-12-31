@@ -195,58 +195,17 @@ nonisolated struct MacRemoteModelOption: Hashable, Identifiable, Sendable {
     var id: String { profileID }
 }
 
-nonisolated struct MacRemoteModelFallback: Hashable, Sendable {
-    let profileID: String; let endpointName: String; let endpoint: String; let apiKey: String; let model: String
-}
-
-nonisolated struct MacRemoteModelRoutePlan: Sendable {
-    let primary: MacAppleChatConfiguration
-    let fallbacks: [MacRemoteModelFallback]
-}
-
 nonisolated enum MacRemoteModelRoutingError: LocalizedError {
-    case allConfiguredModelsCoolingDown, selectedModelUnavailable, invalidDefaultConfiguration
+    case selectedModelUnavailable, invalidDefaultConfiguration
     var errorDescription: String? {
         switch self {
-        case .allConfiguredModelsCoolingDown: return String(localized: "All configured chat models are temporarily unavailable. Check their quota status in Model Center.")
         case .selectedModelUnavailable: return String(localized: "The selected chat model is unavailable. Choose a model or restore the default in the model menu.", table: "ModelCenter")
         case .invalidDefaultConfiguration: return String(localized: "The default chat model configuration is invalid. Reset it in Model Center.", table: "ModelCenter")
         }
     }
 }
 
-nonisolated enum MacRemoteQuotaFailurePolicy {
-    static func exhaustedQuotaResetDate(from detail: String) -> Date? {
-        guard let start = detail.firstIndex(of: "{"),
-              let data = String(detail[start...]).data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        let remaining = findValue(in: root, keys: ["X-RateLimit-Remaining", "x-ratelimit-remaining", "remaining"])
-        let isExhausted = (remaining as? NSNumber)?.intValue == 0 || (remaining as? String) == "0"
-        guard isExhausted, let reset = findValue(in: root, keys: ["X-RateLimit-Reset", "x-ratelimit-reset", "reset"]) else { return nil }
-        let milliseconds = (reset as? NSNumber)?.doubleValue ?? (reset as? String).flatMap(Double.init)
-        guard let milliseconds, milliseconds > 0 else { return nil }
-        return Date(timeIntervalSince1970: milliseconds > 10_000_000_000 ? milliseconds / 1_000 : milliseconds)
-    }
-
-    static func failedCandidateIndex(from detail: String) -> Int {
-        guard let range = detail.range(of: "attempt="),
-              let attempt = Int(detail[range.upperBound...].prefix { $0.isNumber }) else { return 0 }
-        return max(0, attempt - 2)
-    }
-
-    private static func findValue(in value: Any, keys: Set<String>) -> Any? {
-        if let object = value as? [String: Any] {
-            for key in keys { if let found = object[key] { return found } }
-            for child in object.values { if let found = findValue(in: child, keys: keys) { return found } }
-        } else if let array = value as? [Any] {
-            for child in array { if let found = findValue(in: child, keys: keys) { return found } }
-        }
-        return nil
-    }
-}
-
 struct MacAppleChatConfiguration: Sendable {
-    var profileRevision: Int64? = nil
     var wireProtocol: MacModelWireProtocol = .chatCompletions
     var siwcProfile: MacSiwcProfileSelection? = nil
     var parameters: ModelParameters = .webAlignedCloudDefaults
@@ -286,7 +245,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
     private static let provider = "openai-compatible"
     private static let runtime = "remote"
     private static let schemaVersion = 1
-    private static let healthSettingKey = "mac.remote-model.health.v1"
     private let keychainService = "com.gaojc.Nola.mac.chat-model"
     private let applicationPort: MacApplicationPort
     private let ephemeralCredentialDatabase: URL
@@ -298,63 +256,14 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
         self.credentialReader = credentialReader
     }
 
-    func captureRunCredential(profileID: String, endpoint: String, model: String, apiKey: String, wireProtocol: MacModelWireProtocol) throws -> MacRunModelCredential {
-        let credential = try currentRunCredential(profileID: profileID)
-        guard credential.endpoint == endpoint, credential.model == model, credential.wireProtocol == wireProtocol,
-              credential.secretDigest == MacRunModelCredential.digest(apiKey) else { throw MacLocalAgentResumeError.credentialUnavailable }
-        return credential
-    }
-
-    func validateRunCredential(_ frozen: MacRunModelCredential) throws {
-        guard try currentRunCredential(profileID: frozen.profileID) == frozen else { throw MacLocalAgentResumeError.credentialUnavailable }
-    }
-
     func validateSiwcProfile(_ selected: MacSiwcProfileSelection) throws {
         guard let profile = try applicationPort.modelProfile(selected.profileID),
               profile.provider == "nola-chatgpt", profile.runtime == Self.runtime,
               profile.revision == selected.revision, profile.enabled, profile.deletedAtMs == nil,
               let source = decodeSource(profile.sourceJSON), source.wireProtocol == .siwcResponses,
               source.connectionID != nil, source.accountID != nil, source.endpointEnabled, source.modelEnabled else {
-            throw MacLocalAgentResumeError.credentialUnavailable
+            throw MacLocalCredentialError.unavailable
         }
-    }
-
-    func resolveColdRunCredential(profileID: String) throws -> (MacRunModelCredential, String) {
-        let credential = try currentRunCredential(profileID: profileID)
-        let secret: String?
-        if credential.account.hasPrefix("account:") {
-            secret = try MacModelConnectionService(application: applicationPort).credential(
-                connectionID: credential.endpointID, endpoint: credential.endpoint, wireProtocol: credential.wireProtocol.rawValue).secret
-        } else {
-            secret = try credential.account.isEmpty ? "" : readAPIKey(account: credential.account)
-        }
-        guard let secret, MacRunModelCredential.digest(secret) == credential.secretDigest else { throw MacLocalAgentResumeError.credentialUnavailable }
-        return (credential, secret)
-    }
-
-    private func currentRunCredential(profileID: String) throws -> MacRunModelCredential {
-        try applicationPort.prepare()
-        guard let profile = try applicationPort.listModelProfiles().first(where: { $0.id == profileID }),
-              profile.deletedAtMs == nil, profile.enabled, profile.provider == Self.provider, profile.runtime == Self.runtime,
-              let source = decodeSource(profile.sourceJSON), source.endpointEnabled, source.modelEnabled,
-              source.wireProtocol != .siwcResponses, let endpoint = URL(string: source.baseURL)?.absoluteString else {
-            throw MacLocalAgentResumeError.credentialUnavailable
-        }
-        let managedCredential = try source.connectionID.map {
-            try MacModelConnectionService(application: applicationPort).credential(
-                connectionID: $0, endpoint: source.baseURL, wireProtocol: (source.wireProtocol ?? .chatCompletions).rawValue)
-        }
-        let account = managedCredential?.reference ?? source.credentialAccount ?? keychainAccount(endpointID: source.endpointID)
-        let secret: String
-        if let managedCredential { secret = managedCredential.secret }
-        else if account.isEmpty { secret = "" }
-        else {
-            guard let value = try readAPIKey(account: account) else { throw MacLocalAgentResumeError.credentialUnavailable }
-            secret = value
-        }
-        return MacRunModelCredential(profileID: profileID, endpointID: source.endpointID, account: account, endpoint: endpoint,
-                                     model: profile.modelName, wireProtocol: source.wireProtocol ?? .chatCompletions,
-                                     secretDigest: MacRunModelCredential.digest(secret))
     }
 
     func endpoints() -> [MacRemoteEndpointConfiguration] { (try? endpointsThrowing()) ?? [] }
@@ -451,48 +360,6 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
         }
     }
 
-    func routePlan(preferredModel requestedModel: String?, for capability: MacRemoteModelCapability = .chat, now: Date = .now) -> MacRemoteModelRoutePlan? {
-        try? routePlanThrowing(preferredModel: requestedModel, for: capability, now: now)
-    }
-
-    func routePlanThrowing(preferredModel requestedModel: String?, for capability: MacRemoteModelCapability = .chat, now: Date = .now) throws -> MacRemoteModelRoutePlan? {
-        let candidates = configuredModels(for: capability)
-        guard let preferred = try resolvePrimary(requestedModel, candidates: candidates, capability: capability) else { return nil }
-        let healthy = candidates.filter { unavailableUntil(profileID: $0.profileID) <= now }
-        guard healthy.contains(where: { $0.profileID == preferred.profileID }) else { throw MacRemoteModelRoutingError.allConfiguredModelsCoolingDown }
-        let ordered = [preferred] + healthy.filter { $0.profileID != preferred.profileID }
-        guard let primary = try configuration(for: preferred) else { return nil }
-        if primary.wireProtocol == .siwcResponses { return MacRemoteModelRoutePlan(primary: primary, fallbacks: []) }
-        let primaryParameters = try? AppleJSONCodec.sortedKeysEncoder.encode(primary.parameters)
-        let fallbacks = ordered.dropFirst().compactMap { option -> MacRemoteModelFallback? in
-            guard let configuration = try? configuration(for: option),
-                  let candidateParameters = try? AppleJSONCodec.sortedKeysEncoder.encode(configuration.parameters),
-                  let primaryParameters,
-                  configuration.wireProtocol == primary.wireProtocol,
-                  configuration.executionCapabilities == primary.executionCapabilities,
-                  configuration.reasoning == primary.reasoning,
-                  candidateParameters == primaryParameters else { return nil }
-            return MacRemoteModelFallback(
-                profileID: option.profileID, endpointName: configuration.endpointName ?? configuration.baseURL.host ?? option.endpointName,
-                endpoint: configuration.baseURL.absoluteString, apiKey: configuration.apiKey, model: configuration.model
-            )
-        }
-        return MacRemoteModelRoutePlan(primary: primary, fallbacks: fallbacks)
-    }
-
-    func markQuotaExhausted(profileID: String, until resetDate: Date) {
-        guard !profileID.isEmpty, resetDate > .now else { return }
-        var health = healthRecords()
-        health[profileID] = Int64(resetDate.timeIntervalSince1970 * 1_000)
-        guard let data = try? AppleJSONCodec.encoder.encode(health), let json = String(data: data, encoding: .utf8) else { return }
-        _ = try? applicationPort.putProductSetting(key: Self.healthSettingKey, valueJSON: json, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-    }
-
-    func unavailableUntil(profileID: String) -> Date {
-        Date(timeIntervalSince1970: TimeInterval(healthRecords()[profileID] ?? 0) / 1_000)
-    }
-
     private func configuration(for option: MacRemoteModelOption) throws -> MacAppleChatConfiguration? {
         let profiles = try decodedProfilesThrowing()
         guard let record = profiles.first(where: { $0.profile.id == option.profileID }) else { throw ConfigurationError.invalidModel }
@@ -510,7 +377,7 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
                 profileID: record.profile.id, endpointID: source.endpointID, endpointName: source.endpointName, baseURL: base,
                 apiKey: secret, model: record.profile.modelName, contextWindowTokens: parameters.maxContextLength, capabilities: Set(source.capabilities)
             )
-            cfg.profileRevision = record.profile.revision; cfg.wireProtocol = wire; cfg.siwcProfile = selection
+            cfg.wireProtocol = wire; cfg.siwcProfile = selection
             cfg.executionCapabilities = capabilities; cfg.executionCapabilities.reasoningSummarySupported = source.reasoningSummarySupported
             cfg.reasoning = source.reasoning; cfg.reasoning?.responses = wire.usesResponsesTransport; cfg.parameters = parameters
             return cfg
@@ -525,18 +392,10 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
             profileID: option.profileID, endpointID: option.endpointID, endpointName: option.endpointName, baseURL: baseURL,
             apiKey: endpoint.apiKey, model: option.modelName, contextWindowTokens: parameters.maxContextLength, capabilities: option.capabilities
         )
-        cfg.profileRevision = record.profile.revision; cfg.reasoning = model.reasoning
+        cfg.reasoning = model.reasoning
         cfg.executionCapabilities = executionCapabilities; cfg.executionCapabilities.reasoningSummarySupported = model.reasoningSummarySupported
         cfg.wireProtocol = endpoint.wireProtocol; cfg.parameters = parameters
         return cfg
-    }
-
-    private func healthRecords() -> [String: Int64] {
-        guard let setting = try? applicationPort.productSetting(key: Self.healthSettingKey),
-              let value = setting.valueJSON.data(using: .utf8),
-              let decoded = try? AppleJSONCodec.decoder.decode([String: Int64].self, from: value) else { return [:] }
-        let now = Int64(Date().timeIntervalSince1970 * 1_000)
-        return decoded.filter { $0.value > now }
     }
 
     func replaceEndpoints(_ input: [MacRemoteEndpointConfiguration], parametersByModelID: [String: ModelParameters] = [:], expectedRevisions: [String: Int64]? = nil) throws {

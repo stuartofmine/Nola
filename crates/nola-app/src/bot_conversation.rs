@@ -349,7 +349,8 @@ pub(crate) fn latest(
     let id = resolve_canonical_session_id(store, raw_id);
     let bot =
         bound_bot(store, &id).ok_or(("not_found", "Bot conversation not found".to_owned()))?;
-    if mobile && (!bot.enabled || !bot.mobile_accessible) {
+    let via_handoff = crate::continuity::holds_active_handoff(store, &id);
+    if mobile && (!bot.enabled || (!via_handoff && !bot.mobile_accessible)) {
         return Err(("forbidden", "Bot unavailable".to_owned()));
     }
     let saved = store
@@ -357,6 +358,59 @@ pub(crate) fn latest(
         .storage_err()?
         .filter(|v| v["conversation_id"] == id && v["bot_id"] == bot.id);
     Ok(json!({"context":saved.map(|v| v["context"].clone())}))
+}
+
+pub(crate) fn turn_bot_access_error(
+    store: &Store,
+    conversation_id: &str,
+    paired_mobile: bool,
+    via_handoff: bool,
+    lang: crate::tui::i18n::TuiLocale,
+) -> Option<(&'static str, &'static str)> {
+    let bot = conversation_bot_record(store, conversation_id)?;
+    if !bot.enabled {
+        return Some((
+            "bot_paused",
+            lang.pick([
+                "This Bot is paused. Resume it on the host to continue.",
+                "该 Bot 已暂停，请在宿主机恢复后再继续。",
+                "此 Bot 已暫停，請在主機恢復後再繼續。",
+                "この Bot は一時停止中です。ホストで再開してから続けてください。",
+                "이 Bot은 일시 중지되었습니다. 호스트에서 재개한 뒤 계속하세요.",
+                "Dieser Bot ist pausiert. Setze ihn auf dem Host fort, um weiterzumachen.",
+                "Este Bot está en pausa. Reanúdalo en el host para continuar.",
+                "Ce Bot est en pause. Reprenez-le sur l’hôte pour continuer.",
+                "Этот Bot приостановлен. Возобновите его на хосте, чтобы продолжить.",
+                "Este Bot está pausado. Retome-o no host para continuar.",
+                "هذا البوت متوقف مؤقتًا. استأنفه على الجهاز المضيف للمتابعة.",
+                "Questo Bot è in pausa. Riprendilo sull'host per continuare.",
+                "यह Bot रुका हुआ है। जारी रखने के लिए इसे होस्ट पर फिर से शुरू करें।",
+                "Bot ini dijeda. Lanjutkan di host untuk meneruskan.",
+            ]),
+        ));
+    }
+    if paired_mobile && !via_handoff && !bot.mobile_accessible {
+        return Some((
+            "forbidden",
+            lang.pick([
+                "This Bot is not enabled for mobile access.",
+                "该 Bot 未开启移动端访问权限。",
+                "此 Bot 未開啟行動端存取權限。",
+                "この Bot はモバイルアクセスが有効になっていません。",
+                "이 Bot은 모바일 접근이 활성화되어 있지 않습니다.",
+                "Für diesen Bot ist der mobile Zugriff nicht aktiviert.",
+                "Este Bot no tiene habilitado el acceso móvil.",
+                "L’accès mobile n’est pas activé pour ce Bot.",
+                "Для этого Bot не включён мобильный доступ.",
+                "Este Bot não está habilitado para acesso móvel.",
+                "لم يتم تفعيل الوصول عبر الجوّال لهذا البوت.",
+                "Questo Bot non è abilitato per l'accesso mobile.",
+                "इस Bot के लिए मोबाइल एक्सेस सक्षम नहीं है।",
+                "Bot ini tidak diaktifkan untuk akses seluler.",
+            ]),
+        ));
+    }
+    None
 }
 
 /// Read-only preview uses the same permission checks without replacing the last turn.

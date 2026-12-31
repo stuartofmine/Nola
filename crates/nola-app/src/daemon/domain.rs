@@ -615,11 +615,10 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         }
         ("data_source", "list_usage") => {
             let limit = pick_u64(&[payload, args], &["limit"]).unwrap_or(200) as usize;
-            let mut items: Vec<Value> = suite.list_records("data_source_usage").storage_err()?;
+            let mut items = nola_modules::list_data_source_usage(store).storage_err()?;
             if let Some(sf) = pick_str(&[payload, args], &["source_id"]) { items.retain(|i| i.str_any(&["source_id"]) == Some(sf)); }
-            items.sort_by(|a, b| b.i64_any(&["used_at_ms"]).unwrap_or(0).cmp(&a.i64_any(&["used_at_ms"]).unwrap_or(0)));
             items.truncate(limit);
-            Ok(json!({"kind": "data_source_usage", "items": items, "usage": items}))
+            Ok(json!({"kind": "data_source_usage", "items": items}))
         }
         ("data_source", "get") => {
             let id = pick_str(&[payload, args], &["id", "data_source_id"]).ok_or(("invalid_argument", "missing 'id'".into()))?;
@@ -651,24 +650,20 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         }
         ("data_source", "record_usage") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = input.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(new_id);
-            let source_id = input.str_or(&["source_id", "data_source_id"], "default");
-            let purpose = input.str_or(&["purpose", "summary"], "conversation_context");
-            suite.upsert_record("data_source_usage", &id, &json!({
-                "id": id, "source_id": source_id, "source_title": input.str_or(&["source_title"], source_id),
-                "consumer": input.str_or(&["consumer"], "chat"), "purpose": purpose,
-                "conversation_id": pick_str(&[input, args], &["conversation_id"]).filter(|s| !s.is_empty()),
-                "disclosed_to_cloud": input.get("disclosed_to_cloud").cloned().unwrap_or(Value::Null),
-                "metadata": input.get("metadata").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
-                "used_at_ms": input.i64_any(&["used_at_ms"]).unwrap_or_else(now_ms),
-                "summary": input.str_or(&["summary"], purpose)
-            })).storage_err()?;
+            let source_id = pick_str(&[input], &["source_id"]).filter(|s| !s.trim().is_empty()).ok_or(("invalid_argument", "missing 'source_id'".into()))?;
+            let conversation = pick_str(&[input, args], &["conversation_id"]).filter(|s| !s.trim().is_empty())
+                .map(|id| super::resolve_canonical_session_id(store, id));
+            let cloud = crate::conversation_model::discloses_to_cloud(store, conversation.as_deref(), pick_str(&[input], &["model"]));
+            nola_modules::record_data_source_usage(store, source_id, pick_str(&[input], &["source_title"]), conversation.as_deref(), cloud).storage_err()?;
             Ok(json!(true))
         }
         ("data_source", "resolve_for_conversation") => {
             let input = payload.get("input").unwrap_or(payload);
             let now = pick_i64(&[payload, input], &["now_ms"]).unwrap_or_else(now_ms);
-            let access = super::SourceAccess::load(store, pick_str(&[payload, input, args], &["conversation_id"]), input["discloses_to_cloud"].as_bool().unwrap_or(false))?;
+            let (conversation, model) = (pick_str(&[payload, input, args], &["conversation_id"]), pick_str(&[payload, input], &["model"]));
+            // An editor lists the sources for any model: `local_only` then says what a cloud model will not get.
+            let cloud = input["any_model"] != true && crate::conversation_model::discloses_to_cloud(store, conversation, model);
+            let access = super::SourceAccess::load(store, conversation, cloud)?;
             let mut selections = Vec::new();
             for rec in suite.list_records::<Value>("data_source").storage_err()? {
                 if !rec["deleted_at_ms"].is_null() { continue; }
@@ -695,6 +690,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
                 selections.push(json!({
                     "source_id": rec["id"], "source_revision": rec["revision"].as_i64().unwrap_or(1).max(1),
                     "enabled": disabled_reason.is_none(), "can_select": selectable, "policy_reason": disabled_reason,
+                    "local_only": nola_modules::source_access::source_privacy(&rec) == nola_modules::source_access::LOCAL_ONLY,
                     "usable": usable, "should_refresh": should_refresh, "reason": reason,
                     "content_reference": usable.then_some(&rs["content_reference"]),
                     "observed_at_ms": usable.then_some(rs["observed_at_ms"].as_i64()).flatten(),
@@ -703,20 +699,6 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             }
             Ok(Value::Array(selections))
         }
-        ("data_source", "resolve_sources") => {
-            let input = payload.get("input").unwrap_or(payload);
-            let conv_id = pick_str(&[input, args], &["conversation_id"]);
-            let access = super::SourceAccess::load(store, conv_id, input["discloses_to_cloud"].as_bool().unwrap_or(false))?;
-            let mut resolved = Vec::new();
-            for mut rec in suite.list_records::<Value>("data_source").storage_err()? {
-                if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) { continue; }
-                let effective = access.disabled_reason(&rec)?.is_none();
-                if let Some(obj) = rec.as_object_mut() { obj.insert("effective_enabled".into(), json!(effective)); }
-                resolved.push(rec);
-            }
-            Ok(json!({"conversation_id": conv_id, "sources": resolved, "items": resolved}))
-        }
-
         // --- Automation Domain ---
         ("automation", "definition") => {
             let (sub_op, sub_payload) = extract_sub_command(payload);
@@ -809,7 +791,11 @@ fn dispatch_automation_run(suite: &ModulesSuite, op: &str, payload: &Value, args
             if lease_until <= now || lease_token.is_empty() { return Ok(json!(false)); }
             let target_id = pick_str(&[input, payload], &["run_id", "id"]);
             suite.store.with_write_tx(|tx| {
-                let Some(mut rec) = tx.next_queued_automation(target_id, now)? else { return Ok(json!(false)) };
+                let next = match tx.next_queued_automation(target_id, now)? {
+                    Some(next) => Some(next),
+                    None => target_id.map(|id| super::automation_run::left_behind(tx, id, now)).transpose()?.flatten(),
+                };
+                let Some(mut rec) = next else { return Ok(json!(false)) };
                 let rid = rec.str_or(&["id"], "").to_string();
                 let attempt = rec["attempt"].as_i64().unwrap_or(0).saturating_add(1);
                 if let Some(obj) = rec.as_object_mut() {

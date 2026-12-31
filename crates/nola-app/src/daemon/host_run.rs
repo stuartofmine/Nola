@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Inspect and stop an exact foreground run when the client and its worker have separate lifetimes.
-use super::{build_and_store_terminal_seal, run_journal};
+use super::build_and_store_terminal_seal;
 use nola_store::Store;
 use nola_types::now_ms;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 /// The process birth time distinguishes a surviving Mac model worker from a reused PID.
 #[cfg(target_os = "macos")]
@@ -100,6 +99,9 @@ pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::St
                 continue;
             }
         };
+        if owner["automation_occurrence_id"].is_string() {
+            super::automation_run::close_unfinished(store, &owner);
+        }
         store.with_write_tx(|tx| {
             if tx.get_kv(&key)?.as_ref() != Some(&owner) {
                 return Ok(());
@@ -115,7 +117,7 @@ pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::St
                 tx.append_event(conv, "chat_assistant", json!({
                     "id": assistant, "message_id": assistant, "run_id": run,
                     "role": "assistant", "content": text, "reasoning": reasoning,
-                    "toolCalls": tools, "status": "incomplete", "created_at_ms": owner["started_at_ms"]
+                    "toolCalls": tools, "status": "incomplete", "stop_reason": "interrupted", "created_at_ms": owner["started_at_ms"]
                 }), 50_000)?;
             }
             tx.delete_kv(&key)?;
@@ -185,6 +187,81 @@ fn read_partial_output(
     Ok((text, reasoning, tools))
 }
 
+/// One record per turn, written with the message that starts it. It is how a
+/// client that lost the answer learns that a turn was already accepted.
+/// An edit takes the turns it replaces with it.
+pub(crate) fn record_admitted(
+    tx: &nola_store::StoreTx<'_>, conv: &str, run: &str, assistant: &str, at_ms: i64,
+) -> Result<(), nola_store::StoreError> {
+    let key = format!("run_identity:{run}");
+    // A client that missed the answer may send the same turn again. It must not run twice.
+    if tx.get_kv(&key)?.is_some() { return Err(nola_store::StoreError::Conflict("This message was already sent.".into())); }
+    forgetting_its_name(tx, conv, || tx.cut_for_edit(conv, run))?;
+    tx.set_kv(&key, &json!({
+        "conversation_id": conv, "run_id": run, "assistant_message_id": assistant, "admitted_at_ms": at_ms,
+    }))
+}
+
+/// When the question that gave the chat its name goes, the name goes too. The next question names it.
+fn forgetting_its_name<T>(
+    tx: &nola_store::StoreTx<'_>, conv: &str, cut: impl FnOnce() -> Result<T, nola_store::StoreError>,
+) -> Result<T, nola_store::StoreError> {
+    let first_title = || tx.first_user_value(conv, |_, payload| Some(nola_engine::conversation_title::message_title(payload)));
+    let named_by = first_title()?.flatten();
+    let done = cut()?;
+    if named_by.is_some() && first_title()?.is_none() {
+        if let Some(mut session) = tx.get_session(conv)?.filter(|s| Some(&s.title) == named_by.as_ref()) {
+            session.title.clear();
+            tx.upsert_session(&session)?;
+        }
+    }
+    Ok(done)
+}
+
+/// Put an edited question in the place of the one at `from` and of everything after it, in one
+/// write. False when `latest` is no longer the last question.
+pub(crate) fn replace_question(store: &Store, conv: &str, from: i64, latest: i64, event: Value) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !forgetting_its_name(tx, conv, || tx.take_out_turns(conv, from, latest))? { return Ok(false); }
+        match tx.get_session(conv)? {
+            Some(session) => append_question(tx, session, "chat_user", event)?,
+            None => tx.append_event(conv, "chat_user", event, 50_000)?,
+        };
+        Ok(true)
+    })
+}
+
+/// The question joins the chat. A chat that has no name yet, or is new, is named after it.
+pub(crate) fn append_question(
+    tx: &nola_store::StoreTx<'_>, mut new_chat: nola_types::Session, kind: &str, event: Value,
+) -> Result<nola_types::SessionEvent, nola_store::StoreError> {
+    use nola_engine::conversation_title::{auto_title_if_placeholder, message_title, user_display_text};
+    let conv = new_chat.id.clone();
+    match tx.get_session(&conv)? {
+        None => {
+            new_chat.title = message_title(&event).unwrap_or_default();
+            tx.upsert_session(&new_chat)?;
+        }
+        Some(mut session) => {
+            let title = auto_title_if_placeholder(tx, &conv, Some(&session.title), user_display_text(&event))?;
+            if let Some(title) = title.filter(|title| !title.is_empty() && *title != session.title) {
+                session.title = title;
+                session.updated_at_ms = now_ms();
+                tx.upsert_session(&session)?;
+            }
+        }
+    }
+    tx.append_event(&conv, kind, event, 50_000)
+}
+
+/// Turns from before that record existed are known by the receipt of their end.
+pub(super) fn admitted(store: &Store, run: &str) -> Result<Option<Value>, nola_store::StoreError> {
+    if let Some(record) = store.get_kv(&format!("run_identity:{run}"))? { return Ok(Some(record)); }
+    Ok(store.get_kv(&format!("run_terminal:{run}"))?.map(|end| json!({
+        "conversation_id": end["conversation_id"], "run_id": end["run_id"], "assistant_message_id": end["assistant_message_id"],
+    })))
+}
+
 /// The host process died without emitting its final transcript event. Keep the
 /// exact journal attached to the interrupted message when the client reopens.
 pub(super) fn finish_dead_host_worker(
@@ -198,8 +275,11 @@ pub(super) fn finish_dead_host_worker(
         return Ok(terminal);
     }
     let (text, reasoning, tools) = read_partial_output(store, conv, run, assistant)?;
+    // A person who asked it to stop got what they wanted.
+    let asked = store.get_kv(&format!("cancel_requested_run:{conv}:{run}"))?.is_some_and(|v| v["cancel_requested"] == true);
+    let status = if asked { "cancelled" } else { "incomplete" };
     let mut stopped = owner.clone();
-    stopped["status"] = json!("incomplete");
+    stopped["status"] = json!(status);
     let key = format!("current_run:{conv}");
     store.with_write_tx(|tx| {
         let existing = tx.get_kv(&key)?.unwrap_or_default();
@@ -208,12 +288,14 @@ pub(super) fn finish_dead_host_worker(
                 "Foreground run changed".into(),
             ));
         }
-        if existing["status"] != "incomplete" {
+        if existing["status"] != status {
+            // The next turn knows what this one had already said.
+            nola_engine::loop_runner::recover_interrupted_history(tx, conv, run, &text, &reasoning)?;
             tx.append_event(
                 conv,
                 "chat_assistant",
-                json!({"id":assistant,"message_id":assistant,
-                "content":text,"reasoning":reasoning,"toolCalls":tools,"status":"incomplete"}),
+                json!({"id":assistant,"message_id":assistant,"run_id":run,
+                "content":text,"reasoning":reasoning,"toolCalls":tools,"status":status,"stop_reason":(!asked).then_some("interrupted")}),
                 50_000,
             )?;
             tx.set_kv(&key, &stopped)?;
@@ -253,6 +335,8 @@ pub(super) fn request_cancellation(
             finish_dead_host_worker(store, &owner).map_err(|e| ("storage_error", e.to_string()))?;
         }
     }
+    // A turn inside this process hears it at once. A worker process reads the request from the Store.
+    let heard = crate::shared_conversation_runtime().request_cancel_run(conv, run);
     let outcome = store
         .with_write_tx(|tx| {
             if let Some(terminal) = tx.get_kv(&format!("run_terminal:{run}"))? {
@@ -269,7 +353,7 @@ pub(super) fn request_cancellation(
                 || owner["assistant_message_id"] != assistant
                 || owner["source_host_id"].is_string()
             {
-                return Ok(None);
+                return Ok(heard.then_some(("cancellation_committed", Value::Null)));
             }
             let key = format!("cancel_requested_run:{conv}:{run}");
             let disposition = if tx
@@ -294,55 +378,4 @@ pub(super) fn request_cancellation(
     "cancellation_id":cancel,"disposition":disposition,"terminal_result":terminal["result"],
     "result_digest":terminal["result_digest"]}),
     )
-}
-
-pub(super) fn inspect(
-    store: &Store,
-    conv_id: &str,
-    run_id: &str,
-    assistant_message_id: &str,
-    active_run_val: Option<&Value>,
-) -> Result<Value, (&'static str, String)> {
-    let read = |key: String| {
-        store
-            .get_kv(&key)
-            .map_err(|e| ("storage_error", e.to_string()))
-    };
-    if let Some(terminal) = read(format!("run_terminal:{run_id}"))? {
-        if terminal["conversation_id"] != conv_id
-            || terminal["assistant_message_id"] != assistant_message_id
-        {
-            return Ok(json!({"state": "identity_mismatch"}));
-        }
-        return Ok(json!({
-            "state": "terminal",
-            "result": terminal["result"],
-            "result_digest": terminal["result_digest"],
-            "completed_at_ms": terminal["completed_at_ms"]
-        }));
-    }
-    let Some(owner) = active_run_val else {
-        return Ok(json!({"state": "missing"}));
-    };
-    if owner["run_id"] != run_id || owner["assistant_message_id"] != assistant_message_id {
-        return Ok(json!({"state": "identity_mismatch"}));
-    }
-    let invocation = read(format!("exact_run_invocation:{conv_id}:{run_id}"))?;
-    let effects =
-        run_journal::dispatch_load_run_delivery_ownership(store, &json!({"run_id": run_id}))?;
-    let owners = effects["owners"].as_array();
-    let mut deliveries = BTreeMap::<&str, usize>::new();
-    for effect in owners.into_iter().flatten() {
-        let state = effect["delivery"]["state"].as_str().unwrap_or("pending");
-        *deliveries.entry(state).or_default() += 1;
-    }
-    Ok(json!({
-        "state": "active",
-        "run_status": owner["status"].as_str().unwrap_or("running"),
-        "source_host_id": owner["source_host_id"],
-        "has_session_lease": false,
-        "checkpoint_present": invocation.as_ref().is_some_and(|v| v["checkpoint_json"].is_string()),
-        "pending_effect_count": owners.map_or(0, Vec::len),
-        "deliveries": deliveries.into_iter().map(|(state, count)| json!({"state":state,"count":count})).collect::<Vec<_>>()
-    }))
 }

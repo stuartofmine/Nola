@@ -12,6 +12,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { textTranscript } from '../lib/conversationTranscript';
     import ChatHandoffLock from './ChatHandoffLock.svelte';
+    import SearchField from './SearchField.svelte';
     import { pushToast } from '../lib/toast';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationArchived, conversationShelfRequest, conversationShelfConfirmed, type ConversationOperationOwner, type ConversationShelfChange } from '../lib/chatConversations';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -25,6 +26,7 @@
     import { avatarInitial } from '../lib/avatarInitial';
     import { identitySolid } from '../lib/identityColors';
     import { locale, t } from '../lib/i18n';
+    import { followDay } from '../lib/relativeTime';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { listV2Conversations } from '../lib/v2Chat';
@@ -173,14 +175,14 @@
     }
     function conversationTime(value: string): string {
         const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—';
-        ensureFormatters($locale); const today = new Date();
+        ensureFormatters($locale); followDay(); const today = new Date();
         return date.toDateString() === today.toDateString() ? fmtTodayTime!.format(date) : date.getFullYear() !== today.getFullYear() ? fmtMonthDayYear!.format(date) : fmtMonthDay!.format(date);
     }
     function conversationFullTime(value: string): string { const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—'; ensureFormatters($locale); return fmtFullDateTime!.format(date); }
     function conversationGroup(conversation: ChatConversation): string {
         if (conversation.isPinned) return t($locale, 'chatConversations.pinned');
         if (layout === 'sidebar') return t($locale, 'chatConversations.recent');
-        ensureFormatters($locale);
+        ensureFormatters($locale); followDay();
         const date = new Date(conversation.updatedAt), today = new Date(), yesterday = new Date(); yesterday.setDate(today.getDate() - 1);
         if (date.toDateString() === today.toDateString()) return fmtRelDay!.format(0, 'day');
         if (date.toDateString() === yesterday.toDateString()) return fmtRelDay!.format(-1, 'day');
@@ -473,7 +475,7 @@
         {@const label = [t($locale, 'chatConversations.computerChats'), hostName].filter(Boolean).join(' · ')}
         <button type="button" class="list-action handoff-entry" data-testid="computer-chats" data-conversation-nav
             aria-label={label} title={label} disabled={metadataLocked} onclick={pickHandoff}>
-            <PrototypeIcon name="host" size={20} />
+            <PrototypeIcon name="host" size={layout === 'page' ? 18 : 20} />
         </button>
     {/if}
 {/snippet}
@@ -486,19 +488,16 @@
                 <button type="button" bind:this={createButton} class="list-action new-conversation" data-conversation-nav
                     aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')}
                     disabled={navigationDisabled || writing} onclick={() => createConversation()}>
-                    <PrototypeIcon name="edit" size={19} />
+                    <PrototypeIcon name="edit" size={18} />
                 </button>
             </div>
         </header>
     {/if}
     {#if layout === 'sidebar' || conversations.length || query}
         <div class="search-row">
-            <label class="conversation-search">
-                <span class="sr-only">{t($locale, 'chatConversations.search')}</span>
-                <PrototypeIcon name="search" size={16} />
-                <input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} />
-                {#if oncommands && !query}<button type="button" class="search-keys" title={t($locale, 'commandPalette.title')} aria-label={t($locale, 'commandPalette.title')} aria-keyshortcuts="Control+K Meta+K" onclick={oncommands}>{shortcutLabel('K')}</button>{/if}
-            </label>
+            <SearchField bind:input={searchInput} bind:value={query} label={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')}>
+                {#if oncommands}<button type="button" class="search-keys" title={t($locale, 'commandPalette.title')} aria-label={t($locale, 'commandPalette.title')} aria-keyshortcuts="Control+K Meta+K" onclick={oncommands}>{shortcutLabel('K')}</button>{/if}
+            </SearchField>
             {#if layout === 'sidebar'}{@render computerEntry()}{/if}
         </div>
     {/if}
@@ -540,13 +539,13 @@
                                 <span class="conv-bot-name">{botDisplayName}</span>
                             </span>
                             {#if rowTitle.toLowerCase() !== botDisplayName.toLowerCase()}
-                                <span class="bot-topic" title={rowTitle}>{rowTitle}</span>
+                                <span class="bot-topic" dir="auto" title={rowTitle}>{rowTitle}</span>
                             {:else}
                                 {@const botTopic = protectedRow ? t($locale, 'chatConversations.locked') : conversation.preview || (activeId === conversation.conversationId ? activePreview : '') || t($locale, 'shell.conversations.new')}
-                                <span class="bot-topic muted" title={botTopic}>{botTopic}</span>
+                                <span class="bot-topic muted" dir="auto" title={botTopic}>{botTopic}</span>
                             {/if}
                         {:else}
-                            <span title={labelFor(conversation)}>{labelFor(conversation)}</span>
+                            <span dir="auto" title={labelFor(conversation)}>{labelFor(conversation)}</span>
                         {/if}
                         <small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
                     </span>
@@ -555,7 +554,7 @@
                         {@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}
                         {#if live}
                             <span class="row-preview live" class:waiting={live.waiting}><span class="live-dot" class:waiting={live.waiting} aria-hidden="true"></span>{live.text}</span>
-                        {:else if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview">{rowPreview}</span>{/if}
+                        {:else if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview" dir="auto">{rowPreview}</span>{/if}
                     {/if}
                 </button>
             {/if}
@@ -711,18 +710,15 @@
     @media (hover: hover) { .list-action:hover:not(:disabled) { background: var(--row-hover); } }
     .list-action:active:not(:disabled) { transform: scale(.94); background: var(--row-hover); }
     .sidebar-list .handoff-entry { color: var(--muted); }
-    .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .page-list .list-actions { gap: 8px; }
+    .page-list .list-action { border: 1px solid var(--control-border); background: var(--control-bg); box-shadow: var(--control-shadow); }
+    .page-list .list-action:is(:hover, :active):not(:disabled) { background: var(--control-active-bg); }
+    .search-row { --search-height: 34px; display: flex; align-items: center; gap: 6px; min-width: 0; }
     .sidebar-list .search-row { position: sticky; top: 0; z-index: 4; background: var(--sidebar-bg); padding: 2px 0 6px; }
-    .conversation-search { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 9px 0 11px; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease; }
-    .conversation-search:hover { border-color: var(--control-hover-border); }
-    .conversation-search:focus-within, .conversation-search:focus { border-color: var(--input-focus-border); background: var(--surface); box-shadow: 0 0 0 2px color-mix(in srgb, var(--content) 6%, transparent); }
-    .conversation-search input { min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: var(--text-panel); }
     .search-keys { flex: none; min-height: 0; height: 22px; margin-inline-end: -4px; padding: 0 6px; border: 0; border-radius: 999px; background: var(--row-hover); box-shadow: none; color: var(--muted); font-size: var(--text-micro); font-weight: 550; }
-    .conversation-search input { text-overflow: ellipsis; }
     .search-keys:hover { color: var(--content); }
     @media (hover: none), (max-width: 760px) { .search-keys { display: none; } }
-    .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; box-shadow: none; }
-    .conversation-heading > .pin-indicator { display: inline-flex; flex: none; color: var(--muted); align-self: center; } .rename-error { margin: 4px 0 0 4px; font-size: var(--text-caption); }
+    .conversation-heading > .pin-indicator { display: inline-flex; flex: none; color: var(--muted); align-self: center; } .rename-error { margin-block: 4px 0; margin-inline: 4px 0; font-size: var(--text-caption); }
     .conversation-heading > .conv-bot-prefix { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 26px; max-width: 48%; }
     .conv-bot-avatar { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-size: var(--text-micro); font-weight: 700; overflow: hidden; flex: none; line-height: 1; }
     .conv-bot-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -732,7 +728,7 @@
     .workspace-group-container { display: grid; gap: 3px; min-width: 0; border-radius: 10px; transition: opacity 150ms ease, transform 150ms ease, box-shadow 150ms ease; }
     .workspace-group-container.dragging { opacity: 0.45; transform: scale(0.985); }
     .workspace-group-container.drag-over { box-shadow: inset 0 2px 0 var(--brand, var(--content)); }
-    .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-caption); font-weight: 600; text-align: left; cursor: grab; transition: background-color 140ms ease, color 140ms ease; }
+    .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-caption); font-weight: 600; text-align: start; cursor: grab; transition: background-color 140ms ease, color 140ms ease; }
     .workspace-group-container.drag-over.drop-after { box-shadow: inset 0 -2px 0 var(--brand, var(--content)); }
     .workspace-heading { display: flex; align-items: center; gap: 2px; min-width: 0; }
     .workspace-heading .workspace-group-header { min-width: 0; flex: 1; }
@@ -750,7 +746,7 @@
         .workspace-heading:hover .workspace-moves, .workspace-heading:focus-within .workspace-moves { opacity: 1; pointer-events: auto; }
     }
     .workspace-group-header:first-child { margin-top: 2px; } .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
-    .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
+    .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(var(--arrow-open)); opacity: 0.72; }
     .workspace-group-header.collapsed .group-chevron { transform: rotate(0deg); }
     .workspace-group-header .group-icon { display: inline-flex; align-items: center; opacity: 0.85; flex: none; }
     .workspace-group-header .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -759,7 +755,7 @@
     .conversation-list { display: grid; gap: 3px; }
     .conversation-row { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .conversation-row:has(.row-actions[open]) { z-index: 20; }
-    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: var(--text-panel); }
+    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); padding-block: 7px; padding-inline: 11px 36px; min-height: 36px; text-align: start; overflow-wrap: anywhere; font-size: var(--text-panel); }
     .conversation:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; }
     .conversation[aria-current], .conversation[aria-current]:hover { background: var(--sidebar-active-bg); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 575; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 575; }
@@ -768,14 +764,11 @@
     .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--text-caption); font-weight: 400; }
     .page-list { display: grid; gap: 8px; }
-    .page-list .conversation-search { height: 44px; background: var(--surface); border-radius: 16px; }
-    .page-list .conversation-search:hover { background: var(--surface-elevated); } .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
-    .page-list .conversation-search input { font-size: max(16px, 1rem); min-width: 0; }
     .page-list .conversation-list { max-height: none; overflow: visible; gap: 0; }
     /* A directory is one plain list. Hairlines separate rows; cards do not stack. */
     .page-list .conversation-row { border-bottom: 1px solid var(--row-divider); }
     .page-list .conversation-row:active { background: var(--row-hover); }
-    .page-list .conversation-row .conversation { padding: 11px 48px 11px 0; border-radius: 0; gap: 2px; min-height: 64px; align-content: center; }
+    .page-list .conversation-row .conversation { padding-block: 11px; padding-inline: 0 48px; border-radius: 0; gap: 2px; min-height: 64px; align-content: center; }
     .page-list .row-preview { font-size: .9375rem; line-height: 1.4; }
     .page-list .conv-bot-avatar { width: 22px; height: 22px; font-size: var(--text-micro); }
     .page-list .conversation-row .conversation-heading small { font-variant-numeric: tabular-nums; }
@@ -789,9 +782,8 @@
     .row-preview.waiting { color: var(--warning); }
     .row-preview { font-size: var(--text-caption); line-height: 1rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: var(--text-detail); }
-    .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
-    .sidebar-list .row-actions { top: 6px; right: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
+    .sidebar-list .group-title { margin-inline-start: 12px; margin-top: 4px; }
+    .sidebar-list .row-actions { top: 6px; inset-inline-end: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 10px; text-align: center; }
     .empty-state p { margin: 0; font-size: var(--text-panel); line-height: 1.5; text-wrap: balance; }
     .first-conversation { flex: 1; justify-content: center; color: var(--content-muted); }
@@ -807,20 +799,20 @@
         .page-list .conversation-list:empty { display: none; }
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .empty-state .clear-search-btn, .conversation-search { min-height: 44px; }
+        .empty-state .clear-search-btn { min-height: 44px; }
     }
     .clear-search-btn { min-width: 0; min-height: 28px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); box-shadow: none; color: var(--content); font-size: var(--text-caption); font-weight: 500; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .clear-search-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 24%, var(--border)); }
     .muted { font-size: var(--text-caption); margin: 0; }
-    .row-actions { position: absolute; top: 6px; right: 6px; z-index: 2; } .row-actions[open] { z-index: 25; } .row-actions[hidden] { display: none; }
+    .row-actions { position: absolute; top: 6px; inset-inline-end: 6px; z-index: 2; } .row-actions[open] { z-index: 25; } .row-actions[hidden] { display: none; }
     .row-actions > summary { position: relative; width: 36px; height: 36px; min-width: 36px; min-height: 36px; display: grid; place-items: center; cursor: pointer; list-style: none; border: 0; border-radius: 8px; color: var(--muted); transition: opacity var(--motion-fast) ease, background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .row-actions > summary:hover:not([aria-disabled='true']) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .row-actions > summary::-webkit-details-marker { display: none; } .row-actions > summary[aria-disabled='true'] { color: var(--muted); background: var(--panel); cursor: not-allowed; }
-    .page-list .row-actions { top: 50%; right: -8px; translate: 0 -50%; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
+    .page-list .row-actions { top: 50%; inset-inline-end: -8px; translate: 0 -50%; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
     .conversation-heading .lock-mark { display: inline-flex; flex: none; align-self: center; }
     .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; }
     .history-actions p { width: 100%; padding: 4px 10px; font-size: var(--text-caption); }
-    .rename-form { min-height: 38px; border-radius: 8px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent, var(--info)) 35%, transparent); padding: 4px 6px 4px 10px; display: flex; align-items: center; gap: 4px; min-width: 0; box-sizing: border-box; }
+    .rename-form { min-height: 38px; border-radius: 8px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent, var(--info)) 35%, transparent); padding-block: 4px; padding-inline: 10px 6px; display: flex; align-items: center; gap: 4px; min-width: 0; box-sizing: border-box; }
     .rename-form input { flex: 1; min-width: 0; min-height: 0; padding: 0; font-size: var(--text-panel); font-weight: 500; color: var(--content); background: transparent; border: none; border-radius: 0; box-shadow: none; outline: none; }
     .rename-form input:hover, .rename-form input:focus { border: none; outline: none; box-shadow: none; }
     .rename-icon-btn { width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0; border: none; border-radius: 6px; box-shadow: none; display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease; }
@@ -835,10 +827,10 @@
         .row-actions:not([open]) > summary { opacity: 0; }
         .conversation-row:hover .row-actions > summary, .conversation-row:focus-within .row-actions > summary, .row-actions[open] > summary { opacity: 1; }
     }
-    @media (hover: none) { .sidebar-list .conversation { padding-right: 44px; } }
+    @media (hover: none) { .sidebar-list .conversation { padding-inline-end: 44px; } }
     @media (max-width: 760px) { .page-list .conversation-heading > span { font-size: 1rem; line-height: 1.4375rem; } }
     @media (max-width: 760px), (pointer: coarse) {
-        .sidebar-list .conversation { min-height: 44px; } .sidebar-list .conversation-search { height: 44px; }
-        .sidebar-list .row-actions { top: 0; right: 0; } .sidebar-list .row-actions > summary { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+        .sidebar-list .conversation { min-height: 44px; }
+        .sidebar-list .row-actions { top: 0; inset-inline-end: 0; } .sidebar-list .row-actions > summary { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     }
 </style>

@@ -162,12 +162,16 @@ impl<'a> ProfileIndex<'a> {
             .or_else(|| entry.get("execution_capabilities"));
         let execution = normalize_execution_capabilities(raw, model);
         let reasoning = (execution["reasoning"] == true).then(|| {
+            let responses = matches!(protocol, "responses" | "siwc_responses");
+            if let Some(budgets) = entry.get("thinking_budgets").filter(|v| v.is_array() && !responses) {
+                return json!({"control": "budget", "budgets": budgets, "efforts": [], "responses": false});
+            }
             let mut efforts: Vec<_> = entry.arr_any(&["reasoning_levels"]).into_iter().flatten()
                 .filter_map(Value::as_str)
                 .filter(|s| matches!(*s, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
                 .collect();
             if efforts.is_empty() { efforts = vec!["none", "low", "medium", "high"]; }
-            json!({"control": "effort", "efforts": efforts, "responses": matches!(protocol, "responses" | "siwc_responses")})
+            json!({"control": "effort", "efforts": efforts, "responses": responses})
         });
         ProfileCatalog { entry, execution, reasoning }
     }
@@ -284,18 +288,6 @@ pub fn infer_model_capabilities(
         supports_reasoning_summary: reasoning,
         ..Default::default()
     }
-}
-
-/// Single authoritative default execution capabilities document exposed to all clients.
-pub fn default_execution_capabilities_json() -> Value {
-    let d = ModelCapabilities::default();
-    json!({
-        "toolCalls": d.tool_calls, "imageInput": d.image_input,
-        "imageGeneration": d.image_generation, "image_generation": d.image_generation,
-        "videoGeneration": d.video_generation, "video_generation": d.video_generation,
-        "reasoning": d.reasoning, "samplingParameters": d.sampling_parameters,
-        "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto",
-    })
 }
 
 fn parse_bool(v: Option<&Value>) -> Option<bool> {
@@ -947,13 +939,6 @@ pub fn resolve_model_output_limit(
     })
 }
 
-/// Ingest a live provider `/models` JSON response into the in-memory metadata cache.
-pub fn ingest_provider_models_json(endpoint: &str, wire_protocol: &str, raw_json: &[u8]) {
-    if let Ok(entries) = parse_provider_models_catalog(raw_json, wire_protocol) {
-        ingest_catalog(endpoint, &entries);
-    }
-}
-
 pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {
     if entries.is_empty() { return; }
     let provider_prefix = infer_provider_from_endpoint(endpoint);
@@ -1136,7 +1121,7 @@ pub(crate) fn perform_text_generation_probe(
         prompt_cache_key: None,
         capabilities,
         headers: Default::default(),
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
     };
     let req = nola_types::StructuredModelRequest {
         frozen_system_prefix: vec![nola_types::FrozenSystemBlock { id: "probe".into(), text: "Reply with OK.".into() }],

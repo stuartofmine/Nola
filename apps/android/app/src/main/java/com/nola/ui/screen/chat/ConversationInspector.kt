@@ -748,11 +748,13 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
                 ) {
                     Image(currentBitmap.asImageBitmap(), activePreview.title, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 460.dp).clip(RoundedCornerShape(NolaRadius.md)), contentScale = ContentScale.Fit)
                 }
-                currentText != null -> Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)).horizontalScroll(rememberScrollState()).padding(14.dp),
-                ) {
-                    SelectionContainer { Text(currentText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface, softWrap = false) }
+                currentText != null -> com.nola.ui.components.CodeDirection {
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)).horizontalScroll(rememberScrollState()).padding(14.dp),
+                    ) {
+                        SelectionContainer { Text(currentText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface, softWrap = false) }
+                    }
                 }
                 !loadingPreview -> NolaCard {
                     Text(activePreview.title, style = MaterialTheme.typography.titleSmall)

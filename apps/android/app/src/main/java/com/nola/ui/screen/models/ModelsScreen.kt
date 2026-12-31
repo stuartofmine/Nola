@@ -104,8 +104,6 @@ internal const val MODEL_ROW_TEST_TAG_PREFIX = "models.row."
 internal const val MODEL_ROW_COPY_TEST_TAG_PREFIX = "models.row.copy."
 internal const val MODEL_ROW_ACTIONS_TEST_TAG_PREFIX = "models.row.actions."
 internal const val MODEL_API_CONNECTION_TEST_TAG = "models.connection.api"
-internal const val MODEL_HOST_MESSAGING_CARD_TEST_TAG = "models.host.messaging.card"
-internal const val MODEL_HOST_MESSAGING_MANAGE_TEST_TAG = "models.host.messaging.manage"
 internal const val MODEL_HOST_CONNECTION_TEST_TAG = "models.connection.host"
 
 // Keep existing automation IDs independent of the visible tab order.
@@ -896,7 +894,7 @@ private fun ModelRowOverflowButton(
             modifier = Modifier.size(48.dp).testTag("models.row.menu." + model.selectionId),
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         ) { Icon(NolaIcons.More, stringResource(R.string.intelligence_more)) }
-        DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
+        NolaMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
             @Composable
             fun menuItem(labelRes: Int, enabled: Boolean = true, destructive: Boolean = false, icon: @Composable () -> Unit, onClick: () -> Unit) {
                 val color = if (!destructive) Color.Unspecified else MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
@@ -1218,7 +1216,7 @@ private fun EndpointConfigFields(
                     else Text(selectedPreset?.title ?: stringResource(R.string.models_provider_custom))
                     Icon(NolaIcons.ChevronDown, contentDescription = null)
                 }
-                DropdownMenu(expanded = showProviders, onDismissRequest = { showProviders = false }, modifier = Modifier.heightIn(max = 384.dp)) {
+                NolaMenu(expanded = showProviders, onDismissRequest = { showProviders = false }, modifier = Modifier.heightIn(max = 384.dp)) {
                     presets.forEach { preset ->
                         val selected = preset.id == (selectedPreset?.id ?: "custom")
                         DropdownMenuItem(

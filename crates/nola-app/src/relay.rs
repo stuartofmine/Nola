@@ -86,6 +86,35 @@ pub struct ParsedRelayPairing {
     pub probe_interval_ms: Option<u64>,
 }
 
+fn is_retired_official_relay_url(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "wss://r1.relay.nola.top/ws"
+            | "wss://r1.relay.nola.top:443/ws"
+            | "wss://r3.relay.nola.top/ws"
+            | "wss://r3.relay.nola.top:443/ws"
+            | "wss://r4.relay.nola.top/ws"
+            | "wss://r4.relay.nola.top:443/ws"
+    )
+}
+
+fn is_official_public_relay_url(raw: &str) -> bool {
+    url::Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "relay.nola.top" || h.ends_with(".relay.nola.top"))
+}
+
+fn upgrade_retired_official_relays(relays: &[String]) -> Option<Vec<String>> {
+    if !relays.is_empty()
+        && relays.iter().all(|u| is_official_public_relay_url(u))
+        && relays.iter().any(|u| is_retired_official_relay_url(u))
+    {
+        return Some(DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()).collect());
+    }
+    None
+}
+
 pub fn load_relay_config(store: &Store) -> RelayConfig {
     let mut cfg: RelayConfig = store
         .get_kv(KV_RELAY_CONFIG)
@@ -118,6 +147,8 @@ pub fn load_relay_config(store: &Store) -> RelayConfig {
     }
     if cfg.relays.is_empty() {
         cfg.relays = resolve_default_relays();
+    } else if let Some(upgraded) = upgrade_retired_official_relays(&cfg.relays) {
+        cfg.relays = upgraded;
     }
     if cfg.app_url.trim().is_empty() {
         cfg.app_url = DEFAULT_RELAY_APP_URL.to_string();
@@ -228,14 +259,6 @@ pub fn load_paired_devices(store: &Store) -> BTreeMap<String, RelayPairedDevice>
         .flatten()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
-}
-
-pub fn save_paired_devices(
-    store: &Store,
-    devices: &BTreeMap<String, RelayPairedDevice>,
-) -> Result<(), String> {
-    let val = serde_json::to_value(devices).map_err(|e| e.to_string())?;
-    store.set_kv(KV_RELAY_DEVICES, &val).map_err(|e| e.to_string())
 }
 
 fn encode_relays_param(relays: &[String]) -> String {
@@ -356,7 +379,8 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            validate_relay_list(&items)?
+            let validated = validate_relay_list(&items)?;
+            upgrade_retired_official_relays(&validated).unwrap_or(validated)
         }
     };
     let probe_interval_ms = map.get("probe_ms").and_then(|s| s.parse::<u64>().ok());
@@ -722,13 +746,6 @@ pub(crate) fn client_tunnel_info(store: &Store, id: &str) -> Option<Value> {
         .map(|client| client.tunnel.info_json(id))
 }
 
-/// Canonical Core command: `relay_client_start`
-/// Starts an in-process loopback HTTP/SSE proxy backed by Rust Core `RelayClientTunnel`
-/// so native iOS, Android, macOS, and CLI clients connect via standard HTTP to `127.0.0.1:<port>`.
-pub fn cmd_relay_client_start(args: &Value) -> Result<Value, (&'static str, String)> {
-    start_client(None, args)
-}
-
 pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {
     let pairing_url = args
         .get("pairing_url")
@@ -771,11 +788,6 @@ pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value,
         .unwrap_or_else(|e| e.into_inner())
         .insert(id, ActiveClient { owner, tunnel });
     Ok(info)
-}
-
-/// Canonical Core command: `relay_client_stop`
-pub fn cmd_relay_client_stop(args: &Value) -> Result<Value, (&'static str, String)> {
-    stop_client(None, args)
 }
 
 pub(crate) fn stop_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {

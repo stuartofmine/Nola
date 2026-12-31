@@ -27,7 +27,7 @@ use crate::ModulesSuite;
 mod context;
 mod memory;
 pub use context::{
-    prepare_visible_context, read_bot_workspace_docs, render_bot_context_block,
+    prepare_visible_context,
     try_read_bot_workspace_docs, BotContext,
 };
 
@@ -535,24 +535,6 @@ pub fn get_bot(store: &Store, bot_id: &str) -> Option<BotRecord> {
 
 pub fn try_get_bot(store: &Store, bot_id: &str) -> Result<Option<BotRecord>, nola_store::StoreError> {
     Ok(store.get_module_record(KIND_BOT, bot_id)?.map(BotRecord::with_color))
-}
-
-pub fn upsert_bot(
-    store: &Store,
-    bots_root: &Path,
-    record: BotRecord,
-) -> Result<BotRecord, String> {
-    upsert_bot_with_docs(store, bots_root, record).map(|(bot, _)| bot)
-}
-
-pub fn upsert_bot_with_docs(
-    store: &Store,
-    bots_root: &Path,
-    record: BotRecord,
-) -> Result<(BotRecord, BotWorkspaceDocs), String> {
-    let existing = try_get_bot(store, &record.id).map_err(|e| e.to_string())?;
-    upsert_bot_from_snapshot(store, bots_root, record, existing.as_ref())?
-        .ok_or_else(|| "bot_settings_changed".to_string())
 }
 
 /// Merge and write against the same record. No transaction is held while a

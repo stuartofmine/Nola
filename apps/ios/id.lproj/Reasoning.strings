@@ -1,6 +1,6 @@
 /* id Localizations for Nola */
 "reasoning.effort.title" = "Upaya berpikir";
-"reasoning.effort.automatic" = "Default penyedia";
+"reasoning.effort.automatic" = "Default";
 "reasoning.effort.none" = "Tidak ada";
 "reasoning.effort.minimal" = "Minimal";
 "reasoning.effort.low" = "Rendah";

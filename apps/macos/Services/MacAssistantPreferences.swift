@@ -527,13 +527,25 @@ enum MacHooksStore {
         try data.write(to: hooksFileURL, options: .atomic)
     }
 
+    /// Changes the file as it is now, not the list a window read earlier.
+    /// A file that cannot be read is not an empty one and stays as it is.
+    static func editUserHooks(_ change: (inout [MacCommandHook]) -> Void) throws -> [MacCommandHook] {
+        var hooks: [MacCommandHook] = []
+        if FileManager.default.fileExists(atPath: hooksFileURL.path) {
+            let data = try Data(contentsOf: hooksFileURL)
+            if !data.allSatisfy({ [0x20, 0x09, 0x0A, 0x0D].contains($0) }) { hooks = try parseHooks(from: data) }
+        }
+        change(&hooks)
+        try saveUserHooks(hooks)
+        return hooks
+    }
+
     static func importUserHooks(from data: Data) throws -> [MacCommandHook] {
         let imported = try parseHooks(from: data)
-        var merged = loadUserHooks()
-        for h in imported where !merged.contains(where: { $0.event == h.event && $0.matcher == h.matcher && $0.command == h.command }) {
-            merged.append(h)
+        return try editUserHooks { merged in
+            for h in imported where !merged.contains(where: { $0.event == h.event && $0.matcher == h.matcher && $0.command == h.command }) {
+                merged.append(h)
+            }
         }
-        try saveUserHooks(merged)
-        return merged
     }
 }

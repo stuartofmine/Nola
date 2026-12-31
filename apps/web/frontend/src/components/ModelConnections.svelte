@@ -93,7 +93,7 @@
                 {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
             </details>
             <details class="disclosure"><summary>{t($locale, 'connections.gatewayUsage')}</summary>
-                <RefreshButton disabled={busy} refresh={readAttempts} />
+                <div class="card-head"><p class="muted">{t($locale, 'connections.gatewayUsageHint')}</p><RefreshButton disabled={busy} refresh={readAttempts} /></div>
                 {#each attempts as attempt (attempt.record.id)}<p>{attemptLabel(attempt.record.profile_id)} · {attempt.record.outcome} · {attempt.record.usage?.input_tokens ?? '—'} / {attempt.record.usage?.output_tokens ?? '—'}</p>{/each}
             </details>
         </div>

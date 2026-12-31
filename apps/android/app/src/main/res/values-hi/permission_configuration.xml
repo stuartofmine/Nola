@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_permission_state_saving">अनुमतियाँ बदली जा रही हैं…</string>
+    <string name="chat_permission_state_pending">सहेजा गया; चल रहे कार्य का इंतज़ार है</string>
+    <string name="chat_permission_state_checking">कार्य की अनुमतियाँ जाँची जा रही हैं…</string>
+    <string name="chat_permission_state_failed">अनुमति की पुष्टि नहीं हुई। भेजने से पहले फिर कोशिश करें या कोई मोड चुनें।</string>
+    <string name="chat_context_estimated_request">अगला अनुमानित अनुरोध</string>
+    <string name="chat_context_measured_request">अनुरोध का मापा गया संदर्भ</string>
+    <string name="chat_cache_conversation_rate">बातचीत की कैश हिट दर</string>
+    <string name="chat_cache_request_identity">अनुरोध: %1$s</string>
+    <string name="chat_cache_coverage">बताया गया: %1$d · नहीं बताया गया: %2$d</string>
+    <string name="chat_permission_inactive">यह अनुमोदन अनुरोध अब सक्रिय नहीं है।</string>
+</resources>

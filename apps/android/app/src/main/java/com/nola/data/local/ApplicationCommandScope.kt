@@ -19,22 +19,18 @@ internal sealed interface ApplicationCommandScope {
     }
 
     companion object {
-        fun command(command: JsonObject, resolveRun: (String) -> String? = { null }): ApplicationCommandScope {
+        fun command(command: JsonObject): ApplicationCommandScope {
             val type = command.text("type") ?: return Global
             val paths = CoreCommandContract.ownerPaths[type] ?: return Global
             val raw = paths.firstNotNullOfOrNull { ApplicationCommandEffect.field(command, it) } ?: return Global
             val id = requireNotNull(raw.identifier()) { "Command $type has no validated canonical conversation owner" }
-            return when (type) {
-                in CoreCommandContract.runOwners -> Conversation(requireNotNull(resolveRun(id)))
-                in CoreCommandContract.snapshotOwners -> JournalSnapshot(id)
-                else -> Conversation(id)
-            }
+            return if (type in CoreCommandContract.snapshotOwners) JournalSnapshot(id) else Conversation(id)
         }
 
-        fun envelope(envelope: JsonObject, resolveRun: (String) -> String? = { null }): ApplicationCommandScope {
+        fun envelope(envelope: JsonObject): ApplicationCommandScope {
             val wire = envelope["command"] as? JsonObject ?: return Global
             val args = wire["arguments"] as? JsonObject ?: return Global
-            return command(JsonObject(args + ("type" to (wire["type"] ?: JsonNull))), resolveRun)
+            return command(JsonObject(args + ("type" to (wire["type"] ?: JsonNull))))
         }
 
         private fun JsonObject.text(key: String): String? = this[key]?.identifier()

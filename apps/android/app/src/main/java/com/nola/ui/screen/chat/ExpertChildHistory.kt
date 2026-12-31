@@ -76,7 +76,7 @@ internal fun ExpertChildTree(parentId: String, load: suspend (Int) -> ExpertChil
 @Composable
 internal fun ExpertChildHistoryDialog(
     target: ExpertHistoryTarget,
-    load: suspend (Long?) -> ReadOnlyHistoryWindow,
+    load: suspend (Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1,
     onContinue: suspend () -> Unit,
     onClose: () -> Unit,
 ) {

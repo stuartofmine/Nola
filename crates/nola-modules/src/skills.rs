@@ -212,8 +212,9 @@ pub fn try_discover_skills(
         });
         if let Some(text) = localized_skill_text(&record) { item["localized"] = text; }
         if detailed {
-            let base_dir = record["instructions_ref"].as_str().unwrap_or("")
-                .strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
+            // The Mac writes a real URL, where a space is `%20`.
+            let base_dir = record["instructions_ref"].as_str().and_then(|link| url::Url::parse(link).ok())
+                .and_then(|link| link.to_file_path().ok()).and_then(|path| Some(path.parent()?.to_string_lossy().into_owned()));
             item["source"] = json!(if record["source"] == "built_in" { "builtin" } else { "custom" });
             item["path"] = json!(builtin_key(&record).map(|key| format!("builtin://{key}")));
             item["base_directory"] = json!(base_dir);
@@ -707,7 +708,8 @@ impl ToolHandler for SkillLoadTool {
         let Ok(limits) = nola_store::conversation_access::bot_capabilities(&self.suite.store, &ctx.session_id) else {
             return err_tool("conversation_access_unavailable", "Skill access unavailable");
         };
-        let Ok(mut detailed) = try_discover_skills(&self.suite.store, &self.suite.workspace_root, self.suite.user_home.as_deref(), true) else {
+        // The folder of the chat, as in the list that the person picks from.
+        let Ok(mut detailed) = try_discover_skills(&self.suite.store, &ctx.workspace_root, self.suite.user_home.as_deref(), true) else {
             return err_tool("storage_error", "Skill catalog unavailable");
         };
         detailed.retain(|s| s["id"].as_str().is_some_and(|id| limits.allows_skill(id)));

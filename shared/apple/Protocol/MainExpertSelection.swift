@@ -124,19 +124,6 @@ nonisolated public struct AppleMainExpertSelectionContext: Codable, Equatable, H
         version = 1; self.selectedExperts = selectedExperts; self.expectedSourceStoreEpoch = expectedSourceStoreEpoch
     }
     enum CodingKeys: String, CodingKey { case version; case expertMentions = "expert_mentions"; case selectedExperts = "selected_experts"; case expectedSourceStoreEpoch = "expected_source_store_epoch" }
-    static func capture(agentIDs: Set<String>, observedRevisions: [String: Int64], joined: [AppleExpertParticipantReference], expectedEpoch: String? = nil) throws -> Self {
-        guard Set(joined.map(\.agent_id)).count == joined.count else { throw CocoaError(.coderReadCorrupt) }
-        let entries = try agentIDs.sorted().map { id in
-            let member = joined.first { $0.agent_id == id }
-            guard let revision = observedRevisions[id] ?? member?.agent_revision,
-                  member == nil || member?.agent_revision == revision else { throw CocoaError(.coderReadCorrupt) }
-            return AppleMainExpertSelectionEntry(agentID: id, agentRevision: revision,
-                participantID: member?.participant_id, contextConversationID: member?.context_conversation_id)
-        }
-        let value = Self(selectedExperts: entries, expectedSourceStoreEpoch: expectedEpoch)
-        try value.validate(); return value
-    }
-
     public func validate() throws {
         guard version == 1, expectedSourceStoreEpoch?.isEmpty != true, !selectedExperts.isEmpty,
               Set(selectedExperts.map { $0.agentID.lowercased() }).count == selectedExperts.count,

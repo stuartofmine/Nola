@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_memory">दीर्घकालिक मेमोरी</string>
+    <string name="workspace_plans">योजनाएँ</string>
+    <string name="workspace_records">गतिविधि</string>
+    <string name="composer_command_no_run">कोई कार्य नहीं चल रहा है।</string>
+    <string name="workspace_knowledge">ज्ञान</string>
+    <string name="workspace_knowledge_empty">अभी कोई ज्ञान सहेजा नहीं गया</string>
+    <string name="workspace_knowledge_guide">किसी बातचीत में मुख्य बातें या विकी सहेजें, फिर यहाँ से उस बातचीत पर लौटें।</string>
+    <string name="workspace_knowledge_failed">बातचीत का ज्ञान लोड नहीं हो सका। फिर कोशिश करें।</string>
+    <string name="workspace_knowledge_open">मूल बातचीत खोलें</string>
+</resources>

@@ -2,6 +2,7 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaReplyMotion
 import com.nola.ui.components.closesGently
 import com.nola.ui.components.NolaTextField
@@ -86,7 +87,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -108,6 +108,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -138,6 +139,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -167,6 +169,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -555,17 +558,12 @@ internal fun ChatScreen(
         (state.processingState == ProcessingState.Idle || state.processingState == ProcessingState.BuildingContext ||
             state.processingState == ProcessingState.Error))
     val presentationReady = !awaitingHandoffHistory && (state.conversationId == null || state.configurationRevision > 0)
-    val stopRecoveredRun: (() -> Unit)? = when {
-        state.processingState != ProcessingState.AwaitingRecovery -> null
-        state.currentModel?.source == ModelInfo.ModelSource.WebHost -> state.activeResponseId?.let { responseId ->
-            { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), responseId) }
-        }
-        state.unknownEffectRecovery == null && state.pendingCommandId == null && state.executionHostBinding == null ->
-            state.conversationId?.let { owner -> state.activeTurnId?.let { run -> { viewModel.stopRecoveredDeviceRun(owner, run) } } }
-        else -> null
-    }
+    // It is not known whether this reply still runs on the computer. Stop asks the computer all the same.
+    val stopHostRun = state.activeResponseId?.takeIf {
+        state.processingState == ProcessingState.AwaitingRecovery && state.currentModel?.source == ModelInfo.ModelSource.WebHost
+    }?.let { response -> { viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), response) } }
     val draftWritable = presentationReady && !composerDraft.loading.value && !composerDrafts.initializing.value &&
-        composerDraft.persistenceError.value == null && state.pendingExpertHostAdmission == null && state.expertHostConfirmationStatus == null
+        composerDraft.persistenceError.value == null
     fun hasCurrentDraftScope(): Boolean {
         val latest = viewModel.uiState.value
         return (latest.conversationId == null || latest.configurationRevision > 0) &&
@@ -574,8 +572,7 @@ internal fun ChatScreen(
     }
     fun canMutateDraft(): Boolean {
         val latest = viewModel.uiState.value
-        return hasCurrentDraftScope() && !composerDraft.loading.value && !composerDrafts.initializing.value && composerDraft.persistenceError.value == null &&
-            latest.pendingExpertHostAdmission == null && latest.expertHostConfirmationStatus == null
+        return hasCurrentDraftScope() && !composerDraft.loading.value && !composerDrafts.initializing.value && composerDraft.persistenceError.value == null
     }
     val composerFocus = remember(composerDraft) { FocusRequester() }
     fun focusComposer() {
@@ -587,6 +584,8 @@ internal fun ChatScreen(
     val accessOwner = composerDrafts.ownerKey(state.conversationId)
     val pageOwner = composerDrafts.pageKey(state.conversationId)
     var showModelMenu by remember(accessOwner) { mutableStateOf(false) }
+    var titleWidth by remember { mutableIntStateOf(0) }
+    val modelMenuWidth = 304.dp
     var showAccess by rememberSaveable(accessOwner, state.executionHostBinding, state.currentModel?.source) { mutableStateOf(false) }
     var showIMSearch by rememberSaveable { mutableStateOf(false) }
     var imSearch by rememberSaveable { mutableStateOf("") }
@@ -744,8 +743,6 @@ internal fun ChatScreen(
         composerDraft.setContent(edit.value.text, edit.mentions)
     }
     var undoMention by remember(composerDraft) { mutableStateOf<Pair<MentionEdit, MentionEdit>?>(null) }
-    val resumableExpertMessages by viewModel.resumableExpertMessages.collectAsStateWithLifecycle()
-    val resumingExpertMessage by viewModel.resumingExpertMessage.collectAsStateWithLifecycle()
     var mentionFocused by remember(state.conversationId) { mutableStateOf(false) }
     var mentionDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var mentionIndex by remember(state.conversationId) { mutableIntStateOf(0) }
@@ -821,7 +818,7 @@ internal fun ChatScreen(
             scrollToBottomNonce += 1
             val sent = viewModel.sendMessage(
                 trimmed,
-                expertParticipantAgentIds = mentions.map { it.agentId }.toSet(), inlineMentions = mentions,
+                inlineMentions = mentions,
                 messageMeta = attachmentMessageMeta(trimmed, attachments),
                 attachments = attachments.map { attachment ->
                     val attachmentText = when {
@@ -1234,6 +1231,13 @@ internal fun ChatScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onConversationBackground() }
     OnCoreChange("models", "agents") { viewModel.onModelsOrBotsChanged() }
+    // Another client can change the model, the thinking level or the permission of the open chat.
+    OnCoreChange("conversation_state") { viewModel.followOpenConversation() }
+    // A turn that something else started in this chat.
+    val coreLive by com.nola.data.local.coreChanges().live.collectAsStateWithLifecycle()
+    LaunchedEffect(state.conversationId, state.conversationId in coreLive) {
+        if (state.conversationId in coreLive) viewModel.followOpenConversation()
+    }
     // Rows also show the name and avatar of their Bot and the model in use.
     OnCoreChange("conversations", "agents", "models") { viewModel.loadConversations() }
     OnCoreChange("data_sources", "capabilities") { viewModel.refreshDataSourceCatalog() }
@@ -1254,7 +1258,7 @@ internal fun ChatScreen(
             if (showExpertManagement) {
                 ExpertManagementPanel(viewModel, onBack = {
                     showExpertManagement = false
-                    if (expertSourceAvailable) viewModel.refreshConversationExperts(restoreSelection = false) else showExpertPicker = false
+                    if (expertSourceAvailable) viewModel.refreshConversationExperts() else showExpertPicker = false
                 })
             } else Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1605,7 +1609,8 @@ internal fun ChatScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp)
+                    .onSizeChanged { titleWidth = it.width },
                 contentAlignment = Alignment.Center,
             ) {
                 if (activeBotConversation != null) {
@@ -1720,9 +1725,10 @@ internal fun ChatScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
                 }
-                DropdownMenu(
+                NolaMenu(
                     expanded = showModelMenu, onDismissRequest = { showModelMenu = false },
-                    shape = RoundedCornerShape(NolaRadius.panel), modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp),
+                    modifier = Modifier.width(modelMenuWidth).heightIn(max = 480.dp),
+                    offset = DpOffset((with(LocalDensity.current) { titleWidth.toDp() } - modelMenuWidth) / 2, 4.dp),
                 ) {
                     if (isWebHostModel) {
                         DropdownMenuItem(
@@ -1732,23 +1738,26 @@ internal fun ChatScreen(
                             onClick = { showModelMenu = false; hostSheetInitialTab = 1; showHostWorkspaceSheet = true },
                         )
                     }
-                    ReasoningEffortMenu(
-                        efforts, state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
-                        enabled = !savingReasoning && !state.processingState.blocksInput, onSelect = viewModel::selectReasoningPreference,
-                    )
+                    val thinking: @Composable () -> Unit = {
+                        ReasoningEffortChoice(
+                            efforts, state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
+                            enabled = !savingReasoning && !state.processingState.blocksInput, onSelect = viewModel::selectReasoningPreference,
+                        )
+                    }
                     // A borrowed chat stays on its source computer. Its model can still be
                     // selected using the Host model row above.
-                    if (handoff?.held == true) return@DropdownMenu
+                    if (handoff?.held == true) { thinking(); return@NolaMenu }
                     val sourceOrder = listOf(ModelInfo.ModelSource.Local, ModelInfo.ModelSource.WebHost, ModelInfo.ModelSource.Cloud)
                     val modelsBySource = state.availableModels.groupBy { it.source }
                         .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE })
                     modelsBySource.forEach { (source, models) ->
                         val (icon, label) = when (source) {
-                            ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.models_official_models)
+                            ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.chat_execution_cloud)
                             ModelInfo.ModelSource.Local -> NolaIcons.Phone to stringResource(R.string.models_local_models)
                             ModelInfo.ModelSource.WebHost -> NolaIcons.Host to stringResource(R.string.models_web_host)
                         }
-                        DropdownMenuItem(
+                        // One group needs no name.
+                        if (modelsBySource.size > 1) DropdownMenuItem(
                             text = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text(label, style = MaterialTheme.typography.labelSmall) } },
                             onClick = {}, enabled = false,
                         )
@@ -1763,11 +1772,8 @@ internal fun ChatScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                                            Text(stringResource(when (model.source) {
-                                                ModelInfo.ModelSource.Local -> R.string.chat_execution_device
-                                                ModelInfo.ModelSource.Cloud -> R.string.chat_execution_cloud
-                                                ModelInfo.ModelSource.WebHost -> if (state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()) R.string.chat_execution_hybrid else R.string.chat_execution_host
-                                            }), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (model.source == ModelInfo.ModelSource.WebHost && state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty())
+                                                Text(stringResource(R.string.chat_execution_hybrid), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (isSelected) {
                                             Icon(NolaIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -1779,6 +1785,8 @@ internal fun ChatScreen(
                         }
                         if (source != modelsBySource.keys.last()) HorizontalDivider()
                     }
+                    if (efforts.isNotEmpty() && state.availableModels.isNotEmpty()) HorizontalDivider()
+                    thinking()
                     if (state.availableModels.isNotEmpty()) HorizontalDivider()
                     DropdownMenuItem(
                         modifier = Modifier.testTag("chat.modelPicker.manageHost"),
@@ -1795,9 +1803,6 @@ internal fun ChatScreen(
                         leadingIcon = { Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = { showModelMenu = false; onOpenModels() },
                     )
-                    HorizontalDivider()
-                    Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(R.string.execution_scope_child), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -1819,9 +1824,8 @@ internal fun ChatScreen(
                 TopBarActionIconButton(stringResource(R.string.common_more), "chat.topbar.more", onClick = { showActions = true }) {
                     Icon(NolaIcons.More, stringResource(R.string.common_more), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                DropdownMenu(
-                    showActions, { showActions = false }, shape = MaterialTheme.shapes.small,
-                    containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+                NolaMenu(
+                    showActions, { showActions = false },
                 ) {
                     @Composable
                     fun Item(label: Int, icon: ImageVector, tag: String? = null, enabled: Boolean = true, onClick: () -> Unit) = DropdownMenuItem(
@@ -2133,9 +2137,6 @@ internal fun ChatScreen(
             onQuoteMessage = quoteMessage,
             expertReplies = expertReplies,
             expertColors = expertColors,
-            resumableExpertMessages = resumableExpertMessages,
-            resumingExpertMessage = resumingExpertMessage,
-            onResumeExpertMessage = viewModel::resumeOriginalExpertMessage,
             uiSurfaces = uiSurfaces,
             uiSurfaceFailure = if (hasForeignExpertMessage) stringResource(R.string.canonical_message_owner_error) else uiSurfaceFailure,
             onCancelQueuedUiAction = viewModel::cancelRejectedQueuedUiAction,
@@ -2199,14 +2200,11 @@ internal fun ChatScreen(
                 state.processingState == ProcessingState.AwaitingRecovery) state.conversationId?.let { id ->
                 { viewModel.recheckHostTurn(id) }
             } else null,
-            onStopHost = stopRecoveredRun,
-            onInspectUnknownEffects = viewModel::inspectUnknownEffects,
-            onUnknownEffectDecision = viewModel::resolveUnknownEffects,
+            onStopHost = stopHostRun,
             onCompactionSourceRequested = viewModel::locateCompactionSource,
             onCompactionSourceConsumed = viewModel::consumeCompactionSourceTarget,
             onCancelTask = { taskId -> viewModel.cancelAgentTask(viewModel.composerDrafts.ownerKey(state.conversationId), taskId) },
             loadTaskDetail = viewModel::loadTaskChildDetail,
-            taskRecovery = if (state.executionHostBinding == null) viewModel::taskRecovery else null,
             onSendTaskGuidance = { taskId, message -> viewModel.sendAgentTaskGuidance(viewModel.composerDrafts.ownerKey(state.conversationId), taskId, message).await() },
             scrollToMessageId = pendingScrollToMessageId,
             onScrollToMessageConsumed = { pendingScrollToMessageId = null },
@@ -2354,17 +2352,6 @@ internal fun ChatScreen(
                 TextButton(onClick = { if (canMutateDraft()) {
                     composerDraft.setContent(inputText, emptyList()); attachmentMessage = null
                 } }) { Text(stringResource(R.string.expert_mention_plain)) }
-            }
-            state.expertHostConfirmationStatus?.let { status ->
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("chat.expert.host.pending")) {
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = viewModel::checkOriginalExpertHostRequest,
-                        enabled = !state.checkingExpertHostAdmission,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("chat.expert.host.check-original")) {
-                        Text(stringResource(R.string.expert_host_check_original))
-                    }
-                    if (state.checkingExpertHostAdmission) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
             }
             if (state.expertContextOwner != null) {
                 Text(stringResource(R.string.expert_child_read_only), Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2607,7 +2594,7 @@ internal fun ChatScreen(
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionBlocksSubmission && !composerDrafts.initializing.value,
                 awaitingAnswer = state.userQuestionQueue.isNotEmpty(),
-                isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating),
+                isGenerating = stopHostRun != null || (presentationReady && state.hasReplyToStop),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
@@ -2653,11 +2640,11 @@ internal fun ChatScreen(
                 },
                 onRemoveAttachment = { id -> if (canMutateDraft()) attachments = attachments.filterNot { it.id == id } },
                 onSendOrStop = sendOrStop@ {
-                    if (stopRecoveredRun != null) {
-                        stopRecoveredRun()
+                    if (stopHostRun != null) {
+                        stopHostRun()
                         return@sendOrStop
                     }
-                    val canStopGeneration = presentationReady && state.processingState.isGenerating
+                    val canStopGeneration = presentationReady && state.hasReplyToStop
                     if (canStopGeneration) {
                         if (!hasCurrentDraftScope()) return@sendOrStop
                         viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
@@ -2785,9 +2772,6 @@ internal fun ChatTranscript(
     streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>? = null,
     expertReplies: Map<String, List<ChatViewModel.ConversationExpertReply>> = emptyMap(),
     expertColors: Map<String, String?> = emptyMap(),
-    resumableExpertMessages: Set<String> = emptySet(),
-    resumingExpertMessage: String? = null,
-    onResumeExpertMessage: (String) -> Unit = {},
     uiSurfaces: List<com.nola.data.local.UiSnapshot> = emptyList(),
     uiSurfaceFailure: String? = null,
     onUiSubmit: (suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome)? = null,
@@ -2816,14 +2800,11 @@ internal fun ChatTranscript(
     onDismissError: () -> Unit = {},
     onRefreshHost: (() -> Unit)? = null,
     onStopHost: (() -> Unit)? = null,
-    onInspectUnknownEffects: () -> Unit = {},
-    onUnknownEffectDecision: (UnknownEffectRecoveryPresentation, com.nola.data.local.UnknownEffectRecoveryDecision?) -> Unit = { _, _ -> },
     onEarlierHistory: (suspend () -> Unit)? = null,
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onCompactionSourceConsumed: (Long) -> Unit = {},
     onCancelTask: (String) -> Unit = {},
     loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)? = null,
     onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onResendEditedMessage: ((ConversationMessage) -> Unit)? = null,
     onRegenerateAssistantMessage: ((ConversationMessage) -> Unit)? = null,
@@ -3312,7 +3293,6 @@ internal fun ChatTranscript(
                         botAvatarImage = activeBot?.botAvatarImage,
                         onCancelTask = onCancelTask,
                         loadTaskDetail = loadTaskDetail,
-                        taskRecovery = taskRecovery,
                         onSendTaskGuidance = onSendTaskGuidance,
                         onCompactionSourceRequested = onCompactionSourceRequested,
                         onMessageActions = onMessageActions?.let { show -> { show(message) } },
@@ -3331,8 +3311,6 @@ internal fun ChatTranscript(
                                     uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
                             }
                         }
-                        if (message.id in resumableExpertMessages) TextButton(onClick = { onResumeExpertMessage(message.id) },
-                            enabled = resumingExpertMessage == null) { Text(stringResource(R.string.chat_resume_expert_message)) }
                     }
 
                     }
@@ -3384,11 +3362,6 @@ internal fun ChatTranscript(
                 }
             }
 
-            rows.recovery?.let { snapshot ->
-                item(key = "unknown-effects-${snapshot.snapshotId}", contentType = "unknown_effects") {
-                    UnknownEffectRecoveryCard(snapshot, state.resolvingUnknownEffects, onUnknownEffectDecision)
-                }
-            }
             if (state.currentModel?.source != ModelInfo.ModelSource.WebHost || state.hostOnline != false) state.error?.let { error ->
                 item(key = "error", contentType = "error") {
                     ChatErrorInlineRow(
@@ -3780,7 +3753,10 @@ internal fun ChatComposerBar(
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + expandVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
             exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + shrinkVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
         ) {
-            ComposerQueueTray(queuedMessages, queueInterrupts, queueBusy, onSteerQueuedNow, onRemoveQueued)
+            // While the tray folds away it still shows what it held.
+            val shownQueue = remember { arrayOf(queuedMessages) }
+            if (queuedMessages.isNotEmpty()) shownQueue[0] = queuedMessages
+            ComposerQueueTray(shownQueue[0], isGenerating, queueInterrupts, queueBusy, onSteerQueuedNow, onRemoveQueued)
         }
         val composerShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
         Column(
@@ -3866,7 +3842,7 @@ internal fun ChatComposerBar(
                         else Icon(painterResource(R.drawable.nola_plus), stringResource(R.string.chat_attach), Modifier.size(20.dp))
                     }
                     if (onAttachPhotos != null) {
-                        DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                        NolaMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
                             val attachLoc = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
                             DropdownMenuItem(text = { Text(nolaImageActionLabel("photos", attachLoc)) }, leadingIcon = { Icon(NolaIcons.Image, null, Modifier.size(18.dp)) },
                                 onClick = { showAttachMenu = false; onAttachPhotos() })
@@ -3942,6 +3918,7 @@ internal fun ChatComposerBar(
 @Composable
 private fun ComposerQueueTray(
     queuedMessages: List<QueuedMessageItem>,
+    replying: Boolean,
     queueInterrupts: Boolean,
     queueBusy: Boolean,
     onSteerQueuedNow: ((QueuedMessageItem) -> Unit)?,
@@ -3952,6 +3929,10 @@ private fun ComposerQueueTray(
     val haptics = rememberNolaHaptics()
     val overflow by remember(list) { derivedStateOf { list.canScrollBackward || list.canScrollForward } }
     val atEnd by remember(list) { derivedStateOf { list.canScrollBackward && !list.canScrollForward } }
+    // Nothing goes on by itself after Stop or a failed reply. The moment between two replies is not a pause.
+    val rests = !replying && queuedMessages.firstOrNull()?.hostSend == false
+    val paused by produceState(false, rests) { if (rests) delay(900); value = rests }
+    val reason = queuedMessages.firstOrNull()?.error?.takeIf { paused }
     val trayShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("chat.composer.queued-tray").clip(trayShape)
@@ -3976,7 +3957,7 @@ private fun ComposerQueueTray(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(stringResource(R.string.chat_queue_header, queuedMessages.size),
+                Text(stringResource(if (paused) R.string.chat_queue_paused else R.string.chat_queue_header, queuedMessages.size),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f))
                 if (overflow) {
@@ -3986,6 +3967,8 @@ private fun ComposerQueueTray(
                         contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
             }
+            if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
             LazyColumn(
                 Modifier.fillMaxWidth().padding(start = 12.dp).heightIn(max = row * rows).testTag("chat.queue.list"),
                 state = list,
@@ -4472,7 +4455,6 @@ fun MessageBubble(
     conversationId: String? = null,
     onCancelTask: (String) -> Unit = {},
     loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)? = null,
-    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)? = null,
     onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onMessageActions: (() -> Unit)? = null,
@@ -4683,7 +4665,6 @@ fun MessageBubble(
                 if (message.canonicalParts.isEmpty()) {
                     if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
                         loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
-                        recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.id, decision, submit) } },
                         guidance = taskGuidance, onCancel = onCancelTask, onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
                 }
                 // A plain Host delta and its canonical single-text equivalent share the
@@ -4731,7 +4712,6 @@ fun MessageBubble(
                                 is ConversationProjectionV1.Part.Task -> AgentCoreTaskList(
                                     tasks = taskHandles.filter { it.id == part.taskId },
                                     loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, before) } },
-                                    recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, decision, submit) } },
                                     controls = mapOf(part.taskId to part), guidance = taskGuidance, onCancel = onCancelTask,
                                     onSendGuidance = onSendTaskGuidance, modifier = Modifier.fillMaxWidth())
                                 else -> Unit
@@ -4850,7 +4830,6 @@ private fun AgentCoreTaskList(
     tasks: List<AgentCoreTaskHandle>,
     controls: Map<String, com.nola.domain.projection.ConversationProjectionV1.Part.Task>,
     loadDetail: (suspend (AgentCoreTaskHandle, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    recovery: (suspend (AgentCoreTaskHandle, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)?,
     guidance: Map<String, AgentCoreTaskGuidanceQueue>,
     onCancel: (String) -> Unit,
     onSendGuidance: suspend (String, String) -> Boolean,
@@ -4863,7 +4842,6 @@ private fun AgentCoreTaskList(
                     task = task,
                     control = controls[task.id],
                     loadDetail = loadDetail?.let { loader -> { before -> loader(task, before) } },
-                    recovery = recovery?.let { action -> { decision, submit -> action(task, decision, submit) } },
                     guidance = guidance[task.id],
                     onCancel = { onCancel(task.id) },
                     onSendGuidance = { onSendGuidance(task.id, it) },
@@ -4888,14 +4866,13 @@ internal fun AgentCoreTaskCard(
     task: AgentCoreTaskHandle,
     control: ConversationProjectionV1.Part.Task?,
     loadDetail: (suspend (Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
-    recovery: TaskRecoveryCommand?,
     guidance: AgentCoreTaskGuidanceQueue?,
     onCancel: () -> Unit,
     onSendGuidance: suspend (String) -> Boolean,
 ) {
     var showDetail by remember(task.id) { mutableStateOf(false) }
     if (showDetail && loadDetail != null) key(task.ownerSessionId, task.ownerTurnId, task.id) {
-        TaskChildDetailSheet(loadDetail, recovery) { showDetail = false }
+        TaskChildDetailSheet(loadDetail) { showDetail = false }
     }
     var expanded by remember(task.id) { mutableStateOf(false) }
     var draft by rememberSaveable(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf("") }

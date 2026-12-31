@@ -173,6 +173,11 @@ final class IOSHostPermissionSession {
         return task
     }
 
+    func answeredElsewhere(requestID: String) {
+        guard !(isActiveSubmitting && request?.id == requestID) else { return }
+        cancel(requestID: requestID)
+    }
+
     func cancel(requestID: String? = nil) {
         if let requestID {
             let removedQueued = pendingQueue.contains { $0.request.id == requestID }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reasoning_effort_title">सोचने का प्रयास</string>
+    <string name="reasoning_effort_automatic">डिफ़ॉल्ट</string>
+    <string name="reasoning_effort_none">कोई नहीं</string>
+    <string name="reasoning_effort_minimal">न्यूनतम</string>
+    <string name="reasoning_effort_low">कम</string>
+    <string name="reasoning_effort_medium">मध्यम</string>
+    <string name="reasoning_effort_high">उच्च</string>
+    <string name="reasoning_effort_xhigh">अति उच्च</string>
+    <string name="reasoning_effort_max">अधिकतम</string>
+</resources>

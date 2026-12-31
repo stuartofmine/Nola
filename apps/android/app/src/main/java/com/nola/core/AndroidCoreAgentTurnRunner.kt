@@ -2,6 +2,7 @@
 package com.nola.core
 
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.llm.LlmClient
 import java.util.concurrent.atomic.AtomicBoolean
@@ -107,11 +108,11 @@ internal object AndroidCoreAgentTurnRunner {
         applicationRuntime: AndroidApplicationRuntime, hostExecutor: AndroidAgentHostExecutor,
         request: AndroidAgentTurnRequest, model: AndroidTurnModelSnapshot, systemPrompt: String, enableThinking: Boolean,
         turnContextComponents: List<AgentCoreContextComponent> = emptyList(), preparedReferences: List<AgentCoreMessage> = emptyList(),
-        isEditedResend: Boolean = false, planMode: Boolean = false,
+        planMode: Boolean = false,
     ): CoreTurnStartResult {
         val d = request.canonicalTurn
         val sysPrompt = composeEffectiveSystemPrompt(systemPrompt, turnContextComponents, preparedReferences)
-        val cloud = model.model.source != ModelInfo.ModelSource.Local
+        val modelName = model.model.coreModelName()
         val mediaJson = buildMediaJson(request.attachments)
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
@@ -119,12 +120,12 @@ internal object AndroidCoreAgentTurnRunner {
             d.queuedMessageId?.let { put("queued_message_id", it) }
             request.goalInstruction?.let { put("goal_instruction", it) }
             d.userContentJson?.let { put("user_content_json", it) }
+            // Core ties the scheduled run to this turn and records its result.
+            d.automationLease?.let { put("automation_lease", it.toJson()) }
             if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
             if (mediaJson.isNotEmpty()) put("media", mediaJson)
             val docs = request.attachments.documentAttachments()
             if (docs.isNotEmpty()) put("attachments", docs)
-            put("resume", !isEditedResend)
-            if (isEditedResend) { put("is_edited_resend", true); d.editedResendOperationId?.let { put("edited_resend_operation_id", it) } }
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
             put("persist_user_message", true)
             put("locale", java.util.Locale.getDefault().toLanguageTag())
@@ -142,7 +143,7 @@ internal object AndroidCoreAgentTurnRunner {
 
         val events = flow {
             if (cancelledFlag.get()) throw CancellationException("Turn cancelled before start")
-            val scoped = if (model.model.executionCapabilities.toolCalls) dataTools.schemas(d.conversationId, cloud) else emptyList()
+            val scoped = if (model.model.executionCapabilities.toolCalls) dataTools.schemas(d.conversationId, modelName) else emptyList()
             val tools = (reqJson.getValue("device_tools") as JsonArray) + scoped
             val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(tools))))
             sessionRef.set(session)
@@ -161,7 +162,7 @@ internal object AndroidCoreAgentTurnRunner {
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
                             if (cancelledFlag.get()) return@collect
                             if (ev.toolName in AndroidConversationDataTools.names) {
-                                val r = dataTools.call(d.conversationId, cloud, ev.toolName, ev.arguments)
+                                val r = dataTools.call(d.conversationId, modelName, ev.toolName, ev.arguments)
                                 session.respondDeviceTool(ev.requestId, r.output, r.error, r.code, r.summary); return@collect
                             }
                             val res = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, resolveCapability(ev.toolName, request.toolPlan), ev.arguments, null), request.toolPlan)
@@ -202,21 +203,12 @@ internal object AndroidCoreAgentTurnRunner {
                             check(session.respondUserQuestion(ev.requestId, answer, cancelled = answer == null) || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.TurnCompleted -> {
-                            val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery) ?: AndroidCanonicalRunTerminalSeal(
-                                d.conversationId, d.submissionId, d.assistantMessageId, d.conversationId,
-                                buildJsonObject {
-                                    putJsonObject("value") {
-                                        put("kind", when (ev.status) {
-                                            "cancelled" -> "cancelled"
-                                            "failed" -> "failed"
-                                            "completed", null -> "answered"
-                                            else -> "incomplete"
-                                        })
-                                        put("final_text", ev.finalText)
-                                    }
-                                },
-                                "", "",
-                            )
+                            val seal = loadAndroidCanonicalTerminalSeal(d, d.conversationId, applicationRuntime::executeQuery) ?: d.withoutSeal(when (ev.status) {
+                                "cancelled" -> "cancelled"
+                                "failed" -> "failed"
+                                "completed", null -> "answered"
+                                else -> "incomplete"
+                            }, ev.finalText)
                             terminalEmitted = true
                             emit(DeviceAgentCoordinatorEvent.Completed(seal, ev.status))
                         }

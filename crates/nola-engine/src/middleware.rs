@@ -229,11 +229,10 @@ impl ToolExecutionMiddleware {
         }
         let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
         let require_escalated = is_shell_tool
-            && args
-                .get("require_escalated")
-                .or_else(|| args.get("escalate"))
-                .and_then(|v| v.as_bool())
-                == Some(true);
+            && ["require_escalated", "escalate"].iter().any(|key| args.get(*key).and_then(Value::as_bool) == Some(true));
+        // It cannot do its work in the sandbox. The policy lets it through only after a yes, or when it only reads.
+        let reaches_out = is_shell_tool
+            && args.get("command").and_then(Value::as_str).is_some_and(|cmd| crate::policy::command_reach(cmd).is_some());
         let external_cwd = is_shell_tool
             && args
                 .get("cwd")
@@ -253,18 +252,12 @@ impl ToolExecutionMiddleware {
                     )
                 });
         if is_shell_tool
-            && ((approved_decision.is_some() && (require_escalated || external_cwd))
-                || (require_escalated
-                    && !external_cwd
-                    && (latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)
-                        || latest.allows_in_workspace_sandbox_escalation(&args, &ctx.workspace_root)
-                        || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root)
-                        || (latest.profile == PermissionProfile::WorkspaceAuto
-                            && self.has_session_sandbox_escalation_grant(
-                                tool_name,
-                                &args,
-                                &ctx.workspace_root,
-                            )))))
+            && ((approved_decision.is_some() && (require_escalated || external_cwd || reaches_out))
+                || (!external_cwd
+                    && (reaches_out
+                        || require_escalated
+                            && (latest.allows_sandbox_escalation(&args, &ctx.workspace_root)
+                                || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root)))))
         {
             effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
             if approved_decision.is_some() && external_cwd {
@@ -302,15 +295,7 @@ impl ToolExecutionMiddleware {
                 .is_some();
             if !cmd_sensitive && !cmd_dangerous {
                 if let Some(hint) = nola_tools::sandbox::detect_sandbox_denial_hint(&err_text) {
-                    let escalation_approved = if latest
-                        .allows_workspace_sandbox_escalation(&ctx.workspace_root)
-                        || latest.allows_in_workspace_sandbox_escalation(&args, &ctx.workspace_root)
-                        || self.has_session_sandbox_escalation_grant(
-                            tool_name,
-                            &args,
-                            &ctx.workspace_root,
-                        )
-                    {
+                    let escalation_approved = if latest.allows_sandbox_escalation(&args, &ctx.workspace_root) {
                         true
                     } else if let Some(approval_cb) = self.approval.as_ref() {
                         let escalation_reason = format!(
@@ -419,71 +404,6 @@ impl ToolExecutionMiddleware {
             Err(_) => return Some(PermissionProfile::Cautious),
         }
         None
-    }
-
-    fn has_session_sandbox_escalation_grant(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        workspace_root: &std::path::Path,
-    ) -> bool {
-        let (Some(store), Some(sid)) = (&self.store, &self.session_id) else {
-            return false;
-        };
-        let mut chain: Vec<String> = vec![sid.clone()];
-        let lineage_root = if let Some(ref pid) = self.parent_session_id {
-            if !chain.contains(pid) {
-                chain.push(pid.clone());
-            }
-            Some(pid.as_str())
-        } else {
-            sid.starts_with("sub_").then_some(sid.as_str())
-        };
-        if let Some(root) = lineage_root {
-            if let Ok(ancestors) = nola_store::conversation_access::lineage(store, root) {
-                for anc in ancestors {
-                    if !chain.contains(&anc) {
-                        chain.push(anc);
-                    }
-                }
-            }
-        }
-        let escalate_pat = crate::policy::sandbox_escalate_resource_pattern(workspace_root);
-        let cmd_trimmed = args
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let target_key = crate::policy::approval_target_key_for_workspace(
-            tool_name,
-            args,
-            workspace_root,
-        );
-        for id in &chain {
-            for grant in crate::policy::load_active_permission_grants(store, id, workspace_root) {
-                if grant.session_id.is_none() || !grant.active {
-                    continue;
-                }
-                if grant.rule.action != PermissionAction::Allow {
-                    continue;
-                }
-                let pat = grant.rule.tool_pattern.as_str();
-                if pat != tool_name && pat != "*" && !(pat == "bash" && tool_name == "pty_exec") {
-                    continue;
-                }
-                match grant.rule.resource_pattern.as_deref() {
-                    None | Some("*") => return true,
-                    Some(rp) if rp == escalate_pat => return true,
-                    Some(rp) => {
-                        let raw_rp = rp.strip_prefix("exact:").unwrap_or(rp);
-                        if raw_rp == target_key || cmd_trimmed.is_some_and(|c| raw_rp == c) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
     }
 
     /// Decide about a step that another agent program wants to take, by the rules for Nola's own tools.

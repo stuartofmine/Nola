@@ -350,7 +350,7 @@
 
 {#snippet filterTabs()}
     <div class="tabs fill-phone" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
-        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
+        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} tabindex={filter === value ? 0 : -1} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
     </div>
 {/snippet}
 {#snippet pageActions()}
@@ -378,10 +378,10 @@
     {#if error && !creating}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
     {#if runConversationHref}<a class="button" href={runConversationHref}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={editorDialog} class="automation-dialog" oncancel={closeEditor} aria-label={t($locale, editing ? 'automation.edit' : 'automation.createTitle')}>
+    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={editorDialog} class="form-dialog automation-dialog" oncancel={closeEditor} aria-label={t($locale, editing ? 'automation.edit' : 'automation.createTitle')}>
         {#if creating}<form bind:this={formElement} onsubmit={e => { e.preventDefault(); void create(); }}>
-            <h2>{t($locale, editing ? 'automation.edit' : 'automation.createTitle')}</h2>
-            <div class="editor-body">
+            <h2 class="dialog-head">{t($locale, editing ? 'automation.edit' : 'automation.createTitle')}</h2>
+            <div class="editor-body dialog-body">
                 {#if editing && draft.format === 'script'}<p>{t($locale, 'automation.editScriptHint')}</p>{/if}
                 <fieldset disabled={busy}>
                     <label>{t($locale, 'automation.name')}<input bind:value={draft.name} required /></label>
@@ -442,7 +442,7 @@
                     </fieldset>
                 </fieldset>
             </div>
-            <footer>
+            <footer class="dialog-foot">
                 {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
                 <div class="buttons actions">
                     <button type="button" disabled={busy} onclick={() => closeEditor()}>{t($locale, 'automation.cancel')}</button>
@@ -452,17 +452,17 @@
             </footer>
         </form>{/if}
     </dialog>
-    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeAuthorizeDialog(); }} bind:this={authDialog} class="automation-dialog auth-dialog" oncancel={closeAuthorizeDialog} aria-label={t($locale, 'automation.authorizeDialogTitle')}>
+    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeAuthorizeDialog(); }} bind:this={authDialog} class="form-dialog automation-dialog auth-dialog" oncancel={closeAuthorizeDialog} aria-label={t($locale, 'automation.authorizeDialogTitle')}>
         {#if authorizing}
         {@const authSpec = automationExecutionSpec(authorizing)}
         {@const script = automationScript(authorizing)}
         <form onsubmit={e => { e.preventDefault(); void confirmAuthorization(); }}>
-            <h2>{t($locale, 'automation.authorizeDialogTitle')}</h2>
-            <div class="editor-body auth-dialog-body">
+            <h2 class="dialog-head">{t($locale, 'automation.authorizeDialogTitle')}</h2>
+            <div class="editor-body dialog-body">
                 <dl class="auth-summary">
                     <div><dt>{t($locale, 'automation.name')}</dt><dd>{authorizing.name}</dd></div>
-                    <div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{authSpec?.root || hostDefaultWorkspace || t($locale, 'automation.unspecified')}</dd></div>
-                    {#if script}<div><dt>{t($locale, 'automation.cwd')}</dt><dd>{script.cwd || '.'}</dd></div>{/if}
+                    <div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd><bdi>{authSpec?.root || hostDefaultWorkspace || t($locale, 'automation.unspecified')}</bdi></dd></div>
+                    {#if script}<div><dt>{t($locale, 'automation.cwd')}</dt><dd><bdi dir="ltr">{script.cwd || '.'}</bdi></dd></div>{/if}
                     {#if authorizing.url}<div><dt>{t($locale, 'automation.source')}</dt><dd>{sourceName(authorizing)}</dd></div>{/if}
                     <div><dt>{t($locale, script ? 'automation.script' : 'automation.prompt')}</dt><dd class="auth-content">{authorizing.format === 'script' ? script?.script || t($locale, 'automation.scriptUnavailable') : authSpec?.prompt ?? authorizing.userPrompt}</dd></div>
                 </dl>
@@ -473,7 +473,7 @@
                 {/if}
                 <p class="muted auth-note">{t($locale, 'automation.authorizeNote')}</p>
             </div>
-            <footer>
+            <footer class="dialog-foot">
                 {#if authError}<p role="alert" class="error">{t($locale, authError)}</p>{/if}
                 <div class="buttons actions">
                     <button type="button" disabled={busy} onclick={() => closeAuthorizeDialog()}>{t($locale, 'automation.authorizeLater')}</button>
@@ -517,7 +517,7 @@
                     onclick={event => { event.preventDefault(); if (statusKind === 'pending') void openAuthorizeDialog(action, event.currentTarget); else void mutate(action, 'toggle'); }} />
             </div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{sourceName(action)}</p>{/if}
-            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt">{action.userPrompt}</p>{/if}
+            {#if executionSpec}<p class="task-prompt"><span dir="auto">{executionSpec.prompt}</span></p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd><bdi dir="ltr">{executionSpec.root}</bdi></dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt"><span dir="auto">{action.userPrompt}</span></p>{/if}
             {#if action.approvedCapabilities?.length}<div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>{#each action.approvedCapabilities as capability (capability)}<span class="nola-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>{/each}</div>{/if}
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary class="disclosure-toggle">{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
             <div class="buttons">
@@ -539,25 +539,22 @@
 </section>
 
 <style>
-    .automation-dialog { padding: 0; overflow: hidden; }
-    .automation-dialog form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 40px); }
-    .automation-dialog h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--border); }
-    .automation-dialog footer { flex: none; padding: 12px 20px; border-top: 1px solid var(--border); }
-    .automation-dialog footer p { margin: 0 0 8px; }
     .source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
     .source-actions a, .source-actions button { min-height: 44px; display: inline-flex; align-items: center; }
     .source-actions a { color: var(--accent); font-weight: 550; text-underline-offset: 3px; }
     .execution-hint, .editor-body p[role="alert"] { margin: 0; line-height: 1.5; font-size: var(--text-panel); }
-    .editor-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px; }
     .schedule-fields { margin: 0; } .schedule-fields legend { margin: 12px 0 6px; padding: 0; font-weight: 600; font-size: 0.9375rem; }
-    .authorization-fields { margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); gap: 10px; }
-    .authorization-fields legend { padding: 0 4px; font-weight: 600; font-size: 0.875rem; color: var(--content); }
-    .authorization-hint, .auth-note { margin: 0; font-size: .875rem; line-height: 1.5; color: var(--content); }
+    .authorization-fields { margin: 0; padding: 0; border: 0; gap: 10px; }
+    .authorization-fields legend { padding: 0 0 6px; font-weight: 600; font-size: var(--text-section); color: var(--content); }
+    .authorization-hint, .auth-note { margin: 0; font-size: .875rem; line-height: 1.5; color: var(--muted); }
     .capability-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-    .capability-chip { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--surface); color: var(--content); font-size: 0.8125rem; font-weight: 500; cursor: pointer; user-select: none; }
-    .capability-chip input { width: auto; flex: none; margin: 0; accent-color: var(--accent); }
-    .capability-chip.selected { border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-rim)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
-    .auth-dialog { max-width: 520px; width: min(520px, calc(100vw - 32px)); } .auth-dialog-body { display: grid; gap: 14px; }
+    .capability-chip { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; padding: 6px 12px; border-radius: 999px; position: relative; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: 0.8125rem; font-weight: 500; cursor: pointer; user-select: none; }
+    .capability-chip:hover { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
+    /* The chip itself shows the choice. The box stays for the keyboard and screen readers. */
+    .capability-chip input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; opacity: 0; cursor: pointer; }
+    .capability-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .capability-chip.selected, .capability-chip.selected:hover { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary-btn, var(--on-primary)); }
+    .auth-dialog { max-width: 520px; }
     .auth-summary { display: grid; gap: 10px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); font-size: 0.875rem; }
     .auth-summary > div { display: grid; gap: 2px; min-width: 0; } .auth-content { white-space: pre-wrap; max-height: 10rem; overflow: auto; }
     .auth-summary dt { font-size: 0.75rem; color: var(--muted); } .auth-summary dd { margin: 0; font-weight: 500; color: var(--content); overflow-wrap: anywhere; }

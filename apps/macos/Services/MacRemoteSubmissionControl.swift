@@ -19,11 +19,3 @@ nonisolated struct MacRemoteSubmissionControl: Sendable {
     let ticket: MacRunSubmissionTicket
     let beforeDispatch: @MainActor @Sendable () async throws -> Void
 }
-
-nonisolated struct MacRoomRemoteRequestPreparation: Sendable {
-    let conversationID: String
-    let submissionID: String
-    let prompt: String
-    let contextComponents: [MacCoreContextComponent]
-    let target: MacRemoteSubmissionTarget
-}

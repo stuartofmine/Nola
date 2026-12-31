@@ -3,17 +3,9 @@
 //! Cross-Platform Path Preflight, Clean Subprocess Environment, and Git Patch Secondary Audit.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleProfile {
-    SuperAgent,
-    ExplorerRo,
-    FixerRw,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,120 +221,6 @@ pub struct ClusterGateSnapshot {
     pub max_depth: u8,
     pub remaining_budget_usd: f64,
     pub online_caps: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CapabilityGrant {
-    pub role: RoleProfile,
-    pub workspace_root: PathBuf,
-    pub allowed_tools: BTreeSet<String>,
-    pub writable_prefixes: Vec<String>,
-    pub depth: u8,
-    pub max_depth: u8,
-}
-
-impl CapabilityGrant {
-    pub fn attenuate_for_child(
-        &self,
-        child_role: RoleProfile,
-        child_workspace: PathBuf,
-        raw_touch_paths: &[String],
-    ) -> Result<Self, String> {
-        if self.depth >= self.max_depth {
-            return Err(format!("max agent tree depth ({}) reached", self.max_depth));
-        }
-        if matches!(child_role, RoleProfile::SuperAgent) {
-            return Err("cannot spawn a child with SuperAgent role".into());
-        }
-
-        let mut child_tools = self.allowed_tools.clone();
-        child_tools.remove("dispatch_subtasks");
-        child_tools.remove("request_human_gate");
-        if matches!(child_role, RoleProfile::ExplorerRo) {
-            child_tools.remove("edit_file");
-            child_tools.remove("write_file");
-        }
-
-        let writable_prefixes = match child_role {
-            RoleProfile::ExplorerRo => Vec::new(),
-            RoleProfile::FixerRw => {
-                if self.writable_prefixes.is_empty() || raw_touch_paths.is_empty() {
-                    return Err(
-                        "fixer_rw requires writable parent and explicit non-empty touch_paths"
-                            .into(),
-                    );
-                }
-                let mut normalized = Vec::with_capacity(raw_touch_paths.len());
-                for tp in raw_touch_paths {
-                    let norm = normalize_rel_path(tp)?;
-                    if is_hard_protected_rel_path(&norm) {
-                        return Err(format!("touch_path '{norm}' hits protected prefix"));
-                    }
-                    let allowed_by_parent = self
-                        .writable_prefixes
-                        .iter()
-                        .any(|p| p == "*" || is_subpath_ci(&norm, p));
-                    if !allowed_by_parent {
-                        return Err(format!("touch_path '{norm}' exceeds parent grant"));
-                    }
-                    normalized.push(norm);
-                }
-                normalized
-            }
-            RoleProfile::SuperAgent => unreachable!(),
-        };
-
-        let canonical_root = child_workspace
-            .canonicalize()
-            .map_err(|e| format!("invalid child workspace '{}': {e}", child_workspace.display()))?;
-
-        Ok(Self {
-            role: child_role,
-            workspace_root: canonical_root,
-            allowed_tools: child_tools,
-            writable_prefixes,
-            depth: self.depth + 1,
-            max_depth: self.max_depth,
-        })
-    }
-
-    pub fn check_tool(&self, tool_name: &str) -> Result<(), String> {
-        if self.allowed_tools.contains(tool_name) {
-            Ok(())
-        } else {
-            Err(format!(
-                "tool '{tool_name}' denied for role '{:?}'",
-                self.role
-            ))
-        }
-    }
-
-    pub fn check_write_rel_path(&self, raw_rel: &str) -> Result<PathBuf, String> {
-        if self.writable_prefixes.is_empty() {
-            return Err("workspace is read-only".into());
-        }
-        let norm = normalize_rel_path(raw_rel)?;
-        if is_hard_protected_rel_path(&norm) {
-            return Err(format!("protected metadata write blocked: '{norm}'"));
-        }
-        let within_lease = self
-            .writable_prefixes
-            .iter()
-            .any(|p| p == "*" || is_subpath_ci(&norm, p));
-        if !within_lease {
-            return Err(format!(
-                "write '{norm}' outside leased touch_paths {:?}",
-                self.writable_prefixes
-            ));
-        }
-        let full = self.workspace_root.join(&norm);
-        if let Ok(meta) = std::fs::symlink_metadata(&full) {
-            if meta.file_type().is_symlink() {
-                return Err(format!("symlink write blocked: '{norm}'"));
-            }
-        }
-        Ok(full)
-    }
 }
 
 pub struct SpawnGatekeeper;

@@ -117,14 +117,6 @@ extension MacDataSourceContract: AppleSourceContract {
     var coreValidationState: String { validationState.rawValue }
 }
 
-struct MacDataSourceUsageRecord: Identifiable, Codable, Hashable, Sendable {
-    var id: UUID
-    var sourceID, sourceTitle, consumer, purpose: String
-    var conversationID: String?
-    var usedAt: Date
-    var disclosedToCloud: Bool
-}
-
 struct MacDataSourceAccessRecord: Codable, Hashable, Sendable {
     var ownerID: String
     var revision: UInt64
@@ -143,7 +135,7 @@ final class MacDataSourceRegistry {
 
     private(set) var contracts: [String: MacDataSourceContract] = [:]
     private(set) var policies: [String: MacDataSourceAccessPolicy] = [:]
-    private(set) var usageRecords: [MacDataSourceUsageRecord] = []
+    private(set) var usageRecords: [AppleDataSourceUse] = []
     private(set) var accessRecords: [String: MacDataSourceAccessRecord] = [:]
     private(set) var canonicalSources: [MacCanonicalDataSource] = []
     private(set) var persistenceError: String?
@@ -203,24 +195,24 @@ final class MacDataSourceRegistry {
     }
 
     func isEnabled(sourceID: String, conversationID: String?) -> Bool {
-        enabledSourceIDs(conversationID: conversationID, disclosesToCloud: true).contains(sourceID)
+        enabledSourceIDs(conversationID: conversationID).contains(sourceID)
     }
 
-    func enabledSourceIDs(conversationID: String?, disclosesToCloud: Bool) -> Set<String> {
+    func enabledSourceIDs(conversationID: String?, model: String? = nil) -> Set<String> {
         do {
             guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
-            return Set(try dataSourceClient.resolveDataSources(conversationID: conversationID, disclosesToCloud: disclosesToCloud).filter(\.enabled).map(\.sourceID))
+            return Set(try dataSourceClient.resolveDataSources(conversationID: conversationID, model: model).filter(\.enabled).map(\.sourceID))
         } catch {
             persistenceError = error.localizedDescription
             return []
         }
     }
 
-    func displayedSelections(conversationID: String?, disclosesToCloud: Bool) async throws -> [String: MacConversationSourceSelection] {
+    func displayedSelections(conversationID: String?, model: String?) async throws -> [String: MacConversationSourceSelection] {
         let client = dataSourceClient
         return try await MacConversationReadTask.run {
             guard let client else { throw MacApplicationPortError.serviceUnavailable }
-            return Dictionary(try client.resolveDataSources(conversationID: conversationID, disclosesToCloud: disclosesToCloud).map { ($0.sourceID, $0) }, uniquingKeysWith: { first, _ in first })
+            return Dictionary(try client.resolveDataSources(conversationID: conversationID, model: model).map { ($0.sourceID, $0) }, uniquingKeysWith: { first, _ in first })
         }
     }
 
@@ -367,21 +359,11 @@ final class MacDataSourceRegistry {
         return value
     }
 
-    func recordUsage(
-        sourceID: String, sourceTitle: String, consumer: String,
-        purpose: String, conversationID: String?, disclosedToCloud: Bool
-    ) {
-        if let latest = usageRecords.first, latest.sourceID == sourceID, latest.consumer == consumer,
-           latest.purpose == purpose, latest.conversationID == conversationID,
-           Date().timeIntervalSince(latest.usedAt) < 30 { return }
-        usageRecords.insert(MacDataSourceUsageRecord(
-            id: UUID(), sourceID: sourceID, sourceTitle: sourceTitle, consumer: consumer,
-            purpose: purpose, conversationID: conversationID, usedAt: .now, disclosedToCloud: disclosedToCloud
-        ), at: 0)
-        usageRecords = Array(usageRecords.prefix(500))
-        guard let latest = usageRecords.first else { return }
+    /// Core fills in the rest and joins repeated uses.
+    func recordUsage(sourceID: String, title: String, conversationID: String?, model: String?) {
         do {
-            _ = try dataSourceClient?.appendDataSourceUsage(latest.canonicalInput)
+            _ = try dataSourceClient?.recordDataSourceUse(sourceID: sourceID, title: title, conversationID: conversationID, model: model)
+            usageRecords = try dataSourceClient?.listDataSourceUsage(limit: 500) ?? []
             persistenceError = nil
         } catch { persistenceError = error.localizedDescription }
     }
@@ -485,7 +467,7 @@ final class MacDataSourceRegistry {
                 policies[record.id] = MacDataSourceAccessPolicy(rawValue: record.accessPolicy)
                 if let access = metadata(from: record)?.accessRecord { accessRecords[record.id] = access }
             }
-            usageRecords = try dataSourceClient.listDataSourceUsage(limit: 500).compactMap(\.macRecord)
+            usageRecords = try dataSourceClient.listDataSourceUsage(limit: 500)
             persistenceError = nil
         } catch { persistenceError = error.localizedDescription }
     }
@@ -658,26 +640,5 @@ final class MacDataSourceRegistry {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService, kSecAttrAccount as String: account
         ] as CFDictionary)
-    }
-}
-
-private extension MacDataSourceUsageRecord {
-    var canonicalInput: MacCanonicalDataSourceUsageInput {
-        MacCanonicalDataSourceUsageInput(
-            id: id.uuidString, sourceID: sourceID, sourceTitle: sourceTitle, consumer: consumer,
-            purpose: purpose, conversationID: conversationID, disclosedToCloud: disclosedToCloud,
-            metadata: [:], usedAtMs: Int64(usedAt.timeIntervalSince1970 * 1_000)
-        )
-    }
-}
-
-private extension MacCanonicalDataSourceUsageInput {
-    var macRecord: MacDataSourceUsageRecord? {
-        guard let id = UUID(uuidString: id) else { return nil }
-        return MacDataSourceUsageRecord(
-            id: id, sourceID: sourceID, sourceTitle: sourceTitle, consumer: consumer,
-            purpose: purpose, conversationID: conversationID,
-            usedAt: Date(timeIntervalSince1970: Double(usedAtMs) / 1_000), disclosedToCloud: disclosedToCloud
-        )
     }
 }

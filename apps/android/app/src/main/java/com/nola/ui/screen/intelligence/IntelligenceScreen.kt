@@ -396,7 +396,7 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
         },
-        modifier = Modifier.padding(top = 6.dp),
+        modifier = Modifier.padding(top = NolaSpacing.sm),
         onSelect = onSelect,
     )
 }
@@ -455,7 +455,7 @@ private fun IntelligenceEntryRow(text: String, onEdit: () -> Unit, onDelete: () 
             IconButton({ menuExpanded = true }, Modifier.size(48.dp)) {
                 Icon(NolaIcons.More, stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            DropdownMenu(menuExpanded, { menuExpanded = false }) {
+            NolaMenu(menuExpanded, { menuExpanded = false }) {
                 DropdownMenuItem({ Text(stringResource(R.string.intelligence_edit)) }, { menuExpanded = false; onEdit() }, leadingIcon = { Icon(NolaIcons.Edit, null) })
                 DropdownMenuItem({ Text(stringResource(R.string.intelligence_delete), color = MaterialTheme.colorScheme.error) }, { menuExpanded = false; onDelete() },
                     leadingIcon = { Icon(NolaIcons.Trash, null, tint = MaterialTheme.colorScheme.error) })
@@ -572,7 +572,7 @@ private fun AddSkillMenu(enabled: Boolean, onAdd: () -> Unit, onInstallFromGitHu
         NolaIconButton(label, { focus.clearFocus(); expanded = true }, Modifier.testTag("intelligence.skills.actions"), enabled) {
             Icon(NolaIcons.Plus, label, Modifier.size(20.dp))
         }
-        DropdownMenu(expanded, { expanded = false }) {
+        NolaMenu(expanded, { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(label) }, onClick = { expanded = false; onAdd() },
                 leadingIcon = { Icon(NolaIcons.Plus, null) }, modifier = Modifier.testTag("intelligence.capabilities.add"),
@@ -611,7 +611,7 @@ private fun CapabilityTile(
             IconButton(onClick = { menuExpanded = true }, enabled = !busy) {
                 Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            DropdownMenu(menuExpanded, { menuExpanded = false }) {
+            NolaMenu(menuExpanded, { menuExpanded = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
                     onClick = { menuExpanded = false; onDelete() }, enabled = !busy,

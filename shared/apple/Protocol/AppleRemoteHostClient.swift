@@ -614,7 +614,7 @@ nonisolated enum AppleV2StreamEventPayload {
     case toolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool = false)
     case compacted(summary: String), uiSurface(snapshot: Any?), expertReply(expertName: String, content: String)
     case permissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, arguments: Any?, preview: String, target: String, suggestedPrefix: String?)
-    case userQuestionResolved(requestID: String)
+    case permissionResolved(requestID: String), userQuestionResolved(requestID: String)
     case userQuestion(requestID: String, question: String, options: [String]), turnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
 
     /// Both the native pump and remote SSE carry the same Core arguments.
@@ -688,8 +688,9 @@ nonisolated enum AppleV2StreamEventPayload {
                 tool: (o["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "tool", reason: (o["reason"] as? String) ?? "",
                 allowSessionGrant: o["allow_session_grant"] as? Bool == true, arguments: o["arguments"], preview: AppleRemoteHostHTTP.safeReviewText(from: o),
                 target: (o["target_preview"] as? String) ?? "", suggestedPrefix: pfx?.isEmpty == false ? pfx : nil)
-        case "user_question", "user_question_resolved":
+        case "user_question", "user_question_resolved", "permission_resolved":
             guard let id = o["request_id"] as? String, !id.isEmpty else { return nil }
+            if type == "permission_resolved" { return .permissionResolved(requestID: id) }
             if type == "user_question_resolved" { return .userQuestionResolved(requestID: id) }
             guard let prompt = o["question"] as? String, !prompt.isEmpty else { return nil }
             return .userQuestion(requestID: id, question: prompt, options: (o["options"] as? [String]) ?? [])

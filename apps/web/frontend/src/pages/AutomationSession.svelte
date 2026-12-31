@@ -10,22 +10,6 @@
     import InformationEmpty from '../components/InformationEmpty.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
 
-    const continueLabels: Record<string, string> = {
-        'zh-Hans': '在对话中继续',
-        'zh-Hant': '在對話中繼續',
-        en: 'Continue in Chat',
-        ja: 'チャットで続ける',
-        ko: '대화에서 계속하기',
-        de: 'Im Chat fortsetzen',
-        es: 'Continuar en el chat',
-        fr: 'Continuer dans le chat',
-        ru: 'Продолжить в чате',
-        'pt-BR': 'Continuar no chat',
-        ar: 'المتابعة في المحادثة',
-        it: 'Continua nella chat',
-        hi: 'चैट में जारी रखें',
-        id: 'Lanjutkan di Obrolan',
-    };
 
     const api = workspacePageApi(base);
     const pageLocation = workspacePageLocation();
@@ -138,7 +122,7 @@
             </button>
             {#if messages.length > 0}
                 <button type="button" class="primary" disabled={branching} onclick={() => void continueInChat()} data-testid="automation-continue-in-chat">
-                    {continueLabels[$locale] ?? 'Continue in Chat'}
+                    {t($locale, 'automation.continueInChat')}
                 </button>
             {/if}
             <button type="button" disabled={loading} onclick={() => void loadSession(conversationId)}>
@@ -237,7 +221,7 @@
     .is-user .auto-msg-content {
         padding: 10px 16px;
         border: 1px solid var(--user-bubble-border);
-        border-radius: 20px 20px 6px 20px;
+        border-radius: 20px; border-end-end-radius: 6px;
         color: var(--user-bubble-ink);
         background: var(--user-bubble);
     }

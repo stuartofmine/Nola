@@ -308,64 +308,7 @@ pub(super) fn dispatch_context_command(
                 json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}),
             )
         }
-        "commit_checkpoint" => {
-            let cp_id = input.str_any(&["checkpoint_id", "id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let key = format!("ctx_checkpoints:{conv_id}");
-            let mut list = store
-                .get_kv(&key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let cp = json!({
-                "checkpoint_id": cp_id,
-                "conversation_id": conv_id,
-                "payload": input,
-                "created_at_ms": now_ms()
-            });
-            list.push(cp.clone());
-            store
-                .set_kv(&key, &Value::Array(list.clone()))
-                .storage_err()?;
-            Ok(json!({
-                "ok": true,
-                "conversation_id": conv_id,
-                "checkpoint_id": cp_id,
-                "checkpoint": cp,
-                "count": list.len()
-            }))
-        }
-        "count_checkpoints" => {
-            let count = store
-                .get_kv(&format!("ctx_checkpoints:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().map(Vec::len))
-                .unwrap_or(0);
-            Ok(json!(count))
-        }
-        "load_checkpoint" => {
-            let cp_id = input.str_any(&["checkpoint_id", "id"]);
-            let list = store
-                .get_kv(&format!("ctx_checkpoints:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let found = if let Some(cid) = cp_id {
-                list.into_iter()
-                    .find(|c| c.str_any(&["checkpoint_id"]) == Some(cid))
-            } else {
-                list.into_iter().last()
-            };
-            Ok(json!({
-                "conversation_id": conv_id,
-                "checkpoint": found.unwrap_or(Value::Null)
-            }))
-        }
+        "count_checkpoints" => Ok(json!(store.count_summaries(conv_id).storage_err()?)),
         other => Err((
             "unsupported_command",
             format!("unsupported context operation '{other}'"),
@@ -516,6 +459,14 @@ pub(crate) fn context_usage_with_preloaded_state(
 ) -> Value {
     let read = if preloaded_head.is_none() { state_heads(store, std::iter::once(conv_id)).remove(conv_id) } else { None };
     let state = preloaded_head.flatten().or(read.as_deref()).unwrap_or(&Value::Null);
+    // A chat that runs on a computer has no model state here. Show what the computer said.
+    if state.is_null() {
+        if let Some(mut seen) = super::remote_context_usage(store, conv_id) {
+            seen["conversation_id"] = json!(conv_id);
+            seen["measured_at_revision"] = json!(rev.max(1));
+            return seen;
+        }
+    }
     let usage: nola_types::TokenUsage = state
         .get("usage")
         .filter(|v| !v.is_null())
@@ -609,20 +560,22 @@ pub(super) fn build_conversation_projection_response(
     limit: Option<usize>,
     before_ordinal: Option<i64>,
     strict_projection_v1: bool,
+    locale: Option<&str>,
 ) -> Value {
-    projection_response(store, sess, offset, limit, before_ordinal, strict_projection_v1, false)
+    projection_response(store, sess, offset, limit, before_ordinal, strict_projection_v1, false, locale)
 }
 
 pub(super) fn conversation_window_response(
     store: &Store, sess: &Session, limit: Option<usize>, before_ordinal: Option<i64>,
-    projected: bool,
+    projected: bool, locale: Option<&str>,
 ) -> Value {
-    projection_response(store, sess, 0, limit, before_ordinal, projected, true)
+    projection_response(store, sess, 0, limit, before_ordinal, projected, true, locale)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn projection_response(
     store: &Store, sess: &Session, offset: usize, limit: Option<usize>,
-    before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool,
+    before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool, locale: Option<&str>,
 ) -> Value {
     // Read both monotonic cursors before the transcript so a racing append cannot
     // stamp an older snapshot with a newer cursor. A rewind also advances this cursor.
@@ -634,20 +587,7 @@ fn projection_response(
     // Embedded turns publish their first journal head before the final assistant
     // event. Resolve the active identity before loading messages so completion
     // cannot leave a gap between the live placeholder and the committed row.
-    let foreground = super::foreground_run(store, &sess.id).ok().flatten().or_else(|| {
-        let run_id = crate::shared_conversation_runtime().active_run_id(&sess.id)?;
-        let head = store.get_kv(&format!("journal_head:{}:{run_id}", sess.id)).ok()??;
-        let identity = &head["identity"];
-        if identity["conversation_id"] != sess.id || identity["run_id"] != run_id {
-            return None;
-        }
-        Some(json!({
-            "conversation_id": sess.id,
-            "run_id": run_id,
-            "assistant_message_id": identity["assistant_message_id"].as_str()?,
-            "status": "running"
-        }))
-    });
+    let foreground = super::foreground_run(store, &sess.id).ok().flatten();
     // A live placeholder needs a full identity check against committed rows.
     let page = if window_only && foreground.is_none() {
         before_ordinal.map(|before| crate::web_api::history_slice(store, &sess.id, |total| {
@@ -692,20 +632,7 @@ fn projection_response(
     let mut placeholder = None;
     let active_run_val = foreground
         .map(|mut ar| {
-            let rid = ar.str_or(&["run_id"], "");
-            let committed_run = if !rid.is_empty() {
-                store.get_kv(&format!("committed_run:{rid}")).ok().flatten()
-            } else {
-                None
-            };
-            let turn_st = committed_run.as_ref().and_then(|r| {
-                r.str_any(&["turn_status", "status"])
-                    .map(ToString::to_string)
-            });
-            let state = match turn_st
-                .as_deref()
-                .or_else(|| ar.str_any(&["status"]))
-            {
+            let state = match ar.str_any(&["status"]) {
                 Some("awaiting_permission" | "waiting_for_permission") => "waiting_for_permission",
                 Some("awaiting_input" | "waiting_for_input") => "waiting_for_input",
                 Some("pending") => "pending",
@@ -726,10 +653,7 @@ fn projection_response(
                 });
                 if !already_present {
                     let ord = raw_messages.len() + 1;
-                    let created = committed_run
-                        .as_ref()
-                        .and_then(|r| r.i64_any(&["created_at_ms"]))
-                        .unwrap_or(sess.updated_at_ms);
+                    let created = sess.updated_at_ms;
                     let mut ph = json!({
                         "id": amid,
                         "message_id": amid,
@@ -813,12 +737,15 @@ fn projection_response(
                 .unwrap_or_default();
             let ordinal = (start + idx + 1) as i64;
             let state = match m["status"].as_str() {
-                Some("failed") => "failed",
+                // A reply that stopped early is no finished answer. It says why.
+                Some("failed" | "incomplete") => "failed",
                 Some("cancelled") => "cancelled",
                 _ => "completed",
             };
-            let failure = m["error"].as_str().map(ToOwned::to_owned);
+            let failure = m["error"].as_str().map(ToOwned::to_owned).or_else(|| (m["status"] == "incomplete")
+                .then(|| crate::tui::incomplete_turn_notice(m.str_or(&["stop_reason"], ""), locale).to_owned()));
             if let Some(obj) = m.as_object_mut() {
+                if let Some(detail) = &failure { obj.insert("error".into(), json!(detail)); }
                 obj.insert("id".into(), json!(msg_id));
                 obj.insert("message_id".into(), json!(msg_id));
                 obj.insert("role".into(), json!(role));
@@ -1142,19 +1069,12 @@ pub(super) fn resolve_remote_model_profile(
             };
             json!({"kind": "effort", "value": efforts[idx]})
         } else if control == Some("budget") {
-            let min_t = src_reasoning
-                .and_then(|r| r.get("min_tokens"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1024);
-            let max_t = src_reasoning
-                .and_then(|r| r.get("max_tokens"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(16384);
-            let tier = requested_tier.unwrap_or("balanced");
-            let tokens = match tier {
-                "concise" | "low" => min_t,
-                "detailed" | "high" => max_t,
-                _ => (min_t + max_t) / 2,
+            let budgets = src_reasoning.and_then(|r| serde_json::from_value::<[u64; 3]>(r.get("budgets")?.clone()).ok())
+                .unwrap_or([1024, 4096, 8192]);
+            let tokens = match requested_tier.unwrap_or("balanced") {
+                "concise" | "low" => budgets[0],
+                "detailed" | "high" => budgets[2],
+                _ => budgets[1],
             };
             json!({"kind": "budget", "tokens": tokens})
         } else {

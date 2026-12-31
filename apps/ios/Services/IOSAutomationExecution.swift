@@ -109,7 +109,6 @@ nonisolated enum IOSAutomationDefinitionSpec: Codable, Equatable, Sendable {
 
 typealias IOSAutomationExecutionLease = AppleAutomationExecutionLease
 typealias IOSAutomationExecutionIdentity = AppleAutomationExecutionIdentity
-typealias IOSAutomationExecutionBinding = AppleAutomationExecutionBinding
 typealias IOSAutomationExecutionObservation = AppleAutomationExecutionObservation
 typealias IOSAutomationWorkerObservation = AppleAutomationWorkerObservation
 typealias IOSCanonicalAutomationRun = AppleCanonicalAutomationRun

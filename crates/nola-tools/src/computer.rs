@@ -485,12 +485,6 @@ fn worker_pool() -> &'static Mutex<Option<ComputerWorker>> {
     POOL.get_or_init(|| Mutex::new(None))
 }
 
-/// Cleanly terminate and reap the persistent computer helper worker process, if running.
-pub fn shutdown_computer_worker() {
-    let mut guard = worker_pool().lock().unwrap_or_else(|e| e.into_inner());
-    *guard = None;
-}
-
 /// Encode a screenshot PNG referenced by `output["path"]` into a resized `MediaAttachment`
 /// and attach `coordinate_space` metadata (shared by native macOS `MacComputerUseService` bridge).
 pub fn attach_screenshot_media_from_output(

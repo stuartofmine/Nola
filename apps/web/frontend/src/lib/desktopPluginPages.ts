@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readable, writable } from 'svelte/store';
 import { api, errorMessage } from './api';
+import { conceptIcons } from './conceptIcons';
 import type { Locale } from './i18n';
 
 export type PluginRenderMode = 'html' | 'dsh_cordis' | 'a2ui' | 'local_service';
@@ -65,6 +66,21 @@ type Catalog = { pages: DesktopPluginPage[]; ready: boolean; error?: string };
 
 export const desktopPluginsChanged = 'nola:desktop-plugins-changed';
 export const openChatWithPromptEvent = 'nola:open-chat-with-prompt';
+
+/** A plugin names its icon as the Mac does. These are the shared icons that stand for the same thing. */
+export function pluginPageIcon(name = '') {
+    const key = name.toLowerCase();
+    const has = (...words: string[]) => words.some(word => key.includes(word));
+    if (has('terminal', 'chart', 'pulse', 'progress')) return conceptIcons.tasks;
+    if (has('folder', 'book', 'archive')) return conceptIcons.workspace;
+    if (has('gear', 'setting', 'wrench')) return conceptIcons.settings;
+    if (has('calendar')) return conceptIcons.schedule;
+    if (has('clock', 'timer')) return conceptIcons.activity;
+    if (has('doc', 'file', 'note')) return conceptIcons.knowledge;
+    if (has('chat', 'message')) return conceptIcons.chats;
+    if (has('spark', 'cube')) return conceptIcons.artifacts;
+    return conceptIcons.capabilities;
+}
 
 export const desktopPluginPath = (id: string) => '/plugin?' + new URLSearchParams({ id });
 

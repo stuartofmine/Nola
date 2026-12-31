@@ -42,6 +42,7 @@ import com.nola.R
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
+import kotlinx.coroutines.delay
 
 // Design Tokens — matching iOS DesignSystem.swift
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
@@ -274,10 +275,12 @@ fun NolaTopAppBar(
     }
 }
 
-/** "Just now", then the platform's relative time. */
+/** "Just now", then the platform's relative time. It moves on while the page stays open. */
 @Composable
 internal fun nolaRelativeTime(timestampMs: Long): String {
-    val now = System.currentTimeMillis()
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(DateUtils.MINUTE_IN_MILLIS); minute++ } }
+    val now = remember(timestampMs, minute) { System.currentTimeMillis() }
     return if (now - timestampMs in 0 until DateUtils.MINUTE_IN_MILLIS) stringResource(R.string.host_time_just_now)
     else DateUtils.getRelativeTimeSpanString(timestampMs, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }
@@ -523,6 +526,19 @@ fun NolaPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
 }
 
 // Liquid Obsidian & Porcelain Dialog / Popup / Button System
+/** Every pop-up menu has the same surface, corner and text. */
+@Composable
+fun NolaMenu(
+    expanded: Boolean, onDismissRequest: () -> Unit, modifier: Modifier = Modifier,
+    offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, content: @Composable ColumnScope.() -> Unit,
+) = DropdownMenu(
+    expanded, onDismissRequest, modifier, offset, shape = RoundedCornerShape(NolaRadius.panel), containerColor = NolaDialogTokens.containerColor,
+    tonalElevation = 0.dp, shadowElevation = 10.dp, border = BorderStroke(0.5.dp, NolaDialogTokens.borderColor),
+) {
+    val column = this
+    MaterialTheme(typography = MaterialTheme.typography.copy(labelLarge = MaterialTheme.typography.bodyMedium)) { column.content() }
+}
+
 object NolaDialogTokens {
     val shape = RoundedCornerShape(NolaRadius.card)
     val buttonShape = RoundedCornerShape(NolaRadius.md)

@@ -46,7 +46,7 @@
 
 ## 当前源提交与复制接口（2026-10-28）
 
-源Host发布submission frontier及会话execution selection，客户端冻结配置/父消息前置条件并核对原owner。context usage与journal以原摘要复制，嵌套协议字段不能被统一改名。并发迟到内容只有精确已提交记录与manifest匹配才幂等确认。
+源Host保存会话的execution selection，在消息到达时读取配置与历史；客户端只核对原owner。等待中的审批随Run观察返回，形状与实时事件相同，任一设备回答后各端一起收起。context usage与journal以原摘要复制，嵌套协议字段不能被统一改名。并发迟到内容只有精确已提交记录与manifest匹配才幂等确认。
 
 具体字段、返回值、错误和源码索引见[当前 Core 与 Host 接口](../01-领域与协议/CURRENT_RUNTIME_INTERFACES.md)。本次仅核对文档，不新增运行验收结论。
 

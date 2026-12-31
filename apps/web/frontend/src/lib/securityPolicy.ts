@@ -39,10 +39,11 @@ export interface SavedPermissionRule {
     id: string;
     action: string;
     tool_pattern: string;
-    resource_pattern: string;
     enabled: boolean;
     source?: string;
     created_at_ms?: number;
+    /** What the rule covers. Core reads it from the pattern. */
+    covers: { subject: string; prefix: boolean; outsideSandbox: boolean; workspace: string; oneChat: boolean; automation: string; toolDomain: string };
 }
 
 export interface ConnectionTrustEntry {
@@ -87,9 +88,10 @@ export interface SecurityPolicyPatch {
     domain_policies?: Partial<ToolDomainPolicy>;
     enable_local_dev_tools?: boolean;
     default_workspace_dir?: string;
-    allowed_dirs?: string[];
-    shared_root_dirs?: string[];
-    bash_prefixes?: string[];
+    shared_root_dirs_add?: string[];
+    shared_root_dirs_remove?: string[];
+    bash_prefixes_add?: string[];
+    bash_prefixes_remove?: string[];
 }
 
 export interface ConversationAccessSnapshot {
@@ -220,15 +222,19 @@ function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
         is_scratch_workspace: tools.is_scratch_workspace === true,
         allowed_dirs: (roots.length ? roots : policyList(tools.allowed_dirs)).map(policyString),
         permission_rules: policyList(saved.permission_rules).map(value => {
-            const rule = asRecord(value);
+            const rule = asRecord(value), covers = asRecord(rule.covers);
             return {
                 id: policyString(rule.id),
                 action: policyString(rule.action),
                 tool_pattern: policyString(rule.tool_pattern),
-                resource_pattern: policyString(rule.resource_pattern ?? '*'),
                 enabled: policyFlag(rule.enabled),
                 source: typeof rule.source === 'string' ? rule.source : undefined,
                 created_at_ms: typeof rule.created_at_ms === 'number' ? rule.created_at_ms : undefined,
+                covers: {
+                    subject: policyString(covers.subject ?? ''), prefix: covers.prefix === true, outsideSandbox: covers.outside_sandbox === true,
+                    workspace: policyString(covers.workspace ?? ''), oneChat: covers.one_chat === true,
+                    automation: policyString(covers.automation ?? ''), toolDomain: policyString(covers.tool_domain ?? ''),
+                },
             };
         }),
         bash_prefixes: policyList(saved.bash_prefixes).map(policyString),
@@ -291,18 +297,6 @@ export function isCapabilityAllowed(
 ): boolean {
     if (!access || !Array.isArray(access.blocked)) return true;
     return !access.blocked.includes(group);
-}
-
-export function parseUniqueLines(value: string): string[] {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const line of value.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed || seen.has(trimmed)) continue;
-        seen.add(trimmed);
-        out.push(trimmed);
-    }
-    return out;
 }
 
 export async function fetchSecurityPolicy(

@@ -109,7 +109,7 @@
         width: 100%;
         margin: auto;
         overflow-wrap: anywhere;
-        text-align: left;
+        text-align: start;
     }
     .setup .welcome-header, .empty-state-cta {
         max-width: 500px;
@@ -182,7 +182,7 @@
         background: var(--surface);
         box-shadow: var(--surface-shadow);
         color: var(--content);
-        text-align: left;
+        text-align: start;
         white-space: normal;
         cursor: pointer;
     }

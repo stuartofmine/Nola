@@ -255,8 +255,7 @@ struct MacConversationSidebar: View {
             return trimmed
         }
         let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
-        let scratchPath = MacAppEnvironment.shared.scratchWorkspaceURL.standardizedFileURL.path
-        if standardized == scratchPath
+        if MacAppEnvironment.shared.isPrivateWorkspace(standardized)
             || standardized.hasSuffix("/Nola/Runtime/Scratch")
             || standardized.hasSuffix("/Nola/Workspace")
             || standardized.contains("/Nola/Runtime/")
@@ -811,10 +810,10 @@ struct MacConversationSidebar: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .turnsDown(when: !isCollapsed)
                     .frame(width: 10, alignment: .center)
                 Image(systemName: "folder")
                     .font(.system(size: 11.5, weight: .medium))
@@ -887,10 +886,10 @@ struct MacConversationSidebar: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .turnsDown(when: !isCollapsed)
                     .frame(width: 10, alignment: .center)
                 Image(systemName: symbol)
                     .font(.system(size: 11.5, weight: .medium))

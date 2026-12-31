@@ -51,7 +51,8 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         updatedAtMs: Int64
     ) throws -> MacCanonicalDataSource
     func dataSource(id: String) throws -> MacCanonicalDataSource?
-    func resolveDataSources(conversationID: String?, disclosesToCloud: Bool) throws -> [MacConversationSourceSelection]
+    /// Core decides what `model` may read. Without one it takes the model of the conversation.
+    func resolveDataSources(conversationID: String?, model: String?) throws -> [MacConversationSourceSelection]
     func listDataSources() throws -> [MacCanonicalDataSource]
     func deleteDataSource(
         _ id: String,
@@ -68,8 +69,8 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         conversationID: String,
         sourceID: String
     ) throws -> MacCanonicalDataSourceOverride
-    func appendDataSourceUsage(_ input: MacCanonicalDataSourceUsageInput) throws -> Bool
-    func listDataSourceUsage(limit: Int) throws -> [MacCanonicalDataSourceUsageInput]
+    func recordDataSourceUse(sourceID: String, title: String, conversationID: String?, model: String?) throws -> Bool
+    func listDataSourceUsage(limit: Int) throws -> [AppleDataSourceUse]
 }
 
 extension MacApplicationPort: MacDataSourceApplicationClient {}

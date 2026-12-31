@@ -439,6 +439,7 @@ fn e2e_security_policy_sandbox_and_spill_invariants() {
         &ws_dir,
         "read_file",
         &json!({"path": env_file.display().to_string()}),
+        "",
     )
     .expect("persist sensitive session approval");
     let grants = nola_engine::policy::load_active_permission_grants(&store, "sess-sensitive", &ws_dir);
@@ -452,6 +453,7 @@ fn e2e_security_policy_sandbox_and_spill_invariants() {
         &ws_dir,
         "bash",
         &json!({"command": "rm -rf /"}),
+        "",
     )
     .expect("dangerous command call ok");
     let danger_grants = nola_engine::policy::load_active_permission_grants(&store, "sess-danger", &ws_dir);

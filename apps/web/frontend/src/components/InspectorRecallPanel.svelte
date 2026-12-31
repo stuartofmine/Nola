@@ -5,6 +5,7 @@
     import { localizedKindLabel, localizedRoleLabel } from '../lib/inspectorLabels';
     import { searchV2ConversationRecall, searchV2Documents, type V2DocumentSearchHit, type V2RecallHit } from '../lib/v2Chat';
     import ChatTextReaderDialog, { type TextReaderSnapshot } from './ChatTextReaderDialog.svelte';
+    import SearchField from './SearchField.svelte';
 
     let { conversationId, onjump }: { conversationId: string; onjump?: () => void } = $props();
 
@@ -80,7 +81,7 @@
         <h3>{t($locale, 'chatKnowledge.recall')}</h3>
         <p class="search-muted">{t($locale, 'chatKnowledge.recallHint')}</p>
         <form class="search-form" onsubmit={e => { e.preventDefault(); void runRecallSearch(); }}>
-            <input type="search" bind:value={recallQuery} placeholder={t($locale, 'chatKnowledge.search')} aria-label={t($locale, 'chatKnowledge.search')} maxlength="500" />
+            <SearchField bind:value={recallQuery} label={t($locale, 'chatKnowledge.search')} maxlength={500} />
             <button type="submit" class="primary search-btn" disabled={recallLoading || !recallQuery.trim()}>{t($locale, 'chatKnowledge.search')}</button>
         </form>
         {@render searchStatus(recallLoading, recallError, recallSearched, recallHits.length)}
@@ -101,7 +102,7 @@
     <section class="search-section" aria-label={t($locale, 'chatInspector.docsSearch')}>
         <h3>{t($locale, 'chatInspector.docsSearch')}</h3>
         <form class="search-form" onsubmit={e => { e.preventDefault(); void runDocsSearch(); }}>
-            <input type="search" bind:value={docsQuery} placeholder={t($locale, 'chatInspector.docsSearchPlaceholder')} aria-label={t($locale, 'chatInspector.docsSearchPlaceholder')} maxlength="500" />
+            <SearchField bind:value={docsQuery} label={t($locale, 'chatInspector.docsSearchPlaceholder')} maxlength={500} />
             <button type="submit" class="primary search-btn" disabled={docsLoading || !docsQuery.trim()}>{t($locale, 'chatKnowledge.search')}</button>
         </form>
         {@render searchStatus(docsLoading, docsError, docsSearched, docHits.length)}
@@ -139,7 +140,6 @@
     .search-section, .hit-list { gap: 8px; }
     .search-form, .doc-hit-card { gap: 6px; }
     h3 { margin: 0; font-size: var(--text-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
-    .search-form input { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: var(--text-caption); }
     .search-btn { min-height: 30px; padding: 4px 14px; font-size: var(--text-caption); border-radius: 999px; align-self: flex-start; }
     .hit-list { list-style: none; margin: 0; padding: 0; }
     .hit-card, .doc-hit-card { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: var(--text-caption); }

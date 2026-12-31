@@ -169,7 +169,20 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Pr
 // operation (permissions, model errors or a conflict). Only a fresh read
 // can clear an outage. An older in-flight response cannot win this race.
 const disconnected = writable(false);
+/** The last request did not reach the host. Nothing may be sent until one does. */
 export const hostDisconnected = readonly(disconnected);
+const offline = writable(false);
+/** The link stays down. This is what a person sees, so one lost request never makes the page flicker. */
+export const hostOffline = readonly(offline);
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+disconnected.subscribe(lost => {
+    clearTimeout(retryTimer);
+    clearTimeout(offlineTimer);
+    if (!lost) { offline.set(false); return; }
+    retryTimer = setTimeout(() => void apiResponse('/api/verify/nodes', { cache: 'no-store' }).catch(() => {}), 300);
+    offlineTimer = setTimeout(() => offline.set(true), 900);
+});
 let nextProbe = 0;
 let lastResult = 0;
 export class HostTransportError extends Error {

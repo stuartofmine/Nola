@@ -74,19 +74,6 @@ impl PlanningState {
             .cloned()
     }
 
-    pub fn todos_for_session(&self, session_id: &str) -> Vec<TodoItem> {
-        lock_recover(&self.todos)
-            .get(planning_session_key(session_id))
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    pub fn latest_plan_for_session(&self, session_id: &str) -> Option<String> {
-        lock_recover(&self.latest_plan)
-            .get(planning_session_key(session_id))
-            .cloned()
-    }
-
     pub fn clear_session(&self, session_id: &str) {
         let key = planning_session_key(session_id);
         lock_recover(&self.todos).remove(key);

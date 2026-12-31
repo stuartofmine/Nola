@@ -1,6 +1,6 @@
 # 当前接口源码索引
 
-2026-11-22 从工作树重新提取固定路由元组和顶层命令映射。本索引是导航，不是执行授权、API 稳定性或运行验收证明。固定路由元组与顶层 command tag 是不同统计口径；原生 ABI 和子命令还需阅读相应类型。
+2026-12-30 按工作树核对固定路由，并从命令契约重新生成顶层命令表。本索引是导航，不是执行授权、API 稳定性或运行验收证明。固定路由元组与顶层 command tag 是不同统计口径；原生 ABI 和子命令还需阅读相应类型。
 
 Local Rust Host method/path tuples and Application command tags are indexed below. Some literal paths are suffixes within a scoped handler. Consult the enclosing dispatch and authentication checks. [English API guide](API.md)
 
@@ -16,18 +16,10 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | HEAD | `/api/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/expert-prompt-templates` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/expert-prompt-templates` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/model-profiles/catalog` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/model-profiles/catalog/replace` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/local-store` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/local-store` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/tasks` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/tasks` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/tasks` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/agent/skill-settings-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/agent/skill-settings-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -45,7 +37,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | GET | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/host-permission/decision` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/agent/tools` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/agent/tools` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/native-browser/status` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -71,56 +62,12 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | POST | `/api/mobile/attachments/parse` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/auxiliary/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/agent-rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/expert-messages/admit` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/expert-messages/parent` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/expert-messages/manifest` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/auxiliary/invoke` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/auxiliary/admit` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/auxiliary/inspect` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/auxiliary/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/resume` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/observe` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/configuration` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/submission-frontier` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/context/compact` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/submission` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/submission` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/observe` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/task/recovery` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/recovery` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/resume` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/stream` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/traces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/changes` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/preview` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/revision` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/queued-input/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/queued-input` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/interactions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/ui/surfaces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/journal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/execution-selection` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/progress` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/chat/agent/v2/goal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/journal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/task/cancel/receipt` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/task/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/task/message` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/task/events` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/permission` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/mobile/chat/agent/v2/device-tool` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/expert-messages/admit` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/edited-expert-resend/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/in-place-resend/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/edited-resend/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/stream` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/task/cancel/receipt` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/task/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/task/message/receipt` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/task/message/receipt` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/chat/agent/v2/task/message` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -146,10 +93,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | HEAD | `/api/data-sources/usage` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/favicon.ico` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/favicon.ico` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/apple-touch-icon.png` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/apple-touch-icon.png` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/apple-touch-icon-precomposed.png` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/apple-touch-icon-precomposed.png` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `test` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `queued-input` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `queued-input` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -212,18 +155,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | HEAD | `/` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/model-test` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/model-test` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/plugin-page` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/plugin-page` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/capabilities` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/capabilities` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/activity` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/activity` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/results` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/results` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/dashboard` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/dashboard` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -232,24 +163,10 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | HEAD | `/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/today` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/today` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/conversations` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/conversations` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/chat` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/chat` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/login` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/login` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/register` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/register` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/login` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/register` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/logout` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/settings/password` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/link-backend` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/assistant-journal` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `download` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `start` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `select` | [route](../../../../crates/nola-app/src/web_server.rs) |
@@ -267,299 +184,240 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-直接提取 `ApplicationCommand` 的 `CommandMetadata::wire_command_name` 映射并核对顶层 variant 集合。它们不是 HTTP 路径；mutating 命令继续走准入、幂等与事务。Model/Memory/Skill/MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 230 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
-| Rust variant | wire tag | 源码 |
-| --- | --- | --- |
-| `ArchiveDirectoryRevision` | `archive_directory_revision` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginArchiveRestore` | `begin_archive_restore` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ArchiveRestoreProgress` | `archive_restore_progress` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StageArchiveManifest` | `stage_archive_manifest` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CommitArchiveRestore` | `commit_archive_restore` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PublishUploadedTranscript` | `publish_uploaded_transcript` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginContentUpload` | `begin_content_upload` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AppendContentChunk` | `append_content_chunk` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ContentUploadProgress` | `content_upload_progress` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SealContentUpload` | `seal_content_upload` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CancelContentUpload` | `cancel_content_upload` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadContentUploadChunk` | `read_content_upload_chunk` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PutConversationPdfResource` | `put_conversation_pdf_resource` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationResource` | `read_conversation_resource` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListConversationResources` | `list_conversation_resources` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeleteConversationResource` | `delete_conversation_resource` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginAssistantTurn` | `begin_assistant_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PromoteQueuedAssistantTurn` | `promote_queued_assistant_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginQueuedUserTurn` | `begin_queued_user_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListOpenUserInputWaits` | `list_open_user_input_waits` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListOwnedTaskUserInputWaits` | `list_owned_task_user_input_waits` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadUserInputWait` | `load_user_input_wait` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RespondToConversationWait` | `respond_to_conversation_wait` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginTaskAssistantTurn` | `begin_task_assistant_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginAutomationAssistantTurn` | `begin_automation_assistant_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ObserveAutomationExecution` | `observe_automation_execution` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListPendingAutomationExecutions` | `list_pending_automation_executions` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReconcileAutomationExecution` | `reconcile_automation_execution` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ObserveAutomationWorker` | `observe_automation_worker` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AckAutomationNotification` | `ack_automation_notification` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginMaintenanceTurn` | `begin_maintenance_turn` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `QueryClaimableMemoryJobs` | `query_claimable_memory_jobs` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BuildMemoryWorkerPlan` | `build_memory_worker_plan` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadCommittedHostRequests` | `load_committed_host_requests` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectRunProcessOwners` | `inspect_run_process_owners` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ValidateRunProcessObservations` | `validate_run_process_observations` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadRunDeliveryOwnership` | `load_run_delivery_ownership` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadRunIdentity` | `load_run_identity` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StepGoal` | `step_goal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StartGoalExecution` | `start_goal_execution` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareGoalControlIntent` | `prepare_goal_control_intent` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareGoalExecution` | `prepare_goal_execution` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadGoalExecutionBinding` | `load_goal_execution_binding` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadHostExecutionState` | `load_host_execution_state` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationTaskProjectionV1` | `load_conversation_task_projection_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClaimApplicationControlRequests` | `claim_application_control_requests` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ImportHostTaskCancellation` | `import_host_task_cancellation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareDelegatedTask` | `prepare_delegated_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CaptureMobileDelegationConfiguration` | `capture_mobile_delegation_configuration` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadMobileTaskChildConfiguration` | `load_mobile_task_child_configuration` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadMobileTaskWakePlan` | `load_mobile_task_wake_plan` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectMobilePermissionRequest` | `inspect_mobile_permission_request` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectMobileMcpRequest` | `inspect_mobile_mcp_request` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareMobileTaskGuidance` | `prepare_mobile_task_guidance` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ObserveMobileTask` | `observe_mobile_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ApplyPendingTaskNotice` | `apply_pending_task_notice` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareMobileDelegatedTask` | `prepare_mobile_delegated_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdmitMobileTaskChild` | `admit_mobile_task_child` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExecuteTaskCancellationForEffect` | `execute_task_cancellation_for_effect` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClaimCommittedHostRequests` | `claim_committed_host_requests` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `HeartbeatEffectDelivery` | `heartbeat_effect_delivery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveUnknownEffectRecovery` | `resolve_unknown_effect_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectOwnedTaskRecovery` | `inspect_owned_task_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveOwnedTaskRecovery` | `resolve_owned_task_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadRuntimeEffectWorkSchedule` | `load_runtime_effect_work_schedule` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareRunEffectRecovery` | `prepare_run_effect_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ActiveRun` | `active_run` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReduceAndAcceptHostResponse` | `reduce_and_accept_host_response` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReduceAndCommitActiveSubmission` | `reduce_and_commit_active_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RequestRunCancellation` | `request_run_cancellation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadRunCancellationDeliveryFacts` | `load_run_cancellation_delivery_facts` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClaimCancellationHostRequests` | `claim_cancellation_host_requests` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReduceAndCommitIdleSubmission` | `reduce_and_commit_idle_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RevertConversation` | `revert_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CreateConversationBranch` | `create_conversation_branch` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReceiveRemoteExpertParentAdmission` | `receive_remote_expert_parent_admission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExportRemoteExpertParentAdmission` | `export_remote_expert_parent_admission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareRemoteSubmission` | `prepare_remote_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AbandonPreparedRemoteSubmission` | `abandon_prepared_remote_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdoptObservedRemoteRun` | `adopt_observed_remote_run` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ObserveSubmissionFrontier` | `observe_submission_frontier` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ObservedSourceSubmissionReceipt` | `observed_source_submission_receipt` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BindRemoteSubmissionRequest` | `bind_remote_submission_request` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadRemoteSubmissionIntent` | `read_remote_submission_intent` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAdmittedRemoteRunIdentity` | `read_admitted_remote_run_identity` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadRemoteSubmissionRequest` | `read_remote_submission_request` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RegisterSourceSubmission` | `register_source_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadSourceSubmissionReceipt` | `read_source_submission_receipt` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CancelSourceSubmission` | `cancel_source_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CancelRejectedQueuedUiAction` | `cancel_rejected_queued_ui_action` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RejectSourceSubmission` | `reject_source_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AcceptRemoteSubmissionReceipt` | `accept_remote_submission_receipt` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CanonicalRunTerminal` | `canonical_run_terminal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournal` | `read_assistant_journal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LocalAssistantJournalHead` | `local_assistant_journal_head` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LocalRunAssistantJournalHeads` | `local_run_assistant_journal_heads` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LocalAssistantRunTerminalSeal` | `local_assistant_run_terminal_seal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LocalRunMessageAdmissionHead` | `local_run_message_admission_head` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LocalRunContextUsage` | `local_run_context_usage` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AcceptRemoteRunContextUsage` | `accept_remote_run_context_usage` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadRunMessageAdmissions` | `read_run_message_admissions` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RunMessageAdmissionReceptionState` | `run_message_admission_reception_state` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReceiveRunMessageAdmissions` | `receive_run_message_admissions` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `BeginReceiveAssistantRunTerminal` | `begin_receive_assistant_run_terminal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StageAssistantRunTerminalManifest` | `stage_assistant_run_terminal_manifest` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CommitReceivedAssistantRunTerminal` | `commit_received_assistant_run_terminal` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadLocalAssistantRunTerminalManifest` | `read_local_assistant_run_terminal_manifest` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `OpenAssistantJournalSnapshot` | `open_assistant_journal_snapshot` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReleaseAssistantJournalSnapshot` | `release_assistant_journal_snapshot` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalRange` | `read_assistant_journal_range` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalParts` | `read_assistant_journal_parts` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalPartChanges` | `read_assistant_journal_part_changes` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalManifest` | `read_assistant_journal_manifest` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalChunk` | `read_assistant_journal_chunk` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadAssistantJournalRecordChunk` | `read_assistant_journal_record_chunk` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReceiveAssistantJournalRecord` | `receive_assistant_journal_record` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StageAssistantJournalContent` | `stage_assistant_journal_content` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `NextAssistantJournalContent` | `next_assistant_journal_content` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AssistantJournalReceptionState` | `assistant_journal_reception_state` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectRunRecovery` | `inspect_run_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectUnknownEffectRecovery` | `inspect_unknown_effect_recovery` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExactRunInvocation` | `load_exact_run_invocation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ValidateRunRecoveryAuthority` | `validate_run_recovery_authority` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ValidateMobileRunRecoveryAuthority` | `validate_mobile_run_recovery_authority` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EncodeHostWorkerIdentity` | `encode_host_worker_identity` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `InspectCancellationProcessOwners` | `inspect_cancellation_process_owners` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ValidateCancellationProcessObservations` | `validate_cancellation_process_observations` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AuxiliaryInvocation` | `auxiliary_invocation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadAuxiliaryOperation` | `load_auxiliary_operation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadAuxiliarySourceSlot` | `load_auxiliary_source_slot` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListConversationAuxiliarySources` | `list_conversation_auxiliary_sources` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListRecoverableRuns` | `list_recoverable_runs` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `CreateConversation` | `create_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdmitConversationUserMessage` | `admit_conversation_user_message` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AgentRoom` | `agent_room` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AgentRoomAtSource` | `agent_room_at_source` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ImportConversationTranscript` | `import_conversation_transcript` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EditConversationMessage` | `edit_conversation_message` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeleteConversationMessage` | `delete_conversation_message` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SubmitUiInteraction` | `submit_ui_interaction` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExecuteUiTool` | `execute_ui_tool` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadUiSurface` | `read_ui_surface` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PreviewUiSurface` | `preview_ui_surface` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadUiSurfaceChanges` | `read_ui_surface_changes` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadUiSurfaceRevision` | `read_ui_surface_revision` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListUiSurfaces` | `list_ui_surfaces` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadUiAuthority` | `read_ui_authority` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadUiCapability` | `read_ui_capability` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `StepCompactionSummary` | `step_compaction_summary` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EvaluateCompactionMaintenance` | `evaluate_compaction_maintenance` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Context` | `context` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PatchConversationConfiguration` | `patch_conversation_configuration` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SelectConversationExecution` | `select_conversation_execution` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadPermissionConfiguration` | `read_permission_configuration` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SetConversationPermission` | `set_conversation_permission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PatchConversationMetadata` | `patch_conversation_metadata` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversation` | `load_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationMetadata` | `load_conversation_metadata` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationExportPage` | `load_conversation_export_page` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadCompactionLineage` | `load_compaction_lineage` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadHistoricalPart` | `read_historical_part` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationPartDerivation` | `read_conversation_part_derivation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationToolSources` | `read_conversation_tool_sources` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationToolSourceRange` | `read_conversation_tool_source_range` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadCodeCellObservation` | `read_code_cell_observation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadCodeCellHistoryForEffect` | `read_code_cell_history_for_effect` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationExportRange` | `read_conversation_export_range` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadConversationTextRange` | `read_conversation_text_range` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SearchConversationText` | `search_conversation_text` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `QueryCanonicalHistory` | `query_canonical_history` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationProjectionV1` | `load_conversation_projection_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AbortExpertPeerTaskPreparation` | `abort_expert_peer_task_preparation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExpertPeerForEffect` | `load_expert_peer_for_effect` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadExpertExchangeCapability` | `read_expert_exchange_capability` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeriveExpertPeerAuthority` | `derive_expert_peer_authority` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareExpertPeerTask` | `prepare_expert_peer_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExpertPeerTaskAction` | `expert_peer_task_action` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExpertPeerDirectory` | `expert_peer_directory` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PreviewExpertPeer` | `preview_expert_peer` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdmitExpertPeer` | `admit_expert_peer` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExpertPeerForSubmission` | `load_expert_peer_for_submission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExpertPeer` | `load_expert_peer` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClarifyExpertPeer` | `clarify_expert_peer` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PreviewExpertTemplateCapture` | `preview_expert_template_capture` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdmitExpertConversationMessage` | `admit_expert_conversation_message` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareEditedExpertResend` | `prepare_edited_expert_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadPreparedExpertResend` | `load_prepared_expert_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExpertMessageManifest` | `load_expert_message_manifest` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExpertChildInstructions` | `load_expert_child_instructions` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareInPlaceResend` | `prepare_in_place_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PrepareEditedResend` | `prepare_edited_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadPreparedInPlaceResend` | `load_prepared_in_place_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadPreparedEditedResend` | `load_prepared_edited_resend` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadEditedResendHostMaterial` | `load_edited_resend_host_material` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AttestEditedResendHostPolicy` | `attest_edited_resend_host_policy` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListActivity` | `list_activity` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadActivityDetail` | `load_activity_detail` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadTodayFacts` | `load_today_facts` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationContextUsageV1` | `load_conversation_context_usage_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationPermissionProjectionV1` | `load_conversation_permission_projection_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationProjectionPageV1` | `load_conversation_projection_page_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationSourceOwner` | `load_conversation_source_owner` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadTaskChildConversationWindow` | `load_task_child_conversation_window` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationProjectionWindowV1` | `load_conversation_projection_window_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationProjectionWindowUpdateV1` | `load_conversation_projection_window_update_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationTailSnapshotV1` | `load_conversation_tail_snapshot_v1` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadConversationSettings` | `load_conversation_settings` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListRootConversations` | `list_root_conversations` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListConversations` | `list_conversations` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RenameConversation` | `rename_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeleteConversation` | `delete_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `UpsertPermissionGrant` | `upsert_permission_grant` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EffectivePermissionGrants` | `effective_permission_grants` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListPermissionGrants` | `list_permission_grants` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RevokePermissionGrant` | `revoke_permission_grant` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Skill` | `skill` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Mcp` | `mcp` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Plugin` | `plugin` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DataSource` | `data_source` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DocumentSource` | `document_source` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Memory` | `memory` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Model` | `model` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveModelReasoning` | `resolve_model_reasoning` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `QueryAutomationOccurrences` | `query_automation_occurrences` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveRemoteModelProfile` | `resolve_remote_model_profile` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReconcileRoomRouting` | `reconcile_room_routing` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveChatModel` | `resolve_chat_model` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveEffectiveModelParameters` | `resolve_effective_model_parameters` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AdmitHostOutput` | `admit_host_output` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ConversationPlan` | `conversation_plan` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RuntimeTask` | `runtime_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RecoverExpiredAgentTask` | `recover_expired_agent_task` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClaimAgentTaskFair` | `claim_agent_task_fair` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExportAgentTaskAdmission` | `export_agent_task_admission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ImportHostAgentTaskAdmission` | `import_host_agent_task_admission` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExportAgentTaskTerminalProjection` | `export_agent_task_terminal_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ImportHostAgentTaskTerminalProjection` | `import_host_agent_task_terminal_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ExportAgentTaskGuidanceProjection` | `export_agent_task_guidance_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ImportHostAgentTaskGuidanceProjection` | `import_host_agent_task_guidance_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SopRun` | `sop_run` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `WorkStepTransaction` | `work_step_transaction` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PermissionRequest` | `permission_request` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `Automation` | `automation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EnqueueAgentCommand` | `enqueue_agent_command` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `EnqueueTaskTerminalReconciliation` | `enqueue_task_terminal_reconciliation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadTaskGuidanceReceipt` | `load_task_guidance_receipt` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SubmitTaskGuidance` | `submit_task_guidance` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ApplyTaskGuidance` | `apply_task_guidance` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ApplyActivePermissionPolicy` | `apply_active_permission_policy` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PeekAgentCommand` | `peek_agent_command` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ClaimNextAgentCommand` | `claim_next_agent_command` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LeasedAgentCommands` | `leased_agent_commands` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReleaseAgentCommandLease` | `release_agent_command_lease` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AcknowledgeAgentCommand` | `acknowledge_agent_command` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RecordAgentTrace` | `record_agent_trace` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadExactRunTraceReplay` | `load_exact_run_trace_replay` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `TraceEventsAfter` | `trace_events_after` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `TraceRunsForConversation` | `trace_runs_for_conversation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LatestTraceId` | `latest_trace_id` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RecoverOrphanedRuns` | `recover_orphaned_runs` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RecoverObservedOrphanedRun` | `recover_observed_orphaned_run` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `RecoverExpiredRunDeliveries` | `recover_expired_run_deliveries` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SaveWorkspaceCheckpoint` | `save_workspace_checkpoint` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListWorkspaceCheckpoints` | `list_workspace_checkpoints` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeleteWorkspaceCheckpoint` | `delete_workspace_checkpoint` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AcquireSessionRunLease` | `acquire_session_run_lease` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `GetSessionRunLease` | `get_session_run_lease` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListSessionRunLeases` | `list_session_run_leases` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReleaseSessionRunLease` | `release_session_run_lease` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PutProductSetting` | `put_product_setting` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PutProductSettingChecked` | `put_product_setting_checked` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PersistPreparedHostToolPlan` | `persist_prepared_host_tool_plan` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ReadPreparedHostToolPlan` | `read_prepared_host_tool_plan` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `GetProductSetting` | `get_product_setting` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ListReadableExpertTemplates` | `list_readable_expert_templates` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `DeleteProductSetting` | `delete_product_setting` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `PendingSyncChanges` | `pending_sync_changes` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ResolveSyncChange` | `resolve_sync_change` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `GetSyncCursor` | `get_sync_cursor` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `SaveSyncCursor` | `save_sync_cursor` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `ApplyRemoteSyncPage` | `apply_remote_sync_page` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadCheckpoint` | `load_checkpoint` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadSessionProjection` | `load_session_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadGoalControlObservation` | `load_goal_control_observation` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadGoalExecutionOwner` | `load_goal_execution_owner` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadSessionGoalProjection` | `load_session_goal_projection` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `FindResumableGoalSession` | `find_resumable_goal_session` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `LoadResumeSnapshot` | `load_resume_snapshot` | [definition](../../../../crates/nola-app/src/daemon.rs) |
-| `AcknowledgeResumeSnapshot` | `acknowledge_resume_snapshot` | [definition](../../../../crates/nola-app/src/daemon.rs) |
+| wire tag | 类别 |
+| --- | --- |
+| `abandon_prepared_remote_submission` | 修改 |
+| `accept_remote_run_context_usage` | 修改 |
+| `accept_remote_submission_receipt` | 修改 |
+| `ack_automation_notification` | 修改 |
+| `active_run` | 读取 |
+| `adopt_observed_remote_run` | 修改 |
+| `append_content_chunk` | 修改 |
+| `apply_pending_task_notice` | 修改 |
+| `apply_remote_sync_page` | 修改 |
+| `archive_directory_revision` | 读取 |
+| `assistant_defaults` | 读取 |
+| `assistant_defaults_set` | 修改 |
+| `assistant_journal_reception_state` | 读取 |
+| `backup` | 修改 |
+| `begin_archive_restore` | 修改 |
+| `begin_content_upload` | 修改 |
+| `begin_receive_assistant_run_terminal` | 修改 |
+| `bind_remote_submission_request` | 修改 |
+| `bot_capability_catalog` | 读取 |
+| `bot_context_get` | 读取 |
+| `bot_conversation_create` | 修改 |
+| `bot_delete` | 修改 |
+| `bot_doc_read` | 读取 |
+| `bot_doc_write` | 修改 |
+| `bot_get` | 读取 |
+| `bot_upsert` | 修改 |
+| `bots_list` | 读取 |
+| `branch_conversation` | 修改 |
+| `canonical_run_terminal` | 读取 |
+| `changes_since` | 读取 |
+| `chatgpt_plan_action` | 修改 |
+| `chatgpt_plan_status` | 读取 |
+| `claim_next_agent_command` | 修改 |
+| `command_receipt` | 读取 |
+| `commit_archive_restore` | 修改 |
+| `commit_received_assistant_run_terminal` | 修改 |
+| `compact_conversation` | 修改 |
+| `conversation_control_get` | 读取 |
+| `conversation_control_patch` | 修改 |
+| `conversation_handoff` | 修改 |
+| `conversation_handoff_status` | 读取 |
+| `conversation_preview` | 读取 |
+| `conversation_queue_admission` | 修改 |
+| `conversation_queue_enqueue` | 修改 |
+| `conversation_queue_pop` | 修改 |
+| `conversation_queue_remove` | 修改 |
+| `conversation_queue_steer_now` | 修改 |
+| `conversation_runtime_snapshot` | 读取 |
+| `conversation_side_question` | 修改 |
+| `conversation_side_question_promote` | 修改 |
+| `conversation_transcript` | 读取 |
+| `create_conversation` | 修改 |
+| `current_run` | 读取 |
+| `custom_tool_create` | 修改 |
+| `custom_tool_delete` | 修改 |
+| `custom_tool_test` | 修改 |
+| `custom_tool_update` | 修改 |
+| `custom_tools_list` | 读取 |
+| `delete_conversation` | 修改 |
+| `delete_product_setting` | 修改 |
+| `evaluate_compaction_maintenance` | 读取 |
+| `execution_backend_profile_get` | 读取 |
+| `execution_backend_profile_set` | 修改 |
+| `execution_backends_list` | 读取 |
+| `execution_backends_usage` | 读取 |
+| `external_terminal_input` | 修改 |
+| `external_terminal_resize` | 修改 |
+| `external_terminal_snapshot` | 读取 |
+| `external_terminal_stop` | 修改 |
+| `external_terminal_takeover` | 修改 |
+| `get_conversation_access` | 读取 |
+| `get_conversation_system_sources` | 读取 |
+| `get_product_setting` | 读取 |
+| `get_sync_cursor` | 读取 |
+| `health` | 读取 |
+| `import_conversation_transcript` | 修改 |
+| `list_activity` | 读取 |
+| `list_conversation_auxiliary_sources` | 读取 |
+| `list_conversations` | 读取 |
+| `list_open_user_input_waits` | 读取 |
+| `list_pending_automation_executions` | 读取 |
+| `list_root_conversations` | 读取 |
+| `list_ui_surfaces` | 读取 |
+| `load_activity_detail` | 读取 |
+| `load_auxiliary_source_slot` | 读取 |
+| `load_conversation` | 读取 |
+| `load_conversation_context_usage_v1` | 读取 |
+| `load_conversation_export_page` | 读取 |
+| `load_conversation_metadata` | 读取 |
+| `load_conversation_projection_page_v1` | 读取 |
+| `load_conversation_projection_v1` | 读取 |
+| `load_conversation_projection_window_update_v1` | 读取 |
+| `load_conversation_projection_window_v1` | 读取 |
+| `load_conversation_settings` | 读取 |
+| `load_conversation_source_owner` | 读取 |
+| `load_conversation_task_projection_v1` | 读取 |
+| `load_goal_control_observation` | 读取 |
+| `load_prepared_in_place_resend` | 读取 |
+| `load_run_identity` | 读取 |
+| `load_session_projection` | 读取 |
+| `load_task_child_conversation_window` | 读取 |
+| `load_task_guidance_receipt` | 读取 |
+| `load_today_facts` | 读取 |
+| `local_assistant_journal_head` | 读取 |
+| `local_assistant_run_terminal_seal` | 读取 |
+| `local_run_assistant_journal_heads` | 读取 |
+| `local_run_context_usage` | 读取 |
+| `local_run_message_admission_head` | 读取 |
+| `media_model_choices` | 读取 |
+| `memory_delete` | 修改 |
+| `memory_save` | 修改 |
+| `memory_search` | 读取 |
+| `model_provider_presets` | 读取 |
+| `module_delete` | 修改 |
+| `module_list` | 读取 |
+| `module_upsert` | 修改 |
+| `next_assistant_journal_content` | 读取 |
+| `notifications_clear` | 修改 |
+| `notifications_delete` | 修改 |
+| `notifications_list` | 读取 |
+| `notifications_mark_read` | 修改 |
+| `notifications_preferences_get` | 读取 |
+| `notifications_preferences_patch` | 修改 |
+| `notifications_report_focus` | 修改 |
+| `observe_automation_execution` | 读取 |
+| `observe_automation_worker` | 读取 |
+| `open_assistant_journal_snapshot` | 修改 |
+| `orchestration_cancel` | 修改 |
+| `orchestration_create` | 修改 |
+| `orchestration_diff` | 读取 |
+| `orchestration_discard` | 修改 |
+| `orchestration_followup` | 修改 |
+| `orchestration_get` | 读取 |
+| `orchestration_list` | 读取 |
+| `orchestration_merge` | 修改 |
+| `patch_conversation_configuration` | 修改 |
+| `peek_agent_command` | 读取 |
+| `pending_sync_changes` | 读取 |
+| `plugin_configuration_get` | 读取 |
+| `plugin_configuration_save` | 修改 |
+| `plugin_model_provider_activate` | 修改 |
+| `plugin_model_providers_list` | 读取 |
+| `plugin_page_read` | 读取 |
+| `plugin_page_sidebar_patch` | 修改 |
+| `plugin_pages_list` | 读取 |
+| `plugin_skills_list` | 读取 |
+| `plugin_storage_delete` | 修改 |
+| `plugin_storage_get` | 读取 |
+| `plugin_storage_set` | 修改 |
+| `plugin_test` | 读取 |
+| `prepare_in_place_resend` | 修改 |
+| `prepare_remote_submission` | 修改 |
+| `preview_ui_surface` | 读取 |
+| `projection_cursor_wait` | 读取 |
+| `projection_snapshot` | 读取 |
+| `put_product_setting` | 修改 |
+| `put_product_setting_checked` | 修改 |
+| `query_canonical_history` | 读取 |
+| `read_admitted_remote_run_identity` | 读取 |
+| `read_assistant_journal` | 读取 |
+| `read_assistant_journal_part_changes` | 读取 |
+| `read_assistant_journal_parts` | 读取 |
+| `read_assistant_journal_range` | 读取 |
+| `read_assistant_journal_record_chunk` | 读取 |
+| `read_content_upload_chunk` | 读取 |
+| `read_conversation_export_range` | 读取 |
+| `read_conversation_part_derivation` | 读取 |
+| `read_conversation_text_range` | 读取 |
+| `read_conversation_tool_source_range` | 读取 |
+| `read_conversation_tool_sources` | 读取 |
+| `read_historical_part` | 读取 |
+| `read_local_assistant_run_terminal_manifest` | 读取 |
+| `read_permission_configuration` | 读取 |
+| `read_remote_submission_intent` | 读取 |
+| `read_run_message_admissions` | 读取 |
+| `read_ui_capability` | 读取 |
+| `read_ui_surface_changes` | 读取 |
+| `read_ui_surface_revision` | 读取 |
+| `receive_assistant_journal_record` | 修改 |
+| `receive_run_message_admissions` | 修改 |
+| `reconcile_automation_execution` | 修改 |
+| `relay_client_start` | 修改 |
+| `relay_client_stop` | 修改 |
+| `release_agent_command_lease` | 修改 |
+| `release_assistant_journal_snapshot` | 修改 |
+| `rename_conversation` | 修改 |
+| `request_owned_cancellation` | 修改 |
+| `request_run_cancellation` | 修改 |
+| `resolve_chat_model` | 读取 |
+| `resolve_model_reasoning` | 读取 |
+| `resolve_remote_model_profile` | 读取 |
+| `resolve_sync_change` | 修改 |
+| `respond_to_conversation_wait` | 修改 |
+| `run_message_admission_reception_state` | 读取 |
+| `runtime_environment_policy_set` | 修改 |
+| `runtime_environments_list` | 读取 |
+| `runtime_plugin_env_ensure` | 修改 |
+| `runtime_plugin_env_remove` | 修改 |
+| `save_sync_cursor` | 修改 |
+| `seal_content_upload` | 修改 |
+| `search_conversation_text` | 读取 |
+| `security_policy_get` | 读取 |
+| `security_policy_patch` | 修改 |
+| `security_policy_revoke_rule` | 修改 |
+| `select_conversation_execution` | 修改 |
+| `session_create` | 修改 |
+| `session_delete` | 修改 |
+| `sessions_list` | 读取 |
+| `set_conversation_access` | 修改 |
+| `set_conversation_permission` | 修改 |
+| `set_conversation_system_source` | 修改 |
+| `slash_command_execute` | 修改 |
+| `slash_commands_list` | 读取 |
+| `stage_archive_manifest` | 修改 |
+| `stage_assistant_journal_content` | 修改 |
+| `stage_assistant_run_terminal_manifest` | 修改 |
+| `step_compaction_summary` | 读取 |
+| `step_goal` | 修改 |
+| `submit_task_guidance` | 修改 |
+| `submit_ui_interaction` | 修改 |
+| `toolset_create` | 修改 |
+| `toolset_delete` | 修改 |
+| `toolset_export` | 读取 |
+| `toolset_import` | 修改 |
+| `toolset_update` | 修改 |
+| `toolsets_list` | 读取 |
+| `worktree_fanout_cleanup` | 修改 |
+| `worktree_fanout_create` | 修改 |
+| `worktree_fanout_list` | 读取 |
+| `worktree_fanout_status` | 读取 |
 
 ## 领域用例与平台桥接
 
@@ -577,7 +435,3 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | 移动Application C ABI | [源码](../../../../crates/nola-app/src/ffi.rs) | open/free/execute与last_open_error；同canonical数据库共享embedded runtime及准入锁 |
 | 移动持久提交 | [源码](../../../../crates/nola-app/src/ffi.rs) | application_submit；FFI调用返回不取代业务终态 |
 | 移动child pump | [源码](../../../../crates/nola-engine/src/subagents.rs) | 已准入child执行与恢复；本地权威与远程镜像严格分开 |
-
-
-
-2026-11-08 快照的 Rust 部分：243 个固定路由元组、271 个顶层 wire tag。本轮移除旧服务索引，没有重新统计全部路由/tag；这些数字不包含所有动态路由或运行路径，也不是当前支持能力数量。

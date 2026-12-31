@@ -96,85 +96,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Anbietervorgabe"
+            "value": "Standard"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "提供商默认"
+            "value": "默认"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "プロバイダーの既定値"
+            "value": "既定"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Provider default"
+            "value": "Default"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Valor del proveedor"
+            "value": "Predeterminado"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Настройка провайдера"
+            "value": "По умолчанию"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Valeur du fournisseur"
+            "value": "Par défaut"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "제공업체 기본값"
+            "value": "기본값"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用服務商預設值"
+            "value": "預設"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Padrão do provedor"
+            "value": "Padrão"
           }
         },
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "افتراضي المزوّد"
+            "value": "الافتراضي"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Predefinito del provider"
+            "value": "Predefinito"
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "प्रोवाइडर डिफ़ॉल्ट"
+            "value": "डिफ़ॉल्ट"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Default penyedia"
+            "value": "Default"
           }
         }
       }

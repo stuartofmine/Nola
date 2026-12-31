@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_memory">Memoria a lungo termine</string>
+    <string name="workspace_plans">Piani</string>
+    <string name="workspace_records">Attività</string>
+    <string name="composer_command_no_run">Nessuna attività in esecuzione.</string>
+    <string name="workspace_knowledge">Conoscenze</string>
+    <string name="workspace_knowledge_empty">Ancora nessuna conoscenza salvata</string>
+    <string name="workspace_knowledge_guide">Salva punti chiave o un wiki in una chat, poi torna a quella chat da qui.</string>
+    <string name="workspace_knowledge_failed">Impossibile caricare le conoscenze delle conversazioni. Riprova.</string>
+    <string name="workspace_knowledge_open">Apri conversazione originale</string>
+</resources>

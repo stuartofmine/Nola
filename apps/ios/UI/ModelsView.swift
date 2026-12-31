@@ -862,8 +862,6 @@ nonisolated enum IOSHostConnectionDraftPolicy {
 struct WebHostConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
 
-    @Environment(\.openURL) private var openURL
-    @State private var isOpeningHostManagement = false
     @State private var hostActionError: String?
 
     let existingModel: ModelInfo?
@@ -997,12 +995,6 @@ struct WebHostConfigurationView: View {
             onConnected(switched, selected.hostID)
         }
         reloadRoster()
-    }
-
-    private func relativeTimeLabel(for date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func hostModelSummary(for profile: IOSPairedHostProfile) -> String {
@@ -1149,9 +1141,11 @@ struct WebHostConfigurationView: View {
                 let online = mLoc("model.host.status.online", "Online")
                 Text(profile.lastLatencyMs.map { "\(online) · \(transport) · \($0)ms" } ?? "\(online) · \(transport)").foregroundStyle(DesignTokens.successColor)
             } else if isOffline {
-                Text("\(mLoc("model.host.status.offline", "Offline")) · \(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))").foregroundStyle(.secondary)
+                AppleRelativeTime(date: profile.lastConnectedAt) { "\(mLoc("model.host.status.offline", "Offline")) · \(transport) · \($0)" }.foregroundStyle(.secondary)
+            } else if includeRelativeWhenUnknown {
+                AppleRelativeTime(date: profile.lastConnectedAt) { "\(transport) · \($0)" }.foregroundStyle(.secondary)
             } else {
-                Text(includeRelativeWhenUnknown ? "\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))" : transport).foregroundStyle(.secondary)
+                Text(transport).foregroundStyle(.secondary)
             }
         }
     }
@@ -1385,56 +1379,6 @@ struct WebHostConfigurationView: View {
         }
     }
 
-    private func hostMessagingCard(_ messaging: WebAgentProvider.HostAgentSettings.Messaging) -> some View {
-        let connected = messaging.channels.filter { $0.enabled && $0.state == "connected" }.count
-        let summary = HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spacing_md) {
-            Image(systemName: "message")
-                .frame(width: DesignTokens.spacing_xl).foregroundStyle(DesignTokens.secondaryContentColor)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
-                Text(mLoc("model.host.messaging.title", "Messaging channels"))
-                    .font(.body.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
-                if !messaging.channels.isEmpty {
-                    Text(mFmt("model.host.messaging.summary", "%lld connected of %lld · background worker %@", Int64(connected), Int64(messaging.channels.count),
-                              messaging.worker.enabled ? mLoc("model.host.messaging.running", "running") : mLoc("model.host.messaging.stopped", "stopped")))
-                        .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityIdentifier("model.host.messaging.card")
-        return Group {
-            if let model = existingModel, model.pairedHostConnection != nil, messaging.management_path != nil {
-                Button { Task { await openHostMessagingManagement(messaging, model: model) } } label: {
-                    HStack {
-                        summary
-                        if isOpeningHostManagement { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "arrow.up.forward.square").foregroundStyle(DesignTokens.secondaryContentColor) }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
-                }
-                .buttonStyle(.nolaTactileControl)
-                .accessibilityIdentifier("model.host.messaging.manage")
-                .accessibilityHint(mLoc("model.host.messaging.manage", "Manage on Host"))
-                .disabled(isOpeningHostManagement)
-            } else { summary }
-        }
-    }
-
-    @MainActor
-    private func openHostMessagingManagement(_ messaging: WebAgentProvider.HostAgentSettings.Messaging, model: ModelInfo) async {
-        guard let connection = model.pairedHostConnection else { return }
-        isOpeningHostManagement = true; defer { isOpeningHostManagement = false }
-        do {
-            let url = try await WebAgentProvider.requestWebManagementURL(baseURL: connection.baseURL, token: connection.token, target: messaging.management_path ?? "/settings#channels", pinnedCertificateSHA256: model.tlsCertificateSHA256)
-            openURL(url) { accepted in
-                if !accepted { hostActionError = String(localized: "model.web_host.invalid_url") }
-            }
-        } catch { hostActionError = error.localizedDescription }
-    }
-
     private var pairingModeControl: some View {
         Button {
             focusConnectionField(nil)
@@ -1648,26 +1592,21 @@ struct WebHostConfigurationView: View {
             }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         }
 
-        if !showingPairingMethods && (activeHostSettings?.messaging != nil || pairedURL != nil) {
+        if !showingPairingMethods, let pairedHost, pairedURL != nil {
             Section {
-                if let messaging = activeHostSettings?.messaging {
-                    hostMessagingCard(messaging)
-                }
-                if let pairedHost, pairedURL != nil {
-                    Button(role: .destructive) { pairingToForget = pairedHost } label: {
-                        HStack(spacing: DesignTokens.spacing_md) {
-                            Image(systemName: "trash").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
-                            Text(mLoc("model.web_host.forget_pairing", "Forget this computer"))
-                                .font(.body.weight(.medium))
-                        }
-                        .foregroundStyle(DesignTokens.dangerColor)
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
-                        .contentShape(Rectangle())
+                Button(role: .destructive) { pairingToForget = pairedHost } label: {
+                    HStack(spacing: DesignTokens.spacing_md) {
+                        Image(systemName: "trash").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
+                        Text(mLoc("model.web_host.forget_pairing", "Forget this computer"))
+                            .font(.body.weight(.medium))
                     }
-                    .buttonStyle(.nolaTactileControl)
-                    .disabled(isConnecting)
-                    .accessibilityIdentifier("model.web_host.forget_pairing")
+                    .foregroundStyle(DesignTokens.dangerColor)
+                    .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.nolaTactileControl)
+                .disabled(isConnecting)
+                .accessibilityIdentifier("model.web_host.forget_pairing")
             }
         }
     }
@@ -1989,6 +1928,12 @@ struct WebHostConfigurationView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 if (invitation != nil || savedRelay != nil) && !(error is WebHostPairingFailure) {
+                    Logger.shared.log(
+                        .warn,
+                        "ModelsView",
+                        "Relay host verification failed",
+                        metadata: ["errorType": String(describing: type(of: error)), "detail": error.localizedDescription]
+                    )
                     errorMessage = String(localized: "model.web_host.scan.failed")
                 } else {
                     errorMessage = webHostPairingErrorMessage(error)

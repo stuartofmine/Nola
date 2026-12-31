@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
-use nola_store::{extract_bilingual_terms, EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
+use nola_store::{extract_bilingual_terms, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_tools::turn_activity::{Activity, TurnActivities};
 use nola_types::{
@@ -117,7 +117,6 @@ pub trait ModelCaller: Send + Sync {
     }
 }
 
-pub type LlmClientModelCaller = HttpModelCaller;
 pub type ExpertRouteResolver = fn(&Store, &ModelRouteConfig, &str) -> Result<ModelRouteConfig, String>;
 pub type FallbackResolver = Arc<dyn Fn(&ModelRouteConfig) -> Vec<ModelRouteConfig> + Send + Sync>;
 
@@ -663,6 +662,8 @@ impl SessionStatePersister {
 }
 
 pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option<&ModelRouteConfig>, session_id: &str) -> Result<Value, String> {
+    let _session_lock = nola_store::SessionTurnLock::acquire(store, session_id, None)
+        .map_err(|e| e.to_string())?;
     let state_key = format!("session_state:{session_id}");
     let unchanged = |count: usize, tokens: usize, rev: u64| Ok(json!({
         "ok": true, "compacted": false, "conversation_id": session_id, "before_messages": count,
@@ -824,6 +825,8 @@ impl AgentEngine {
             })
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
+        // Later turns still mention these outputs, so they are kept with the chat.
+        if let Some(outputs) = crate::tool_outputs(&self.store) { run_ctx.output_store = Arc::new(outputs); }
         let activities = Arc::new(TurnActivities::default());
         let _activity_guard = CancelTurnActivities(&activities, &cfg.cancel);
         // A nested turn must not inherit its parent's leases.
@@ -835,6 +838,18 @@ impl AgentEngine {
         let mut notified = std::collections::BTreeSet::new();
         run_ctx.network_allowed =
             run_ctx.network_allowed && cfg.policy.network_allowed && cfg.host_capabilities.network_allowed;
+
+        let _session_lock = if cfg.resume {
+            match nola_store::SessionTurnLock::acquire(&self.store, &session_id, Some(&cfg.cancel)) {
+                Ok(lock) => Some(lock),
+                Err(StoreError::LockBusy(_)) if cfg.cancel.load(Ordering::Acquire) => {
+                    return Err(AgentError::Cancelled);
+                }
+                Err(err) => return Err(AgentError::Store(err)),
+            }
+        } else {
+            None
+        };
 
         let state_key = format!("session_state:{session_id}");
         let mut active_policy = cfg.policy.clone();
@@ -1315,7 +1330,8 @@ impl AgentEngine {
                         step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_image_fallback = true;
                     }
                     Err(error) if !retried_sampling_fallback && active_route.capabilities.sampling_parameters
-                        && (active_route.temperature.is_some() || active_route.top_p.is_some() || active_route.top_k.is_some())
+                        && (active_route.temperature.is_some() || active_route.top_p.is_some() || active_route.top_k.is_some()
+                            || !active_route.generation.is_unset())
                         && nola_llm::is_sampling_parameter_unsupported_error(&error) => {
                         active_route.capabilities.sampling_parameters = false;
                         active_route.temperature = None; active_route.top_p = None; active_route.top_k = None;
@@ -1694,10 +1710,6 @@ impl AgentEngine {
         Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, tool_media: all_tool_media, cancelled, stop_reason, verification: verification_summary })
     }
 
-    pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
-        self.store.events_after(session_id, after_seq, 500)
-    }
-
     fn emit_and_persist(&self, session_id: &str, event: AgentEvent, on_event: &mut impl FnMut(AgentEvent)) {
         if let Ok(val) = serde_json::to_value(&event) {
             let kind = val.get("type").and_then(Value::as_str).unwrap_or("event").to_string();
@@ -1978,6 +1990,7 @@ fn summarize_history_with(
     let slice_is_chat_text = nola_types::data_tier::is_chat_text(slice);
     summary_route.reasoning_effort = Some("none".into());
     summary_route.capabilities.reasoning = false;
+    summary_route.generation.stop.clear(); // A stop word in the history would cut the summary short.
     for concise_retry in [false, true] {
         let req = build_compaction_summary_request(slice, concise_retry, limit);
         let guard_store = store.clone();

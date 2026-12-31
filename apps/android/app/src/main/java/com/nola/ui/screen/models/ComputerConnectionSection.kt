@@ -271,20 +271,6 @@ private fun HostStatusLine(online: Boolean, text: String) {
 }
 
 @Composable
-private fun formatRelativeHostTime(lastConnectedAtMs: Long): String {
-    if (lastConnectedAtMs <= 0L) return ""
-    val diffMs = (System.currentTimeMillis() - lastConnectedAtMs).coerceAtLeast(0L)
-    val minutes = diffMs / 60_000L; val hours = diffMs / 3_600_000L; val days = diffMs / 86_400_000L
-    return when {
-        minutes < 1L -> stringResource(R.string.host_time_just_now)
-        minutes < 60L -> stringResource(R.string.host_time_minutes_ago, minutes.toInt())
-        hours < 24L -> stringResource(R.string.host_time_hours_ago, hours.toInt())
-        days == 1L -> stringResource(R.string.host_time_yesterday)
-        else -> stringResource(R.string.host_time_days_ago, days.toInt())
-    }
-}
-
-@Composable
 internal fun SavedWebHostsCard(
     hosts: List<SavedWebHostProfile>, reachability: Map<String, HostProbeStatus>, switchingHostId: String?,
     onSwitch: (String) -> Unit, onPairAgain: (SavedWebHostProfile) -> Unit,
@@ -299,7 +285,7 @@ internal fun SavedWebHostsCard(
                     if (index > 0) RowDivider()
                     val probe = reachability[host.id]
                     val online = probe?.online == true
-                    val whenSeen = formatRelativeHostTime(host.lastConnectedAtMs)
+                    val whenSeen = if (host.lastConnectedAtMs > 0) nolaRelativeTime(host.lastConnectedAtMs) else ""
                     val subtitle = if (online) listOfNotNull(
                         stringResource(R.string.host_status_online),
                         hostTransportTitle(probe?.transportTag ?: host.lastTransportTag),
@@ -337,7 +323,7 @@ internal fun SavedWebHostsCard(
                             IconButton({ expanded = true }, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 Icon(NolaIcons.More, stringResource(R.string.common_more))
                             }
-                            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                            NolaMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.host_roster_rename_title)) },
                                     onClick = { expanded = false; onRename(host) },

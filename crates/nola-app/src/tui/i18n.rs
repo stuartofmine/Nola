@@ -271,15 +271,7 @@ impl TuiLocale {
                 "Rendez la main depuis l’autre appareil pour continuer ici.",
                 "Верните чат с другого устройства, чтобы продолжить здесь.", "Devolva este chat no outro dispositivo para continuar aqui.", "أعد هذه المحادثة من الجهاز الآخر للمتابعة هنا.", "Restituisci questa chat dall'altro dispositivo per continuare qui.", "यहाँ जारी रखने के लिए दूसरे डिवाइस से यह चैट वापस सौंपें।", "Kembalikan obrolan ini dari perangkat lain untuk melanjutkan di sini.",
             ],
-            "conversation_busy" | "revision_conflict" => [
-                "The chat is changing. Wait for the current task to finish and try again.",
-                "会话正在更新，请等当前任务结束后重试。", "對話正在更新，請等目前的工作結束後再試。",
-                "会話を更新中です。タスクの完了後にもう一度お試しください。", "대화가 업데이트 중입니다. 현재 작업이 끝난 후 다시 시도하세요.",
-                "Der Chat wird aktualisiert. Versuche es nach der aktuellen Aufgabe erneut.",
-                "El chat se está actualizando. Vuelve a intentarlo al terminar la tarea.",
-                "La discussion est en cours de mise à jour. Réessayez une fois la tâche terminée.",
-                "Чат обновляется. Повторите попытку после завершения задачи.", "O chat está mudando. Aguarde a tarefa atual terminar e tente novamente.", "المحادثة قيد التحديث. انتظر انتهاء المهمة الحالية وحاول مرة أخرى.", "La chat è in aggiornamento. Attendi la fine dell'attività corrente e riprova.", "चैट अपडेट हो रही है। वर्तमान कार्य समाप्त होने की प्रतीक्षा करें और फिर प्रयास करें।", "Obrolan sedang berubah. Tunggu tugas saat ini selesai lalu coba lagi.",
-            ],
+            "conversation_busy" | "revision_conflict" => crate::reasons::BUSY,
             _ => [
                 "Couldn’t read the chat. Reopen it and try again.",
                 "无法读取会话，请重新打开后重试。", "無法讀取對話，請重新開啟後再試。",

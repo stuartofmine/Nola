@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">Editar</string>
+    <string name="toolset_ui_duplicate">Duplicar</string>
+    <string name="toolset_ui_search">Buscar ferramentas</string>
+    <string name="toolset_ui_excluded">Ferramentas excluídas</string>
+    <string name="toolset_ui_sets">Conjuntos de ferramentas</string>
+    <string name="toolset_ui_default_set">Ferramentas padrão</string>
+    <string name="toolset_ui_inherit">Usar ferramentas padrão</string>
+    <string name="toolset_ui_unavailable">Conjunto de ferramentas indisponível</string>
+    <string name="toolset_ui_strict">Os conjuntos selecionados se somam. Exclusões e limites de somente leitura têm prioridade.</string>
+</resources>

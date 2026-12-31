@@ -1,0 +1,22 @@
+<resources>
+    <string name="scheduled_saving">جارٍ الحفظ…</string>
+    <string name="scheduled_save_failed">تعذّر الحفظ. لا تزال مسودتك هنا؛ حاول مجددًا.</string>
+    <string name="scheduled_save_partial">حُفظت المهمة، لكن فشلت الجدولة. لا تزال مسودتك هنا؛ أعد المحاولة لتطبيق الجدول.</string>
+    <string name="scheduled_pick_date">التاريخ</string>
+    <string name="scheduled_pick_time">الوقت</string>
+    <string name="scheduled_pick_zone">المنطقة الزمنية</string>
+    <string name="scheduled_not_selected">اختر…</string>
+    <string name="scheduled_zone_wall_time">يُبقي تغيير المنطقة الزمنية على التاريخ والوقت المعروضين. أما لحظة التنفيذ الفعلية فتتغيّر.</string>
+    <string name="scheduled_recurring_dst">تتبع الجداول التوقيت المحلي. عند تغيير الساعة، تُتخطى الأوقات غير الموجودة وتُجدول الأوقات المكررة مرتين.</string>
+    <string name="scheduled_dst_gap">هذا الوقت المحلي غير موجود لأن الساعة تُقدَّم. اختر وقتًا آخر.</string>
+    <string name="scheduled_dst_overlap">تُؤخَّر الساعة، لذلك يتكرر هذا الوقت مرتين. اختر أي مرة تُستخدم.</string>
+    <string name="scheduled_dst_first">المرة الأولى — قبل تغيير الساعة (%1$s)</string>
+    <string name="scheduled_dst_second">المرة الثانية — بعد تغيير الساعة (%1$s)</string>
+    <string name="scheduled_exact_time">وقت التنفيذ: %1$s</string>
+    <string name="scheduled_zone_search">ابحث عن مدينة أو منطقة زمنية</string>
+    <string name="scheduled_zone_device">استخدام المنطقة الزمنية للجهاز (%1$s)</string>
+    <string name="scheduled_zone_selected">المحدد: %1$s</string>
+    <string name="scheduled_zone_no_matches">لا توجد مناطق زمنية مطابقة.</string>
+    <string name="scheduled_frequency_unsupported">لا يدعم هذا المحرر «%1$s». لم يتغيّر الجدول الحالي. اختر تكرارًا مدعومًا لاستبداله.</string>
+    <string name="scheduled_next_run">التالي: %1$s</string>
+</resources>

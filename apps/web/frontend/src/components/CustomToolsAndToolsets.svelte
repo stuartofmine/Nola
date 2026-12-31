@@ -46,6 +46,7 @@
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
     import PageAction from './PageAction.svelte';
+    import SearchField from './SearchField.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
@@ -429,9 +430,9 @@
                     </label>
                 </div>
                 <label>{t($locale, 'customTools.descriptionLabel')}<input type="text" bind:value={tsDesc} /></label>
-                <label>{t($locale, 'customTools.countBuiltins')} · {tsBuiltins.length}
-                    <input type="search" placeholder={t($locale, 'customTools.search')} bind:value={query} />
-                </label>
+                <div class="ct-pick">{t($locale, 'customTools.countBuiltins')} · {tsBuiltins.length}
+                    <SearchField label={t($locale, 'customTools.search')} bind:value={query} />
+                </div>
                 <div class="ct-chip-group tool-catalog">
                     {#each matchingTools as id (id)}
                         <button type="button" class="ct-chip" class:selected={tsBuiltins.includes(id)}
@@ -664,7 +665,7 @@
     .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .ct-card-top strong { font-size: var(--text-section); }
     .ct-section:first-of-type .ct-card-top { flex-direction: column; gap: 8px; }
-    .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-micro); background: var(--panel); color: var(--muted); }
+    .ct-code { display: inline-block; margin-inline-start: 6px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-micro); background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
     .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); background: var(--choice-bg); color: var(--muted); }
     .ct-badge.safe { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
@@ -676,10 +677,9 @@
     .ct-card-actions .ct-btn.small:not(.danger):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
-    .ct-form label { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-panel); color: var(--content); }
+    .ct-form :is(label, .ct-pick) { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-panel); color: var(--content); }
     .ct-form :is(input[type="text"], input[type="password"], select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: var(--text-panel); }
     .ct-form select { padding-inline-end: 32px; }
-    .ct-form input[type="search"] { width: 100%; padding: 8px 12px; background: var(--input-bg); color: var(--content); border-radius: var(--field-radius); border: 1px solid var(--input-border); }
     .ct-form summary { display: flex; align-items: center; width: 100%; min-height: 44px; cursor: pointer; }
     .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
     .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
@@ -705,8 +705,7 @@
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: var(--text-detail); color: var(--muted); }
     @media (pointer: coarse), (max-width: 760px) {
-        .ct-form :is(input[type="text"], input[type="password"], select, textarea),
-        .ct-form input[type="search"], .ct-test-box textarea { font-size: max(16px, 1rem); }
+        .ct-form :is(input[type="text"], input[type="password"], select, textarea), .ct-test-box textarea { font-size: max(16px, 1rem); }
         .ct-form .ct-chip,
         .ct-card-actions .ct-btn.small,
         .ct-btn.small { min-height: 44px; }

@@ -237,14 +237,6 @@ impl CallParams {
         self
     }
 
-    pub fn with_stream_reset<F>(mut self, on_reset: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.on_stream_reset = Some(Arc::new(on_reset));
-        self
-    }
-
     pub fn with_retry_notice<F>(mut self, on_retry: F) -> Self
     where
         F: Fn(RetryNotice) + Send + Sync + 'static,
@@ -526,11 +518,6 @@ impl LlmClient {
         })
     }
 
-    pub fn with_privacy_redaction(mut self, enabled: bool) -> Self {
-        self.privacy_redaction = enabled;
-        self
-    }
-
     pub fn with_max_retries(mut self, max_retries: usize) -> Self {
         self.max_retries = max_retries;
         self
@@ -754,8 +741,8 @@ impl LlmClient {
                     on_delta,
                 );
             }
-            let mut built =
-                adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
+            let generation = call_params.generation.for_route(route);
+            let mut built = adapter.build_request_with_params(route, &sanitized, &generation, stream)?;
             if let Some(obj) = built.body.as_object_mut() {
                 for key in &compat_strips {
                     obj.remove(*key);

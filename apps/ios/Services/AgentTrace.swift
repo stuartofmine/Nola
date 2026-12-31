@@ -344,7 +344,7 @@ nonisolated public enum AgentTraceAdapter {
         case .coreTaskUpdated, .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated,
              .contextUsageUpdated, .submissionReceipt, .assistantJournalCommitted, .assistantRunTerminalSealed,
              .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2ModelRetry, .v2TextDelta, .v2ReasoningDelta,
-             .v2UserQuestionResolved, .v2UiSurface, .v2TurnCompleted:
+             .v2PermissionResolved, .v2UserQuestionResolved, .v2UiSurface, .v2TurnCompleted:
             return []
         case .v2SessionStarted(let sessionId):
             return [context.makeEvent(kind: .runStarted, status: .running, payload: .init(summary: sessionId.isEmpty ? "session_started" : sessionId))]

@@ -29,7 +29,7 @@ use nola_modules::{
     ExtendedGoalRecord, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
-use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolRegistry};
+use nola_tools::{SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
     ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
@@ -108,11 +108,6 @@ struct CliOptions {
     github_skills: Vec<String>,
     double_dash_pos: Option<usize>,
     positional: Vec<String>,
-}
-
-pub fn run_from_env() -> Result<u8, String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    run_with_args(&args)
 }
 
 const SHARED_VALUE_FLAGS: &[&str] = &[
@@ -280,6 +275,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     };
     bind_store_vault_path(&store, &default_vault_path(&db_path))?;
     if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
+    if let Err((code, e)) = crate::model_control::profiles::move_parameters_to_catalog(&store).and_then(|()| crate::model_control::profiles::share_declarations(&store)) { eprintln!("[Nola] model settings were not moved yet: {code}: {e}"); }
     let home = Some(default_home_dir());
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
 

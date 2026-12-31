@@ -683,7 +683,7 @@ test('Real Chrome E2E for opening the correct remote run from the conversation i
     });
 });
 
-test('Real Chrome E2E for a narrow library in nine locales and retrying interrupted reads', async t => {
+test('Real Chrome E2E for a narrow library in every language and retrying interrupted reads', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { query, viewport, appearance, ready, tap, fill } = pageActions(cdp);
         const library = baseUrl + '/data-sources';
@@ -1090,7 +1090,7 @@ test('Real Chrome E2E for data source validation, correction and saved draft own
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light');true");
         await cdp.navigate(baseUrl + '/data-sources?tab=sources');
-        await click('.page-actions button.primary');
+        await click('.page-action.primary');
         await ready(query(location) + '?.placeholder === "notes.json"');
         assert.equal(await cdp.evalJson(query(form + 'select') + '.selectedOptions[0].text'), '本地文件');
         await fill(form + 'fieldset > label:first-child input', '项目笔记');
@@ -1177,7 +1177,7 @@ test('Real Chrome E2E for system and manual chat colors and a stable composer', 
             await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...point});
             await ready(query('.chat-sidebar .conversation:hover'));
             assert.equal(await cdp.evalJson(`getComputedStyle(document.elementFromPoint(${point.x}, ${point.y})).cursor`), 'pointer');
-            assert.equal(await cdp.evalJson(`getComputedStyle(${query('.chat-sidebar .conversation-search input')}).cursor`), 'text');
+            assert.equal(await cdp.evalJson(`getComputedStyle(${query('.chat-sidebar .search-row input')}).cursor`), 'text');
             const layout = await cdp.evalJson(`(() => {
                 const message = document.querySelector('.message.user');
                 const buttons = Array.from(message.querySelectorAll('.user-actions button'));
@@ -1635,7 +1635,7 @@ test('Real Chrome E2E for rejected privacy changes and recovery', async t => {
         await center(toggle);
         await tap(toggle);
         await ready(query(success));
-        await click('.security-tabs > button');
+        await click('.page-header .page-actions .refresh-button');
         await ready('!' + query(toggle) + '.disabled');
         assert.deepEqual(await saved(), [!initial[0], initial[1]]);
         const summary = '.tier-comparison summary';
@@ -1666,8 +1666,8 @@ test('Real Chrome E2E for independent permission drafts and keyboard tabs', asyn
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         const tabs = '.security-center .tabs';
-        const workspace = '#sec-default-workspace-dir', prefix = '.policy-section textarea';
-        const restore = '.security-tabs > button';
+        const workspace = '#sec-default-workspace-dir', prefix = '.policy-section [name=command_prefix]';
+        const restore = '.page-header .page-actions .refresh-button';
         const mode = '.policy-section .mode-card:not(.danger-mode)[aria-checked=false]';
         const cancel = 'dialog[open] .confirmation .actions button:first-child';
         const selected = tab => query('#security-subtab-' + tab + '[aria-selected=true]');
@@ -1736,7 +1736,7 @@ test('Real Chrome E2E for mobile detail navigation and recovery links', async t 
         for (const [url, parent, tab, destination] of [
             ['/experts', '/settings', '/settings'],
             ['/capabilities', '/settings', '/settings'],
-            ['/plugin-page', '/capabilities', '/settings', '/capabilities?tab=plugins'],
+            ['/plugin-page', '/settings', '/settings', '/capabilities?tab=plugins'],
             ['/automation-session', '/scheduled-actions', '/activity', '/scheduled-actions'],
             ['/model-test?target=cloud', '/models', '/models'],
             ['/workspace-review', '/conversations', '/conversations'],
@@ -1760,7 +1760,7 @@ test('Real Chrome E2E for mobile detail navigation and recovery links', async t 
     });
 });
 
-test('Real Chrome E2E for stable capability tabs and scoped search in nine phone locales', async t => {
+test('Real Chrome E2E for stable capability tabs and scoped search in every language on a phone', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, tap, viewport, appearance, fill } = pageActions(cdp);
         await viewport(320, 710, true);
@@ -1848,7 +1848,7 @@ test('Web phone empty directory starts a single chat without showing an unused s
         await cdp.navigate(baseUrl + '/conversations');
         const start = '.page-list .first-conversation .start-chat';
         await ready(query(start));
-        assert.equal(await cdp.evalJson("!document.querySelector('.page-list .conversation-search')"), true);
+        assert.equal(await cdp.evalJson("!document.querySelector('.page-list .search-row')"), true);
         await ready(query('.page-list [data-testid=computer-chats]'));
         await capturePage('phone-empty-list');
         await tap(start);
@@ -1860,7 +1860,7 @@ test('Web phone empty directory starts a single chat without showing an unused s
         assert.equal(conversations.length, 1);
         assert.equal(conversations[0].conversationId, created);
         await cdp.navigate(baseUrl + '/conversations');
-        await ready(query('.page-list .conversation-search input'));
+        await ready(query('.page-list .search-row input'));
         await ready(query('.page-list .conversation-row'));
         assert.equal(await cdp.evalJson('!' + query(start)), true);
     });
@@ -1878,7 +1878,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         const row = '.conversation-row[data-conversation-id="' + owner + '"] ';
         const sidebar = '#chat-sidebar-panel ';
         const create = sidebar + '.new-conversation';
-        const search = sidebar + '.conversation-search input';
+        const search = sidebar + '.search-row input';
         const pointerClick = async selector => {
             const { x, y } = await cdp.evalJson("(() => { const b = " + query(selector) +
                 ".getBoundingClientRect();return { x: b.x + b.width/2, y: b.y + b.height/2 }; })()");
@@ -1938,7 +1938,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         await viewport(360, 720, true);
         await cdp.navigate(baseUrl + '/conversations');
         const mobile = '.conversation-list-page ';
-        await fill(mobile + '.conversation-search input', '没有这个标题');
+        await fill(mobile + '.search-row input', '没有这个标题');
         await ready(query(mobile + '.clear-search-btn'));
         for (const theme of ['light', 'dark']) {
             await appearance(theme);
@@ -1946,7 +1946,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
             assert.ok(await cdp.evalJson(query(mobile + '.clear-search-btn') + '.getBoundingClientRect().height >= 44'));
         }
         await click(mobile + '.clear-search-btn');
-        await ready('document.activeElement === ' + query(mobile + '.conversation-search input'));
+        await ready('document.activeElement === ' + query(mobile + '.search-row input'));
     });
 });
 
@@ -1990,6 +1990,47 @@ test('Real Chrome E2E for rapid new chats and independent drafts on a slow conne
             await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
             await ready(editor + '?.value === ' + JSON.stringify(drafts[i]));
         }
+    });
+});
+
+test('Real Chrome E2E for one lost request that never shows as an outage', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { viewport, query, ready } = pageActions(cdp);
+        const response = await fetch(baseUrl + '/api/chat/conversations', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '网络抖动' }),
+        });
+        const { conversationId: id } = await response.json();
+        let polls = 0;
+        cdp.ws.addEventListener('message', event => {
+            const msg = JSON.parse(String(event.data));
+            if (msg.method !== 'Fetch.requestPaused') return;
+            const lost = polls++ === 0;
+            void cdp.send(lost ? 'Fetch.failRequest' : 'Fetch.continueRequest',
+                { requestId: msg.params.requestId, ...(lost ? { errorReason: 'ConnectionReset' } : {}) });
+        });
+        await viewport(1120, 800);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await ready(query('#chat-composer:enabled') + ' && ' + query('.composer-context-bar .workspace-pill-btn'));
+        // Every notice that comes or goes counts, however short it stays.
+        await cdp.evalJson(`(() => {
+            window.flickers = [];
+            new MutationObserver(list => list.forEach(m => [...m.addedNodes, ...m.removedNodes].forEach(node => {
+                if (node.nodeType === 1 && node.matches('.chat-error-strip, .notice, .composer-context-pill, .empty-state')) window.flickers.push(node.className);
+            }))).observe(document.querySelector('.chat-shell'), { childList: true, subtree: true });
+            return true;
+        })()`);
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: baseUrl + '/api/chat/conversations/' + id + '/handoff', requestStage: 'Request' }] });
+        for (let i = 0; polls < 2; i++) {
+            assert.ok(i < 200, 'The page stopped reading the owner of the conversation');
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        await cdp.send('Fetch.disable');
+        assert.deepEqual(await cdp.evalJson('window.flickers'), []);
+        const link = offline => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        await link(true);
+        await ready(query('.chat-error-strip'));
+        await link(false);
+        await ready('!' + query('.chat-error-strip') + ' && ' + query('.composer-context-bar .workspace-pill-btn'));
     });
 });
 
@@ -3238,19 +3279,17 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             const id = await createToolChat(baseUrl, '等待选择', '仅询问用户', 'request_user_input');
             const api = baseUrl + '/api/chat/conversations/' + id;
             const snapshot = async () => (await fetch(api + '/runtime-snapshot')).json();
-            const admissions = [];
+            const submissions = [];
             const steerRequests = [];
             let admittedRunId;
-            let heldAck = false;
             cdp.ws.addEventListener('message', event => {
                 const msg = JSON.parse(String(event.data));
-                if (msg.method === 'Fetch.requestPaused' && msg.params.request.method === 'DELETE') heldAck = true;
                 if (msg.method === 'Network.responseReceived' && msg.params.response.url === api + '/messages') {
                     admittedRunId = new Headers(msg.params.response.headers).get('X-Nola-Run-Id');
                 }
                 if (msg.method !== 'Network.requestWillBeSent') return;
                 const r = msg.params.request;
-                if (r.url === api + '/messages' && r.method === 'POST') admissions.push(JSON.parse(r.postData).queued_message_id ?? null);
+                if (r.url === api + '/messages' && r.method === 'POST') submissions.push(JSON.parse(r.postData).content);
                 if (r.url.endsWith('/steer') && r.method === 'POST') steerRequests.push(JSON.parse(r.postData).expected_run_id);
             });
             await viewport(1120, 800);
@@ -3289,7 +3328,6 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             const before = await snapshot();
             assert.equal(before.pending_interactions[0]?.kind, 'user_question', 'Normal queueing must never interrupt the host');
             assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '中断并发送');
-            const item = before.queued_messages[0];
             const expectedQueue = stop ? before.queued_messages.map(message => message.id) : [];
             if (finish === 'answer after reconnect') {
                 const queued = await fetch(api + '/queue', {
@@ -3309,7 +3347,6 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
                 const resumed = await snapshot();
                 assert.equal(resumed.active_run_id, before.active_run_id);
                 assert.equal(resumed.pending_interactions[0].request_id, before.pending_interactions[0].request_id);
-                await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/queue/' + item.id, requestStage: 'Response' }] });
             }
             if (stop) {
                 assert.equal(expectedQueue.length, 4);
@@ -3352,20 +3389,10 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             }
             await ready('!' + query(answer));
             const completed = count => '!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === ' + count;
-            if (interrupted) {
-                try {
-                    // The short follow-up finishes before the compatibility
-                    // DELETE returns. The final queue item must still drain once.
-                    await cdp.waitFor(completed(2), done => heldAck && done, 44000);
-                    assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), [before.queued_messages[1].id]);
-                } finally {
-                    await cdp.send('Fetch.disable');
-                }
-            }
             const diagnose = async cause => {
                 await screenshot(cdp, 'queue-finish-diagnostic');
                 const host = await snapshot();
-                t.diagnostic(JSON.stringify({ requests: admissions.length, phase: host.phase, pending: host.pending_interactions[0]?.kind, queue: host.queued_messages.length }));
+                t.diagnostic(JSON.stringify({ requests: submissions.length, phase: host.phase, pending: host.pending_interactions[0]?.kind, queue: host.queued_messages.length }));
                 throw cause;
             };
             if (steer) {
@@ -3380,21 +3407,78 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
                 if (await cdp.evalJson('!!' + query('.composer-stop-btn'))) await click('.composer-stop-btn');
             }
             await ready(completed(stop ? 1 : interrupted ? 3 : 2), 48000).catch(diagnose);
-            // Allow the JSON observer to finish one real 900ms reporting interval.
+            // A paused queue says so only once it lasts, and nothing may go later.
             await new Promise(resolve => setTimeout(resolve, 1300));
             await appearance(stop ? 'light' : 'dark');
             if (!steer) await screenshot(cdp, 'queue-' + (stop ? 'stopped-light' : interrupted ? 'interrupted-dark' : 'resumed-dark'));
             assert.equal(await cdp.evalJson(query('#chat-composer') + '.value'), '留在编辑框中');
             assert.deepEqual(steerRequests, steer ? [before.active_run_id] : []);
-            assert.deepEqual(admissions, stop ? [null] : [null, ...before.queued_messages.map(q => q.id)]);
+            // The host sends what waits. The page only shows it.
+            assert.deepEqual(submissions, [ask]);
             assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), expectedQueue);
             assert.equal(await cdp.evalJson('document.querySelectorAll(".queued-item").length'), expectedQueue.length);
-            if (expectedQueue.length) assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '立即发送');
+            if (expectedQueue.length) {
+                assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '立即发送');
+                await ready(query('.queued-tray-head') + `.textContent.includes('队列已暂停 (${expectedQueue.length})')`);
+            }
         });
     });
 }
 
-test('Real Chrome E2E for another client removing a queued message at admission', { timeout: 56000 }, async t => {
+test('Real Chrome E2E for a queue that goes on during a lost connection', { timeout: 133000 }, async t => {
+    await withChatTools(t, async ({ cdp, baseUrl }) => {
+        const { viewport, query, ready, click, fill } = pageActions(cdp);
+        const id = await createToolChat(baseUrl, '断线后继续', '仅询问用户', 'request_user_input');
+        const api = baseUrl + '/api/chat/conversations/' + id;
+        const snapshot = async () => (await fetch(api + '/runtime-snapshot')).json();
+        const link = offline => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        const submissions = [];
+        cdp.ws.addEventListener('message', event => {
+            const { method, params } = JSON.parse(String(event.data));
+            if (method === 'Network.requestWillBeSent' && params.request.url === api + '/messages' && params.request.method === 'POST') submissions.push(params.request.postData);
+        });
+        await viewport(1120, 800);
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await fill('#chat-composer', '请立即且只调用一次 request_user_input 工具，问题为“报告使用哪种格式？”，选项为“Markdown”和“纯文本”。必须通过工具等待我的选择。收到答案后仅回复“已选择”。');
+        await click('.composer-send-btn');
+        await ready(query('.question-form textarea'), 47000);
+        for (const [index, text] of ['仅回复“下一题”。', '仅回复“队尾”。'].entries()) {
+            await fill('#chat-composer', text);
+            await click('.composer-queue-btn');
+            await ready('document.querySelectorAll(".queued-item").length === ' + (index + 1));
+        }
+        const before = await snapshot();
+        assert.equal(before.queued_messages.length, 2);
+        await link(true);
+        await ready(query('.chat-error-strip'), 15000);
+        // Another device answers, and the reply ends while this page is away.
+        const answered = await fetch(api + '/user-input', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ request_id: before.pending_interactions[0].request_id, answer: 'Markdown' }),
+        });
+        assert.ok(answered.ok, await answered.text());
+        // The host answers the waiting messages too, although nobody watches.
+        for (let i = 0; (await snapshot()).queued_messages.length || (await snapshot()).phase !== 'idle'; i++) {
+            assert.ok(i < 200, 'The host never finished the queue');
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        assert.equal(await cdp.evalJson('document.querySelectorAll(".queued-item").length'), 2, 'The page is still offline');
+        await link(false);
+        await ready('!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === 3 && !' + query('.queued-item'), 20000)
+            .catch(async cause => {
+                await screenshot(cdp, 'queue-after-outage-diagnostic');
+                t.diagnostic(JSON.stringify({ submissions: submissions.length, host: (await snapshot()).phase }));
+                throw cause;
+            });
+        assert.equal(submissions.length, 1, 'The page sends only what the person sent');
+        const { messages } = await (await fetch(api + '/messages')).json();
+        assert.deepEqual(messages.filter(m => m.role === 'user').slice(1).map(m => m.content), before.queued_messages.map(q => q.content));
+    });
+});
+
+test('Real Chrome E2E for another client removing a queued message before it is sent', { timeout: 56000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, ready, query, click, fill } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '队列核对', '仅读取资料', 'read_file');
@@ -3415,29 +3499,28 @@ test('Real Chrome E2E for another client removing a queued message at admission'
         await ready('document.querySelectorAll(".queued-item").length === 2');
         await fill('#chat-composer', '保留我的草稿');
         const submissions = [], statuses = [], steerRequests = [];
+        let held = false;
         cdp.ws.addEventListener('message', event => {
             const { method, params } = JSON.parse(String(event.data));
-            if (method === 'Fetch.requestPaused' && params.request.method === 'POST') {
-                submissions.push(JSON.parse(params.request.postData).queued_message_id);
-            }
+            if (method === 'Fetch.requestPaused') held = true;
+            if (method === 'Network.requestWillBeSent' && params.request.url === api + '/messages' && params.request.method === 'POST') submissions.push(params.request.postData);
             if (method === 'Network.requestWillBeSent' && params.request.url.endsWith('/steer')) {
                 steerRequests.push(JSON.parse(params.request.postData).expected_run_id);
             }
-            if (method === 'Network.responseReceived' && params.response.url === api + '/messages') statuses.push(params.response.status);
+            if (method === 'Network.responseReceived' && params.response.url.endsWith('/steer')) statuses.push(params.response.status);
         });
         // Hold the real browser POST until another client removes its queue
         // entry. Fetch.disable resumes the original request unchanged.
-        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/messages', requestStage: 'Request' }] });
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/queue/*/steer', requestStage: 'Request' }] });
         try {
             await click('.queued-steer-btn');
-            await cdp.waitFor('true', () => submissions.length > 0, 8000);
-            assert.deepEqual(submissions, [item.id]);
+            await cdp.waitFor('true', () => held, 8000);
             const removed = await host('DELETE', '/queue/' + encodeURIComponent(item.id));
             assert.equal((await removed.json()).removed, true);
         } finally {
             await cdp.send('Fetch.disable');
         }
-        await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停')");
+        await ready(query('.chat-error-strip') + "?.textContent.includes('队列刚在别处变动过')");
         await ready('document.querySelectorAll(".queued-item").length === 1 && !document.querySelector(".message.user")');
         await ready(`[...document.querySelectorAll('.queued-item-actions button')].every(b => {
             const r = b.getBoundingClientRect();
@@ -3451,15 +3534,13 @@ test('Real Chrome E2E for another client removing a queued message at admission'
         const snapshot = await (await fetch(api + '/runtime-snapshot')).json();
         assert.deepEqual(snapshot.queued_messages.map(q => q.id), [other.id]);
         assert.equal(snapshot.phase, 'idle');
-        // An earlier removal also has to be recoverable: the host now
-        // rejects the user's Send now action before any chat POST starts.
+        assert.deepEqual(steerRequests, [''], 'Send now from an idle chat must never grant permission to interrupt');
+        // The one that is left still goes when the person asks for it.
         await click('.chat-error-dismiss');
-        const last = await host('DELETE', '/queue/' + encodeURIComponent(other.id));
-        assert.equal((await last.json()).removed, true);
         await click('.queued-steer-btn');
-        await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停') && !" + query('.queued-item'));
-        assert.deepEqual(steerRequests, ['', ''], 'Send now from an idle chat must never grant permission to interrupt');
-        assert.deepEqual(statuses, [409]);
+        await ready('document.querySelectorAll(".message.user").length === 1 && !' + query('.queued-item') + ' && !' + query('.composer-stop-btn'), 30000);
+        assert.ok(await cdp.evalJson(query('.message.user') + '.textContent.includes(' + JSON.stringify(other.content) + ')'));
+        assert.deepEqual(submissions, []);
         assert.equal(await cdp.evalJson(query('#chat-composer') + '.value'), '保留我的草稿');
     });
 });
@@ -3512,7 +3593,7 @@ test('Real Chrome E2E for a different host run during reconnect', { timeout: 125
             await cdp.send('Fetch.disable');
             await cdp.waitFor('true', () => responses.length > 0, 8000);
             assert.deepEqual(responses, [409], 'An old interrupt must not stop a newer run');
-            await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停')");
+            await ready(query('.chat-error-strip') + "?.textContent.includes('队列刚在别处变动过')");
             await ready(query('.permission-card') + "?.textContent.includes('NOLA_LOCAL_NEXT')", 26000);
             const latest = await snapshot();
             assert.equal(latest.active_run_id, second.active_run_id);
@@ -4381,10 +4462,10 @@ test('Real Chrome E2E for edits begun while a page follows a change made elsewhe
         await fill(name, 'Shared Bot');
         await ready('document.body.innerText.includes("Second") || [...document.querySelectorAll("textarea")].some(el => el.value === "Second")');
 
-        const prefixes = '.security-center textarea';
+        const prefixes = '.security-center [name=command_prefix]';
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         await ready('Boolean(' + query('.security-center') + ')');
-        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center textarea")) tab.click(); });true');
+        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center [name=command_prefix]")) tab.click(); });true');
         await ready(query(prefixes) + '?.matches(":enabled")');
         const original = await cdp.evalJson(query(prefixes) + '.value');
         await cdp.evalJson(query(prefixes) + '.focus();true');
@@ -5850,7 +5931,7 @@ test('Web phone saves and edits a manual provider through Connections', async t 
     });
 });
 
-test('Real Chrome E2E for connection directions and navigation in nine phone locales', async t => {
+test('Real Chrome E2E for connection directions and navigation in every language on a phone', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, click, viewport, appearance } = pageActions(cdp);
         await viewport(320, 740, true);
@@ -9011,6 +9092,43 @@ test('Real Chrome E2E: chat commands copy, rename and archive the open chat', { 
     });
 });
 
+test('Real Chrome E2E: Arabic reads from right to left, and an English title keeps its own direction', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const title = 'Ready?';
+        const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title }),
+        });
+        assert.ok(response.ok, await response.clone().text());
+        const press = async (key, code) => {
+            for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+        };
+        const mirrored = selector => cdp.evalJson(`[...document.querySelectorAll(${JSON.stringify(selector)})].filter(icon => icon.offsetParent)
+            .map(icon => getComputedStyle(icon.querySelector('svg')).scale)`);
+        await viewport(1280, 820, false);
+        await cdp.navigate(baseUrl + '/api/health');
+        for (const [language, onwards, scale] of [['en', 'ArrowRight', 'none'], ['ar', 'ArrowLeft', '-1 1']]) {
+            await cdp.evalJson(`localStorage.setItem('nola.web.locale', '${language}'); true`);
+            await cdp.navigate(baseUrl + '/capabilities?tab=skills');
+            await ready(`document.documentElement.lang === '${language}' && document.querySelector('.conversation-row') && document.querySelector('.capabilities-toolbar [aria-selected=true]')`);
+            // The first tab leads to the second along the line of reading.
+            await cdp.evalJson(`document.querySelector('.capabilities-toolbar [role=tab]').focus(); true`);
+            await press(onwards, onwards === 'ArrowRight' ? 39 : 37);
+            await ready(`document.querySelector('.capabilities-toolbar [role=tab]:nth-child(2)').matches('[aria-selected=true]:focus')`);
+            assert.deepEqual(new Set(await mirrored('.prototype-icon:has([data-mirrored])')), new Set([scale]), language);
+            const row = await cdp.evalJson(`(() => {
+                const name = [...document.querySelectorAll('.conversation-heading > span')].find(item => item.textContent.trim() === ${JSON.stringify(title)});
+                const range = document.createRange(); range.selectNodeContents(name);
+                const text = range.getBoundingClientRect(), box = name.getBoundingClientRect(), bar = document.querySelector('.conversation-row').getBoundingClientRect();
+                return { direction: getComputedStyle(name).direction, atStart: ${language === 'ar'} ? Math.abs(text.right - box.right) < 2 : Math.abs(text.left - box.left) < 2,
+                    side: (bar.left + bar.right) / 2 > innerWidth / 2 ? 'right' : 'left' };
+            })()`);
+            assert.deepEqual(row, { direction: 'ltr', atStart: true, side: language === 'ar' ? 'right' : 'left' }, language);
+            assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), language + ' overflows');
+        }
+    });
+});
+
 test('Real Chrome E2E: the font size setting reaches every page and stays after a reload', { timeout: 90000 }, async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, viewport } = pageActions(cdp);
@@ -9701,18 +9819,18 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         // A new activity filter cannot expose the previous query's clickable cards.
         const rows = "document.querySelectorAll('.activity-list.full .act-card-main, .activity-list.full .act-briefing-row').length";
         assert.ok(await cdp.waitFor(rows, count => count > 0, 10000) > 0, "Core notification should populate the activity list");
-        let activityPaused = false;
+        let paused = 0;
         const watchActivity = ev => {
-            if (JSON.parse(String(ev.data)).method === 'Fetch.requestPaused') activityPaused = true;
+            if (JSON.parse(String(ev.data)).method === 'Fetch.requestPaused') paused++;
         };
         cdp.ws.addEventListener('message', watchActivity);
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/activity', requestStage: 'Response' }] });
         try {
             await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:last-child').click(); true");
-            assert.equal(await cdp.waitFor(rows, count => activityPaused && count === 0, 6000), 0);
-            assert.ok(activityPaused);
+            assert.equal(await cdp.waitFor(rows, count => paused === 1 && count === 0, 6000), 0);
             await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:first-child').click(); true");
-            assert.ok(await cdp.waitFor(rows, count => count > 0, 3000) > 0);
+            // Chrome never answers a request that is on its way to being held when the holding ends.
+            assert.ok(await cdp.waitFor(rows, count => paused === 2 && count > 0, 3000) > 0);
         } finally {
             await cdp.send('Fetch.disable');
             cdp.ws.removeEventListener('message', watchActivity);
@@ -9792,7 +9910,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const card = cards.find((c) => c.innerText.includes('E2E Telegram Channel'));
                 if (!card) return false;
                 const btns = Array.from(card.querySelectorAll('.im-channel-actions button'));
-                if (btns.length < 2) return false;
+                if (btns.length < 2 || btns[1].disabled) return false;
                 btns[1].click();
                 return true;
             })()`,

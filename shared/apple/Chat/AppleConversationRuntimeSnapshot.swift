@@ -330,12 +330,15 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
 
 nonisolated struct AppleQueuedMessageItem: Codable, Equatable, Identifiable, Sendable {
     let id, content, mode: String; let createdAtMs: Int64
-    enum CodingKeys: String, CodingKey { case id, content, mode, createdAtMs = "created_at_ms" }
+    /// Why the computer could not send it by itself, in the words of the person who queued it.
+    var error: AppleCanonicalError?
+    enum CodingKeys: String, CodingKey { case id, content, mode, error, createdAtMs = "created_at_ms" }
     init(id: String, content: String, mode: String = "queue", createdAtMs: Int64 = 0) { self.id = id; self.content = content; self.mode = mode; self.createdAtMs = createdAtMs }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id); content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "queue"; createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
+        error = try? c.decodeIfPresent(AppleCanonicalError.self, forKey: .error)
     }
 }
 

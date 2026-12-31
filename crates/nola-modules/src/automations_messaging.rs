@@ -788,29 +788,6 @@ pub fn update_messaging_worker(
     })
 }
 
-/// Spawn a real background messaging channel worker that reads `kv["messaging_channel_worker"]`,
-/// polls configured Telegram `getUpdates` / queued outbound jobs, runs inbound turns via
-/// `handle_inbound_webhook_turn`, and updates worker heartbeat/stats in KV.
-pub fn spawn_messaging_channel_worker<F>(
-    store: Store,
-    vault: Option<Arc<Vault>>,
-    route_provider: F,
-    workspace_root: PathBuf,
-    shutdown: Arc<AtomicBool>,
-) -> JoinHandle<()>
-where
-    F: Fn() -> Option<ModelRouteConfig> + Send + 'static,
-{
-    spawn_messaging_channel_worker_with_tools(
-        store,
-        vault,
-        route_provider,
-        workspace_root,
-        shutdown,
-        None,
-    )
-}
-
 pub fn spawn_messaging_channel_worker_with_tools<F>(
     store: Store,
     vault: Option<Arc<Vault>>,

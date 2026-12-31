@@ -7,7 +7,7 @@ use crate::{json_args::JsonValueExt, runtime_state, tui::i18n::TuiLocale};
 use nola_store::{Store, StoreError};
 use nola_types::{now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
 
 mod directory;
 pub(crate) use directory::handoff_directory;
@@ -49,6 +49,22 @@ fn session(store: &Store, id: &str) -> Result<Session, Error> {
 // context before a pooled thread can serve a different caller.
 thread_local! {
     static CLAIM: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The host goes on with work that a device was allowed to leave to it. A
+/// device that takes the conversation over meanwhile does not stop that work.
+pub(crate) struct HostScope(PhantomData<Rc<()>>);
+
+pub(crate) fn host_scope() -> HostScope {
+    HOST.set(true);
+    HostScope(PhantomData)
+}
+
+impl Drop for HostScope {
+    fn drop(&mut self) {
+        HOST.set(false);
+    }
 }
 
 pub(crate) struct RequestScope(Option<String>, PhantomData<Rc<()>>);
@@ -107,6 +123,9 @@ pub(crate) fn status(store: &Store, id: &str) -> Result<Value, Error> {
 }
 
 pub(crate) fn validate_record(record: Option<&Value>) -> Result<(), Error> {
+    if HOST.get() {
+        return Ok(());
+    }
     let record = record.unwrap_or(&Value::Null);
     if deadline(record, now_ms()) > 0 {
         if !owner(record) {
@@ -122,6 +141,17 @@ pub(crate) fn validate_record(record: Option<&Value>) -> Result<(), Error> {
 pub(crate) fn authorize(store: &Store, id: &str) -> Result<(), Error> {
     let id = runtime_state::resolve_canonical_session_id(store, id);
     validate_record(store.get_kv(&key(&id)).map_err(storage)?.as_ref())
+}
+
+/// Whether the current request scope (`X-Nola-Handoff-Key`) owns an active
+/// handoff lease for `id`.
+pub(crate) fn holds_active_handoff(store: &Store, id: &str) -> bool {
+    let id = runtime_state::resolve_canonical_session_id(store, id);
+    store
+        .get_kv(&key(&id))
+        .ok()
+        .flatten()
+        .is_some_and(|record| deadline(&record, now_ms()) > 0 && owner(&record))
 }
 
 pub(crate) fn authorize_tx(tx: &nola_store::StoreTx<'_>, id: &str) -> Result<(), StoreError> {
@@ -267,32 +297,23 @@ pub(crate) fn guard_command(store: &Store, kind: &str, args: &Value) -> Result<(
             | "conversation_queue_remove"
             | "conversation_queue_steer_now"
             | "conversation_control_patch"
-            | "admit_conversation_user_message"
-            | "begin_queued_user_turn"
-            | "begin_assistant_turn"
             | "compact_conversation"
             | "branch_conversation"
-            | "truncate_conversation"
             | "session_create"
             | "session_delete"
             | "delete_conversation"
             | "create_conversation"
             | "rename_conversation"
-            | "patch_conversation_metadata"
             | "patch_conversation_configuration"
-            | "prepare_edited_resend"
             | "prepare_in_place_resend"
             | "select_conversation_execution"
             | "set_conversation_access"
             | "set_conversation_system_source"
             | "set_conversation_permission"
-            | "delete_conversation_resource"
-            | "put_conversation_pdf_resource"
             | "import_conversation_transcript"
             | "submit_ui_interaction"
             | "respond_to_conversation_wait"
             | "request_run_cancellation"
-            | "queue_task_guidance"
             | "submit_task_guidance"
             | "slash_command_execute"
             | "conversation_plan"
@@ -301,16 +322,8 @@ pub(crate) fn guard_command(store: &Store, kind: &str, args: &Value) -> Result<(
             | "external_terminal_resize"
             | "external_terminal_stop"
             | "request_owned_cancellation"
-            | "request_task_cancellation"
-            | "prepare_goal_control_intent"
-            | "prepare_goal_execution"
             | "step_goal"
-            | "apply_active_permission_policy"
             | "prepare_remote_submission"
-            | "prepare_mobile_delegated_task"
-            | "prepare_mobile_task_guidance"
-            | "reduce_and_commit_active_submission"
-            | "reduce_and_commit_idle_submission"
     ) {
         return Ok(());
     }

@@ -53,11 +53,11 @@
 <style>
     .expert-replies, .expert-reply-card { display: flex; flex-direction: column; }
     .expert-replies { gap: 10px; }
-    .expert-reply-card { position: relative; gap: 8px; padding: 12px 14px 12px 18px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--expert-accent) 16%, var(--glass-rim)); background: var(--expert-bubble); box-shadow: var(--glass-inset-highlight); }
-    .expert-reply-card::before { content: ''; position: absolute; left: 5px; top: 10px; bottom: 10px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
+    .expert-reply-card { position: relative; gap: 8px; padding-block: 12px; padding-inline: 18px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--expert-accent) 16%, var(--glass-rim)); background: var(--expert-bubble); box-shadow: var(--glass-inset-highlight); }
+    .expert-reply-card::before { content: ''; position: absolute; inset-inline-start: 5px; top: 10px; bottom: 10px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
     .expert-reply-card.hybrid::before { background: linear-gradient(180deg, var(--expert-accent) 0%, var(--agent-tone) 100%); }
     .expert-reply-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--text-caption); }
-    .expert-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--expert-accent) 24%, transparent); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .expert-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding-block: 3px; padding-inline: 7px 9px; border-radius: 999px; color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--expert-accent) 24%, transparent); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .expert-icon { width: 13px; height: 13px; flex: none; }
     .expert-name { color: var(--content); font-weight: 650; font-size: var(--text-detail); letter-spacing: -0.01em; }
     .expert-kind-tag { padding: 1px 6px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 13%, transparent); }

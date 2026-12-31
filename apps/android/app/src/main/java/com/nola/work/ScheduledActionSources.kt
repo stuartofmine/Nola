@@ -6,7 +6,6 @@ import com.nola.agent.context.ChatDataSourceUsageRecorder
 import com.nola.core.AgentCoreContextComponent
 import com.nola.core.AgentCoreContextComponentSource
 import com.nola.core.AgentCoreMessage
-import com.nola.core.AndroidContextRoute
 import com.nola.core.AndroidConversationDataTools
 import com.nola.core.AndroidPreparedContext
 import com.nola.data.local.AndroidApplicationRuntime
@@ -45,7 +44,7 @@ class ScheduledActionSources @Inject constructor(
         spec: AndroidAutomationSpec,
         sessionId: String,
         executionId: String,
-        cloud: Boolean,
+        modelName: String?,
     ): ScheduledReference? = withContext(Dispatchers.IO) {
         // The on-device reader can only fetch references. Never issue a GET
         // against a webhook destination or send the response to the model.
@@ -67,7 +66,7 @@ class ScheduledActionSources @Inject constructor(
         }
 
         check(AndroidConversationDataTools.CUSTOM !in blocked) { unavailable() }
-        val source = checkNotNull(repository.sourcesForConversation(sessionId, cloud, action.url).singleOrNull()) { unavailable() }
+        val source = checkNotNull(repository.sourcesForConversation(sessionId, modelName, action.url).singleOrNull()) { unavailable() }
         val observed = checkNotNull(source.canonicalObservedAt ?: source.lastSuccessfulReadAt) { unavailable() }
         val component = AgentCoreContextComponent(
             kind = "platform_data",
@@ -87,6 +86,7 @@ class ScheduledActionSources @Inject constructor(
         sessionId: String,
         prepared: AndroidPreparedContext,
         references: List<AgentCoreMessage>,
+        modelName: String?,
     ) = withContext(Dispatchers.IO) {
         val component = source.component
         check(references.singleOrNull()?.let {
@@ -97,11 +97,10 @@ class ScheduledActionSources @Inject constructor(
         if (id == null) {
             check("web_fetch" !in blocked) { unavailable() }
         } else {
-            val cloud = prepared.route != AndroidContextRoute.Local
             check(AndroidConversationDataTools.CUSTOM !in blocked &&
-                repository.selectedSources(sessionId, cloud).any { it.id == id && it.canonicalRevision == source.revision }
+                repository.selectedSources(sessionId, modelName).any { it.id == id && it.canonicalRevision == source.revision }
             ) { unavailable() }
-            usageRecorder.record(prepared, sessionId, prepared.route)
+            usageRecorder.record(prepared, sessionId, modelName)
         }
     }
 }

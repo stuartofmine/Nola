@@ -113,7 +113,6 @@ data class ModelsUiState(
     val hostSharedRootDirs: List<String> = emptyList(),
     val hostIsScratchWorkspace: Boolean = false,
     val switchingWebHostId: String? = null,
-    val hostMessaging: MessagingStatusDto? = null,
     val verifiedHostTransport: VerifiedHostTransport? = null,
     val activeHostReachable: Boolean? = null,
     val activeHostLatencyMs: Int? = null,
@@ -572,7 +571,6 @@ class ModelsViewModel @Inject constructor(
             hostDefaultWorkspaceDir = settings?.defaultWorkspaceDir,
             hostSharedRootDirs = settings?.sharedRootDirs.orEmpty(),
             hostIsScratchWorkspace = settings?.isScratchWorkspace ?: false,
-            hostMessaging = settings?.messaging,
             activeHostReachable = probe?.let { online },
             activeHostLatencyMs = probe?.latencyMs ?: saved?.lastLatencyMs,
             activeHostTransportTag = probe?.transportTag ?: saved?.lastTransportTag,
@@ -994,7 +992,7 @@ class ModelsViewModel @Inject constructor(
         workspaceGeneration = workspaceGeneration + 1,
         hostWorkspaceListing = null, hostWorkspaceLoading = false, hostWorkspaceError = null,
         hostWorkspaceRoot = null, hostDefaultWorkspaceDir = null, hostSharedRootDirs = emptyList(),
-        hostIsScratchWorkspace = false, hostMessaging = null, activeHostReachable = null,
+        hostIsScratchWorkspace = false, activeHostReachable = null,
         activeHostLatencyMs = null, activeHostTransportTag = null, hostModelNames = emptyList(),
         hostModelProfiles = emptyList(), hostDefaultModelName = null,
     )
@@ -1206,6 +1204,9 @@ class ModelsViewModel @Inject constructor(
         webHostConnectionJob?.cancel()
         var verifyingPairedHost = false
         webHostConnectionJob = launchCancellable(onError = { e ->
+            if (isRelayPairing) {
+                android.util.Log.w("ModelsViewModel", "Relay host verification failed (${e::class.java.simpleName}): ${e.message}")
+            }
             val message = when {
                 isRelayPairing && e is AndroidApplicationRuntime.RejectedMutation ->
                     context.getString(if (e.code == "invalid_params") R.string.models_host_invite_invalid else R.string.models_host_relay_failed)

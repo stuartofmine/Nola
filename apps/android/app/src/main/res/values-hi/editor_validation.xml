@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">यह प्रविष्टि पहले से मौजूद है।</string>
+    <string name="schedule_future_required">भविष्य का समय चुनें।</string>
+    <string name="model_unlisted_file">सूची से बाहर की मॉडल फ़ाइल · %1$s (%2$s)</string>
+</resources>

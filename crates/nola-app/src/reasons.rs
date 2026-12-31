@@ -5,6 +5,32 @@
 use crate::orchestrator::{COPY_IS_GONE, UPSTREAM_STOPPED};
 use crate::tui::i18n::TuiLocale;
 
+const NO_MODEL: [&str; 14] = [
+    "No model is set up for this conversation.", "这个会话还没有可用的模型。", "這個對話還沒有可用的模型。", "この会話で使えるモデルが設定されていません。", "이 대화에 사용할 모델이 설정되지 않았습니다.",
+    "Für diese Unterhaltung ist kein Modell eingerichtet.", "Esta conversación no tiene ningún modelo configurado.", "Aucun modèle n’est configuré pour cette conversation.", "Для этого разговора не настроена модель.",
+    "Nenhum modelo está configurado para esta conversa.", "لم يُعَد أي نموذج لهذه المحادثة.", "Nessun modello è configurato per questa conversazione.", "इस बातचीत के लिए कोई मॉडल सेट नहीं है।", "Belum ada model yang disiapkan untuk percakapan ini.",
+];
+
+pub(crate) const BUSY: [&str; 14] = [
+    "The chat is changing. Wait for the current task to finish and try again.",
+    "会话正在更新，请等当前任务结束后重试。", "對話正在更新，請等目前的工作結束後再試。",
+    "会話を更新中です。タスクの完了後にもう一度お試しください。", "대화가 업데이트 중입니다. 현재 작업이 끝난 후 다시 시도하세요.",
+    "Der Chat wird aktualisiert. Versuche es nach der aktuellen Aufgabe erneut.",
+    "El chat se está actualizando. Vuelve a intentarlo al terminar la tarea.",
+    "La discussion est en cours de mise à jour. Réessayez une fois la tâche terminée.",
+    "Чат обновляется. Повторите попытку после завершения задачи.", "O chat está mudando. Aguarde a tarefa atual terminar e tente novamente.", "المحادثة قيد التحديث. انتظر انتهاء المهمة الحالية وحاول مرة أخرى.", "La chat è in aggiornamento. Attendi la fine dell'attività corrente e riprova.", "चैट अपडेट हो रही है। वर्तमान कार्य समाप्त होने की प्रतीक्षा करें और फिर प्रयास करें।", "Obrolan sedang berubah. Tunggu tugas saat ini selesai lalu coba lagi.",
+];
+
+const PAUSED: [&str; 14] = [
+    "This Bot is paused. Turn it on to continue the chat.", "这个 Bot 已暂停。启用后即可继续对话。", "這個 Bot 已暫停。啟用後即可繼續對話。",
+    "この Bot は一時停止中です。有効にすると会話を続けられます。", "이 Bot은 일시 중지되었습니다. 다시 켜면 대화를 계속할 수 있습니다.",
+    "Dieser Bot ist pausiert. Aktiviere ihn, um weiterzuchatten.", "Este Bot está en pausa. Actívalo para seguir con el chat.",
+    "Ce Bot est en pause. Activez-le pour poursuivre la discussion.", "Этот бот приостановлен. Включите его, чтобы продолжить чат.",
+    "Este Bot está pausado. Ative-o para continuar a conversa.", "هذا الـ Bot متوقف مؤقتًا. فعّله لمتابعة المحادثة.",
+    "Questo Bot è in pausa. Attivalo per continuare la chat.", "यह Bot रुका हुआ है। चैट जारी रखने के लिए इसे चालू करें।",
+    "Bot ini dijeda. Aktifkan untuk melanjutkan obrolan.",
+];
+
 /// Reasons as Core writes them, with the words around one inserted name, path or number.
 const REASONS: &[(&str, [&str; 14])] = &[
     ("Nola was closed while this task was running. Send a follow-up to continue it.", [
@@ -313,6 +339,35 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "La tâche s’est interrompue brutalement : {}", "Задача аварийно завершилась: {}", "A tarefa falhou inesperadamente: {}", "تعطّلت المهمة: {}", "L'attività si è arrestata in modo anomalo: {}", "कार्य क्रैश हो गया: {}", "Tugas mengalami crash: {}",
     ]),
     ("{} failed: {}", ["{} failed: {}", "{} 出错：{}", "{} 發生錯誤：{}", "{} でエラーが発生しました：{}", "{} 오류: {}", "{} ist fehlgeschlagen: {}", "{} falló: {}", "{} a échoué : {}", "{}: ошибка: {}", "{} falhou: {}", "فشل {}: {}", "{} non riuscito: {}", "{} विफल रहा: {}", "{} gagal: {}"]),
+    // Why a message was not taken at all.
+    ("workspace_unavailable", [
+        "The folder of this conversation is not there any more. Choose another folder.", "这个会话的文件夹已不在原处。请另选一个文件夹。", "這個對話的資料夾已不在原處。請另選一個資料夾。",
+        "この会話のフォルダーが見つかりません。別のフォルダーを選んでください。", "이 대화의 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요.",
+        "Der Ordner dieser Unterhaltung ist nicht mehr vorhanden. Wähle einen anderen Ordner.", "La carpeta de esta conversación ya no está. Elige otra carpeta.",
+        "Le dossier de cette conversation n’est plus là. Choisissez un autre dossier.", "Папки этого разговора больше нет. Выберите другую папку.",
+        "A pasta desta conversa não existe mais. Escolha outra pasta.", "لم يعد مجلد هذه المحادثة موجودًا. اختر مجلدًا آخر.", "La cartella di questa conversazione non esiste più. Scegli un’altra cartella.", "इस बातचीत का फ़ोल्डर अब मौजूद नहीं है। कोई दूसरा फ़ोल्डर चुनें।", "Folder percakapan ini sudah tidak ada. Pilih folder lain.",
+    ]),
+    ("This Bot is paused.", [
+        "This Bot is paused.", "这个 Bot 已暂停。", "這個 Bot 已暫停。", "この Bot は一時停止中です。", "이 Bot은 일시 중지되었습니다.",
+        "Dieser Bot ist pausiert.", "Este Bot está en pausa.", "Ce Bot est en pause.", "Этот Bot приостановлен.",
+        "Este Bot está pausado.", "هذا الـ Bot متوقف مؤقتًا.", "Questo Bot è in pausa.", "यह Bot रुका हुआ है।", "Bot ini dijeda.",
+    ]),
+    ("External agent execution is disabled by security policy.", [
+        "The security settings do not allow external agents.", "安全设置不允许使用外部代理。", "安全設定不允許使用外部代理。",
+        "セキュリティ設定により外部エージェントは使えません。", "보안 설정에서 외부 에이전트를 허용하지 않습니다.",
+        "Die Sicherheitseinstellungen erlauben keine externen Agenten.", "Los ajustes de seguridad no permiten agentes externos.",
+        "Les réglages de sécurité n’autorisent pas les agents externes.", "Настройки безопасности не разрешают внешних агентов.",
+        "As configurações de segurança não permitem agentes externos.", "لا تسمح إعدادات الأمان بالوكلاء الخارجيين.", "Le impostazioni di sicurezza non consentono agenti esterni.", "सुरक्षा सेटिंग्स बाहरी एजेंट की अनुमति नहीं देतीं।", "Pengaturan keamanan tidak mengizinkan agen eksternal.",
+    ]),
+    ("chatgpt_plan_local_only", [
+        "This model uses your ChatGPT plan and answers only on the computer itself.", "这个模型使用你的 ChatGPT 套餐，只能在电脑本机上使用。", "這個模型使用你的 ChatGPT 方案，只能在電腦本機上使用。",
+        "このモデルは ChatGPT プランを使うため、コンピューター本体でのみ利用できます。", "이 모델은 ChatGPT 요금제를 사용하므로 컴퓨터에서 직접 사용할 때만 답합니다.",
+        "Dieses Modell nutzt dein ChatGPT-Abo und antwortet nur am Computer selbst.", "Este modelo usa tu plan de ChatGPT y solo responde en el propio ordenador.",
+        "Ce modèle utilise votre offre ChatGPT et ne répond que sur l’ordinateur lui-même.", "Эта модель использует ваш план ChatGPT и отвечает только на самом компьютере.",
+        "Este modelo usa seu plano do ChatGPT e só responde no próprio computador.", "يستخدم هذا النموذج خطة ChatGPT لديك ولا يجيب إلا على الكمبيوتر نفسه.", "Questo modello usa il tuo piano ChatGPT e risponde solo sul computer stesso.", "यह मॉडल आपका ChatGPT प्लान इस्तेमाल करता है और सिर्फ़ कंप्यूटर पर ही जवाब देता है।", "Model ini memakai paket ChatGPT Anda dan hanya menjawab di komputer itu sendiri.",
+    ]),
+    ("model_not_configured", NO_MODEL), ("no model configured{}", NO_MODEL),
+    ("conversation_busy", BUSY), ("bot_paused", PAUSED),
 ];
 
 /// What went wrong at the model provider, and what to do about it. The code and the provider's own words stand between.

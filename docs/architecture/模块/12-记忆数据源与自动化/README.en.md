@@ -24,4 +24,4 @@ Test owner isolation in recall, an expired or denied data source, duplicate trig
 
 ## Detailed references
 
-[Automation Cross Platform Contract](AUTOMATION_CROSS_PLATFORM_CONTRACT.md) · [Background Data](BACKGROUND_DATA.md) · [Code Memory Native Architecture](CODE_MEMORY_NATIVE_ARCHITECTURE.md) · [Memory Execution Policy Contract](MEMORY_EXECUTION_POLICY_CONTRACT.md) · [Memory Recall Architecture](MEMORY_RECALL_ARCHITECTURE.md) · [Memory Scope V2](MEMORY_SCOPE_V2.md) · [Data-Source-Centered-Architecture](data-source-centered-architecture.md)
+[Automation Cross Platform Contract](AUTOMATION_CROSS_PLATFORM_CONTRACT.md) · [Background Data](BACKGROUND_DATA.md) · [Code Memory Native Architecture](CODE_MEMORY_NATIVE_ARCHITECTURE.md) · [Memory Execution Policy Contract](MEMORY_EXECUTION_POLICY_CONTRACT.md) · [Long-term memory v3](../../../design/shared/LONG_TERM_MEMORY_V3.md) · [Data-Source-Centered-Architecture](data-source-centered-architecture.md)

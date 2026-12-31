@@ -150,6 +150,7 @@ pub struct RelayPeerSession {
     pending: PendingMap,
     active_relay_idx: Arc<AtomicUsize>,
     connected: Arc<AtomicBool>,
+    force_failover: Arc<AtomicBool>,
     tx_seq: Arc<AtomicU64>,
     inbound_dedup: Mutex<super::desktop_bridge::SeqDedupWindow>,
     response_cache: Mutex<super::blocks::Cache>,
@@ -237,6 +238,7 @@ impl RelayPeerSession {
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let active_relay_idx = Arc::new(AtomicUsize::new(0));
         let connected = Arc::new(AtomicBool::new(false));
+        let force_failover = Arc::new(AtomicBool::new(false));
         // Match Web's time-based sequence space. A restarted process must not
         // replay 1..N into the still-running desktop's deduplication window.
         let first_seq = SystemTime::now().duration_since(UNIX_EPOCH)
@@ -254,6 +256,7 @@ impl RelayPeerSession {
             pending,
             active_relay_idx,
             connected,
+            force_failover,
             tx_seq,
             inbound_dedup: Mutex::new(super::desktop_bridge::SeqDedupWindow::new()),
             response_cache: Mutex::default(),
@@ -261,6 +264,9 @@ impl RelayPeerSession {
             dispatch_notify,
         });
 
+        let initial_timeout = Duration::from_secs(
+            (session.pairing.relays.len() as u64 * 6).clamp(15, 28),
+        );
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let sess_clone = Arc::clone(&session);
         std::thread::Builder::new()
@@ -270,7 +276,7 @@ impl RelayPeerSession {
             })
             .map_err(|e| format!("start relay peer: {e}"))?;
 
-        match ready_rx.recv_timeout(Duration::from_secs(12)) {
+        match ready_rx.recv_timeout(initial_timeout) {
             Ok(Ok(())) => Ok(session),
             Ok(Err(e)) => {
                 session.stop();
@@ -297,10 +303,6 @@ impl RelayPeerSession {
             .unwrap_or_default()
     }
 
-    pub fn active_relay_index(&self) -> usize {
-        self.active_relay_idx.load(Ordering::Acquire)
-    }
-
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
     }
@@ -316,36 +318,6 @@ impl RelayPeerSession {
             &self.pairing.device_id,
             &self.pairing.cap_ticket,
         )
-    }
-
-    /// Sends `mobile.hello` and waits for `state.snapshot` from Desktop.
-    pub fn send_mobile_hello(&self, active_conversation_id: Option<&str>) -> Result<Value, String> {
-        if self.pairing.role != "mobile" {
-            return Err("relay request outside paired role".into());
-        }
-        *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let subject = format!("nola.r.{}.cmd", self.pairing.room_id);
-        let _ = self.out_tx.send(OutboundFrame {
-            subject,
-            payload: json!({
-                "kind": "mobile.hello",
-                "last_seq": self.tx_seq.load(Ordering::Acquire),
-                "active_conversation_id": active_conversation_id,
-            }),
-        });
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline {
-            if let Some(snap) = self
-                .last_snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                return Ok(snap);
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        Err("timed out waiting for desktop state.snapshot".into())
     }
 
     fn enqueue_request(
@@ -475,28 +447,135 @@ impl RelayPeerSession {
         Ok((status, headers, Box::new(reader)))
     }
 
-    fn connect_ordered(&self, auth_token: &str) -> Result<(usize, NatsWsClient), String> {
-        let mut last_err = "no relays configured".to_string();
-        for (idx, url) in self.pairing.relays.iter().enumerate() {
+    fn connect_and_subscribe(
+        &self,
+        url: &str,
+        auth_token: &str,
+    ) -> Result<NatsWsClient, String> {
+        let mut client = NatsWsClient::connect(
+            url,
+            auth_token,
+            &format!("nola-{}-{}", self.pairing.role, self.pairing.device_id),
+            CONNECT_TIMEOUT,
+        )?;
+        let room = &self.pairing.room_id;
+        let sub_ok = if self.pairing.role == "worker" {
+            client
+                .subscribe(&format!("nola.r.{room}.jobs.{}", self.pairing.device_id))
+                .is_ok()
+                && client.subscribe(&format!("nola.r.{room}.jobs.dispatch")).is_ok()
+        } else {
+            client.subscribe(&format!("nola.r.{room}.state")).is_ok()
+                && client.subscribe(&format!("nola.r.{room}.log")).is_ok()
+        };
+        if !sub_ok {
+            return Err("nats subscribe failed".into());
+        }
+        client.set_read_timeout(Some(Duration::from_millis(30)));
+        Ok(client)
+    }
+
+    /// Sends an E2EE `mobile.hello` and confirms the Desktop host is actively listening on
+    /// this relay before locking onto it. Prevents hanging 50-60s on a relay where the NATS
+    /// server is online but Desktop is only connected to a sibling relay.
+    fn probe_desktop_on_client(
+        &self,
+        client: &mut NatsWsClient,
+        wait_budget: Duration,
+    ) -> Result<bool, String> {
+        *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let subject = format!("nola.r.{}.cmd", self.pairing.room_id);
+        let seq = self.tx_seq.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({
+            "kind": "mobile.hello",
+            "last_seq": seq,
+            "active_conversation_id": Value::Null,
+        });
+        let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+        let frame = seal_relay_frame(
+            &self.session_key,
+            &self.pairing.room_id,
+            &self.pairing.role,
+            &self.pairing.device_id,
+            Some(self.kem_pk_b64.clone()),
+            &subject,
+            seq,
+            &bytes,
+        )?;
+        let wire = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
+        client.publish(&subject, &wire)?;
+
+        let deadline = Instant::now() + wait_budget;
+        while Instant::now() < deadline {
             if self.stop.load(Ordering::Acquire) {
                 return Err("stopped".into());
             }
-            // 0..500ms jitter on failover attempts to prevent thundering herd.
-            if idx > 0 {
+            match client.poll_event() {
+                Ok(Some(NatsEvent::Msg { subject, payload })) => {
+                    self.handle_inbound(&subject, &payload);
+                    if self
+                        .last_snapshot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some()
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(Some(NatsEvent::Pong)) | Ok(None) => {}
+                Ok(Some(NatsEvent::Err(e))) => return Err(e),
+                Ok(Some(NatsEvent::Closed)) => return Err("relay closed during desktop probe".into()),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    }
+
+    fn connect_ordered(
+        &self,
+        auth_token: &str,
+        start_idx: usize,
+    ) -> Result<(usize, NatsWsClient), String> {
+        let len = self.pairing.relays.len();
+        if len == 0 {
+            return Err("no relays configured".into());
+        }
+        let mut last_err = "no relays configured".to_string();
+        let verify_desktop = self.pairing.role == "mobile" && len > 1;
+        for offset in 0..len {
+            let idx = (start_idx + offset) % len;
+            let url = &self.pairing.relays[idx];
+            if self.stop.load(Ordering::Acquire) {
+                return Err("stopped".into());
+            }
+            // Small jitter on failover attempts to prevent thundering herd.
+            if offset > 0 {
                 if let Ok(r) = random_bytes::<2>() {
-                    let jitter_ms = u64::from(u16::from_le_bytes(r)) % 500;
+                    let jitter_ms = u64::from(u16::from_le_bytes(r)) % 250;
                     std::thread::sleep(Duration::from_millis(jitter_ms));
                 }
             }
-            match NatsWsClient::connect(
-                url,
-                auth_token,
-                &format!("nola-{}-{}", self.pairing.role, self.pairing.device_id),
-                CONNECT_TIMEOUT,
-            ) {
-                Ok(client) => return Ok((idx, client)),
-                Err(e) => last_err = e,
+            let mut client = match self.connect_and_subscribe(url, auth_token) {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = format!("{url}: {e}");
+                    continue;
+                }
+            };
+            if verify_desktop {
+                match self.probe_desktop_on_client(&mut client, Duration::from_millis(2500)) {
+                    Ok(true) => return Ok((idx, client)),
+                    Ok(false) => {
+                        last_err = format!("desktop host did not respond on {url}");
+                        continue;
+                    }
+                    Err(e) => {
+                        last_err = format!("{url}: {e}");
+                        continue;
+                    }
+                }
             }
+            return Ok((idx, client));
         }
         Err(last_err)
     }
@@ -535,6 +614,7 @@ impl RelayPeerSession {
                 .unwrap_or(DEFAULT_FAILBACK_PROBE_MS)
                 .max(250),
         );
+        let mut preferred_start_idx = 0usize;
         while !self.stop.load(Ordering::Acquire) {
             let auth_token = match self.auth_token() {
                 Ok(t) => t,
@@ -545,7 +625,7 @@ impl RelayPeerSession {
                     return;
                 }
             };
-            let (idx, mut client) = match self.connect_ordered(&auth_token) {
+            let (idx, mut client) = match self.connect_ordered(&auth_token, preferred_start_idx) {
                 Ok(v) => v,
                 Err(e) => {
                     self.connected.store(false, Ordering::Release);
@@ -553,26 +633,12 @@ impl RelayPeerSession {
                         let _ = tx.send(Err(e));
                         return;
                     }
+                    preferred_start_idx = 0;
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
             };
-            let room = &self.pairing.room_id;
-            let sub_ok = if self.pairing.role == "worker" {
-                client
-                    .subscribe(&format!("nola.r.{room}.jobs.{}", self.pairing.device_id))
-                    .is_ok()
-                    && client.subscribe(&format!("nola.r.{room}.jobs.dispatch")).is_ok()
-            } else {
-                client.subscribe(&format!("nola.r.{room}.state")).is_ok()
-                    && client.subscribe(&format!("nola.r.{room}.log")).is_ok()
-            };
-            if !sub_ok {
-                self.connected.store(false, Ordering::Release);
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
-            }
-            client.set_read_timeout(Some(Duration::from_millis(30)));
+            self.force_failover.store(false, Ordering::Release);
             self.active_relay_idx.store(idx, Ordering::Release);
             self.connected.store(true, Ordering::Release);
             if let Some(tx) = initial_ready.take() {
@@ -581,8 +647,13 @@ impl RelayPeerSession {
 
             let mut last_ping = Instant::now();
             let mut last_probe = Instant::now();
+            let mut prefer_next_relay = false;
 
             while !self.stop.load(Ordering::Acquire) {
+                if self.force_failover.swap(false, Ordering::AcqRel) {
+                    prefer_next_relay = true;
+                    break;
+                }
                 let mut write_failed = false;
                 while let Ok(out) = out_rx.try_recv() {
                     if self.stop.load(Ordering::Acquire) {
@@ -645,9 +716,15 @@ impl RelayPeerSession {
                     }
                     Ok(Some(NatsEvent::Pong)) | Ok(None) => {}
                     Ok(Some(NatsEvent::Err(_))) | Ok(Some(NatsEvent::Closed)) | Err(_) => {
+                        prefer_next_relay = true;
                         break;
                     }
                 }
+            }
+            if prefer_next_relay && self.pairing.relays.len() > 1 {
+                preferred_start_idx = (idx + 1) % self.pairing.relays.len();
+            } else {
+                preferred_start_idx = 0;
             }
             self.connected.store(false, Ordering::Release);
             // Disconnect/failover invalidates all in-flight unary and streaming requests;
@@ -1047,6 +1124,9 @@ fn handle_proxy_http(
             respond_regular(req, status, &val["headers"], data, crypto_token);
         }
         Err(e) => {
+            if e.contains("timed out") && session.pairing.relays.len() > 1 {
+                session.force_failover.store(true, Ordering::Release);
+            }
             let _ = req.respond(
                 Response::from_string(json!({"error": "relay_request_failed", "message": e}).to_string())
                     .with_status_code(StatusCode(502)),

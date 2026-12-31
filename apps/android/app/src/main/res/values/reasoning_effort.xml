@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">Thinking effort</string>
-    <string name="reasoning_effort_automatic">Provider default</string>
+    <string name="reasoning_effort_automatic">Default</string>
     <string name="reasoning_effort_none">None</string>
     <string name="reasoning_effort_minimal">Minimal</string>
     <string name="reasoning_effort_low">Low</string>

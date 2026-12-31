@@ -229,7 +229,6 @@
     <string name="data_health_update_required">Установите или обновите Health Connect, чтобы читать локальные сводки здоровья.</string>
     <string name="models_title">Модели</string>
     <string name="models_web_host">Компьютер</string>
-    <string name="models_official_models">Официальные модели</string>
     <string name="models_configured_endpoint_models">Настроенные модели</string>
     <string name="models_local_models">Локальные модели</string>
     <string name="models_cloud_detail">Облако · OpenAI-совместимый endpoint</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">Подключённый хост использует неподдерживаемый протокол разрешений. Обновите Nola перед повторным подключением.</string>
     <string name="chat_hybrid_device_tools">Разрешить хосту запрашивать инструменты устройства</string>
     <string name="chat_hybrid_device_tools_hint">Каждый запрос по-прежнему требует одобрения. Результаты устройства могут возвращаться только в этот сеанс хоста.</string>
-    <string name="chat_execution_device">На устройстве</string>
     <string name="chat_execution_cloud">Облако</string>
-    <string name="chat_execution_host">Веб-хост</string>
     <string name="chat_execution_hybrid">Хост + устройство</string>
     <string name="chat_hybrid_files">Выбранные файлы</string>
     <string name="chat_hybrid_clipboard">Буфер обмена</string>
@@ -457,8 +454,6 @@
     <string name="data_sources_records_count">Записей: %1$d</string>
     <string name="data_sources_characters_count">Символов: %1$s</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Облако</string>
-    <string name="data_sources_usage_local">Локально</string>
     <string name="data_sources_editor_add_title">Добавить источник данных</string>
     <string name="data_sources_editor_edit_title">Изменить источник данных</string>
     <string name="data_sources_editor_subtitle">Перед добавлением данных в диалог требуется успешная проверка.</string>
@@ -710,20 +705,6 @@
     <string name="compaction_source_unavailable">Исходный контекст больше недоступен в этом разговоре.</string>
     <string name="compaction_source_failed">Не удалось загрузить исходный контекст.</string>
     <string name="model_attempt_failed">Запрос к модели завершился ошибкой</string>
-    <string name="chat_unknown_title">Результат некоторых операций неизвестен</string>
-    <string name="chat_unknown_detail">Эти операции уже могли вступить в силу. Проверка состояния не запускает их повторно.</string>
-    <string name="chat_unknown_pending">Решение о восстановлении не подтверждено. Получите исходную квитанцию перед новым решением.</string>
-    <string name="chat_unknown_receipt">Получить квитанцию решения</string>
-    <string name="chat_unknown_reason">Причина этого решения</string>
-    <string name="chat_unknown_review_retry">Проверить риск повтора</string>
-    <string name="chat_unknown_block">Оставить неизвестным и закрыть как заблокированную</string>
-    <string name="chat_unknown_independent">Есть другая незавершённая работа. Задачу пока нельзя закрыть как заблокированную.</string>
-    <string name="chat_unknown_confirm_title">Повторить операцию с неизвестным результатом?</string>
-    <string name="chat_unknown_risk">Предыдущая попытка уже могла изменить файлы или внешние системы. Повтор может продублировать изменения и не отменит предыдущую попытку.</string>
-    <string name="chat_unknown_authorize">Принять риск и повторить</string>
-    <string name="chat_unknown_check">Проверить операции с неизвестным результатом</string>
-    <string name="chat_unknown_check_failed">Не удалось проверить состояние восстановления. Ни одна операция не повторялась.</string>
-    <string name="chat_unknown_changed">Состояние восстановления изменилось. Проверьте его перед новым решением.</string>
     <string name="chat_ui_action_not_executed">Это действие формы не выполнено. Удалите его из очереди перед отправкой нового действия.</string>
     <string name="chat_ui_action_remove">Удалить невыполненное действие</string>
     <string name="conversations_no_results">Подходящие беседы не найдены</string>
@@ -770,7 +751,6 @@
     <string name="ui_version_readonly">Только для чтения</string>
     <string name="ui_version_unavailable">Эта версия недоступна</string>
     <string name="ui_version_view">Просмотреть содержимое</string>
-    <string name="chat_resume_expert_message">Возобновить исходный запрос экспертам</string>
     <string name="canonical_part_error">Этот шаг завершился ошибкой.</string>
     <string name="canonical_message_owner_error">Эта реплика связана с недопустимым диалогом и не может быть показана.</string>
     <string name="tab_information">Материалы</string>
@@ -805,7 +785,6 @@
     <string name="model_attempt_details">Технические сведения</string>
     <string name="scheduled_result_delegated">Делегировано</string>
     <string name="chat_copy_manually">Выделите и скопируйте текст</string>
-    <string name="chat_edit_expert_delivery_progress">Доставка экспертам подтверждена: %1$d/%2$d. Для остальных экспертов сохраняется тот же запрос на изменение.</string>
     <string name="chat_edit_preserves_original">Это сообщение и всё после него будут заменены в том же разговоре. Черновик ввода сохранится.</string>
     <string name="chat_previous_turn_settling">Предыдущий запрос ещё завершается. Введённый текст сохранён; отправьте его снова после завершения.</string>
     <string name="chat_task_details">Сведения о задаче · Только чтение</string>
@@ -814,9 +793,6 @@
     <string name="expert_archive">Архивировать</string>
     <string name="expert_archived">В архиве</string>
     <string name="expert_color_preview">Предпросмотр ответа этого эксперта.</string>
-    <string name="expert_host_awaiting_confirmation">Ожидание подтверждения. Исходный запрос и черновик сохранены.</string>
-    <string name="expert_host_check_original">Проверить исходный запрос</string>
-    <string name="expert_host_reopen_confirmation">Ожидание подтверждения. Проверьте исходный запрос, чтобы восстановить локальное подключение.</string>
     <string name="expert_manage_source_local">Эксперты на этом устройстве</string>
     <string name="expert_model_unavailable">Недоступная модель: %1$s</string>
     <string name="expert_source_unavailable">Эксперты этого разговора недоступны. Проверьте подключение к хосту и повторите попытку.</string>
@@ -856,13 +832,6 @@
     <string name="models_reasoning_simple">Простой</string>
     <string name="models_reasoning_medium">Средний</string>
     <string name="models_reasoning_complex">Сложный</string>
-    <string name="execution_scope_local">Инструменты выполняются локально, используя доступные ресурсы и файлы этого устройства.</string>
-    <string name="execution_scope_host">Инструменты и файлы находятся на выбранном Host; подключение не даёт локальных разрешений.</string>
-    <string name="execution_scope_child">У подзадач отдельный контекст; их полномочия ограничены делегированными разрешениями.</string>
-    <string name="chat_unknown_blocked">Задача закрыта как заблокированная. Результат предыдущей операции остаётся неизвестным.</string>
-    <string name="task_recovery_source_host">Эта задача принадлежит хосту. Проверьте восстановление на исходном хосте; локальные операции не выполнялись.</string>
-    <string name="chat_unknown_close_detail">Закрыть задачу как заблокированную без повтора. Внешнее выполнение может продолжаться; это не отменяет и не подтверждает операцию.</string>
-    <string name="task_recovery_none">Для этой задачи нет ожидающего решения о восстановлении.</string>
     <string name="chat_awaiting_recovery">Ожидание восстановления</string>
 
     <string name="software_update_title">Обновление приложения</string>
@@ -951,7 +920,6 @@
     <string name="expert_mention_needs_text">Напишите, что вы хотите поручить эксперту.</string>
     <string name="expert_mention_plain">Оставить как обычный текст</string>
     <string name="expert_mention_upgrade_host">Обновите подключённый хост, чтобы упоминать экспертов. Также можно отправить обычный текст.</string>
-    <string name="expert_executor_requires_host">Подключитесь к хосту, на котором работает этот агент программирования, и выберите эксперта в чате этого хоста.</string>
     <string name="chat_permission_install_github_skill">Скачать навык из %1$s и включить его для будущих чатов на этом телефоне.</string>
     <string name="harness_plugins">Плагины</string>
     <string name="harness_device_note">Подключите компьютер, на котором работают плагины, чтобы пользоваться ими здесь.</string>
@@ -1025,6 +993,7 @@
     <string name="inspector_focus_main_session">Текущий фокус · Основная сессия</string>
     <string name="dispatch_title">Порученные задачи</string>
     <string name="dispatch_continue_hint">Что сделать дальше?</string>
+    <string name="dispatch_action_failed">Не удалось выполнить операцию. Обновите страницу и проверьте состояние Git.</string>
     <string name="inspector_delegation_title">Основная сессия и делегирования</string>
     <string name="inspector_delegation_running_total">%1$d выполняется · всего %2$d</string>
     <string name="inspector_delegation_total">Всего %1$d</string>
@@ -1062,9 +1031,6 @@
     <string name="models_local_search_hint">Поиск моделей GGUF или вставка URL / owner/repo</string>
     <string name="models_local_search_empty">Подходящие модели GGUF не найдены.</string>
     <string name="models_local_import_url">Скачать GGUF по ссылке</string>
-    <string name="expert_plain_text_only">Сообщения только для экспертов сейчас поддерживают только обычный текст. Удалите вложения и повторите попытку.</string>
-    <string name="expert_retrying_original_selection">Повторная отправка этого сообщения с исходным выбором экспертов.</string>
-    <string name="expert_messages_unconfirmed">Не удалось подтвердить сообщения экспертов</string>
     <string name="chat_save_failed_detail">Ошибка сохранения: %1$s</string>
     <string name="common_open_link_failed">Не удалось открыть ссылку или файл.</string>
     <string name="settings_system_language">Системные настройки языка</string>
@@ -1117,10 +1083,6 @@
     <string name="host_roster_rename_title">Переименовать компьютер</string>
     <string name="host_roster_rename_label">Имя компьютера</string>
     <string name="host_time_just_now">Только что</string>
-    <string name="host_time_minutes_ago">%1$d мин назад</string>
-    <string name="host_time_hours_ago">%1$d ч назад</string>
-    <string name="host_time_yesterday">Вчера</string>
-    <string name="host_time_days_ago">%1$d дн назад</string>
     <string name="host_workspace_custom_path">Ввести путь вручную…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Применить</string>
@@ -1154,8 +1116,6 @@
     <string name="skill_github_install_action">Установить</string>
     <string name="skill_github_source_required">Введите репозиторий или URL GitHub.</string>
     <string name="skill_github_installed_success">Навык «%1$s» установлен.</string>
-    <string name="expert_host_expert_worker_unavailable">Этот хост не может запустить эксперта. Продолжите основной диалог или выберите хост с поддержкой экспертов.</string>
-    <string name="expert_host_configuration_unavailable">Выберите доступную модель в библиотеке экспертов и снова добавьте эксперта в диалог.</string>
     <string name="activity_tab_attention">Требуют внимания</string>
     <string name="activity_section_attention">Требует вашего участия</string>
     <string name="activity_section_running">Выполняется</string>
@@ -1330,8 +1290,8 @@
     <string name="chat_error_select_conversation_first">Сначала выберите диалог</string>
     <string name="chat_error_select_model_first">Сначала выберите модель</string>
     <string name="chat_error_select_model_before_starting">Выберите модель перед началом</string>
+    <string name="automation_error_no_default_model">Сначала выберите модель по умолчанию, чтобы задачи могли выполняться в фоне</string>
     <string name="chat_error_config_changed">Настройки диалога изменились. Обновите страницу перед отправкой; черновик сохранён.</string>
-    <string name="chat_error_waiting_execution_resource">Ожидание ресурса выполнения на устройстве.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Ожидание ресурса выполнения на устройстве. Черновик сохранён.</string>
     <string name="chat_conversation_copy_title">%1$s (копия)</string>
     <string name="chat_error_permission_denied">Доступ запрещён пользователем или системой</string>
@@ -1354,12 +1314,13 @@
     <string name="settings_about_me">Обо мне</string>
     <string name="settings_about_created_by">Создано Gao.</string>
     <string name="chat_queue_header">Очередь · %1$d</string>
+    <string name="chat_queue_paused">Очередь приостановлена · %1$d</string>
     <string name="chat_queue_text_only">В очередь и через /now можно отправить только текст. Отправьте вложения и @упоминания напрямую после ответа.</string>
     <string name="chat_queue_empty">Очередь пуста. Введите сообщение после /now.</string>
     <string name="chat_queue_send">В очередь</string>
     <string name="chat_queue_steer_now">Отправить сейчас</string>
     <string name="chat_queue_interrupt_send">Остановить и отправить</string>
-    <string name="chat_queue_stale">Очередь изменилась. Автоматическая отправка приостановлена. Проверьте очередь.</string>
+    <string name="chat_queue_stale">Не отправлено: очередь только что изменили в другом месте. Проверьте её и попробуйте снова.</string>
     <string name="chat_queue_remove">Убрать из очереди</string>
     <string name="models_subagent_routing_title">Модели субагентов</string>
     <string name="models_subagent_routing_subtitle">По умолчанию субагенты используют модель текущего чата. Измените только те настройки, для которых нужна другая модель.</string>
@@ -1390,8 +1351,6 @@
     <string name="activity_tab_running">Выполняется</string>
     <string name="activity_tab_automation">Автоматизация</string>
     <string name="activity_section_briefings">Результаты</string>
-    <string name="activity_tag_briefing">Сводка</string>
-    <string name="activity_tag_highlight">Важное</string>
     <string name="chat_queue_error">Не удалось обновить очередь. Обновите страницу и повторите попытку.</string>
     <string name="bot_context_title">Последний контекст бота</string>
     <string name="bot_context_trimmed">Сокращено</string>

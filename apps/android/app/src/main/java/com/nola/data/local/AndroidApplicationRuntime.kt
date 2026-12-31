@@ -86,7 +86,6 @@ class AndroidApplicationRuntime(
 
     private val applicationContext = context.applicationContext
     internal val directoryPreferences by lazy { ConversationDirectoryPreferences(this) }
-    internal val expertHostFactory by lazy { AndroidExpertHostFactory(context.applicationContext, this) }
     @PublishedApi internal val json = NolaJson.Default
     private val rwLock = ReentrantReadWriteLock()
     @Volatile private var handle: Long
@@ -160,11 +159,6 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun startChildPump(input: JsonObject): Long = rwLock.read {
-        check(handle != 0L) { "Application is closed" }
-        AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also { check(it != 0L) { "Core child pump did not start" } }
-    }
-
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         withPlanErrors { CoreAgentTurnClient.start(handle, input) }
@@ -188,19 +182,7 @@ class AndroidApplicationRuntime(
         throw IllegalStateException(applicationContext.getString(resource), error)
     }
 
-    private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json")) { runId ->
-        val identity = query("load_run_identity") { put("run_id", runId) }.jsonObject
-        require(identity.keys == setOf("run_id", "conversation_id") && identity["run_id"] == JsonPrimitive(runId)) {
-            "Run identity does not match the pending command"
-        }
-        requireNotNull(identity.nonBlankExactStr("conversation_id")) { "Run has no canonical conversation owner" }
-    }
-
-    // Distinct private namespace: ordinary queued renderer JSON is never recovered through the trusted Host transport.
-    private val expertHostJournal = ApplicationSubmissionJournal(
-        File(databaseFile.path + ".expert-host-intents.json"),
-        privateCommandScope = ::expertHostOperationScope,
-    )
+    private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json"))
     private val recoveredReceipts = mutableListOf<JsonObject>()
 
     init {
@@ -228,12 +210,7 @@ class AndroidApplicationRuntime(
 
     fun execute(command: JsonObject): JsonElement {
         if (ApplicationCommandEffect.isObservation(command)) return executeQuery(command)
-        val requestId = when (command.str("type")) {
-            "reduce_and_commit_active_submission" -> command.obj("input")?.str("transition_id")?.let { "active-submission:$it" }
-            "begin_queued_user_turn" -> command.getValue("input").jsonObject.let { "queued-admission:${it.reqStr("command_id")}:${it.reqStr("delivery_attempt")}" }
-            else -> null
-        }
-        return submitMutation(command, requestId)
+        return submitMutation(command)
     }
 
     internal fun mobileMcpHost(command: JsonObject): JsonObject {
@@ -399,123 +376,6 @@ class AndroidApplicationRuntime(
         return SystemSources(ids("allowed"), ids("selectable"), reply.optLong("configuration_revision"))
     }
 
-    internal fun attestEditedResendHostPolicy(target: String, config: JsonObject, submission: JsonObject): JsonObject = rwLock.read {
-        check(handle != 0L) { "Application is closed" }
-        val bytes = checkNotNull(AgentCoreNative.nativeApplicationAttestEditedResendHostPolicy(
-            handle, target.encodeToByteArray(),
-            buildJsonObject { put("core_config", config); put("submission", submission) }.toString().encodeToByteArray(),
-        )) { "Fresh resend policy attestation returned no receipt" }
-        val envelope = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
-        check(envelope["ok"] == JsonPrimitive(true)) { envelope.obj("error")?.str("message") ?: "Fresh resend policy attestation rejected" }
-        envelope.getValue("result").jsonObject
-    }
-
-    internal open class ExpertHostPending(val requestId: String, val reopenRequired: Boolean = false) :
-        IllegalStateException("The original expert request is awaiting confirmation: $requestId")
-    internal class ExpertHostRejected(val code: String, message: String) : IllegalStateException("$code: $message")
-    internal class ExpertHostBlocked(val originalRequestId: String) :
-        IllegalStateException("An earlier native Host request still requires confirmation; this new intent was not sent")
-    internal data class PendingExpertHostOperation(val requestId: String, val operation: JsonObject)
-
-    internal fun pendingExpertHostOperations(authority: JsonObject): List<PendingExpertHostOperation> = rwLock.write {
-        expertHostJournal.transaction {
-            expertHostJournal.pending().mapNotNull { envelope ->
-                require(envelope["protocol_version"] == JsonPrimitive(AgentCoreNative.nativeApplicationProtocolVersion())) {
-                    "The pending native Host protocol is incompatible; the original intent was preserved"
-                }
-                require(envelope.getValue("command").jsonObject.getValue("type") == JsonPrimitive("native_expert_host_operation"))
-                val operation = envelope.getValue("command").jsonObject.getValue("arguments").jsonObject.getValue("operation").jsonObject
-                if (expertHostAuthority(operation) != authority) null else PendingExpertHostOperation(envelope.reqStr("request_id"), operation)
-            }
-        }
-    }
-
-    private fun expertHostAuthority(operation: JsonObject): JsonElement? =
-        if (operation.str("kind") in setOf("admit", "admit_peer")) operation.getValue("context").jsonObject.let { c ->
-            buildJsonObject { put("actor", c.getValue("actor")); put("request_host_id", c.getValue("request_host_id")) }
-        } else operation["authority"]
-
-    internal fun pendingExpertHostMutation(kind: String, input: JsonElement, authority: JsonObject): JsonObject? = rwLock.write {
-        require(kind in setOf("admit", "admit_peer", "prepare_edited_resend"))
-        pendingExpertHostOperations(authority).filter { it.operation["kind"] == JsonPrimitive(kind) && it.operation["input"] == input }
-            .also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation
-    }
-
-    internal fun executeExpertHostMutation(operation: JsonObject): JsonElement = rwLock.write {
-        require(operation.str("kind") in setOf("admit", "prepare_edited_resend", "admit_peer", "prepare_peer_task", "abort_peer_task_preparation", "peer_task_action"))
-        check(handle != 0L) { "Application is closed" }
-        var activeRequest: JsonObject? = null
-        try {
-            expertHostJournal.transaction {
-                val authority = checkNotNull(expertHostAuthority(operation)).jsonObject
-                val actualOperation = pendingExpertHostOperations(authority).filter {
-                    it.operation["kind"] == operation["kind"] && expertHostIntentIdentity(it.operation) == expertHostIntentIdentity(operation)
-                }.also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation ?: operation
-                val request = expertHostJournal.prepare(
-                    cmd("native_expert_host_operation") { put("operation", actualOperation) },
-                    AgentCoreNative.nativeApplicationProtocolVersion(), null, null,
-                )
-                activeRequest = request
-                val wire = buildJsonObject { put("request_id", request.getValue("request_id")); put("operation", actualOperation) }
-                val response = try {
-                    AgentCoreNative.nativeApplicationExpertHostOperation(handle, wire.toString().encodeToByteArray())
-                } catch (_: Exception) {
-                    throw ApplicationSubmissionJournal.PendingSubmission(request.reqStr("request_id"), "Native Host transport outcome is unavailable")
-                }
-                expertHostResult(
-                    expertHostJournal.acceptExpertHostResponse(request, response) { result ->
-                        when (actualOperation.reqStr("kind")) {
-                            "admit" -> NolaJson.Default.decodeFromJsonElement<AndroidExpertMessageManifest>(result).let { m ->
-                                require(Json.encodeToJsonElement(m.input) == actualOperation["input"] && m.entries.map { it.participant } == m.input.selectedParticipants)
-                            }
-                            "prepare_edited_resend" -> NolaJson.Default.decodeFromJsonElement<AndroidPreparedExpertResend>(result).let { p ->
-                                require(Json.encodeToJsonElement(p.input) == actualOperation["input"] && p.entries.isNotEmpty())
-                                p.entries.forEach { it.prepared.requireIdentity() }
-                            }
-                            "admit_peer", "prepare_peer_task", "peer_task_action", "abort_peer_task_preparation" ->
-                                validateExpertPeerHostReceipt(actualOperation, result)
-                            else -> error("Unknown private mutation")
-                        }
-                    },
-                    definitiveMutation = true,
-                )
-            }
-        } catch (pending: ApplicationSubmissionJournal.PendingSubmission) {
-            if (activeRequest == null) throw ExpertHostBlocked(pending.requestId)
-            throw ExpertHostPending(pending.requestId)
-        }
-    }
-
-    internal fun executeExpertHostQuery(operation: JsonObject): JsonElement = rwLock.read {
-        require(ApplicationCommandEffect.isExpertObservation(operation))
-        check(handle != 0L) { "Application is closed" }
-        val requestId = UUID.randomUUID().toString()
-        val wire = buildJsonObject { put("request_id", requestId); put("operation", operation) }
-        val response = checkNotNull(AgentCoreNative.nativeApplicationExpertHostOperation(handle, wire.toString().encodeToByteArray())) {
-            "Expert Host query is unavailable"
-        }
-        val receipt = Json.parseToJsonElement(response.decodeToString(throwOnInvalidSequence = true)).jsonObject
-        val returnedId = if (receipt["ok"] == JsonPrimitive(true)) receipt["request_id"] else receipt.obj("error")?.get("request_id")
-        require(returnedId == JsonPrimitive(requestId)) { "Expert Host query receipt owner changed" }
-        expertHostResult(receipt)
-    }
-
-    private fun expertHostResult(receipt: JsonObject, definitiveMutation: Boolean = false): JsonElement {
-        if (receipt["ok"] == JsonPrimitive(true)) return receipt.getValue("result")
-        val error = receipt.getValue("error").jsonObject
-        if (error["outcome_pending"] == JsonPrimitive(true)) {
-            throw ExpertHostPending(error.reqStr("request_id"), error["reopen_required"] == JsonPrimitive(true))
-        }
-        val code = error.reqStr("code")
-        val message = when (code) {
-            "expert_worker_unavailable" -> applicationContext.getString(com.nola.R.string.expert_host_expert_worker_unavailable)
-            "configuration_unavailable" -> applicationContext.getString(com.nola.R.string.expert_host_configuration_unavailable)
-            else -> error.reqStr("message")
-        }
-        if (definitiveMutation) throw ExpertHostRejected(code, message)
-        throw RejectedMutation("$code: $message", code)
-    }
-
     private fun transportEnvelope(command: JsonObject): JsonObject = buildJsonObject {
         put("protocol_version", AgentCoreNative.nativeApplicationProtocolVersion())
         put("client_id", submissionJournal.clientId)
@@ -538,7 +398,6 @@ class AndroidApplicationRuntime(
             val wire = request.getValue("command").jsonObject
             val command = JsonObject(wire.getValue("arguments").jsonObject + ("type" to wire.getValue("type")))
             if (ApplicationCommandEffect.isObservation(command)) { submissionJournal.retireObservation(request); return@forEach }
-            if (unknownEffectIntent(request) != null) return@forEach
             try { recoveredReceipts += acceptSubmission(request, recoverEnvelope(request)) } catch (_: PendingMutation) {}
         }
         recoveredReceipts.toList().also { recoveredReceipts.clear() }
@@ -570,12 +429,7 @@ class AndroidApplicationRuntime(
     }
 
     private fun acceptSubmission(request: JsonObject, receipt: JsonObject): JsonObject = try {
-        submissionJournal.acceptReceipt(request, receipt) { validated ->
-            val intent = unknownEffectIntent(request)
-            if (intent != null && validated.str("status") == "committed") {
-                NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryReply>(validated.getValue("result")).validate(intent.decision)
-            }
-        }
+        submissionJournal.acceptReceipt(request, receipt)
     } catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
 
     private fun recoverEnvelope(request: JsonObject): JsonObject {
@@ -587,15 +441,6 @@ class AndroidApplicationRuntime(
         return ApplicationReceiptValidation.recovered(request, result as? JsonObject ?: throw PendingMutation(request.reqStr("request_id")))
     }
 
-    private fun unknownEffectIntent(request: JsonObject): PendingUnknownEffectRecovery? {
-        requireCurrentEnvelope(request)
-        val command = request.getValue("command").jsonObject
-        if (command.str("type") !in setOf("resolve_unknown_effect_recovery", "resolve_owned_task_recovery")) return null
-        val decision = NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryDecision>(command.getValue("arguments").jsonObject.getValue("input"))
-        decision.validate()
-        return PendingUnknownEffectRecovery(request.reqStr("request_id"), decision)
-    }
-
     private fun requireCurrentEnvelope(request: JsonObject) {
         require(request["protocol_version"] == JsonPrimitive(AgentCoreNative.nativeApplicationProtocolVersion())) {
             "Pending Application command uses an incompatible protocol; the original intent was preserved"
@@ -603,42 +448,11 @@ class AndroidApplicationRuntime(
         require(request["client_id"] == JsonPrimitive(submissionJournal.clientId)) { "Pending Application command belongs to another client" }
     }
 
-    fun inspectUnknownEffectRecovery(conversationId: String, runId: String, assistantMessageId: String): UnknownEffectRecoveryInspection? =
-        query("inspect_unknown_effect_recovery") {
-            put("conversation_id", conversationId); put("expected_run_id", runId); put("assistant_message_id", assistantMessageId)
-        }.takeUnless { it == JsonNull }?.let { NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryInspection>(it).also { i -> i.validate(conversationId, runId, assistantMessageId) } }
-
-    fun submitUnknownEffectDecision(decision: UnknownEffectRecoveryDecision, requestId: String): UnknownEffectRecoveryReply {
-        decision.validate()
-        return executeMutationDecoded<UnknownEffectRecoveryReply>("resolve_unknown_effect_recovery", requestId) {
-            put("input", Json.encodeToJsonElement(decision))
-        }.also { it.validate(decision) }
-    }
-
     fun pendingConversationCommand(conversationId: String): String? = durableTransaction {
         submissionJournal.pending().firstOrNull {
             val scope = ApplicationCommandScope.envelope(it)
             scope == ApplicationCommandScope.Global || scope == ApplicationCommandScope.Conversation(conversationId)
         }?.reqStr("request_id")
-    }
-
-    fun pendingOwnedTaskDecision(owner: JsonObject): PendingUnknownEffectRecovery? = durableTransaction {
-        submissionJournal.pending().singleOrNull {
-            val command = it.getValue("command").jsonObject
-            command["type"] == JsonPrimitive("resolve_owned_task_recovery") && command.getValue("arguments").jsonObject["owner"] == owner
-        }?.let(::unknownEffectIntent)
-    }
-
-    fun pendingUnknownEffectDecision(conversationId: String): PendingUnknownEffectRecovery? = durableTransaction {
-        submissionJournal.pending().mapNotNull(::unknownEffectIntent).singleOrNull { it.decision.conversationId == conversationId }
-    }
-
-    fun recoverPendingUnknownEffectDecision(expected: PendingUnknownEffectRecovery): UnknownEffectRecoveryReply = durableTransaction {
-        val request = submissionJournal.pending().singleOrNull { it["request_id"] == JsonPrimitive(expected.requestId) }
-            ?: throw PendingMutation(expected.requestId)
-        require(unknownEffectIntent(request) == expected) { "Recovery intent owner changed" }
-        NolaJson.Default.decodeFromJsonElement<UnknownEffectRecoveryReply>(terminalResult(acceptSubmission(request, recoverEnvelope(request))))
-            .also { it.validate(expected.decision) }
     }
 
     private fun terminalResult(receipt: JsonObject): JsonElement = when (receipt.reqStr("status")) {
@@ -741,23 +555,19 @@ class AndroidApplicationRuntime(
     fun deleteDataSource(id: String) = dataSources.delete(id)
     fun setDataSourceEnabled(id: String, enabled: Boolean) = dataSources.setEnabled(id, enabled)
 
-    fun appendDataSourceUsage(record: DataSourceUsageRecord) {
+    /** Core fills in the rest: when, by whom, and whether the model runs in the cloud. */
+    fun recordDataSourceUsage(sourceId: String, conversationId: String, model: String?) {
         execDomain("data_source", "record_usage") {
             put("input", buildJsonObject {
-                put("id", record.id); put("source_id", record.sourceId); put("source_title", record.sourceTitle)
-                put("consumer", record.consumer); put("purpose", record.purpose); put("conversation_id", record.conversationId)
-                put("disclosed_to_cloud", record.disclosedToCloud); put("metadata", buildJsonObject {}); put("used_at_ms", record.usedAt)
+                put("source_id", sourceId); put("conversation_id", conversationId)
+                if (model != null) put("model", model)
             })
         }
     }
 
     fun listDataSourceUsage(limit: Int = 200): List<DataSourceUsageRecord> =
-        execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("usage", "items", "records").map {
-            val r = it.jsonObject
-            DataSourceUsageRecord(
-                r.reqStr("id"), r.reqStr("source_id"), r.reqStr("source_title"), r.reqStr("consumer"), r.reqStr("purpose"),
-                r.optStr("conversation_id"), r.optStr("disclosed_to_cloud")?.toBooleanStrict() ?: false, r.reqLong("used_at_ms"),
-            )
+        execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("items").map {
+            NolaJson.Default.decodeFromJsonElement(DataSourceUsageRecord.serializer(), it)
         }
 
     fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =
@@ -1051,9 +861,12 @@ class AndroidApplicationRuntime(
     fun reconcileAutomationExecution(occurrenceId: String): JsonObject? = exec("reconcile_automation_execution") {
         put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis())
     }.takeUnless { it == JsonNull }?.jsonObject
-    fun observeAutomationWorker(lease: AndroidAutomationLease, detail: String) {
-        exec("observe_automation_worker") {
-            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "disconnected"); put("detail", detail) })
+    /** This worker could not start the turn. The run waits for the next try, or ends here. */
+    fun releaseAutomationRun(lease: AndroidAutomationLease, detail: String, retry: Boolean) {
+        if (retry) execAutomationRun("retry") {
+            put("id", lease.occurrenceId); put("lease_token", lease.leaseToken); put("updated_at_ms", System.currentTimeMillis())
+        } else exec("observe_automation_worker") {
+            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "launch_failed"); put("detail", detail) })
             put("observed_at_ms", System.currentTimeMillis())
         }
     }
@@ -1140,7 +953,7 @@ class AndroidApplicationRuntime(
     fun loadConversationProjectionWindowV1(
         id: String, beforeOrdinal: Long? = null, limit: Int? = null, contentByteLimit: Int? = null,
     ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(exec("load_conversation_projection_window_v1") {
-        put("window_only", true); put("conversation_id", id)
+        put("window_only", true); put("conversation_id", id); put("locale", java.util.Locale.getDefault().toLanguageTag())
         beforeOrdinal?.let { put("before_ordinal", it) }; limit?.let { put("limit", it) }; contentByteLimit?.let { put("content_byte_limit", it) }
     })
 
@@ -1211,8 +1024,6 @@ class AndroidApplicationRuntime(
     }
 
     fun deleteConversation(id: String) { exec("delete_conversation") { put("conversation_id", id) } }
-    fun v2TruncateConversation(conversationId: String, fromSeq: Long): JsonObject =
-        v2ConvMutation("truncate_conversation", "v2-truncate:$conversationId:$fromSeq", conversationId) { put("from_seq", fromSeq) }
     fun v2CompactConversation(conversationId: String): JsonObject = v2ConvMutation("compact_conversation", "v2-compact:$conversationId", conversationId)
     fun v2BranchConversation(conversationId: String): JsonObject = v2ConvMutation("branch_conversation", "v2-branch:$conversationId", conversationId)
     private inline fun v2ConvMutation(type: String, idPrefix: String, conversationId: String, extra: JsonObjectBuilder.() -> Unit = {}): JsonObject =
@@ -1317,4 +1128,13 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
             )
         },
     )
+}
+
+/** Stops one running turn, whoever started it. Core ignores it when that turn is over. */
+internal fun stopRunCommand(conversationId: String, runId: String, assistantMessageId: String): JsonObject = buildJsonObject {
+    put("type", "request_run_cancellation")
+    put("input", buildJsonObject {
+        put("conversation_id", conversationId); put("expected_run_id", runId); put("assistant_message_id", assistantMessageId)
+        put("cancellation_id", UUID.randomUUID().toString())
+    })
 }

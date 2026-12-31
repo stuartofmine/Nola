@@ -173,7 +173,7 @@
         font-size: var(--text-panel);
         font-weight: 500;
         line-height: 1.45;
-        text-align: left;
+        text-align: start;
         display: flex;
         align-items: center;
         justify-content: space-between;

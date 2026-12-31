@@ -304,7 +304,7 @@
     .local-model-popover {
         position: absolute;
         top: calc(100% + 8px);
-        right: 0;
+        inset-inline-end: 0;
         z-index: 60;
         width: 280px;
         max-width: calc(100vw - 24px);

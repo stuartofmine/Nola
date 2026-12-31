@@ -698,13 +698,6 @@ impl LocalModelProcessManager {
         }
     }
 
-    pub fn stop_other_models_on_port(&self, port: u16, except_id: &str) -> Vec<String> {
-        let effective_port = if port == 0 { 8081 } else { port };
-        let Ok(mut guard) = self.processes.lock() else { return Vec::new() };
-        let to_stop: Vec<String> = guard.iter().filter(|(id, e)| id.as_str() != except_id && e.port == effective_port).map(|(id, _)| id.clone()).collect();
-        to_stop.into_iter().filter(|id| guard.remove(id).is_some_and(|mut p| { p.kill_and_wait(); true })).collect()
-    }
-
     pub fn stop_local_model(&self, id: &str) -> Result<Value, String> {
         let mut guard = self.processes.lock().map_err(|_| "process manager lock poisoned".to_string())?;
         if let Some(mut p) = guard.remove(id) {
@@ -916,12 +909,6 @@ fn standalone_gguf_variant(metadata: &Value, preferred: Option<&str>) -> Option<
             else if file.contains("ud-q4_k_xl") { 1 } else if file.contains("q4_k_m") { 2 } else { 3 };
         Some((rank, bytes, path.to_owned()))
     }).min().map(|(_, bytes, path)| (path, bytes))
-}
-
-/// Resolve model weights from the same hub as the search. Results without complete
-/// metadata, including unreachable offline recommendations, have no download plan.
-pub fn resolve_hub_gguf_candidates(candidates: &[Value]) -> Vec<Value> {
-    resolve_hub_gguf_candidates_with_base(candidates, None)
 }
 
 pub fn resolve_hub_gguf_candidates_with_base(candidates: &[Value], mirror_base: Option<&str>) -> Vec<Value> {
@@ -1785,16 +1772,6 @@ impl ModelDownloadManager {
     }
 }
 
-/// Check local inference engine presence and return real actionable installation steps
-/// (or run the package installer when explicitly opted in via `opt_in_install` or
-/// `NOLA_ALLOW_ENGINE_AUTO_INSTALL=1`). NEVER pretends an engine is ready when missing.
-pub fn run_engine_setup(engine: &str) -> Value {
-    let opt_in = std::env::var("NOLA_ALLOW_ENGINE_AUTO_INSTALL")
-        .ok()
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    run_engine_setup_with_opt_in(engine, opt_in)
-}
-
 const LLAMA_CPP_RELEASE_TAG: &str = "b9631";
 const LLAMA_CPP_CUDA_VERSION: &str = "13.3";
 
@@ -2423,10 +2400,6 @@ fn install_managed_python_venv_engine(canonical: &str, package: &str) -> Result<
     let out = hide_console_window(&mut Command::new(&venv_pip)).args(["install", package]).output()
         .map_err(|e| format!("failed to execute venv pip install: {e}"))?;
     Ok((format!("{} install {package}", venv_pip.display()), out))
-}
-
-pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value {
-    run_engine_setup_with_opt_in_and_variant(engine, opt_in_install, None)
 }
 
 fn setup_response(canonical: &str, ready: bool, attempted_install: bool, status: Value, steps: &[String], message: String, error: Option<String>) -> Value {
@@ -4311,8 +4284,6 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
         "plugins": discovered_plugins
     })
 }
-
-pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> { active_desktop_plugin_pages(workspace_root, &[]) }
 
 fn plugin_root_dir_from_entry(entry_path: &str, plugin_id: &str) -> Option<PathBuf> {
     let ep = Path::new(entry_path);

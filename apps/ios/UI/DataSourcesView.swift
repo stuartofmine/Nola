@@ -2,16 +2,6 @@
 import SwiftUI
 import Combine
 
-private let shortRelativeDateFormatter: RelativeDateTimeFormatter = {
-    let formatter = RelativeDateTimeFormatter()
-    formatter.unitsStyle = .short
-    return formatter
-}()
-
-private func relativeDateString(_ date: Date) -> String {
-    shortRelativeDateFormatter.localizedString(for: date, relativeTo: Date())
-}
-
 enum DataSourceRuntimePhase: Equatable {
     case checking, ready, needsPermission, syncing, stale, error, unavailable, disabled
 }
@@ -60,7 +50,7 @@ struct DataSourceRuntimeState {
     }
 
     var detailText: String {
-        let lastRead = lastReadAt.map(relativeDateString)
+        let lastRead = lastReadAt.map { appleRelativeTime($0) }
         switch phase {
         case .checking, .syncing:
             return NSLocalizedString("data_sources.runtime.detail.syncing", value: "Checking the latest available data...", comment: "Data source syncing detail")
@@ -422,7 +412,7 @@ struct DataSourceOverviewHero: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "clock")
-                Text(lastReadText)
+                TimelineView(.everyMinute) { _ in Text(lastReadText) }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -436,7 +426,7 @@ struct DataSourceOverviewHero: View {
         guard let date = store.lastSuccessfulRead else {
             return NSLocalizedString("data_sources.runtime.never_read", value: "No successful read yet", comment: "No successful data source read")
         }
-        return String(format: NSLocalizedString("data_sources.runtime.last_read_format", value: "Latest successful read %1$@", comment: "Latest successful source read"), locale: Locale.current, relativeDateString(date))
+        return String(format: NSLocalizedString("data_sources.runtime.last_read_format", value: "Latest successful read %1$@", comment: "Latest successful source read"), locale: Locale.current, appleRelativeTime(date))
     }
 
     @ViewBuilder
@@ -783,7 +773,7 @@ private struct InlineDataSourceContractSummary: View {
             let details = [
                 String(format: NSLocalizedString("data_source.contract.format", value: "Format: %@", comment: "Data source format"), source.format.rawValue.uppercased()),
                 String(format: NSLocalizedString("data_source.contract.records", value: "Records %d", comment: "Record count"), contract.recordCount),
-                String(format: NSLocalizedString("data_source.contract.validated", value: "Validated %@", comment: "Validation time"), relativeDateString(contract.validatedAt))
+                String(format: NSLocalizedString("data_source.contract.validated", value: "Validated %@", comment: "Validation time"), appleRelativeTime(contract.validatedAt))
             ]
             Text(verbatim: details.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -798,10 +788,9 @@ private struct DataSourceUsageTimeline: View {
         VStack(spacing: 0) {
             let records = Array(fetcher.usageRecords.prefix(8))
             ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
-                let cloud = record.disclosedToCloud == true
-                let tint = cloud ? DesignTokens.infoColor : DesignTokens.successColor
+                let tint = record.disclosedToCloud.map { $0 ? DesignTokens.infoColor : DesignTokens.successColor } ?? .secondary
                 HStack(alignment: .top, spacing: 11) {
-                    Image(systemName: cloud ? "cloud.fill" : "arrow.turn.down.right")
+                    Image(systemName: record.disclosedToCloud.map { $0 ? "cloud" : "iphone" } ?? "cylinder.split.1x2")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .frame(width: 28, height: 28)
@@ -809,39 +798,23 @@ private struct DataSourceUsageTimeline: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(record.sourceTitle).font(.subheadline.weight(.semibold))
                         HStack(spacing: 5) {
-                            Text(usagePurpose(record.purpose))
+                            Text(record.place)
                             Text("·")
-                            Text(relativeDateString(record.usedAt))
+                            AppleRelativeTime(date: record.usedAt)
                         }
                         .font(.caption).foregroundStyle(.secondary)
-                        Text(disclosureText(record.disclosedToCloud))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(cloud ? DesignTokens.infoColor : Color.secondary)
+                        if let destination = record.destination {
+                            Text(destination).font(.caption2.weight(.medium)).foregroundStyle(tint)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 9)
                 .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("data.center.usage.\(record.sourceID.uuidString)")
+                .accessibilityIdentifier("data.center.usage.\(record.sourceID)")
 
                 if index < records.count - 1 { NolaDivider(leading: 39) }
             }
-        }
-    }
-
-    private func usagePurpose(_ purpose: String) -> String {
-        switch purpose {
-        case "conversation_context": return NSLocalizedString("data_sources.usage.purpose.conversation_context", value: "Conversation context", comment: "Data source usage purpose")
-        case "scheduled_context_refresh": return NSLocalizedString("data_sources.usage.purpose.scheduled_refresh", value: "Scheduled refresh", comment: "Data source usage purpose")
-        default: return NSLocalizedString("data_sources.usage.purpose.other", value: "Data access", comment: "Data source usage purpose")
-        }
-    }
-
-    private func disclosureText(_ disclosed: Bool?) -> String {
-        switch disclosed {
-        case true: return NSLocalizedString("data_sources.usage.disclosure.cloud", value: "Shared with the configured cloud model", comment: "Data source cloud disclosure")
-        case false: return NSLocalizedString("data_sources.usage.disclosure.local", value: "Stayed on this device", comment: "Data source local disclosure")
-        case nil: return NSLocalizedString("data_sources.usage.disclosure.pending", value: "Model route recorded when the request is sent", comment: "Data source pending disclosure")
         }
     }
 }

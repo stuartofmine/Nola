@@ -311,12 +311,6 @@ pub(super) fn dispatch_auxiliary_invocation(
                 if !crate::auxiliary::terminal(&cmd["state"]) {
                     return Ok(Err(("invalid_argument", "invalid attempt state".into())));
                 }
-                if operation["scenario"] == "room_routing" && cmd["state"] == "succeeded" {
-                    if crate::auxiliary::participant(&cmd["output"]).is_none() {
-                        return Ok(Err(("invalid_argument", "invalid routing result".into())));
-                    }
-                    receipt["attempt"]["output"] = cmd["output"].clone();
-                }
                 if let Some(usage) = cmd.get("usage").filter(|v| v.is_object()) {
                     receipt["attempt"]["usage"] = usage.clone();
                 }

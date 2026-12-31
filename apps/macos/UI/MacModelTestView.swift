@@ -50,32 +50,26 @@ enum MacModelTestRunRequestFactory {
         configuration: MacAppleChatConfiguration,
         environment: MacAppEnvironment = .shared,
         applicationPort: MacApplicationPort = .shared
-    ) throws -> MacLocalAgentRunRequest {
+    ) -> MacLocalAgentRunRequest {
         var reasoning = configuration.reasoning ?? .init()
         reasoning.responses = configuration.wireProtocol.usesResponsesTransport
         reasoning.outputLimit = configuration.parameters.maxOutputTokens
-        return try MacLocalAgentRunRequest(
+        return MacLocalAgentRunRequest(
             conversationID: "model-test-\(UUID().uuidString.lowercased())",
             prompt: prompt,
             projectURL: environment.scratchWorkspaceURL,
-            attachmentURLs: [],
             modelID: configuration.model,
-            modelProfileID: configuration.profileID, modelProfileRevision: configuration.profileRevision,
+            modelProfileID: configuration.profileID,
             siwcProfile: configuration.siwcProfile,
             endpoint: configuration.baseURL.absoluteString,
             apiKey: configuration.apiKey,
             contextWindowTokens: configuration.contextWindowTokens,
-            modelPurpose: .chat,
             modelTestMode: true,
             reasoningConfiguration: reasoning,
             reasoningPreference: configuration.parameters.reasoningPreference ?? "automatic",
             modelParameters: configuration.parameters,
             modelExecutionCapabilities: configuration.executionCapabilities,
             wireProtocol: configuration.wireProtocol,
-            samplingOverride: (configuration.executionCapabilities.samplingParameters
-                && !configuration.executionCapabilities.samplingRequiresNoReasoning)
-                || configuration.parameters.temperature != 0.7
-                || configuration.parameters.topP != 0.9,
             memoryEnabled: false,
             permissionMode: .cautious,
             appEnvironment: environment,
@@ -88,18 +82,16 @@ enum MacModelTestRunRequestFactory {
         profile: MacLocalModelProfile,
         parameters: ModelParameters,
         environment: MacAppEnvironment = .shared
-    ) throws -> MacLocalAgentRunRequest {
-        try MacLocalAgentRunRequest(
+    ) -> MacLocalAgentRunRequest {
+        MacLocalAgentRunRequest(
             conversationID: "model-test-\(UUID().uuidString.lowercased())",
             prompt: prompt,
             projectURL: environment.scratchWorkspaceURL,
-            attachmentURLs: [],
             modelID: profile.id,
             contextWindowTokens: parameters.maxContextLength,
             modelTestMode: true,
             modelParameters: parameters,
             wireProtocol: .chatCompletions,
-            samplingOverride: parameters.temperature != 0.7 || parameters.topP != 0.9,
             memoryEnabled: false,
             permissionMode: .cautious,
             appEnvironment: environment
@@ -592,7 +584,7 @@ struct MacModelTestView: View {
                     }
                     _ = try await MacMLXOpenAIService.shared.start(profile)
                     try Task.checkCancellation()
-                    request = try MacModelTestRunRequestFactory.local(
+                    request = MacModelTestRunRequestFactory.local(
                         prompt: runPrompt,
                         profile: profile,
                         parameters: store.parameters(for: profile)
@@ -611,7 +603,7 @@ struct MacModelTestView: View {
                             ]
                         )
                     }
-                    request = try MacModelTestRunRequestFactory.remote(
+                    request = MacModelTestRunRequestFactory.remote(
                         prompt: runPrompt,
                         configuration: configuration
                     )
@@ -637,9 +629,8 @@ struct MacModelTestView: View {
                     guard let cursor = event.assistantJournalCursor else { continue }
                     guard cursor.identity.conversation_id == request.conversationID,
                           cursor.identity.run_id == request.submissionID,
-                          cursor.identity.assistant_message_id == request.assistantMessageID,
-                          let port = request.applicationPort else { throw MacRemoteHostError.invalidResponse }
-                    journalReference = MacJournalMessageReference(databaseURL: port.databaseURL, cursor: cursor)
+                          cursor.identity.assistant_message_id == request.assistantMessageID else { throw MacRemoteHostError.invalidResponse }
+                    journalReference = MacJournalMessageReference(databaseURL: request.applicationPort.databaseURL, cursor: cursor)
                     if firstTokenLatency == nil {
                         firstTokenLatency = Date().timeIntervalSince(start)
                     }

@@ -92,21 +92,25 @@ private val sharedActivityPages = ActivityPageCache()
 internal class ActivityViewModel internal constructor(
     private val executeQuery: suspend (JsonObject) -> JsonElement,
     private val executeCommand: suspend (JsonObject) -> JsonElement,
-    private val readWindow: (String, Long?) -> ConversationProjectionWindowV1,
+    private val readWindow: suspend (String, Long?) -> ConversationProjectionWindowV1,
     private val ioDispatcher: CoroutineDispatcher,
     private val elapsedRealtime: () -> Long,
     private val useSwrCache: Boolean = false,
 ) : ViewModel() {
-    @Inject constructor(runtime: AndroidApplicationRuntime) : this(
+    @Inject constructor(runtime: AndroidApplicationRuntime, conversations: com.nola.data.repository.ConversationRepository) : this(
         { runtime.executeQuery(it) },
         { runtime.execute(it) },
-        { id, before -> runtime.loadConversationProjectionWindowV1(id, before, limit = 40, contentByteLimit = 512_000) },
+        { id, before -> conversations.getProjectionWindow(id, before) },
         Dispatchers.IO,
         { android.os.SystemClock.elapsedRealtime() },
         useSwrCache = true,
     )
     internal suspend fun readConversationWindow(owner: String, before: Long?): ConversationProjectionWindowV1 =
         withContext(ioDispatcher) { readWindow(owner, before) }
+    internal suspend fun stopRun(conversation: String, run: com.nola.domain.projection.ConversationProjectionV1.ActiveRun) {
+        val assistant = run.assistantMessageId ?: return
+        withContext(ioDispatcher) { executeCommand(com.nola.data.local.stopRunCommand(conversation, run.runId, assistant)) }
+    }
 
     private val json = NolaJson.Default
     private val queryCache = if (useSwrCache) sharedActivityPages else ActivityPageCache()

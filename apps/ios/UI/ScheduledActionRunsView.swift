@@ -253,7 +253,7 @@ private struct ScheduledActionRunRow: View {
 
     private var primaryMetadata: some View {
         HStack(spacing: 6) {
-            Text(Self.relativeTime(run.startedAt))
+            AppleRelativeTime(date: run.startedAt)
             Text("·")
             Text(Self.durationText(run.startedAt, run.finishedAt))
         }
@@ -324,12 +324,6 @@ private struct ScheduledActionRunRow: View {
         case .answered, .delegationAccepted, .cancelled: return .secondary
         case .incomplete, .blocked: return DesignTokens.warningColor
         }
-    }
-
-    private static func relativeTime(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private static func durationText(_ start: Date, _ end: Date) -> String {

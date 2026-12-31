@@ -306,41 +306,6 @@ extension ChatManager {
         }.value
     }
 
-    /// This user operation stays on the original parent source; child messages remain read-only.
-    func inspectTaskRecovery(_ destination: AppleTaskChildDestination) throws
-        -> (IOSUnknownEffectRecoveryInspection?, IOSPendingUnknownEffectRecovery?) {
-        guard destination.hasValidIdentity, let parent = UUID(uuidString: destination.parentConversationID),
-              try uiProvider(conversationID: parent) == nil else {
-            throw IOSApplicationRuntimeError.rejected(String(localized: "task.recovery.source_host"))
-        }
-        let owner = AppleOwnedTaskRecoveryOwner(parent_conversation_id: destination.parentConversationID,
-            parent_run_id: destination.parentRunID, task_id: destination.taskID)
-        let inspection = try container.applicationRuntime.inspectOwnedTaskRecovery(owner)
-        guard inspection == nil || inspection?.conversation_id == destination.childConversationID else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let pending = try container.applicationRuntime.pendingOwnedTaskRecovery(owner)
-        return (inspection, pending)
-    }
-
-    func resolveTaskRecovery(_ destination: AppleTaskChildDestination,
-                             inspection: IOSUnknownEffectRecoveryInspection?,
-                             pending: IOSPendingUnknownEffectRecovery?, reason: String) throws -> IOSUnknownEffectRecoveryReply {
-        // Recheck the original source and Core ownership before any saved intent is recovered.
-        let current = try inspectTaskRecovery(destination)
-        if let pending {
-            guard current.1 == pending else { throw IOSApplicationRuntimeError.invalidResponse }
-            return try container.applicationRuntime.recoverPendingUnknownEffectRecovery(pending)
-        }
-        guard let inspection, current.0 == inspection, current.1 == nil else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        return try container.applicationRuntime.resolveOwnedTaskRecovery(
-            AppleOwnedTaskRecoveryOwner(parent_conversation_id: destination.parentConversationID,
-                parent_run_id: destination.parentRunID, task_id: destination.taskID),
-            decision: inspection.confirmed(choice: .keepUnknownBlocked, reason: reason))
-    }
-
     /// Read-only child inspection keeps the parent's live execution and composer untouched.
     func loadTaskChildWindow(_ destination: AppleTaskChildDestination, beforeOrdinal: Int64?) async throws
         -> (window: IOSConversationProjectionWindowV1, messages: [ChatMessage]) {
@@ -357,7 +322,7 @@ extension ChatManager {
         } else {
             guard case .object(var fields) = try JSONDecoder().decode(AgentCoreJSONValue.self,
                 from: JSONEncoder().encode(query)) else { throw IOSApplicationRuntimeError.invalidResponse }
-            fields["type"] = .string("load_task_child_conversation_window")
+            fields["type"] = .string("load_task_child_conversation_window"); fields["locale"] = .string(ComposerCommand.locale)
             let result = try container.applicationRuntime.executeAgentCommand(.object(fields))
             window = try JSONDecoder().decode(IOSConversationProjectionWindowV1.self,
                 from: JSONEncoder().encode(result))
@@ -717,42 +682,6 @@ extension ChatManager {
             "type": .string("active_run"), "conversation_id": .string(conversationID)
         ]))
         guard active != .null else { return }
-        guard let conversation = UUID(uuidString: conversationID), let run = active.objectFields?["run_id"]?.stringScalar else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        throw IOSLocalRunAdmissionError.blocked(conversation: conversation, run: run)
+        throw IOSLocalRunAdmissionError()
     }
-
-    func handleBlockedLocalRun(conversationID: UUID, runID: String) async throws {
-        guard currentConversationId == conversationID else { return }
-        if !isConversationExecution {
-            guard let execution = selectedExecution else { throw DeviceAgentCoordinatorError.invalidTransition }
-            try await execution.handleBlockedLocalRun(conversationID: conversationID, runID: runID)
-            return
-        }
-        let store = container.applicationRuntime
-        let active = try store.executeAgentCommand(.object([
-            "type": .string("active_run"), "conversation_id": .string(conversationID.uuidString)
-        ]))
-        guard let fields = active.objectFields, fields["run_id"]?.stringScalar == runID else { return }
-        if activeCoreAgentTurnTask != nil {
-            cancelCurrentGeneration()
-            return
-        }
-        try requireLocalRecoveryOwner(conversationID)
-        guard try store.pendingUnknownEffectRecovery(conversationID: conversationID.uuidString) == nil,
-              fields["kind"]?.stringScalar == "conversation",
-              let assistant = fields["assistant_message_id"]?.stringScalar,
-              let digest = fields["invocation_config_digest"]?.stringScalar else {
-            throw DeviceAgentCoordinatorError.invalidTransition
-        }
-        let operation = IOSCanonicalCancellationOperation(conversationID: conversationID.uuidString,
-            runID: runID, assistantMessageID: assistant, invocationConfigDigest: digest,
-            cancellationID: UUID().uuidString, transitionID: UUID().uuidString,
-            committedAtMs: Int64(Date().timeIntervalSince1970 * 1000), reason: "cancelled_by_user")
-        _ = try store.executeAgentCommand(operation.commandRequiringForegroundOwner)
-        try Self.validateLocalRunAdmission(runtime: store, conversationID: conversationID.uuidString)
-        processingState = .idle
-    }
-
 }

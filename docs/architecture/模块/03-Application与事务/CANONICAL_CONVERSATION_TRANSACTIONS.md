@@ -164,7 +164,7 @@ local Run. Absence from one read does not prove pre-dispatch rejection. Runtime
 recovery must use the original frozen Run and verified delivery ownership through
 Application, not manufacture terminal state in the Presenter.
 
-`inspect_run_recovery` is a read-only, same-snapshot observation bound to exact
+Reading a run (`active_run`, and `observe` for a paired device) is a read-only observation bound to exact
 conversation/Run/assistant identities. Its missing, identity-mismatch,
 inconsistent, terminal and active variants must remain distinct at the client.
 Active reports aggregate persisted evidence only: checkpoint/lease existence
@@ -719,7 +719,5 @@ user's original tool-heavy conversation, nor install a new signed Debug app.
 `with_publication_transaction`把canonical业务变化与公开投影提交在同一边界。已有外层UoW时，它既不commit也不rollback外层；调用方必须传播失败并决定整笔事务处理。bare Runtime明确拒绝接纳外部拥有的事务，因此两种入口不能随意混搭。
 
 验收反例：内层失败外层仍可决定回滚；外层COMMIT失败后连接不可继续加入新命令；数据库无未提交公开事件；重开后以持久回执决定是否已执行。源码测试 `failed_outer_commit_does_not_leak_a_joinable_transaction`、`joined_publication_never_settles_its_callers_transaction` 是对应检查入口，本次没有重新运行。
-
-本批窄入口 `prepare_mobile_task_guidance(input: {request, now_ms})` 只接受已 started 的准确 `send_agent_message` effect；从实际 parent Run/Turn、call 和 Task authority 校验归属。`Run:call_id` 是稳定 message_id，重放复用原 submitted_at 与回执；accepted 表示已排队（Deferred），不声称已被 worker 消费。child pump 仍经现有 Run/lease 核验消费，停止后新输入明确拒绝。该接口不新增业务状态机、持久表或外部订阅。
 
 `<evidence-dir>` 表示本地验收产物根目录；后面的路径相对该目录，产物不随公开仓库分发。

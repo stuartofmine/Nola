@@ -4,7 +4,8 @@ import Foundation
 nonisolated struct AppleHostConversation: Decodable, Identifiable, Hashable, Sendable {
     struct Handoff: Decodable, Hashable, Sendable { let active: Bool }
     let id: String
-    let title, workspace_display_name, botName: String?
+    let title, workspace_display_name, botId, botName: String?
+    let botEnabled: Bool?
     let updated_at_ms, created_at_ms: Int64?
     let isPinned, isArchived: Bool?
     let handoff: Handoff?

@@ -326,33 +326,6 @@ private enum IOSHubL10n {
     static var upcomingPlans: String {
         String(localized: "hub.upcomingPlans")
     }
-    static var justNow: String {
-        String(localized: "hub.justNow")
-    }
-    static var yesterday: String {
-        String(localized: "hub.yesterday")
-    }
-}
-
-private enum IOSHubTimeFormat {
-    private static let relativeTime: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        formatter.dateTimeStyle = .numeric
-        return formatter
-    }()
-
-    static func compact(from date: Date, now: Date = Date()) -> String {
-        if now.timeIntervalSince(date) < 60 { return IOSHubL10n.justNow }
-        let calendar = Calendar.current
-        if calendar.isDate(date, inSameDayAs: now) {
-            return relativeTime.localizedString(for: date, relativeTo: now)
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) { return IOSHubL10n.yesterday }
-        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
-    }
-
 }
 
 private struct IOSInformationSummary: Sendable {
@@ -496,7 +469,7 @@ struct IOSInformationView: View {
                                         .foregroundStyle(DesignTokens.contentColor)
                                         .multilineTextAlignment(.leading)
                                     Spacer()
-                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 12)
                                 .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), accentBorder: IOSHubPalette.amberBorder(colorScheme), showShadow: false)
@@ -755,7 +728,7 @@ struct IOSInformationView: View {
                         .foregroundStyle(DesignTokens.contentColor)
                         .fixedSize()
                     if !inline { Spacer(minLength: 4) }
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                         .accessibilityHidden(true)
@@ -785,7 +758,7 @@ struct IOSInformationView: View {
                         Text(IOSHubL10n.viewAll)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(DesignTokens.secondaryContentColor)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(DesignTokens.mutedContentColor)
                     }
@@ -813,11 +786,11 @@ struct IOSInformationView: View {
                         .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    Text(IOSHubTimeFormat.compact(from: highlight.updatedAt))
+                    AppleRelativeTime(date: highlight.updatedAt)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(DesignTokens.secondaryContentColor)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                 }
@@ -850,7 +823,7 @@ struct IOSInformationView: View {
                                     Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                     Spacer(minLength: 8)
                                     Text(sourceStatusLabel(for: source)).font(.caption).foregroundStyle(source.needsAttention ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
                             }
@@ -878,7 +851,7 @@ struct IOSInformationView: View {
                                         }
                                     }
                                     Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
                             }
@@ -909,7 +882,7 @@ struct IOSInformationView: View {
                                         Text(verbatim: conv.knowledgePreview).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                                     }
                                     Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
                             }
@@ -962,7 +935,7 @@ struct IOSInformationView: View {
     private func sourceStatusLabel(for source: IOSHubSourceItem) -> String {
         if source.needsAttention { return IOSHubL10n.statusNeedsAuth }
         if !source.isEnabled { return IOSHubL10n.statusDisabled }
-        if let lastRead = source.lastReadAt { return IOSHubTimeFormat.compact(from: lastRead) }
+        if let lastRead = source.lastReadAt { return appleRelativeTime(lastRead) }
         return IOSHubL10n.statusSynced
     }
 
@@ -1582,7 +1555,7 @@ struct IOSConversationActivityView: View {
         Button { showScheduledActions = true } label: {
             HStack(spacing: 3) {
                 Text(IOSHubL10n.manageRules).font(.caption.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+                Image(systemName: "chevron.forward").font(.system(size: 10, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
@@ -1607,7 +1580,7 @@ struct IOSConversationActivityView: View {
                             Text(IOSHubL10n.manageRules)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(DesignTokens.mutedContentColor)
                         }
@@ -1632,7 +1605,7 @@ struct IOSConversationActivityView: View {
                                     .font(.caption)
                                     .monospacedDigit()
                                     .foregroundStyle(DesignTokens.secondaryContentColor)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(DesignTokens.mutedContentColor)
                             }

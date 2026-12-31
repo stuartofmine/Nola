@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_add_instruction">Aggiungi istruzione</string>
+    <string name="permission_instruction_label">Istruzione aggiuntiva</string>
+    <string name="permission_instruction_limit">Aggiungi un’indicazione per questa operazione. Dovrai comunque approvarla prima che venga eseguita.</string>
+    <string name="permission_send_instruction">Invia istruzione</string>
+    <string name="permission_instruction_history_full">La cronologia delle istruzioni è piena. Approva o rifiuta per continuare.</string>
+</resources>

@@ -1,30 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
-import com.nola.ui.components.NolaColors
-import com.nola.ui.components.NolaDisclosureChevron
-import com.nola.ui.components.NolaRadius
-import com.nola.ui.theme.NolaIcons
+import com.nola.ui.components.NolaChoiceFilterChip
 
 @Composable internal fun reasoningEffortLabel(value: String): String = when (value) {
     "automatic" -> stringResource(R.string.reasoning_effort_automatic)
@@ -41,49 +27,19 @@ import com.nola.ui.theme.NolaIcons
     else -> value.trim().toIntOrNull()?.let { stringResource(R.string.chat_tokens_format, it) } ?: value
 }
 
-@Composable internal fun ReasoningEffortMenu(efforts: List<String>, preference: String,
-    enabled: Boolean, onSelect: (String) -> Unit) {
+/** The levels of the current model as one row of choices, inside a menu that is already open. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ReasoningEffortChoice(efforts: List<String>, preference: String, enabled: Boolean, onSelect: (String) -> Unit) {
     if (efforts.isEmpty()) return
-    val menuEfforts = remember(efforts, preference) {
+    val choices = remember(efforts, preference) {
         (listOf("automatic") + efforts + listOfNotNull(preference.takeIf { it.isNotBlank() })).distinct()
     }
-    var open by remember { mutableStateOf(false) }
-    val pillShape = RoundedCornerShape(NolaRadius.pill)
-    Box {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 44.dp)
-                .clip(pillShape)
-                .background(NolaColors.glassFill)
-                .border(1.dp, NolaColors.glassBorder, pillShape)
-                .clickable(
-                    enabled = enabled,
-                    role = Role.DropdownList,
-                    onClickLabel = stringResource(R.string.reasoning_effort_title),
-                    onClick = { open = true }
-                )
-                .testTag("chat.composer.reasoning")
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                reasoningEffortLabel(preference),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-            )
-            NolaDisclosureChevron(expanded = open)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Text(stringResource(R.string.reasoning_effort_title), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium)
-            for (effort in menuEfforts) {
-                DropdownMenuItem(text = { Text(reasoningEffortLabel(effort)) },
-                    trailingIcon = { if (effort == preference) Icon(NolaIcons.Check, null) },
-                    onClick = { open = false; onSelect(effort) }, enabled = enabled,
-                    modifier = Modifier.testTag("chat.reasoning.$effort"))
-            }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).selectableGroup()) {
+        Text(stringResource(R.string.reasoning_effort_title), Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (effort in choices) NolaChoiceFilterChip(effort == preference, { onSelect(effort) },
+                { Text(reasoningEffortLabel(effort), maxLines = 1) }, Modifier.testTag("chat.reasoning.$effort"), enabled)
         }
     }
 }

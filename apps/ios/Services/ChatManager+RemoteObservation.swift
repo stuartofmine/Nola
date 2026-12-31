@@ -285,15 +285,14 @@ extension ChatManager {
 
     func restoreActiveLocalRunIfNeeded() async {
         if !isConversationExecution { await selectedExecution?.restoreActiveLocalRunIfNeeded(); return }
-        await discoverUnknownEffectRecovery()
-        if unknownEffectRecoveryChecking || unknownEffectRecovery != nil || unknownEffectRecoveryError != nil || unknownEffectPendingConversationID != nil { return }
         await restoreRemoteJournalIfNeeded()
         guard activeCoreAgentTurnTask == nil, let conversationID = currentConversationId,
               let conversation = try? container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend != true,
               let active = try? await container.applicationRuntime.hasActiveConversationRun(id: conversationID),
               !Task.isCancelled, currentConversationId == conversationID,
-              activeCoreAgentTurnTask == nil, !active else { return }
+              activeCoreAgentTurnTask == nil else { return }
+        if active { followLocalRun(); return }
         queuedSuccessorReady = true
         scheduleQueuedSuccessorIfReady()
     }
@@ -389,7 +388,7 @@ extension ChatManager {
 
     @discardableResult
     func startRemoteRunObservation(provider: WebAgentProvider, store: any ConversationRemoteTurnStore, conversationID: UUID) -> Bool {
-        guard remoteObservationForeground, remoteResumeTask == nil, let host = provider.journalSourceHostID else { return false }
+        guard remoteObservationForeground, let host = provider.journalSourceHostID else { return false }
         remoteSubmissionProviders[conversationID.uuidString] = provider
         let generation = activeGenerationId, client = provider.observationClientID
         let isCurrent = { [weak self] in
@@ -480,7 +479,6 @@ extension ChatManager {
             } else if self.pendingHostPermissionConversationId == conversationID {
                 self.cancelHostPermissionInteraction()
             }
-            self.remoteRunNeedsResume = observation.recovery == "resume_required"
             if observation.recovery != "terminal", !self.processingState.blocksInput { self.processingState = .streaming(progress: 0.05) }
             if observation.recovery == "terminal" {
                 guard consumer.terminalStatus == observation.status else { throw IOSApplicationRuntimeError.rejected("Run terminal publication is not yet received") }
@@ -504,7 +502,7 @@ extension ChatManager {
             } catch {
                 self.remoteObservationUnresolved = true; self.remoteRunObservationError = error.localizedDescription; self.processingState = .error(error.localizedDescription); return
             }
-            self.remoteObservationUnresolved = false; self.observedRemoteRun = nil; self.remoteRunNeedsResume = false
+            self.remoteObservationUnresolved = false; self.observedRemoteRun = nil
             self.processingState = .completed; self.refreshPermissionOwnerProjection(conversationID: conversationID); self.wakeRemoteUIQueue()
         }, failed: { [weak self] error in
             guard let self, isCurrent() else { return }
@@ -581,61 +579,6 @@ extension ChatManager {
                     self.remoteSubmissionPending = false; self.remoteObservationUnresolved = false; self.remoteRunObservationError = nil
                     if case .error = self.processingState { self.processingState = .idle }
                 } else {
-                    self.remoteRunObservationError = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    public func resumeObservedRemoteRun() {
-        if !isConversationExecution { selectedExecution?.resumeObservedRemoteRun(); return }
-        guard remoteResumeTask == nil, let run = observedRemoteRun, remoteRunNeedsResume,
-              run.recovery == "resume_required", run.worker.state == "absent",
-              let conversationID = currentConversationId, run.conversation_id == conversationID.uuidString,
-              let provider = resolveWebProvider(conversationIDs: [conversationID.uuidString]),
-              let store = container.conversationStore as? any ConversationRemoteTurnStore else { return }
-        let generation = activeGenerationId
-        remoteRunObserver.cancel(); remoteRunNeedsResume = false
-        observeRemoteAgentTasks(conversationId: conversationID.uuidString)
-        let resumeID = UUID(); remoteResumeID = resumeID
-        remoteResumeTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.remoteResumeID == resumeID {
-                    self.remoteResumeTask = nil; self.remoteResumeID = nil
-                    if self.currentConversationId == conversationID, self.activeGenerationId == generation {
-                        self.startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
-                    }
-                }
-            }
-            do {
-                let consumer = try IOSAssistantJournalConsumer(provider: provider, store: store, conversationID: run.conversation_id, runID: run.run_id, assistantID: run.assistant_message_id)
-                for try await event in provider.resumeObservedRun(run) {
-                    guard self.remoteResumeID == resumeID, self.currentConversationId == conversationID, self.activeGenerationId == generation else { throw CancellationError() }
-                    switch event {
-                    case .assistantJournalCommitted(let raw): try await consumer.receiveHint(raw, terminal: false)
-                    case .assistantRunTerminalSealed(let raw): try await consumer.receiveHint(raw, terminal: true)
-                    case .permissionRequest(let request, _), .delegatedPermissionRequest(let request):
-                        guard request.hostId == provider.journalSourceHostID, request.clientId == provider.observationClientID,
-                              request.sessionId == run.conversation_id, request.canonicalRunID == run.run_id,
-                              request.protocolVersion == WebAgentProvider.hostPermissionProtocolVersion,
-                              request.nonce?.isEmpty == false, let expiry = request.expiresAt,
-                              expiry >= Int64(Date().timeIntervalSince1970) else {
-                            throw IOSApplicationRuntimeError.rejected("Resumed permission owner mismatch")
-                        }
-                        self.startHostPermissionInteraction(
-                            request, conversationId: conversationID,
-                            isCurrent: { self.remoteResumeID == resumeID && self.currentConversationId == conversationID && self.activeGenerationId == generation },
-                            send: { try await provider.submitHostPermissionDecision($0) }, onSubmitted: { _ in }
-                        )
-                    case .error(let message): throw IOSApplicationRuntimeError.rejected(message)
-                    default: break
-                    }
-                    guard self.remoteResumeID == resumeID, self.currentConversationId == conversationID, self.activeGenerationId == generation else { throw CancellationError() }
-                    await self.refreshRemoteJournalPresentation(consumer, forceWindow: consumer.terminalStatus != nil)
-                }
-            } catch {
-                if self.remoteResumeID == resumeID, self.currentConversationId == conversationID, self.activeGenerationId == generation {
                     self.remoteRunObservationError = error.localizedDescription
                 }
             }

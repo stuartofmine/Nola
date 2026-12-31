@@ -35,6 +35,7 @@ struct AppleMessageQueueTray<Row: View>: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("chat.queue.jump")
+                    reason
 
                     ScrollView {
                         rows.onGeometryChange(for: Bool.self) { proxy in
@@ -51,6 +52,7 @@ struct AppleMessageQueueTray<Row: View>: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 header
+                reason
                 rows
             }
         }
@@ -86,6 +88,22 @@ struct AppleMessageQueueTray<Row: View>: View {
         #endif
         .foregroundStyle(.primary)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var reason: some View {
+        if let words = items.first?.error?.userMessage, !words.isEmpty {
+            Text(verbatim: words)
+                #if os(macOS)
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: .systemRed))
+                #else
+                .font(.footnote)
+                .foregroundStyle(DesignTokens.dangerColor)
+                #endif
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("chat.queue.reason")
+        }
     }
 
     private var rows: some View {

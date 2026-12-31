@@ -275,7 +275,6 @@
     <string name="models_inference_test_total">Total: %1$d ms</string>
     <string name="models_inference_test_characters">Karakter: %1$d</string>
     <string name="models_inference_test_start_local">Jalankan model lokal ini sebelum mengujinya.</string>
-    <string name="models_official_models">Model Resmi</string>
     <string name="models_configured_endpoint_models">Model terkonfigurasi</string>
     <string name="models_local_models">Model lokal</string>
     <string name="models_cloud_detail">Cloud · Endpoint yang kompatibel dengan OpenAI</string>
@@ -370,9 +369,7 @@
     <string name="chat_error_host_permission_protocol">Host yang terhubung menggunakan protokol izin yang tidak didukung. Perbarui Nola sebelum menghubungkan kembali.</string>
     <string name="chat_hybrid_device_tools">Izinkan host meminta alat perangkat</string>
     <string name="chat_hybrid_device_tools_hint">Setiap permintaan tetap memerlukan persetujuan. Hasil perangkat hanya dapat dikembalikan ke sesi host ini.</string>
-    <string name="chat_execution_device">Di Perangkat</string>
     <string name="chat_execution_cloud">Cloud</string>
-    <string name="chat_execution_host">Host</string>
     <string name="chat_execution_hybrid">Host + Perangkat</string>
     <string name="chat_hybrid_files">File terpilih</string>
     <string name="chat_hybrid_clipboard">Papan Klip</string>
@@ -491,8 +488,6 @@
     <string name="data_sources_records_count">%1$d rekaman</string>
     <string name="data_sources_characters_count">%1$s karakter</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Cloud</string>
-    <string name="data_sources_usage_local">Lokal</string>
     <string name="data_sources_editor_add_title">Tambah sumber data</string>
     <string name="data_sources_editor_edit_title">Edit sumber data</string>
     <string name="data_sources_editor_subtitle">Pengujian yang berhasil diperlukan sebelum data dapat masuk ke percakapan.</string>
@@ -715,20 +710,6 @@
     <string name="chat_model_defaults_entry">Pengaturan default model</string>
     <string name="chat_model_defaults_scope">Perubahan di sini berlaku untuk setiap percakapan yang menggunakan model ini.</string>
     <string name="chat_use_model_default">Gunakan default model</string>
-    <string name="chat_unknown_title">Beberapa operasi memiliki hasil yang tidak diketahui</string>
-    <string name="chat_unknown_detail">Operasi ini mungkin sudah berlaku. Memeriksa status tidak menjalankannya kembali.</string>
-    <string name="chat_unknown_pending">Keputusan pemulihan belum terkonfirmasi. Pulihkan tanda terima aslinya sebelum mengambil keputusan lain.</string>
-    <string name="chat_unknown_receipt">Pulihkan tanda terima keputusan</string>
-    <string name="chat_unknown_reason">Alasan keputusan ini</string>
-    <string name="chat_unknown_review_retry">Tinjau risiko percobaan ulang</string>
-    <string name="chat_unknown_block">Biarkan tidak diketahui dan tutup sebagai terblokir</string>
-    <string name="chat_unknown_independent">Pekerjaan lain masih tertunda. Tugas ini belum dapat ditutup sebagai terblokir.</string>
-    <string name="chat_unknown_confirm_title">Coba lagi operasi dengan hasil yang tidak diketahui?</string>
-    <string name="chat_unknown_risk">Upaya sebelumnya mungkin sudah mengubah file atau sistem eksternal. Mencoba lagi dapat mengulangi perubahan tersebut dan tidak dapat membatalkan upaya sebelumnya.</string>
-    <string name="chat_unknown_authorize">Terima risiko dan coba lagi</string>
-    <string name="chat_unknown_check">Periksa operasi yang tidak pasti</string>
-    <string name="chat_unknown_check_failed">Status pemulihan tidak dapat diverifikasi. Tidak ada operasi yang dicoba ulang.</string>
-    <string name="chat_unknown_changed">Status pemulihan berubah. Periksa status saat ini sebelum memutuskan lagi.</string>
     <string name="canonical_reader_open">Buka di pembaca</string>
     <string name="canonical_reader_snapshot">Snapshot teks saat dibuka. Buka ulang untuk melihat pembaruan.</string>
     <string name="room_latest">Pesan terbaru</string>
@@ -792,7 +773,6 @@
     <string name="chat_edit_preserves_original">Pesan ini dan semua setelahnya akan diganti dalam percakapan yang sama. Draf input Anda tetap disimpan.</string>
     <string name="chat_save_resend">Simpan dan kirim ulang</string>
     <string name="chat_message_copied">Disalin</string>
-    <string name="chat_resume_expert_message">Lanjutkan pesan pakar asli</string>
     <string name="expert_actions">Tindakan untuk %1$s</string>
     <string name="expert_archive">Arsipkan</string>
     <string name="expert_restore">Pulihkan</string>
@@ -816,10 +796,6 @@
     <string name="model_attempt_details">Detail teknis</string>
     <string name="model_attempt_provider_field">Kolom penyedia: %1$s</string>
     <string name="model_attempt_next_provider_field">Bidang penyedia penerus: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Pengiriman pakar dikonfirmasi: %1$d/%2$d. Pakar yang tersisa tetap mempertahankan maksud pengeditan yang sama.</string>
-    <string name="expert_host_check_original">Periksa permintaan awal</string>
-    <string name="expert_host_awaiting_confirmation">Menunggu konfirmasi. Permintaan awal dan draf tetap disimpan.</string>
-    <string name="expert_host_reopen_confirmation">Menunggu konfirmasi. Periksa permintaan awal untuk memulihkan koneksi lokal.</string>
     <string name="chat_loading_conversation">Memuat percakapan…</string>
     <string name="canonical_part_error">Langkah ini gagal.</string>
     <string name="canonical_message_owner_error">Balasan ini memiliki pemilik percakapan yang tidak valid dan tidak dapat ditampilkan.</string>
@@ -848,13 +824,6 @@
     <string name="models_reasoning_simple">Sederhana</string>
     <string name="models_reasoning_medium">Sedang</string>
     <string name="models_reasoning_complex">Kompleks</string>
-    <string name="execution_scope_local">Alat berjalan secara lokal, menggunakan alat dan file yang tersedia di perangkat ini.</string>
-    <string name="execution_scope_host">Alat dan file milik Host yang dipilih; menghubungkan tidak memberikan izin lokal.</string>
-    <string name="execution_scope_child">Tugas turunan memiliki konteks terpisah dan tetap berada dalam izin yang didelegasikan.</string>
-    <string name="chat_unknown_blocked">Tugas ditutup sebagai diblokir. Hasil operasi sebelumnya tetap tidak diketahui.</string>
-    <string name="task_recovery_source_host">Tugas ini milik sebuah Host. Tinjau pemulihan di Host sumbernya; tidak ada operasi lokal yang dilakukan.</string>
-    <string name="chat_unknown_close_detail">Tutup tugas ini sebagai terblokir tanpa mencoba ulang. Eksekusi eksternal mungkin masih berjalan; tindakan ini tidak membatalkan atau mengonfirmasi operasi.</string>
-    <string name="task_recovery_none">Tidak ada keputusan pemulihan yang tertunda untuk tugas ini.</string>
     <string name="chat_awaiting_recovery">Menunggu pemulihan</string>
     <string name="software_update_title">Pembaruan perangkat lunak</string>
     <string name="software_update_check">Periksa pembaruan</string>
@@ -942,7 +911,6 @@
     <string name="expert_mention_needs_text">Tulis apa yang ingin Anda minta dilakukan oleh ahli.</string>
     <string name="expert_mention_plain">Gunakan sebagai teks biasa</string>
     <string name="expert_mention_upgrade_host">Perbarui Host yang terhubung untuk menyebut pakar, atau kirim teks biasa.</string>
-    <string name="expert_executor_requires_host">Hubungkan ke host yang menjalankan agen pengodean ini, lalu pilih pakar di percakapan host.</string>
     <string name="chat_permission_install_github_skill">Unduh dan aktifkan Skill dari %1$s untuk obrolan mendatang di ponsel ini.</string>
     <string name="harness_plugins">Plugin</string>
     <string name="harness_device_note">Hubungkan komputer yang menjalankan plugin Anda untuk menggunakannya di sini.</string>
@@ -1016,6 +984,7 @@
     <string name="inspector_focus_main_session">Fokus saat ini · Sesi utama</string>
     <string name="dispatch_title">Pekerjaan didelegasikan</string>
     <string name="dispatch_continue_hint">Apa yang harus terjadi selanjutnya?</string>
+    <string name="dispatch_action_failed">Tindakan workspace gagal. Muat ulang dan periksa status Git.</string>
     <string name="inspector_delegation_title">Sesi utama &amp; delegasi</string>
     <string name="inspector_delegation_running_total">%1$d berjalan · %2$d total</string>
     <string name="inspector_delegation_total">%1$d total</string>
@@ -1053,9 +1022,6 @@
     <string name="models_local_search_hint">Cari model GGUF atau tempel URL / owner/repo</string>
     <string name="models_local_search_empty">Tidak ada model GGUF yang cocok ditemukan.</string>
     <string name="models_local_import_url">Unduh URL GGUF kustom</string>
-    <string name="expert_plain_text_only">Pesan khusus pakar saat ini hanya mendukung teks biasa. Hapus lampiran dan coba lagi.</string>
-    <string name="expert_retrying_original_selection">Mencoba ulang pesan ini dengan pilihan pakar aslinya.</string>
-    <string name="expert_messages_unconfirmed">Pesan pakar tidak dapat dikonfirmasi</string>
     <string name="chat_save_failed_detail">Gagal menyimpan: %1$s</string>
     <string name="common_open_link_failed">Tidak dapat membuka tautan atau file.</string>
     <string name="settings_system_language">Pengaturan Bahasa Sistem</string>
@@ -1107,10 +1073,6 @@
     <string name="host_roster_rename_title">Ubah nama komputer</string>
     <string name="host_roster_rename_label">Nama komputer</string>
     <string name="host_time_just_now">Baru saja</string>
-    <string name="host_time_minutes_ago">%1$d mnt lalu</string>
-    <string name="host_time_hours_ago">%1$d jam lalu</string>
-    <string name="host_time_yesterday">Kemarin</string>
-    <string name="host_time_days_ago">%1$d hr lalu</string>
     <string name="host_workspace_custom_path">Masukkan jalur kustom…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Terapkan</string>
@@ -1142,8 +1104,6 @@
     <string name="skill_github_install_action">Instal</string>
     <string name="skill_github_source_required">Masukkan repositori GitHub atau URL.</string>
     <string name="skill_github_installed_success">Keahlian “%1$s” terinstal.</string>
-    <string name="expert_host_expert_worker_unavailable">Host ini tidak dapat menjalankan pakar ini. Lanjutkan di percakapan utama atau beralih ke host yang mendukung tugas pakar.</string>
-    <string name="expert_host_configuration_unavailable">Buka pustaka pakar dan pilih model yang tersedia untuk pakar ini. Lalu tambahkan pakar ke percakapan lagi.</string>
     <string name="activity_tab_attention">Perlu Perhatian</string>
     <string name="activity_section_attention">Perlu Perhatian Anda</string>
     <string name="activity_section_running">Sedang Berjalan</string>
@@ -1318,8 +1278,8 @@
     <string name="chat_error_select_conversation_first">Pilih percakapan terlebih dahulu</string>
     <string name="chat_error_select_model_first">Pilih model terlebih dahulu</string>
     <string name="chat_error_select_model_before_starting">Pilih model sebelum memulai</string>
+    <string name="automation_error_no_default_model">Pilih model default terlebih dahulu agar tugas dapat berjalan di latar belakang</string>
     <string name="chat_error_config_changed">Konfigurasi percakapan berubah. Muat ulang sebelum mengirim; draf Anda tetap disimpan.</string>
-    <string name="chat_error_waiting_execution_resource">Menunggu sumber daya eksekusi perangkat.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Menunggu sumber daya eksekusi perangkat. Draf Anda tetap tersimpan.</string>
     <string name="chat_conversation_copy_title">%1$s (salinan)</string>
     <string name="chat_error_permission_denied">Izin ditolak oleh pengguna atau sistem</string>
@@ -1347,7 +1307,8 @@
     <string name="chat_queue_send">Antrekan pesan</string>
     <string name="chat_queue_steer_now">Kirim sekarang</string>
     <string name="chat_queue_interrupt_send">Hentikan dan kirim</string>
-    <string name="chat_queue_stale">Antrean berubah. Pengiriman otomatis dijeda. Periksa pesan antrean Anda.</string>
+    <string name="chat_queue_paused">Antrean dijeda · %1$d</string>
+    <string name="chat_queue_stale">Tidak terkirim: antrean baru saja berubah di tempat lain. Periksa lalu coba lagi.</string>
     <string name="chat_queue_remove">Hapus dari antrean</string>
     <string name="models_subagent_routing_title">Model subagen</string>
     <string name="models_subagent_routing_subtitle">Subagen menggunakan model obrolan saat ini secara default. Ubah hanya opsi yang memerlukan model berbeda.</string>
@@ -1378,8 +1339,6 @@
     <string name="activity_tab_running">Berjalan</string>
     <string name="activity_tab_automation">Otomatisasi</string>
     <string name="activity_section_briefings">Hasil eksekusi</string>
-    <string name="activity_tag_briefing">Ringkasan</string>
-    <string name="activity_tag_highlight">Fokus</string>
     <string name="chat_queue_error">Tidak dapat memperbarui antrean. Segarkan dan coba lagi.</string>
     <string name="bot_context_title">Konteks Bot terbaru</string>
     <string name="bot_context_trimmed">Padat</string>

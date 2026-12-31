@@ -282,7 +282,6 @@
     <string name="models_inference_test_total">Total: %1$d ms</string>
     <string name="models_inference_test_characters">Characters: %1$d</string>
     <string name="models_inference_test_start_local">Start this local model before testing it.</string>
-    <string name="models_official_models">Official Models</string>
     <string name="models_configured_endpoint_models">Configured models</string>
     <string name="models_local_models">Local models</string>
     <string name="models_cloud_detail">Cloud · OpenAI-compatible endpoint</string>
@@ -381,9 +380,7 @@
     <string name="chat_error_host_permission_protocol">The connected host uses an unsupported permission protocol. Update Nola before reconnecting.</string>
     <string name="chat_hybrid_device_tools">Allow host to request device tools</string>
     <string name="chat_hybrid_device_tools_hint">Each request still requires approval. Device results may return to this host session only.</string>
-    <string name="chat_execution_device">On Device</string>
     <string name="chat_execution_cloud">Cloud</string>
-    <string name="chat_execution_host">Host</string>
     <string name="chat_execution_hybrid">Host + Device</string>
     <string name="chat_hybrid_files">Selected files</string>
     <string name="chat_hybrid_clipboard">Clipboard</string>
@@ -504,8 +501,6 @@
     <string name="data_sources_records_count">%1$d records</string>
     <string name="data_sources_characters_count">%1$s characters</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Cloud</string>
-    <string name="data_sources_usage_local">Local</string>
     <string name="data_sources_editor_add_title">Add data source</string>
     <string name="data_sources_editor_edit_title">Edit data source</string>
     <string name="data_sources_editor_subtitle">A successful test is required before data can enter a conversation.</string>
@@ -730,20 +725,6 @@
     <string name="chat_model_defaults_entry">Model defaults</string>
     <string name="chat_model_defaults_scope">Changes here apply to every conversation using this model.</string>
     <string name="chat_use_model_default">Use model default</string>
-    <string name="chat_unknown_title">Some operations have an unknown result</string>
-    <string name="chat_unknown_detail">These operations may already have taken effect. Checking status does not run them again.</string>
-    <string name="chat_unknown_pending">The recovery decision is not confirmed. Recover its original receipt before making another decision.</string>
-    <string name="chat_unknown_receipt">Recover decision receipt</string>
-    <string name="chat_unknown_reason">Reason for this decision</string>
-    <string name="chat_unknown_review_retry">Review retry risk</string>
-    <string name="chat_unknown_block">Keep unknown and close as blocked</string>
-    <string name="chat_unknown_independent">Other work is pending. This task cannot be closed as blocked yet.</string>
-    <string name="chat_unknown_confirm_title">Retry an operation with an unknown result?</string>
-    <string name="chat_unknown_risk">The earlier attempt may already have changed files or external systems. Retrying can repeat those changes and cannot undo the earlier attempt.</string>
-    <string name="chat_unknown_authorize">Accept risk and retry</string>
-    <string name="chat_unknown_check">Check uncertain operations</string>
-    <string name="chat_unknown_check_failed">Recovery status could not be verified. No operation was retried.</string>
-    <string name="chat_unknown_changed">Recovery state changed. Check its current status before deciding again.</string>
     <string name="canonical_reader_open">Open in reader</string>
     <string name="canonical_reader_snapshot">Text snapshot from when opened. Reopen to see updates.</string>
     <string name="room_latest">Latest messages</string>
@@ -809,7 +790,6 @@
     <string name="chat_edit_preserves_original">This message and everything after it will be replaced in the same conversation. Your input draft is kept.</string>
     <string name="chat_save_resend">Save and resend</string>
     <string name="chat_message_copied">Copied</string>
-    <string name="chat_resume_expert_message">Resume original expert message</string>
     <string name="expert_actions">Actions for %1$s</string>
     <string name="expert_archive">Archive</string>
     <string name="expert_restore">Restore</string>
@@ -833,10 +813,6 @@
     <string name="model_attempt_details">Technical details</string>
     <string name="model_attempt_provider_field">Provider field: %1$s</string>
     <string name="model_attempt_next_provider_field">Successor provider field: %1$s</string>
-    <string name="chat_edit_expert_delivery_progress">Expert delivery confirmed: %1$d/%2$d. Remaining experts retain this same edit intent.</string>
-    <string name="expert_host_check_original">Check original request</string>
-    <string name="expert_host_awaiting_confirmation">Awaiting confirmation. The original request and draft are kept.</string>
-    <string name="expert_host_reopen_confirmation">Awaiting confirmation. Check the original request to restore the local connection.</string>
     <string name="chat_loading_conversation">Loading conversation…</string>
     <string name="canonical_part_error">This step failed.</string>
     <string name="canonical_message_owner_error">This reply has an invalid conversation owner and cannot be displayed.</string>
@@ -867,13 +843,6 @@
     <string name="models_reasoning_simple">Simple</string>
     <string name="models_reasoning_medium">Medium</string>
     <string name="models_reasoning_complex">Complex</string>
-    <string name="execution_scope_local">Tools run locally, using this device’s available tools and files.</string>
-    <string name="execution_scope_host">Tools and files belong to the selected Host; connecting does not grant local permissions.</string>
-    <string name="execution_scope_child">Child tasks have separate context and stay within their delegated permissions.</string>
-    <string name="chat_unknown_blocked">The task is closed as blocked. The previous operation’s outcome remains unknown.</string>
-    <string name="task_recovery_source_host">This task belongs to a Host. Review recovery on its source Host; no local operation was performed.</string>
-    <string name="chat_unknown_close_detail">Close this task as blocked without retrying. External execution may still be running; this does not undo or confirm the operation.</string>
-    <string name="task_recovery_none">No recovery decision is pending for this task.</string>
     <string name="chat_awaiting_recovery">Awaiting recovery</string>
 
     <string name="software_update_title">Software update</string>
@@ -962,7 +931,6 @@
     <string name="expert_mention_needs_text">Write what you would like the expert to do.</string>
     <string name="expert_mention_plain">Use as plain text</string>
     <string name="expert_mention_upgrade_host">Update the connected Host to mention experts, or send ordinary text.</string>
-    <string name="expert_executor_requires_host">Connect to the host that runs this coding agent, then select the expert in a host conversation.</string>
     <string name="chat_permission_install_github_skill">Download and enable a Skill from %1$s for future chats on this phone.</string>
     <string name="harness_plugins">Plugins</string>
     <string name="harness_device_note">Connect the computer that runs your plugins to use them here.</string>
@@ -1036,6 +1004,7 @@
     <string name="inspector_focus_main_session">Current focus · Main session</string>
     <string name="dispatch_title">Delegated work</string>
     <string name="dispatch_continue_hint">What should happen next?</string>
+    <string name="dispatch_action_failed">Workspace action failed. Refresh and check the Git status.</string>
     <string name="inspector_delegation_title">Main session &amp; delegations</string>
     <string name="inspector_delegation_running_total">%1$d running · %2$d total</string>
     <string name="inspector_delegation_total">%1$d total</string>
@@ -1073,9 +1042,6 @@
     <string name="models_local_search_hint">Search GGUF models or paste URL / owner/repo</string>
     <string name="models_local_search_empty">No matching GGUF models found.</string>
     <string name="models_local_import_url">Download custom GGUF URL</string>
-    <string name="expert_plain_text_only">Expert-only messages currently support plain text only. Remove attachments and try again.</string>
-    <string name="expert_retrying_original_selection">Retrying this message with its original expert selection.</string>
-    <string name="expert_messages_unconfirmed">Expert messages could not be confirmed</string>
     <string name="chat_save_failed_detail">Save failed: %1$s</string>
     <string name="common_open_link_failed">Unable to open link or file.</string>
     <string name="settings_system_language">System Language Settings</string>
@@ -1128,10 +1094,6 @@
     <string name="host_roster_rename_title">Rename computer</string>
     <string name="host_roster_rename_label">Computer name</string>
     <string name="host_time_just_now">Just now</string>
-    <string name="host_time_minutes_ago">%1$dm ago</string>
-    <string name="host_time_hours_ago">%1$dh ago</string>
-    <string name="host_time_yesterday">Yesterday</string>
-    <string name="host_time_days_ago">%1$dd ago</string>
     <string name="host_workspace_custom_path">Enter custom path…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Apply</string>
@@ -1165,8 +1127,6 @@
     <string name="skill_github_install_action">Install</string>
     <string name="skill_github_source_required">Enter a GitHub repository or URL.</string>
     <string name="skill_github_installed_success">Installed skill “%1$s”.</string>
-    <string name="expert_host_expert_worker_unavailable">This host cannot run this expert. Continue in the main conversation or switch to a host that supports expert tasks.</string>
-    <string name="expert_host_configuration_unavailable">Open the expert library and select an available model for this expert. Then add the expert to the conversation again.</string>
     <string name="activity_tab_attention">Needs Attention</string>
     <string name="activity_section_attention">Needs Your Attention</string>
     <string name="activity_section_running">Running Now</string>
@@ -1341,8 +1301,8 @@
     <string name="chat_error_select_conversation_first">Select a conversation first</string>
     <string name="chat_error_select_model_first">Select a model first</string>
     <string name="chat_error_select_model_before_starting">Select a model before starting</string>
+    <string name="automation_error_no_default_model">Choose a default model first, so that tasks can run in the background</string>
     <string name="chat_error_config_changed">Conversation configuration changed. Reload before submitting; your draft is retained.</string>
-    <string name="chat_error_waiting_execution_resource">Waiting for the device execution resource.</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">Waiting for the device execution resource. Your draft is retained.</string>
     <string name="chat_conversation_copy_title">%1$s (copy)</string>
     <string name="chat_error_permission_denied">Permission denied by user or system</string>
@@ -1365,12 +1325,13 @@
     <string name="settings_about_me">About Me</string>
     <string name="settings_about_created_by">Created by Gao.</string>
     <string name="chat_queue_header">Queued · %1$d</string>
+    <string name="chat_queue_paused">Queue paused · %1$d</string>
     <string name="chat_queue_text_only">The queue and /now only accept plain text. Send attachments or @mentions directly after the current reply.</string>
     <string name="chat_queue_empty">No messages are queued. Type a message after /now.</string>
     <string name="chat_queue_send">Queue message</string>
     <string name="chat_queue_steer_now">Send now</string>
     <string name="chat_queue_interrupt_send">Stop and send</string>
-    <string name="chat_queue_stale">The queue changed. Automatic sending is paused. Check your queued messages.</string>
+    <string name="chat_queue_stale">Not sent: the queue just changed somewhere else. Check it and try again.</string>
     <string name="chat_queue_remove">Remove from queue</string>
     <string name="models_subagent_routing_title">Subagent models</string>
     <string name="models_subagent_routing_subtitle">Subagents use the current chat model by default. Change only the options that need a different model.</string>
@@ -1401,8 +1362,6 @@
     <string name="activity_tab_running">Running</string>
     <string name="activity_tab_automation">Automation</string>
     <string name="activity_section_briefings">Run results</string>
-    <string name="activity_tag_briefing">Briefing</string>
-    <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Could not update the queue. Refresh and try again.</string>
     <string name="bot_context_title">Latest Bot context</string>
     <string name="bot_context_trimmed">Condensed</string>

@@ -63,10 +63,3 @@ nonisolated public enum AppleTaskCancellationTransport {
         return receipt
     }
 }
-
-/// Parent admission identity for the narrow, user-only child recovery commands.
-nonisolated struct AppleOwnedTaskRecoveryOwner: Codable, Equatable, Sendable {
-    let parent_conversation_id: String
-    let parent_run_id: String
-    let task_id: String
-}

@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_memory">Memori jangka panjang</string>
+    <string name="workspace_plans">Rencana</string>
+    <string name="workspace_records">Aktivitas</string>
+    <string name="composer_command_no_run">Tidak ada tugas yang berjalan.</string>
+    <string name="workspace_knowledge">Pengetahuan</string>
+    <string name="workspace_knowledge_empty">Belum ada pengetahuan tersimpan</string>
+    <string name="workspace_knowledge_guide">Simpan poin penting atau wiki dalam percakapan, lalu kembali ke percakapan itu dari sini.</string>
+    <string name="workspace_knowledge_failed">Pengetahuan percakapan tidak dapat dimuat. Coba lagi.</string>
+    <string name="workspace_knowledge_open">Buka percakapan asli</string>
+</resources>

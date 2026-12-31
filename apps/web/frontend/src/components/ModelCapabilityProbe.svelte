@@ -77,20 +77,22 @@
     <label><input type="checkbox" disabled={!credentialBinding || !snapshot.document.connection.enabled || pending} bind:checked={confirmed} /> {t($locale, 'connections.probeConsent')}</label>
     <button type="button" disabled={!confirmed || pending || !credentialBinding || !snapshot.document.connection.enabled} onclick={() => void probe()}>{t($locale, 'connections.probeSend')}</button>
     <details>
-        <summary class="disclosure-toggle">{t($locale, 'connections.overrideTitle')} · {t($locale, assessment?.user_override ? 'connections.enabled' : 'connections.disabled')}</summary>
+        <summary class="disclosure-toggle">{t($locale, 'connections.overrideTitle')}{#if assessment?.user_override} · {t($locale, 'connections.enabled')}{/if}</summary>
         <p>{t($locale, 'connections.overrideHint')}</p>
         <fieldset disabled={pending}>
-            <label><input type="checkbox" bind:checked={override.toolCalls} /> {t($locale, 'remote.execution.tool_calls')}</label>
-            <label><input type="checkbox" bind:checked={override.imageInput} /> {t($locale, 'remote.execution.image_input')}</label>
-            <label><input type="checkbox" bind:checked={override.imageGeneration} /> {t($locale, 'remote.execution.image_generation')}</label>
-            <label><input type="checkbox" bind:checked={override.videoGeneration} /> {t($locale, 'remote.execution.video_generation')}</label>
-            <label><input type="checkbox" bind:checked={override.reasoning} /> {t($locale, 'remote.execution.reasoning')}</label>
-            <label><input type="checkbox" bind:checked={override.samplingParameters} /> {t($locale, 'connections.sampling')}</label>
-            <label><input type="checkbox" bind:checked={override.samplingRequiresNoReasoning} disabled={!override.reasoning || !override.samplingParameters} /> {t($locale, 'connections.samplingNoReasoning')}</label>
+            <div class="switch-rows">
+                <label><input type="checkbox" role="switch" bind:checked={override.toolCalls} />{t($locale, 'remote.execution.tool_calls')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.imageInput} />{t($locale, 'remote.execution.image_input')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.imageGeneration} />{t($locale, 'remote.execution.image_generation')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.videoGeneration} />{t($locale, 'remote.execution.video_generation')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.reasoning} />{t($locale, 'remote.execution.reasoning')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.samplingParameters} />{t($locale, 'remote.execution.sampling')}</label>
+                <label><input type="checkbox" role="switch" bind:checked={override.samplingRequiresNoReasoning} disabled={!override.reasoning || !override.samplingParameters} />{t($locale, 'remote.execution.sampling_none_only')}</label>
+            </div>
             {#if model.protocol === 'chat_completions'}
-            <label class="output-field">{t($locale, 'connections.outputField')}
+            <label class="output-field">{t($locale, 'remote.execution.output_field')}
                 <select bind:value={override.chatOutputTokenField}>
-                    <option value="auto">{t($locale, 'chatSession.automatic')}</option>
+                    <option value="auto">{t($locale, 'remote.execution.output_auto')}</option>
                     <option value="max_tokens">max_tokens</option>
                     <option value="max_completion_tokens">max_completion_tokens</option>
                 </select>
@@ -110,8 +112,8 @@
     p { margin: .5rem 0; font-size: .875rem; }
     .capability > details { border-top: 1px solid var(--row-divider); }
     summary { width: 100%; min-height: 44px; cursor: pointer; font-weight: 550; line-height: 1.4; }
-    label { display: flex; gap: .55rem; align-items: baseline; }
-    input[type="checkbox"] { width: 1rem; height: 1rem; min-height: 0; accent-color: var(--accent); }
+    p + label { display: flex; gap: .55rem; align-items: baseline; }
+    p + label input { width: 1rem; height: 1rem; min-height: 0; accent-color: var(--accent); }
     .output-field { display: grid; margin-block: .5rem; }
     .output-field select { min-width: 0; width: 100%; }
     button { margin: .35rem 0 .75rem; }

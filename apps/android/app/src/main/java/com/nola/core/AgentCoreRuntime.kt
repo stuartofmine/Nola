@@ -54,16 +54,12 @@ internal object AgentCoreNative {
     external fun nativeSoftwareUpdate(input: ByteArray): ByteArray?
     external fun nativeMemorySelectionAbiVersion(): Int
     external fun nativeMemorySelect(input: ByteArray): ByteArray?
-    external fun nativeDataSourceAbiVersion(): Int
-    external fun nativeDataSourceResolve(input: ByteArray): ByteArray?
     external fun nativeResourceAccessAbiVersion(): Int
     external fun nativeResourceAccessEvaluate(input: ByteArray): ByteArray?
     external fun nativeToolPolicyAbiVersion(): Int
     external fun nativeToolPolicy(input: ByteArray): ByteArray?
     external fun nativePromptComposerAbiVersion(): Int
     external fun nativeComposeAgentPrompt(input: ByteArray): ByteArray?
-    external fun nativeParseAgentModelOutput(input: ByteArray): ByteArray?
-    external fun nativeStitchAgentModelContinuation(input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceIngest(handle: Long, input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceRecall(handle: Long, input: ByteArray): ByteArray?
     external fun nativeApplicationIntelligenceSnapshot(handle: Long): ByteArray?
@@ -71,16 +67,8 @@ internal object AgentCoreNative {
     external fun nativeApplicationAbiVersion(): Int
     external fun nativeApplicationOpen(path: ByteArray): Long
     external fun nativeApplicationLastOpenError(): String?
-    external fun nativeApplicationExecute(handle: Long, command: ByteArray): ByteArray?
-    external fun nativeApplicationExpertHostOperation(handle: Long, operation: ByteArray): ByteArray?
-    external fun nativeApplicationAttestEditedResendHostPolicy(handle: Long, target: ByteArray, config: ByteArray): ByteArray?
     external fun nativeApplicationProtocolVersion(): Int
     external fun nativeApplicationSubmit(handle: Long, envelope: ByteArray): ByteArray?
-    external fun nativeChildPumpStart(application: Long, input: ByteArray): Long
-    external fun nativeChildPumpPoll(handle: Long, waitMs: Int): ByteArray?
-    external fun nativeChildPumpRespond(handle: Long, input: ByteArray): ByteArray?
-    external fun nativeChildPumpClose(handle: Long)
-    external fun nativeChildPumpFree(handle: Long)
     external fun nativeApplicationFree(handle: Long)
     external fun nativeLlmStreamAbiVersion(): Int
     external fun nativeApplicationLlmStreamStart(application: Long, input: ByteArray): Long
@@ -89,16 +77,10 @@ internal object AgentCoreNative {
     external fun nativeLlmStreamFree(handle: Long)
     external fun nativeExtractDocument(metadata: ByteArray, input: ByteArray): ByteArray?
     external fun nativeToolMetadata(name: ByteArray): ByteArray?
-    external fun nativeDefaultCapabilities(): ByteArray?
-    external fun nativeModelCatalogParse(input: ByteArray): ByteArray?
-    external fun nativeModelCatalogEnrichProps(input: ByteArray): ByteArray?
     external fun nativeModelCatalogDiscover(input: ByteArray): ByteArray?
     external fun nativeValidateRemoteEndpointUrl(url: ByteArray): ByteArray?
-    external fun nativeContextBudget(input: ByteArray): ByteArray?
     external fun nativeClassifyError(input: ByteArray): ByteArray?
     external fun nativeWebToolExecute(input: ByteArray): ByteArray?
-    external fun nativeEstimateTokens(text: ByteArray): Long
-    external fun nativeEstimateJsonTokens(jsonBytes: ByteArray): Long
     external fun nativeMarkdown(text: ByteArray, live: Boolean): ByteArray?
     external fun nativeRevealStep(waiting: ByteArray, elapsed: Double, quiet: Double, carry: DoubleArray): Int
     external fun nativeAgentTurnAbiVersion(): Int
@@ -126,38 +108,6 @@ object AgentCoreToolPolicyEvaluator {
             ?: return null
         return AgentCoreToolPolicyCodec.decode(bytes)
     }
-}
-
-@Serializable
-data class AgentCoreRuntimeConfig(
-    val platform: String = "android",
-    @SerialName("execution_mode") val executionMode: String = "device_local",
-    @SerialName("host_id") val hostId: String? = null,
-    val model: String? = null,
-    @SerialName("prepared_host_invocation") val preparedHostInvocation: JsonObject? = null,
-    @SerialName("stable_prompt_digest") val stablePromptDigest: String? = null,
-    @SerialName("prompt_fragment_ids") val promptFragmentIds: List<String> = emptyList(),
-    @SerialName("stable_prompt_fragment_digests") val stablePromptFragmentDigests: Map<String, String> = emptyMap(),
-    @SerialName("max_iterations") val maxIterations: Int = 0,
-    @SerialName("context_window_tokens") val contextWindowTokens: Int? = null,
-    @SerialName("compact_threshold_tokens") val compactThresholdTokens: Int? = null,
-    @SerialName("reserved_output_tokens") val reservedOutputTokens: Int = 16_384,
-    @SerialName("discloses_to_cloud") val disclosesToCloud: Boolean = true,
-    @SerialName("granted_capabilities") val grantedCapabilities: List<String> = listOf("network")
-)
-
-/**
- * Canonical policy used by both the foreground Turn and its deferred worker.
- * Keeping one typed builder prevents cold recovery from restoring the same
- * checkpoint with a different policy and makes Turn completion enqueue work.
- */
-internal fun automaticMemoryPolicyConfig(): JsonObject = buildJsonObject {
-    put("long_term_enabled", true)
-    put("automatic_extraction_enabled", true)
-    put("search_limit", 20)
-    put("minimum_confidence", 0.5)
-    put("maximum_age_days", JsonNull)
-    put("allowed_sensitivities", JsonArray(emptyList()))
 }
 
 @Serializable

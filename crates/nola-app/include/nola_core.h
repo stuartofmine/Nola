@@ -14,7 +14,6 @@ extern "C" {
 #endif
 
 typedef struct NolaCoreApplication NolaCoreApplication;
-typedef struct NolaCoreChildPump NolaCoreChildPump;
 typedef struct NolaCoreLlmStream NolaCoreLlmStream;
 typedef struct NolaCoreAgentTurn NolaCoreAgentTurn;
 typedef struct NolaCoreRemoteHostStream NolaCoreRemoteHostStream;
@@ -38,27 +37,10 @@ uint32_t nola_core_prompt_composer_abi_version(void);
 NolaCoreApplication *nola_core_application_open(const uint8_t *path_utf8, size_t path_len);
 const char *nola_core_application_last_open_error(void);
 void nola_core_application_free(NolaCoreApplication *app);
-char *nola_core_application_execute(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
 char *nola_core_application_submit(
     NolaCoreApplication *app,
     const uint8_t *json_ptr,
     size_t json_len
-);
-char *nola_core_application_expert_host_operation(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
-char *nola_core_application_attest_resend_host_policy(
-    NolaCoreApplication *app,
-    const uint8_t *target_ptr,
-    size_t target_len,
-    const uint8_t *config_ptr,
-    size_t config_len
 );
 
 /* Application-scoped personal intelligence (FTS5 memory backed) */
@@ -84,25 +66,8 @@ char *nola_core_resource_access_evaluate_json(const uint8_t *json_ptr, size_t js
 char *nola_core_tool_policy_resolve(const uint8_t *json_ptr, size_t json_len);
 bool nola_core_tool_policy_mcp_allowed(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_compose_agent_prompt_json(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_parse_agent_model_output(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_stitch_agent_model_continuation(const uint8_t *json_ptr, size_t json_len);
 
-/* Embedded child pump & mobile MCP / skill host */
-NolaCoreChildPump *nola_core_child_pump_start(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len,
-    char **error_out
-);
-char *nola_core_child_pump_poll(NolaCoreChildPump *pump, uint32_t wait_ms);
-char *nola_core_child_pump_respond(
-    NolaCoreChildPump *pump,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
-void nola_core_child_pump_close(NolaCoreChildPump *pump);
-void nola_core_child_pump_free(NolaCoreChildPump *pump);
-
+/* Mobile MCP / skill host */
 NolaCoreApplication *nola_core_mobile_mcp_retain(NolaCoreApplication *app);
 char *nola_core_mobile_mcp_host(
     NolaCoreApplication *app,
@@ -127,7 +92,6 @@ char *nola_core_extract_document_json(const uint8_t *metadata, size_t metadata_l
 
 /* Core-owned tool metadata, capability defaults & provider model catalog parsing */
 char *nola_core_tool_metadata_json(const uint8_t *name_ptr, size_t name_len);
-char *nola_core_default_capabilities_json(void);
 char *nola_core_model_catalog_parse_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_model_catalog_enrich_props_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_model_catalog_discover_json(const uint8_t *json_ptr, size_t json_len);
@@ -137,7 +101,6 @@ char *nola_core_validate_remote_endpoint_url_json(const uint8_t *url_ptr, size_t
 char *nola_core_context_budget_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_classify_error_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_web_tool_execute_json(const uint8_t *json_ptr, size_t json_len);
-size_t nola_core_estimate_json_tokens(const uint8_t *json_ptr, size_t json_len);
 
 /* The Markdown a client gives to its parser. While `live`, syntax that has not formed is held back and
  * open spans are closed. U+200B marks emphasis next to CJK punctuation and must be dropped from the

@@ -2,7 +2,7 @@
 //! Transport-agnostic remote model catalog, endpoint configuration,
 //! credential management, and connection model selection service.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use nola_store::{Store, StoreError};
 use serde_json::{json, Value};
@@ -81,7 +81,7 @@ pub(crate) fn active_chat_profile(p: &Value) -> bool {
         && p["capabilities"].as_array().is_none_or(|items| items.iter().any(|item| item == "chat"))
 }
 
-fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
+pub(super) fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
     let params = &model["parameters"];
     let reasoning = &model["reasoning"];
     let capabilities = model["executionCapabilities"].as_object().map(|flags| {
@@ -110,8 +110,15 @@ fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
         temperature: params["temperature"].as_f64(),
         top_p: params["topP"].as_f64(),
         top_k: params["topK"].as_u64().filter(|&n| n > 0).and_then(|n| n.try_into().ok()),
-        reasoning_effort: reasoning.str_non_empty(&["defaultPreference", "defaultEffort"])
-            .filter(|s| !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("default")).map(str::to_owned),
+        presence_penalty: params["presencePenalty"].as_f64(),
+        frequency_penalty: params["frequencyPenalty"].as_f64(),
+        seed: params["seed"].as_i64(),
+        stop_sequences: params["stopSequences"].as_str().filter(|text| !text.is_empty()).map(str::to_owned),
+        // Models with budgets name their levels concise, balanced and detailed.
+        reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"])),
+        thinking_budgets: (reasoning["control"] == "budget").then(|| serde_json::from_value(reasoning["budgets"].clone()).ok()).flatten(),
+        chat_output_token_field: serde_json::from_value(model["executionCapabilities"]["chatOutputTokenField"].clone()).ok(),
+        sampling_requires_no_reasoning: model["executionCapabilities"]["samplingRequiresNoReasoning"] == true,
         capabilities,
     }
 }
@@ -149,6 +156,12 @@ pub(crate) fn native_budget(store: &Store, name: &str) -> Option<nola_types::Mod
     Some(route)
 }
 
+fn drop_test_page_declarations(rows: &mut Vec<Value>, redeclared: &[(&str, &str, &str)], connection: &str) {
+    for (_, model, protocol) in redeclared.iter().filter(|(id, ..)| *id == connection) {
+        crate::model_catalog::set_assessment(rows, model, protocol, "user_override", Value::Null);
+    }
+}
+
 /// Replace only editable endpoints. The revision map covers removals as well as edits.
 pub fn replace_remote_catalog(
     store: &Store, body: &Value,
@@ -169,8 +182,10 @@ pub fn replace_remote_catalog(
         .filter(|p| p["provider"] == "openai-compatible" && p["connectionId"].is_null());
     let mut revision = 0;
     let mut count = 0;
+    let mut shown = HashMap::new();
     for profile in editable {
         let id = profile["id"].as_str().ok_or_else(conflict)?;
+        shown.insert(id, &profile["executionCapabilities"]);
         if expected.get(id) != Some(&profile["revision"]) { return Err(conflict()); }
         revision = revision.max(profile["revision"].as_i64().ok_or_else(conflict)?);
         count += 1;
@@ -182,6 +197,7 @@ pub fn replace_remote_catalog(
         .into_iter().partition(|c| super::connections::is_managed(c, managed.contains(&c.id)));
     let mut previous: BTreeMap<_, _> = manual.into_iter().map(|c| (c.id.clone(), c)).collect();
     let mut changed_models = Vec::new();
+    let mut redeclared: Vec<(&str, &str, &str)> = Vec::new();
     let mut profiles = Vec::new();
     let mut profile_ids = HashSet::new();
     let mut best = None;
@@ -211,6 +227,11 @@ pub fn replace_remote_catalog(
             let mid = m.str_non_empty(&["modelName"]).ok_or_else(invalid)?;
             let pid = m.str_non_empty(&["id"]).ok_or_else(invalid)?;
             if !profile_ids.insert(pid) || !names.insert(mid) { return Err(invalid()); }
+            // The test page can declare the same features. What was saved last counts.
+            let declared = |raw: &Value| crate::model_catalog::normalize_execution_capabilities(Some(raw), mid);
+            if shown.get(pid).is_some_and(|old| m["executionCapabilities"].is_object() && declared(old) != declared(&m["executionCapabilities"])) {
+                redeclared.push((id, mid, protocol.as_str()));
+            }
             let entry = catalog_entry(m, mid);
             let mut p = project_connection_model_profile(&conn, ep_idx, &entry, idx, None, None, None);
             let display = m.str_non_empty(&["displayName"]).unwrap_or(mid);
@@ -252,7 +273,8 @@ pub fn replace_remote_catalog(
     for conn in cfg.llm.connections.iter().take(endpoints.len()) {
         let key = format!("model_conn_selections:{}", conn.id);
         if let Some(previous) = store.get_kv(&key).map_err(storage)? {
-            let record = super::connections::config_connection_to_canonical_record(store, &cfg, conn);
+            let mut record = super::connections::config_connection_to_canonical_record(store, &cfg, conn);
+            if let Some(rows) = record["capability_assessments"].as_array_mut() { drop_test_page_declarations(rows, &redeclared, &conn.id); }
             let protocol = conn.model_protocol().as_str();
             let keys: Vec<_> = conn.models.iter().map(|m| format!("{protocol}:{}", m.id)).collect();
             let selected = cfg.llm.default_model.as_ref().filter(|d| d.connection == conn.id)
@@ -275,6 +297,11 @@ pub fn replace_remote_catalog(
             tx.set_kv(key, &json!({"connection_id":record["id"],"enabled":keys,
                 "selected_model_id":selected,"updated_at_ms":now,
                 "revision":previous["revision"].as_u64().unwrap_or(1).saturating_add(1)}))?;
+        }
+        for id in redeclared.iter().map(|(id, ..)| *id).collect::<HashSet<_>>() {
+            let Some(mut rows) = tx.get_module_record::<Vec<Value>>("model_assessments", id)? else { continue };
+            drop_test_page_declarations(&mut rows, &redeclared, id);
+            tx.put_module_record("model_assessments", id, &rows)?;
         }
         for (id, models) in &changed_models { super::profiles::touch_profiles(tx, id, models, now)?; }
         for id in &removed {

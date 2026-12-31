@@ -1,0 +1,22 @@
+<resources>
+    <string name="scheduled_saving">Menyimpan…</string>
+    <string name="scheduled_save_failed">Tidak dapat menyimpan. Draf Anda masih ada di sini; coba lagi.</string>
+    <string name="scheduled_save_partial">Tugas tersimpan, tetapi penjadwalan gagal. Draf Anda masih ada di sini; coba lagi untuk menerapkan jadwal.</string>
+    <string name="scheduled_pick_date">Tanggal</string>
+    <string name="scheduled_pick_time">Waktu</string>
+    <string name="scheduled_pick_zone">Zona waktu</string>
+    <string name="scheduled_not_selected">Pilih…</string>
+    <string name="scheduled_zone_wall_time">Mengganti zona waktu mempertahankan tanggal dan jam yang ditampilkan. Saat eksekusi sebenarnya berubah.</string>
+    <string name="scheduled_recurring_dst">Jadwal mengikuti waktu setempat. Saat jam berubah, waktu yang terlewati dilewatkan dan waktu yang berulang dijadwalkan dua kali.</string>
+    <string name="scheduled_dst_gap">Waktu setempat ini tidak ada karena jam dimajukan. Pilih waktu lain.</string>
+    <string name="scheduled_dst_overlap">Jam dimundurkan, sehingga waktu ini terjadi dua kali. Pilih mana yang dipakai.</string>
+    <string name="scheduled_dst_first">Kejadian pertama — sebelum jam berubah (%1$s)</string>
+    <string name="scheduled_dst_second">Kejadian kedua — setelah jam berubah (%1$s)</string>
+    <string name="scheduled_exact_time">Waktu eksekusi: %1$s</string>
+    <string name="scheduled_zone_search">Cari kota atau zona waktu</string>
+    <string name="scheduled_zone_device">Gunakan zona waktu perangkat (%1$s)</string>
+    <string name="scheduled_zone_selected">Dipilih: %1$s</string>
+    <string name="scheduled_zone_no_matches">Tidak ada zona waktu yang cocok.</string>
+    <string name="scheduled_frequency_unsupported">Editor ini tidak mendukung “%1$s”. Jadwal yang ada tidak berubah. Pilih frekuensi yang didukung untuk menggantinya.</string>
+    <string name="scheduled_next_run">Berikutnya: %1$s</string>
+</resources>

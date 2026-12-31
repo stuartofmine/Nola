@@ -33,6 +33,7 @@ pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, E
                             Ok(record) => record.map(|v| BotIdentity {
                                 id: Some(id.to_owned()),
                                 name: v.str_non_empty(&["name"]).map(str::to_owned),
+                                enabled: v.bool_any(&["enabled"]).or(Some(true)),
                                 ..BotIdentity::default()
                             }),
                             Err(err) => {
@@ -63,6 +64,12 @@ pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, E
                     "botName": bot.name, "bot_name": bot.name,
                     "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                 });
+                if let Some(ref bot_id) = bot.id {
+                    entry["botId"] = json!(bot_id);
+                    if let Some(enabled) = bot.enabled {
+                        entry["botEnabled"] = json!(enabled);
+                    }
+                }
                 if end > 0 {
                     entry["handoff"] = json!({"active": true, "expires_at_ms": end});
                 } else if let Some(live) = live.get(&s.id) {

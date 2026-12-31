@@ -1,0 +1,6 @@
+"NSCalendarsFullAccessUsageDescription" = "يقرأ Nola أحداث التقويم ويغيّرها فقط في إجراءات المساعد التي توافق عليها.";
+"NSRemindersFullAccessUsageDescription" = "يقرأ Nola التذكيرات ويغيّرها فقط في إجراءات المساعد التي توافق عليها.";
+"NSContactsUsageDescription" = "يقرأ Nola جهات الاتصال فقط في إجراءات المساعد التي توافق عليها.";
+"NSAppleEventsUsageDescription" = "يتحكم Nola في التطبيقات الأخرى فقط عند تشغيل أداة أتمتة وافقت عليها.";
+"NSMicrophoneUsageDescription" = "يستخدم Nola الميكروفون فقط عند بدء الإدخال الصوتي.";
+"NSLocalNetworkUsageDescription" = "يتصل Nola بخوادم النماذج ومضيفي Nola على شبكتك المحلية عندما تختارهم.";

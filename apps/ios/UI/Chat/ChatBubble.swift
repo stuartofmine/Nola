@@ -75,7 +75,6 @@ extension EnvironmentValues {
     @Entry var iosSourceAllowsMessageEditing = true
     @Entry var iosHostScreenshotPinnedSHA256: String? = nil
     @Entry var iosChatImageRemoteHostContext: ChatRemoteHostImageContext? = nil
-    @Entry var iosCompactExpertReply = false
     @Entry var iosOpenAttachmentPreview: Binding<URL?>? = nil
 }
 
@@ -84,7 +83,6 @@ struct ChatBubble: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-    @Environment(\.iosCompactExpertReply) private var compactExpertReply
     @Environment(\.iosSourceAllowsMessageEditing) private var sourceAllowsEditing
     @Environment(\.iosOpenAttachmentPreview) private var openAttachmentInInspector
 
@@ -96,7 +94,6 @@ struct ChatBubble: View {
     var hasPendingUserQuestion = false
     // Each surface owns its decision controls. Only project their status here.
     var awaitingApproval = false
-    var assistantBubbleFill: Color? = nil
     var ownerIsRunning: Bool = false
     var surfaceInteractionsEnabled = true
     var readOnlyHistoryOwner: String?
@@ -132,7 +129,6 @@ struct ChatBubble: View {
     @State private var showsAllSources = false
     @State private var sourceDetails: ChatSourceReference?
 
-    private var expertHorizontalPadding: CGFloat { compactExpertReply ? 12 : 14 }
     private var canonicalMessageID: String { message.metadata["nola.canonicalMessageID"] ?? message.id.uuidString }
 
     var body: some View {
@@ -154,7 +150,7 @@ struct ChatBubble: View {
                         HStack(alignment: .center, spacing: 8) {
                             if let attribution = message.replyAttribution, !attribution.isDefaultNola {
                                 AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
-                            } else if assistantBubbleFill == nil {
+                            } else {
                                 AppleConversationSignature(botIdentity: botIdentity).accessibilityHidden(true)
                             }
                             if showsHeaderActivity {
@@ -436,7 +432,7 @@ struct ChatBubble: View {
                             attachmentCardButton(
                                 name: attachment.name, subtitle: attachment.detailLabel,
                                 iconName: attachment.iconName, iconBoxSize: 28, iconCornerRadius: 7,
-                                maxWidth: 360, trailingIcon: attachment.url == nil ? "exclamationmark.circle" : "chevron.right",
+                                maxWidth: 360, trailingIcon: attachment.url == nil ? "exclamationmark.circle" : "chevron.forward",
                                 disabled: attachment.url == nil
                             ) {
                                 if let url = attachment.url { openAttachmentPreview(url) }
@@ -639,21 +635,11 @@ struct ChatBubble: View {
     }
 
     private func answerText(_ text: String, streaming: Bool) -> some View {
-        let markdown = ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming, showsActivity: false,
-            conversationID: effectiveConversationIDString, fitsContent: assistantBubbleFill != nil)
-        return Group {
-            if let fill = assistantBubbleFill {
-                let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
-                markdown
-                    .padding(.horizontal, expertHorizontalPadding).padding(.vertical, 13)
-                    .background(shape.fill(fill))
-                    .overlay(shape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
-            } else {
-                markdown.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.assistant.answer")
+        ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming, showsActivity: false,
+            conversationID: effectiveConversationIDString)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.assistant.answer")
     }
 
     private func canonicalSurface(for part: IOSConversationProjectionV1.Part) -> some View {
@@ -744,7 +730,7 @@ struct ChatBubble: View {
             VStack(alignment: .leading, spacing: 8) {
                 ChatArtifactImagePreview(uri: attachment.uri, mimeType: attachment.mimeType, conversationID: effectiveConversationIDString, artifactID: attachment.attachmentID, altText: attachment.name)
                 if let previewURL {
-                    attachmentCardButton(name: attachment.name, subtitle: subtitle, iconName: iconName, iconBoxSize: 30, iconCornerRadius: 8, maxWidth: 380, trailingIcon: "chevron.right", disabled: false) {
+                    attachmentCardButton(name: attachment.name, subtitle: subtitle, iconName: iconName, iconBoxSize: 30, iconCornerRadius: 8, maxWidth: 380, trailingIcon: "chevron.forward", disabled: false) {
                         openAttachmentPreview(previewURL)
                     }
                 } else {
@@ -874,8 +860,8 @@ struct ChatBubble: View {
         .overlay(alignment: .topLeading) { copiedHint.padding(.leading, 4) }
     }
 
-    /// Only this device can replace a finished reply. In a chat of a paired computer the question
-    /// would be there twice, so only a reply that failed can be asked for again.
+    /// A chat whose owner is unknown cannot replace a finished reply: the question would be there
+    /// twice, so only a reply that failed can be asked for again.
     private var retry: (() -> Void)? {
         guard !ownerIsRunning, sourceAllowsEditing || ChatResponseStatusPolicy.terminalState(message.metadata) != nil else { return nil }
         return onRetry

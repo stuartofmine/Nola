@@ -1,26 +1,33 @@
 import { tick } from 'svelte';
+import { alongLine } from './direction';
 
-/** Roving focus and selection share the same path as a pointer click. */
+/** Arrow keys, Home and End choose a tab, along the same path as a pointer click. */
 export function navigateTabs(event: KeyboardEvent) {
-    if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
-    const button = event.currentTarget as HTMLButtonElement;
-    const tabs = Array.from(button.parentElement?.querySelectorAll<HTMLButtonElement>(':scope > button[role="tab"]:enabled') ?? []);
-    const index = tabs.indexOf(button);
-    if (index < 0) return;
-    let next: number;
-    switch (event.key) {
-        case 'Home': next = 0; break;
-        case 'End': next = tabs.length - 1; break;
-        case 'ArrowRight': next = (index + 1) % tabs.length; break;
-        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-        default: return;
-    }
+    if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing || event.defaultPrevented) return;
+    const tab = (event.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"]');
+    const list = tab?.closest('[role="tablist"]');
+    if (!tab || !list) return;
+    const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]:enabled'));
+    const upright = list.getAttribute('aria-orientation') === 'vertical';
+    const step = alongLine(event.key) || (upright ? Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp') : 0);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : step ? (tabs.indexOf(tab) + step + tabs.length) % tabs.length : undefined;
+    if (next === undefined) return;
     event.preventDefault();
-    tabs[next].focus();
-    tabs[next].click();
+    tabs[next].focus({ preventScroll: true });
+    if (tabs[next] !== tab) tabs[next].click();
+    revealTab(list, tabs[next]);
 }
 
-/** Present the active ARIA tab without duplicating the selection or assuming
+/** Scroll a row of tabs sideways until the whole tab can be seen. The page around it stays where it is. */
+export function revealTab(row: Element, tab: Element) {
+    const bounds = row.getBoundingClientRect(), item = tab.getBoundingClientRect();
+    if (item.left < bounds.left) row.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right) row.scrollLeft += item.right - bounds.right;
+}
+
+/** A row of tabs: its keys, and the highlight that moves to the active one.
+ * Present the active ARIA tab without duplicating the selection or assuming
  * equal label widths. When the whole page is cached offscreen the observer
  * remeasures it on return, without animating from an invisible position. */
 export function slideTabs(node: HTMLElement, selection: string | boolean) {
@@ -45,6 +52,7 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
         node.style.setProperty('--tab-height', height);
     }
 
+    node.addEventListener('keydown', navigateTabs);
     const observer = new ResizeObserver(() => measure(false));
     observer.observe(node);
     for (const item of node.children) observer.observe(item);
@@ -57,6 +65,7 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
         },
         destroy() {
             disposed = true;
+            node.removeEventListener('keydown', navigateTabs);
             observer.disconnect();
         },
     };

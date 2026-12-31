@@ -28,6 +28,8 @@ Apple 复用 Shared 协议与 SwiftUI 渲染；Android 使用现有 JNI，Web �
 
 ## 源提交前置条件
 
+> 2026-12-30 起客户端直接发送消息，不再读取此前置条件，也不冻结配置版本、父消息或模型。Host 在消息到达时使用会话自己的模型与历史；替换旧消息由 `replacement.latest_run_id` 校验。接口仅为旧版手机保留。
+
 `POST /api/mobile/chat/agent/v2/submission-frontier`：Bearer 配对鉴权，使用现有移动加密 JSON 信封。请求为 `SubmissionFrontierRequest`：
 
 | 字段 | 约束 |
@@ -63,24 +65,6 @@ Apple 复用 Shared 协议与 SwiftUI 渲染；Android 使用现有 JNI，Web �
 - 成功解密载荷为 `{source_host_id,conversation_id,result}`。read可返回read/not_found；select返回Core配置提交结果；create返回created/already_exists。客户端必须核对result状态，不能仅凭HTTP 200判断已修改。
 - 未认证401；格式错误422；源/配置无法确认409，code为 `conversation_selection_unconfirmed`。
 
-## 移动本地子任务 Application 命令
-
-以下为Application命令tag，不是独立HTTP路径；所有字段沿用当前Rust类型。
-
-| tag | 输入 | 输出与约束 |
-| --- | --- | --- |
-| load_mobile_task_wake_plan | now_ms | observed_at_ms、next_wake_at_ms、candidates；候选含task、父/子conversation、parent_invocation/config。远程复制投影不能授予本地执行权 |
-| admit_mobile_task_child | input: task_id、parent_conversation_id、worker、now_ms、lease_until_ms、candidate_config、current_tools | task/parent、attempt、cancellation_only、invocation、current。Core核对原冻结绑定；不是客户端自行创建child Run |
-| inspect_mobile_permission_request | 原HostRequestEnvelope、now_ms | 原已启动审批的展示事实；只接受同attempt/token/worker的已提交续租，不产生许可 |
-| recover_expired_run_deliveries | conversation_id、expected_run_id、host_invocation、interrupted_at、interrupted_at_ms | 核验原Run与Host调用后恢复到期delivery；不能抢有效lease |
-| prepare_run_effect_recovery | input: conversation_id、run_id、invocation_config_digest、now_ms | rebound_count、Core traces；重复准备不重复授权/执行 |
-
-current_tools是当前Host工具观测，Core按冻结child集合收窄，只允许合法receipt刷新；schema、权限和执行绑定不能扩大。原生foreground与embedded执行器应复用同一工具plan重验证。
-
-child pump启动及后继claim前复用恢复命令。Task lease与effect lease到期不同时不能漏恢复。已bound且持久cancel_requested的child可获cancellation_only准入：沿用原绑定推进取消及精确终态回执，不普通claim、不新增模型尝试，也不由Host直接伪造Task完成。
-
-退出页面、取消观察协程、Activity销毁及流关闭只detach本地观察/driver；用户显式停止才提交业务取消。取消已请求不等于外部效果已停止，必须等canonical终态及精确证明。
-
 ## 审批恢复与版本
 
 `PendingPermissionRedisplay`是Core恢复证据，不是用户Allow，也不是通用风险重试授权。只有恢复事务可在核对原不可变outbox摘要、未封存Run、当前checkpoint witness、原pending审批后使用；原请求可重示，新投递仍须新的合法owner，旧owner回答拒绝。
@@ -97,7 +81,7 @@ Task journal中的sealed是终态，只表示已封存，不自动表示成功�
 
 观察原Run使用原源Host/client/conversation/Run/assistant身份；封存后待处理outbox可清理，冷读身份从canonical terminal等持久记录取得。先同步message admission，再同步context usage、journal及精确terminal frontier；传输结束或HTTP ACK不解锁业务完成。
 
-`accept_remote_run_context_usage {source_host_id,record}`保留源完整记录及record_digest。外层snake_case不意味着嵌套payload也用snake_case：PromptCacheDiagnostic使用 `schemaVersion`、`identityStable`、`identitySha256` 等规范camelCase。Apple必须按DTO编码，不能让全局convertToSnakeCase改写嵌套协议；原键和摘要完整进入remote镜像。
+配对会话的上下文用量只有一个来源，就是执行会话的电脑。客户端用 journal 操作 `context_usage` 向电脑取记录，电脑的 Core 用 `local_run_context_usage {identity}` 现算，`usage.context` 是完整结果。客户端把记录原样交给 `accept_remote_run_context_usage {source_host_id,record}`，本机 Core 核对来源后按会话保存一份，较早的记录不会覆盖较新的。此后 `load_conversation_context_usage_v1` 和会话列表直接返回电脑的数字，客户端不自行估算。
 
 内容准备/接收以原记录顺序和摘要为准。另一个receiver已提交同一记录时，迟到page只有在完整header、源授权、前缀/结果/目标manifest全部核对后才能幂等确认；不重建stage，不忽略未知冲突，不推进到另一个Run。记录尚未提交时仍必须是精确next record。
 
@@ -118,63 +102,31 @@ Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响�
 
 ## 源码索引
 
-- HTTP：`apps/cli/src/web_parts/{routes,submission_frontier,paired_execution_selection}.rs`。
-- 类型/命令：`core/nola-domain/src/remote_submission.rs`、`core/nola-application/src/{application_command,mobile_delegation,effect_delivery}.rs`。
-- 恢复/存储：`core/nola-mobile-bindings/src/child_pump.rs`、`core/nola-store/src/{effect_deliveries,permission_source}.rs`、`core/nola-store/src/assistant_journal/receive_content.rs`。
-- 客户端：`shared/apple/Protocol/RemoteSubmissionIdentity.swift`、`apps/macos/Services/MacApplicationPort.swift`、Android `AndroidEmbeddedChildExecutor.kt`。
+- HTTP：`crates/nola-app/src/web_server.rs`、`crates/nola-app/src/web_server/{paired,chat_sse}.rs`。
+- 命令：`crates/nola-app/src/daemon.rs`、`crates/nola-app/src/daemon/{remote_submission,run_journal,remote_terminal,host_run,rooms}.rs`。
+- 存储：`crates/nola-store/src/db.rs`、`crates/nola-store/src/db/{remote,session_history}.rs`。
+- 客户端：`shared/apple/Protocol/RemoteSubmissionIdentity.swift`、`apps/macos/Services/MacApplicationPort.swift`、Android `ApplicationSubmissionJournal.kt`。
 
 历史验证范围见阶段归档（本地工作记录，不随仓库分发）。本页核对不重新激活归档任务或清空的待办。
 
 
-## 新原型共享查询与精确重发（当前实现，待统一验证）
+## 编辑已发送的提问
 
-| Application tag | 边界 |
-| --- | --- |
-| load_today_facts | 单一致读事务聚合本地普通会话、owned task及专家等待；独立全局recent、显式offset和queued分页；不授予恢复权 |
-| admit_expert_conversation_message | 单写事务准入父消息、完整专家manifest及全部child；同intent幂等、不同载荷冲突 |
-| load_expert_message_manifest | 读取精确父消息的完整集合与源发送见证；不以Room第一页或客户端当前选择替代 |
-| prepare_in_place_resend | 各客户端同会话回溯；原输入及后文退出有效投影，重建编辑点前的 Core 上下文；UUID intent 幂等，prepare 不表示模型已准入 |
-| prepare_edited_resend / prepare_edited_expert_resend | 核原消息与源配置见证，新建仅含编辑输入的目标；prepare结果不是已发送 |
-| load_prepared_edited_resend / load_prepared_expert_resend | 查询准确operation/目标的真实准入；组状态必须同一读事务 |
-| load_expert_child_instructions（仅可信 Host 私有操作） | 核当前 actor / Host、精确 child conversation / Run 和捕获来源后读取完整 typed 定义；不是旧资源授权的继承 |
+编辑后的提问在原会话里重发，三步都由 Core 决定：
 
-`agent_room` 新精确子查询 `submission {room_id,submission_id}` 是只读；不能用分页第一页证明原child不存在。admit/prepare/claim依旧是写用例。精确字段以Domain类型和`ApplicationCommand`为准，当前数据不匹配明确拒绝，不补旧字段或自动改写记录。
+1. 客户端调用 `prepare_in_place_resend {operation_id, conversation_id, message_id, expected_revision, expected_message_revision, edited_text, created_at_ms}`。Core 只保存这次编辑，不删除任何内容。同一个 `operation_id` 重复准备结果相同。
+2. 新一轮真正被接纳时，Core 在同一个写事务里删除被替换的轮次并写入新的提问。应用在这之前退出，原来的对话原样保留。
+3. 准备之后会话又有了新内容，或者这次编辑已经发送过，Core 拒绝启动，原对话不变。
 
-### 专家角色与精确推理偏好
+会话在配对电脑上时，准备结果带有 `replacement {from_run_id, latest_run_id}`。客户端随提交请求原样传给电脑，电脑按同一规则替换。电脑上的会话已经往后走时返回 409，代码为 `conversation_revision_conflict`。
 
-- `agent_room.role_templates` 为只读目录，返回 `version: 1`、`features` 及七种角色的 UUID、各语言名称、提示词、工具组合和关联 Skill。新编辑功能正向检查 `reasoning_effort`、`explicit_generation_reasoning`、`rejoin` 能力；旧 Host 不支持时明确拒绝新功能，不把新字段盲写到旧端。
-- 专家沿用 `selectedPromptTemplateID` 引用角色 UUID。Core 自己解析内置角色定义，客户端不需要声明这些 builtin 的正文；同 UUID 自定义模板或不一致的 Host 声明被拒绝，不能覆盖 Core 内容。捕获后沿现有 immutable prompt definition 与 child/Run 见证保留精确正文；更新目录不改变已捕获任务。
-- defaults 新增可选 `expertReasoningEffort`。缺省表示继承，解析具体模型后降低为该模型既有 `modelOverrides.reasoningPreference`；模型真实能力在 preview/准入时校验。精确选择优先旧粗档位，互斥项不会一起发出。
-- `RunGenerationOverrides.reasoning_selection` 是经过上述能力检查的可选扩展。缺省时旧 JSON 序列化保持不变；存在时由 Host 对其绑定档案再次解析，优先精确选择而不同时制造 `reasoning_tier`。既有三档请求仍按原契约处理。协议/ABI/数据库编号不因此重置，也不迁移或重写旧会话。
-- `agent_room.rejoin {input: JoinAgent}` 是显式写用例。CAS 核对 Room 与 Agent revision，核对真实 Run/提交终态，在同一事务新建上下文并替换当前 roster。维持已发布 Room 每 Agent 唯一的格式；旧 participant 身份保留在历史 manifest/context ownership 中，旧会话与消息不删除。最终写失败回滚新上下文，重试不能重复创建。
+## 会话里的专家
 
-可信Host私有 attestation 的唯一输入是 `{core_config,submission}`，证明后同一 submission 进入 Begin。C ABI为 `nola_core_application_attest_resend_host_policy`；普通 Renderer 命令JSON不能制造这个内部用例。Core共用typed组件校验，Store消费校验组件摘要和既有accepted-input digest；禁止证明后换正文、加入旧history或资源授权。私有模型重建材料不能通过通用product_settings读写/同步取得。
-
-Web使用现有Host HTTP：`GET /api/workspace/today`，`POST /api/chat/expert-messages/admit`、`POST /api/chat/edited-resend/prepare`、`POST /api/chat/edited-expert-resend/prepare`；会话下提供对应prepared/source精确读取。请求核expected_host_id/client_id，实际执行复用现有source-submission、tool-plan、journal与终态协议。Renderer不得提交Core config、证明、凭据、模型替代或旧上下文。
-
-`GET /api/chat/conversations/:id/workspace-review`只读当前可信本地Host工作区的有界Git状态及staged/unstaged diff；回包的`changes`是各端唯一的改动列表：`{count,added,removed,summary,groups:[{id,label,files}]}`，每个文件含`path/name/folder/from/mark/tone/state/note/added/removed/patch`，文字按`Accept-Language`给出，未跟踪的新文件在总预算内带内容（经临时索引读取，不动项目索引），合并冲突换算成对当前分支的普通diff。Web、Android只负责把`patch`分行显示；`review`字段留给旧客户端。`orchestration_diff`的`files`是同一格式；远程会话不获得本机同名路径读取。超时/超限是未完成读取，不是clean；没有新增Git提交/推送或虚构finding/gate接口。
-
-可信 Host 的 `readable_templates` 私有操作读取现 `prompt.templates`，用现 resource access 策略逐定义核 `ReadContent`；不自动认领缺 owner / 缺资源 revision 定义，也不把 metadata-only grant 当内容可读。宿主构造真实安装 / 已认证 principal；Web 固定现 Host 本地 principal，不接受浏览器任意指定 actor。返回当前 customTemplates 的 `{revision,templates:[{id,name}]}`，不返回正文、资源授权、模型证明或凭据。当前时间由 Rust 提供。内部 `ListReadableExpertTemplates` typed variant 不接受普通 Application JSON 反序列化。缺失目录返回空集合；格式错误、重复 UUID、冒充内建定义或超预算正文明确拒绝，不重建目录，不新建平行目录。
-
-`GET/HEAD /api/expert-prompt-templates`沿现Web localTrust/远程会话认证转发上述只读查询。专家管理仍通过`configure_agent`的directory/agent revision CAS保存`selectedPromptTemplateID`；实际发送时由Core在完整manifest准入事务内精确捕获定义正文。Apple内建模板不在此目录，不从缺失ID合成它们；Apple仍复用原共享模板服务提供内建定义。默认选项表示现继承语义，不能伪装显式None。未确认的专家编辑必须读到更高revision且完整目标定义一致才能确认成功，仅查到旧同ID不能丢弃编辑草稿。
-
-### 专家定义捕获的私有 Host 入口（当前实现，移动端真实任务续验中）
-
-上述专家 admit、prepare、manifest / prepared / child 正文读取均经 `HostExpertTemplateOperation`，不再暴露无身份的公共 Application JSON 入口。C ABI 为 `nola_core_application_expert_host_operation`，service 操作为 `host_expert_template_operation`，只有当前受信 native / server 工厂构造身份与内建定义。操作包括 `preview_capture`、`admit`、`prepare_edited_resend`、`load_manifest`、`load_prepared_resend`、`load_child_instructions`、`readable_templates`；没有旧 tag 别名。
-
-`preview_capture` 在一致读快照内复用正式准入的模型解析，返回 participant、context configuration revision、defaults、原 profile declaration，以及精确所选模型的 `client_model_presentation`（无则 null）；不写 receipt、reservation 或 Run。presentation 仅来自该 revision 的 context 配置，不扩大 AgentDefaults 可写字段，也不返回其它模型的指导。正式准入重新核精确 model profile ID / revision 与 context revision，再同事务授权捕获完整专家集合。Host 用户指导以真实 producer 的完整 typed definitions 显式登记；实际 Begin 必须与 managed 定义及该登记集合完全一致，不能用 ID 前缀豁免。
-
-私有捕获来源事实只证明当时合法取得的正文，不授予工具权限。保留定义的编辑重发要求当前可信 actor / Host 与精确原 witness；不得重采样当前模板替换旧定义，也不继承旧工具授权。Store 私有模型重建材料只返回 `expert_child` 事实，正文另走带身份与 exact Run 的私有查询。
-
-传输 `request_id` 独立于业务 submission / operation ID。未知结果保留原私有操作和相同 request ID，经同入口对账；只有匹配该 request ID 且解码成功的确定终态才能清除 pending intent。需要重开 owner 的错误由 `nola_protocol::command_outcome_requires_owner_reopen` 统一分类。拒绝后新的显式尝试使用新传输 ID，可重新评估当前权限；已提交请求重试仍返回原提交事实。
-
-service 与 embedded C ABI 复用 bootstrap `RuntimeOwnerGuard`：在原 writer mutex / 文件所有权仍持有时，先丢弃失败 composition，再打开同一个当前 Store。embedded 的多个 native handle / child pump 仍持同一 Arc，下一次获取 guard 可见新 owner；不能以单个 Swift / Kotlin handle free/open 冒充重开。重开失败保留 absent owner 并在下次获取时重试；不删除、转换或重建 Store。内存 Store 拒绝这种重开，避免换成空库。原 mutation 在 owner 不可用时维持未确认（service `Accepted`），不能生成业务拒绝后清掉原请求。真实 SQLite deferred-FK 提交失败、两个存活 native handle 的同请求恢复及一次提交、重开失败与内存拒绝均已有执行通过证据；完整界面与实际模型验收范围见当前验收审计（本地工作记录，不随仓库分发），不能由这些故障测试推断全平台 UI 已通过。
-
-会话 sparse overrides 到物理模型请求的转换已收至 `nola_application::model_profile_resolution::{session_override_request,profile_with_session_contract}`，CLI 直接复用。各 native 调用仍在审查，不能将此源码抽取记作全端 sparse override 执行已完成。
-
-新增 `resolve_effective_model_parameters` 只读 Application 查询的源码已接线，**尚待当前批编测与原生执行 caller 迁移**。输入严格区分 `current_conversation`（会话、配置 revision、预期 profile pin）与 `candidate_preview`（候选 profile pin、可选会话配置 pin）；同一一致读快照读取配置、模型目录与默认选择事实，复用上述纯解析函数。返回已验证的 profile、model key、原稀疏覆盖、独立展示字段和有效生成值；不返回 endpoint、credential reference 或完整 source_json。配置/profile 漂移或本机可核对的选择不一致明确拒绝。
-
-`mlx` / `llama.cpp` / `vllm` 目前返回 `local_baseline_unavailable`，源 Host 执行返回 `source_host_required`；不能将本机默认值冒充这些来源的权威参数。源 Host 未经本机核验时 `verified_model_profile` / `model_key` 为 null。本批不替换其已有发送能力；这些来源的 baseline 及平台 caller 尚未完成，不能以查询存在宣称所有来源已统一。专家私有 preview 的新必需字段 `effective_parameters` 使用同一解析器，原 `model_declaration.parameters` 保持原事实。详细约束见有效参数设计（本地工作记录，不随仓库分发）。
+- 专家由主对话委派执行。用户在输入框选择或提及专家时，请求携带 `expert_mentions`，Core 在组装这一轮的指令时加入专家说明，客户端不准备专家正文，也不单独发起专家运行。
+- `agent_room.role_templates` 返回内置角色目录，`agent_room.readable_templates` 返回自定义模板的 `{revision, templates: [{id, name}]}`，不含正文。
+- 专家通过 `selectedPromptTemplateID` 引用角色。Core 自行解析内置角色，自定义模板不能使用内置角色的 UUID。
+- `expertReasoningEffort` 为可选项，缺省表示继承。
+- `agent_room.rejoin` 更新一位旧成员。它核对 Room 与专家的版本，在同一事务建立新上下文并替换当前成员，旧记录保留为只读历史。
 
 ### 公开思考输出与请求控制
 

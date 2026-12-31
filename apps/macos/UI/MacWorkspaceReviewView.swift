@@ -511,7 +511,7 @@ struct MacWorkspaceReviewView: View {
             HStack(spacing: 6) {
                 Button { withAnimation(.easeInOut(duration: 0.14)) { isExpanded.wrappedValue.toggle() } } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 10)
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.forward").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 10)
                         Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                         Text(verbatim: "\(count)").font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary)
                             .padding(.horizontal, 5).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())

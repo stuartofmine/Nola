@@ -173,9 +173,7 @@ struct MacExtensionsCenterView: View {
         }
         .task(id: CatalogRequest(source: sourceFilter, refresh: refreshVersion)) {
             if workspaceURL == nil, sourceFilter != .connectedHost {
-                let resolved = await MacSecurityScopedBookmarkStore.shared.restoreWorkspaceAsync()
-                guard !Task.isCancelled else { return }
-                workspaceURL = resolved
+                workspaceURL = MacWorkspaceFolders.shared.defaultFolder
             }
             await load()
         }
@@ -316,7 +314,7 @@ struct MacExtensionsCenterView: View {
         Menu {
             Button {
                 Task {
-                    if let selected = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() {
+                    if let selected = await MacWorkspaceFolders.shared.chooseDefault() {
                         workspaceURL = selected
                         refresh()
                     }
@@ -1176,7 +1174,7 @@ private struct MacExtensionDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button(action: requestClose) { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)) }
+                Button(action: requestClose) { Image(systemName: "chevron.backward").font(.system(size: 12, weight: .semibold)) }
                     .macToolbarIcon().disabled(isSaving)
                     .help(macExtensionsText("mac.extensions.action.back", "Back")).accessibilityLabel(macExtensionsText("mac.extensions.action.back", "Back"))
                 Image(systemName: detailSymbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(detailTint)
@@ -1495,7 +1493,6 @@ private struct MacExtensionDetail: View {
             try await Task.detached(priority: .userInitiated) {
                 try MacBuiltInSkillRegistry.resetOverride(for: skillID, store: store)
                 try MacBuiltInSkillRegistry.synchronizeCatalog(store: store)
-                try MacBuiltInSkillRegistry.installTrustedRouter()
             }.value
             hasBuiltInOverride = false
             onSaved()

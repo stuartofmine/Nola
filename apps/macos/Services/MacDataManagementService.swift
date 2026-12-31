@@ -556,7 +556,7 @@ final class MacDataManagementService {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             MacDebugLoggingConfiguration.reset()
-            MacSecurityScopedBookmarkStore.shared.clearAllWorkspaces()
+            MacWorkspaceFolders.shared.forgetAll()
             try await LogFileStore.shared.clear()
             clearedSuccessfully = true
         } catch {

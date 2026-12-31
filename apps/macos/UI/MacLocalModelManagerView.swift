@@ -96,7 +96,7 @@ struct MacLocalModelManagerView: View {
                     VStack(spacing: 0) {
                         HStack {
                             Button { showsCompactDetail = false } label: {
-                                Label(mcText("Local Models"), systemImage: "chevron.left").foregroundStyle(Color("NolaTextPrimary"))
+                                Label(mcText("Local Models"), systemImage: "chevron.backward").foregroundStyle(Color("NolaTextPrimary"))
                             }
                             .buttonStyle(.plain).accessibilityIdentifier("local-model-back")
                             Spacer()

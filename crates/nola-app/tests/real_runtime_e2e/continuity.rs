@@ -883,3 +883,290 @@ fn real_openai_side_question_and_approved_history_by_id() {
         .error_for_status()
         .unwrap();
 }
+
+#[test]
+fn real_host_handoff_bot_conversation_mobile_e2e() {
+    use std::io::BufRead as _;
+    use std::sync::{Arc, Mutex};
+
+    let captured_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_for_server = Arc::clone(&captured_requests);
+    let mock_llm = tiny_http::Server::http("127.0.0.1:0").expect("bind mock llm");
+    let llm_port = mock_llm.server_addr().to_ip().unwrap().port();
+    std::thread::spawn(move || {
+        while let Ok(mut req) = mock_llm.recv() {
+            let mut body = String::new();
+            let _ = req.as_reader().read_to_string(&mut body);
+            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                captured_for_server.lock().unwrap().push(parsed);
+            }
+            let sse = concat!(
+                "data: {\"id\":\"chatcmpl-bot-handoff\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"HANDOFF_BOT_OK\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"chatcmpl-bot-handoff\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = tiny_http::Response::from_string(sse).with_header(
+                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..]).unwrap(),
+            );
+            let _ = req.respond(resp);
+        }
+    });
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let ws = home.join("work");
+    std::fs::create_dir_all(&ws).unwrap();
+    let db = home.join("bot-handoff.db");
+    let store = Store::open(&db).unwrap();
+    nola_app::config::bind_store_vault_path(&store, &home.join("vault.json")).unwrap();
+    let cfg: nola_app::config::AppliedConfig = serde_json::from_value(json!({
+        "llm": {
+            "default_model": { "connection": "mock", "model": "default-model" },
+            "connections": [{
+                "id": "mock",
+                "protocol": "chat_completions",
+                "endpoint": format!("http://127.0.0.1:{llm_port}/v1"),
+                "api_key": "sk-mock-handoff",
+                "models": [
+                    { "id": "default-model" },
+                    { "id": "bot-dedicated-model" }
+                ]
+            }]
+        }
+    }))
+    .unwrap();
+    nola_app::config::save_applied_config(&store, &cfg).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        ws.clone(),
+        Some(home.clone()),
+    ));
+    let call = |cmd: &str, args: Value| {
+        nola_app::daemon::dispatch_command(&store, &suite, cmd, &args).unwrap()
+    };
+
+    // Create a desktop Bot with default `mobile_accessible: false` and a dedicated model + soul marker.
+    let created_bot = call(
+        "bot_upsert",
+        json!({
+            "name": "桌面研究助手",
+            "model_override": "mock:bot-dedicated-model",
+            "enabled": true,
+            "mobile_accessible": false
+        }),
+    );
+    let bot_id = created_bot["bot"]["id"].as_str().unwrap().to_string();
+    let soul_marker = "BOT_SOUL_HANDOFF_MARKER_9472";
+    let existing_soul = call("bot_doc_read", json!({"bot_id": bot_id, "doc": "soul.md"}))["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        "bot_doc_write",
+        json!({
+            "bot_id": bot_id,
+            "doc": "soul.md",
+            "expected_content": existing_soul,
+            "content": format!("{existing_soul}\n- Always remember {soul_marker}\n")
+        }),
+    );
+    let conv_res = call("bot_conversation_create", json!({"bot_id": bot_id}));
+    let conv_id = conv_res["conversation_id"].as_str().unwrap().to_string();
+
+    // Start real HTTP `nola server` with an explicit access token so mobile relay ingress auth applies.
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_nola"));
+    cmd.args(["server", "--json", "--host", "127.0.0.1", "--port", "0"])
+        .env("NOLA_DB_PATH", &db)
+        .env("NOLA_PROJECT_ROOT", &ws)
+        .env("NOLA_CLI_PROJECT_ROOT", &ws)
+        .env("NOLA_VAULT_PATH", home.join("vault.json"))
+        .env("HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().expect("spawn real nola server");
+    let stdout = child.stdout.take().expect("server stdout");
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = String::new();
+    let handshake: Value = loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+            if v.get("origin").is_some() && v.get("access_token").is_some() {
+                break v;
+            }
+        }
+    };
+    let _guard = ChildGuard(child);
+    let base = handshake["origin"].as_str().unwrap().to_string();
+    let token = handshake["access_token"].as_str().unwrap().to_string();
+    let http = Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
+
+    // Helper: authenticated paired mobile request (relay ingress on loopback).
+    let mobile_req = |method: Method, path: &str| {
+        http.request(method, format!("{base}{path}"))
+            .bearer_auth(&token)
+            .header("X-Nola-Relay-Ingress", "1")
+            .header("Accept-Language", "zh-Hans")
+    };
+
+    // 1. Without handoff, mobile_accessible=false STILL blocks direct mobile Bots list, messages, and context.
+    let mobile_bots: Value = mobile_req(Method::GET, "/api/bots?mobile_only=true")
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(
+        !mobile_bots["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["id"] == bot_id),
+        "mobile_accessible=false Bot must remain hidden from mobile Bots directory"
+    );
+    let direct_msg = mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}/messages"))
+        .json(&json!({"content": "direct without handoff"}))
+        .send()
+        .unwrap();
+    assert_eq!(direct_msg.status().as_u16(), 403);
+    let direct_ctx = mobile_req(Method::GET, &format!("/api/bots/context/latest?conversation_id={conv_id}"))
+        .send()
+        .unwrap();
+    assert_eq!(direct_ctx.status().as_u16(), 403);
+
+    // 2. Handoff directory exposes botId, botName, and botEnabled for the host Bot conversation.
+    let dir: Value = mobile_req(Method::POST, "/api/chat/conversations")
+        .json(&json!({"operation": "list", "handoff_only": true}))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let host_id = dir["source_host_id"].as_str().unwrap().to_string();
+    let bot_row = dir["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == conv_id)
+        .expect("bot conversation in handoff directory");
+    assert_eq!(bot_row["botId"], bot_id);
+    assert_eq!(bot_row["botName"], "桌面研究助手");
+    assert_eq!(bot_row["botEnabled"], true);
+
+    // 3. Acquire handoff lease and send a message from paired mobile — must succeed with Bot soul + model!
+    let handoff_key = nola_types::new_id();
+    mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}/handoff"))
+        .header(KEY, &handoff_key)
+        .json(&json!({"action": "acquire", "expected_host_id": host_id}))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let sse_resp = mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}/messages"))
+        .header(KEY, &handoff_key)
+        .header("Accept", "text/event-stream")
+        .json(&json!({
+            "content": "请汇报你的身份",
+            "conversationId": conv_id,
+            "execution_backend": "nola",
+            "expected_host_id": host_id,
+            "stream": true
+        }))
+        .send()
+        .unwrap();
+    let sse_status = sse_resp.status().as_u16();
+    let sse_text = sse_resp.text().unwrap();
+    assert_eq!(sse_status, 200, "handoff mobile turn on host Bot must succeed: {sse_text}");
+    assert!(sse_text.contains("HANDOFF_BOT_OK"), "missing streamed bot reply: {sse_text}");
+
+    let reqs = captured_requests.lock().unwrap();
+    assert!(!reqs.is_empty(), "mock LLM must receive request");
+    assert_eq!(reqs[0]["model"].as_str(), Some("bot-dedicated-model"));
+    assert!(
+        reqs[0].to_string().contains(soul_marker),
+        "handed-off Bot turn must inject Bot soul.md into LLM request"
+    );
+    drop(reqs);
+
+    // Handoff holder can also inspect Bot context diagnostics.
+    let handoff_ctx = mobile_req(Method::GET, &format!("/api/bots/context/latest?conversation_id={conv_id}"))
+        .header(KEY, &handoff_key)
+        .send()
+        .unwrap();
+    assert_eq!(handoff_ctx.status().as_u16(), 200);
+
+    // 4. Pause the Bot: directory reflects botEnabled=false, prepare AND messages both reject with 403 bot_paused (localized!).
+    call(
+        "bot_upsert",
+        json!({"id": bot_id, "name": "桌面研究助手", "enabled": false}),
+    );
+    let paused_dir: Value = mobile_req(Method::POST, "/api/chat/conversations")
+        .json(&json!({"operation": "list", "handoff_only": true}))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .unwrap();
+    let paused_row = paused_dir["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == conv_id)
+        .unwrap();
+    assert_eq!(paused_row["botEnabled"], false);
+
+    let sub_id = nola_types::new_id();
+    let prepare_paused = mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}"))
+        .header(KEY, &handoff_key)
+        .json(&json!({
+            "operation": "prepare",
+            "expected_host_id": host_id,
+            "identity": {
+                "source_host_id": host_id,
+                "conversation_id": conv_id,
+                "submission_id": sub_id,
+                "client_id": "android-test",
+                "user_message_id": sub_id,
+                "assistant_message_id": format!("{sub_id}:assistant")
+            },
+            "request": {"content": "hello paused"}
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(prepare_paused.status().as_u16(), 403);
+    let prepare_body: Value = prepare_paused.json().unwrap();
+    assert_eq!(prepare_body["error"], "bot_paused");
+    assert!(
+        prepare_body["message"].as_str().unwrap_or_default().contains("暂停"),
+        "expected zh-Hans localized pause message, got: {prepare_body}"
+    );
+    // Verify no stuck Prepared receipt was persisted.
+    assert!(store
+        .get_kv(&format!("remote_sub_server_receipt:{conv_id}:{sub_id}"))
+        .unwrap()
+        .is_none());
+
+    let msg_paused = mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}/messages"))
+        .header(KEY, &handoff_key)
+        .json(&json!({"content": "hello paused", "expected_host_id": host_id}))
+        .send()
+        .unwrap();
+    assert_eq!(msg_paused.status().as_u16(), 403);
+    let msg_paused_body: Value = msg_paused.json().unwrap();
+    assert_eq!(msg_paused_body["error"], "bot_paused");
+    assert!(msg_paused_body["message"].as_str().unwrap_or_default().contains("暂停"));
+
+    // 5. Release handoff cleanly.
+    mobile_req(Method::POST, &format!("/api/chat/conversations/{conv_id}/handoff"))
+        .header(KEY, &handoff_key)
+        .json(&json!({"action": "release", "expected_host_id": host_id}))
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}

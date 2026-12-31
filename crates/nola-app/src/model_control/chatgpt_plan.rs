@@ -985,7 +985,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 connection_id:source.to_owned(), endpoint:endpoint_url.into(), protocol,
                 model, api_key:account.access, context_window, compact_threshold_tokens:None,
                 max_output_tokens:None, temperature:None, top_p:None, top_k:None,
-                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key), headers: Default::default(), data_tier,
+                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key), headers: Default::default(), data_tier, generation: Default::default(),
             });
         }
     }
@@ -1017,7 +1017,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 reasoning_effort: None,
                 prompt_cache_key: Some(cache_key),
                 headers: Default::default(),
-                data_tier,
+                data_tier, generation: Default::default(),
             };
             crate::config::ensure_fresh_route_credentials(store, &mut route);
             return Ok(route);

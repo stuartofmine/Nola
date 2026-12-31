@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">思考の強さ</string>
-    <string name="reasoning_effort_automatic">プロバイダーの既定値</string>
+    <string name="reasoning_effort_automatic">既定</string>
     <string name="reasoning_effort_none">なし</string>
     <string name="reasoning_effort_minimal">最小</string>
     <string name="reasoning_effort_low">低</string>

@@ -53,7 +53,7 @@
 {/if}
 
 <style>
-    .diff-head { display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; min-height: 40px; padding: 3px 8px 3px 14px; border-bottom: 1px solid var(--row-divider); }
+    .diff-head { display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; min-height: 40px; padding-block: 3px; padding-inline: 14px 8px; border-bottom: 1px solid var(--row-divider); }
     .diff-path { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
     .tools { display: flex; flex: none; margin-inline-start: auto; }
     .diff-tool-btn {

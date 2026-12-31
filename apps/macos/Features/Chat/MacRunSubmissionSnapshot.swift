@@ -1,7 +1,7 @@
 import Foundation
 
 /// Immutable user intent captured on the sending actor before preparation
-/// yields. Resource authorization is revalidated, not granted by this value.
+/// yields.
 struct MacRunSubmissionSnapshot {
     let conversation: MacConversation
     let submissionID: String
@@ -15,10 +15,9 @@ struct MacRunSubmissionSnapshot {
     let contextComponents: [MacCoreContextComponent]
     let platformSelection: MacPlatformContextSelection
     let webSelection: MacWebSourceContextSelection?
-    var workspaceSelection: MacSecurityScopedBookmarkStore.SubmissionSelection
-    let externalSessionID: String?
+    /// Nil means the chat's own private folder.
+    let workspaceURL: URL?
     let remoteTarget: MacRemoteSubmissionTarget?
-    let expectedParentMessageID: String?
     var queuedUserCommandID: String? = nil
     var queuedMessageID: String? = nil
     var canonicalUserMessageID: String? = nil

@@ -13,7 +13,7 @@
 ```sh
 NOLA_E2E_OPENAI=1 cargo test --jobs 1 --locked -p nola-app --test real_runtime_e2e -- --ignored --exact --test-threads=1 tool_activity::real_tool_activity_order_and_history worker_dialogue::real_coordinator_resumes_worker_question < /dev/null
 python3 scripts/e2e/mac_activity_openai.py --openai --evidence build/e2e-evidence/mac-activity
-NOLA_E2E_OPENAI=1 node --test --test-concurrency=1 --test-name-pattern='live command activity|parallel file activity|slash now and text-only|another client removing|stopping a local command|queue ownership on|live questions across conversations|different host run during reconnect|single new-chat click|rapid new chats|permission controls across|real worker clarification|conversation-scoped quotes|automatic context compaction' apps/web/tests/real_browser_e2e.mjs
+NOLA_E2E_OPENAI=1 node --test --test-concurrency=1 --test-name-pattern='live command activity|parallel file activity|slash now and text-only|another client removing|stopping a local command|queue ownership on|queue that goes on during|live questions across conversations|different host run during reconnect|single new-chat click|rapid new chats|permission controls across|real worker clarification|conversation-scoped quotes|automatic context compaction' apps/web/tests/real_browser_e2e.mjs
 python3 scripts/run_mobile_real_scenario_e2e.py --android-openai-queue
 python3 scripts/real_worker_questions_e2e.py --openai
 python3 scripts/real_worker_questions_e2e.py --openai --relay

@@ -305,7 +305,7 @@ private struct IOSHostConversationDirectory: View {
                     Text(verbatim: title).font(.body.weight(.semibold)).lineLimit(2)
                     Spacer(minLength: 0)
                     if let date = row.changedAt {
-                        Text(date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                        AppleRelativeTime(date: date)
                             .font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(1).layoutPriority(1)
                     }
@@ -487,6 +487,14 @@ struct IOSHostHandoffSurface: View {
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
     private var timelineConversationID: UUID { UUID(uuidString: row.id) ?? IOSHostHandoffSession.liveID(row.id) }
+    private var handoffBotIdentity: AppleBotReplyIdentity? {
+        guard let name = row.botName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return AppleBotReplyIdentity(id: row.botId ?? row.id, name: name, avatarColor: nil)
+    }
+    private var headerTitle: String {
+        if let bot = handoffBotIdentity { return "\(bot.name) · \(hostName)" }
+        return hostName
+    }
     private var reviewing: Bool {
         !autoAcquire && !session.active && !session.starting && !session.releasing && session.failure == nil
     }
@@ -508,7 +516,7 @@ struct IOSHostHandoffSurface: View {
 
     private var unifiedTopBar: some View {
         ChatTopBarHandoffHeader(
-            hostName: hostName,
+            hostName: headerTitle,
             statusDotColor: statusDotColor,
             backLabel: session.active ? copy("release") : L10n.chatTitle,
             backIdentifier: reviewing ? "chat.handoff.cancel" : "chat.handoff.release",
@@ -757,6 +765,7 @@ struct IOSHostHandoffSurface: View {
                 session.draft = existing.isEmpty ? "\(quoted)\n\n" : "\(session.draft)\n\n\(quoted)\n\n"
                 focused = true
             },
+            botIdentity: handoffBotIdentity,
             readOnlyHistoryOwner: row.id,
             surfaceInteractionsEnabled: false,
             awaitingApprovalOverride: session.pending?.kind == "approval",
@@ -830,7 +839,7 @@ struct IOSHostHandoffSurface: View {
                 placeholderText: String(
                     format: NSLocalizedString("chat.composer.placeholder_host", value: "Message %@…",
                         comment: "Composer placeholder when connected to a remote host"),
-                    hostName
+                    handoffBotIdentity?.name ?? hostName
                 ),
                 accessibilityPrefix: "chat.handoff",
                 accessControl: EmptyView()

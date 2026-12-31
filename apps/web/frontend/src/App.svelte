@@ -68,7 +68,7 @@
     // same section as the selected bottom tab, including after a refresh.
     function defaultParent() {
         if (viewportWidth > 760) return '/chat';
-        if (path === '/plugin' || path === '/plugin-page') return '/capabilities?tab=plugins';
+        if (path === '/plugin' || path === '/plugin-page') return '/settings';
         if (path === '/automation-session') return '/scheduled-actions';
         if (inConnections) return modelsHref;
         if (inWorkspace) return '/activity';
@@ -550,7 +550,8 @@
             <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
         {/if}
         <div class="management-nav-links">
-            {#if $desktopPluginCatalog.pages.length}
+            <!-- A phone lists them in Settings, where there is room for their names. -->
+            {#if viewportWidth > 760 && $desktopPluginCatalog.pages.length}
                 <nav class="management-plugin-links" aria-label={t($locale, 'plugin.pages')}>
                     {#each $desktopPluginCatalog.pages as pluginPage (pluginPage.id)}
                         <a
@@ -566,8 +567,10 @@
                 <a href="/chat">{t($locale, 'chatInspector.list.conversations')}</a>
             {/if}
             {#if $unreadNotificationCount > 0}
-                <a href="/activity" class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
-                    {$unreadNotificationCount}
+                <a href="/activity" class="notif-unread" data-testid="notification-unread-badge"
+                    aria-label={`${t($locale, 'settings.notifications.inboxTitle')} · ${t($locale, 'settings.notifications.filterUnread')} ${$unreadNotificationCount}`}>
+                    <PrototypeIcon name={conceptIcons.notifications} size={19} />
+                    <span>{$unreadNotificationCount > 99 ? '99+' : $unreadNotificationCount}</span>
                 </a>
             {/if}
             <VerifyNodesStatusIndicator />
@@ -608,7 +611,7 @@
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar {
             display: flex; align-items: center; justify-content: space-between;
-            padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter) - 10px) 0 var(--mobile-gutter);
+            padding-block: calc(4px + env(safe-area-inset-top, 0px)) 0; padding-inline: var(--mobile-gutter) calc(var(--mobile-gutter) - 10px);
         }
         .mobile-brand-actions { display:flex; align-items:center; gap:0; }
         .mobile-brand-bar a { display:flex; align-items:center; gap:8px; min-height:44px; color:var(--content); }
@@ -653,7 +656,7 @@
             flex: none;
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
-            margin: 12px max(14px, env(safe-area-inset-right, 0px)) var(--nav-bottom) max(14px, env(safe-area-inset-left, 0px));
+            margin-block: 12px var(--nav-bottom); margin-inline: max(14px, env(safe-area-inset-left, 0px)) max(14px, env(safe-area-inset-right, 0px));
             gap: 2px;
             padding: 5px;
             border-radius: 999px;
@@ -704,21 +707,10 @@
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
-    .notif-unread-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 20px;
-        height: 20px;
-        min-height: 20px !important;
-        padding: 0 6px;
-        border-radius: 999px;
-        background: var(--accent);
-        color: var(--on-accent) !important;
-        font-size: var(--text-caption) !important;
-        font-weight: 700;
-        line-height: 1;
-        text-decoration: none;
+    .management-navigation .notif-unread { position: relative; justify-content: center; min-width: 40px; color: var(--content); }
+    .notif-unread span {
+        position: absolute; inset: 5px auto auto 52%; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+        background: var(--accent); color: var(--on-accent); font-size: var(--text-micro); font-weight: 700; line-height: 1;
     }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -729,7 +721,7 @@
         .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -6px; padding-inline: 0 12px; color: var(--content); font-size: var(--text-body); font-weight: 500; }
         /* An open Bot or expert has its own way back to the list. */
         .management-shell:has(:global(.bot-mgr.showing-detail), :global(.capability-panel:not([hidden]) .mgr-standalone.showing-detail)) > .management-navigation { display: none; }
-        .management-navigation { padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter, 16px) - 10px) 0 var(--mobile-gutter, 16px); border-bottom: 0; }
+        .management-navigation { padding-block: calc(4px + env(safe-area-inset-top, 0px)) 0; padding-inline: var(--mobile-gutter, 16px) calc(var(--mobile-gutter, 16px) - 10px); border-bottom: 0; }
         .management-navigation > button:active { background: var(--control-active-bg); }
     }
     .management-navigation a { text-decoration: none; font-size: .875rem; }

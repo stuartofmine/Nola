@@ -118,15 +118,13 @@
         </button>
         <div class="interactive-actions-right">
             {#if allowSessionGrant}
-                <button
-                    type="button"
-                    class="choice-action-btn"
-                    disabled={submitting}
-                    onclick={() => ondecision(suggestedPrefix ? 'allow_always' : 'allow_session')}
-                >
-                    {suggestedPrefix
-                        ? t($locale, 'chatPermission.allowAlwaysPrefix', { prefix: suggestedPrefix })
-                        : t($locale, 'chatPermission.allowConversation')}
+                {#if suggestedPrefix}
+                    <button type="button" class="choice-action-btn always" disabled={submitting} onclick={() => ondecision('allow_always')}>
+                        {t($locale, 'chatPermission.allowAlwaysPrefix', { prefix: suggestedPrefix })}
+                    </button>
+                {/if}
+                <button type="button" class="choice-action-btn" disabled={submitting} onclick={() => ondecision('allow_session')}>
+                    {t($locale, 'chatPermission.allowConversation')}
                 </button>
             {/if}
             <button
@@ -225,7 +223,7 @@
         display: flex;
         align-items: flex-start;
         gap: 8px;
-        padding: 5px 6px 5px 12px;
+        padding-block: 5px; padding-inline: 12px 6px;
         border-radius: 9px;
         background: var(--panel);
         border: 1px solid var(--border);
@@ -341,6 +339,10 @@
         .permission-raw-details { padding-block: 0; }
         .permission-raw-details summary, .permission-footer button { min-block-size: 44px; }
         .permission-footer button { padding-inline: 12px; }
+        /* The widest answer gets a line of its own below the others. */
+        .interactive-actions-right { display: contents; }
+        .permission-footer .danger-outline { margin-inline-end: auto; }
+        .choice-action-btn.always { flex-basis: 100%; order: 1; }
         .permission-target { padding-block: 0; }
         .permission-target code, .permission-target-prefix { padding-block: 11px; }
     }

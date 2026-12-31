@@ -4451,6 +4451,22 @@
       "it": "Elenca dispositivi di esecuzione",
       "hi": "निष्पादन डिवाइस की सूची दिखाएँ",
       "id": "Daftar perangkat eksekusi"
+    },
+    "bot_memory_write": {
+      "en": "Update Bot memory",
+      "zh-Hans": "更新 Bot 记忆",
+      "zh-Hant": "更新 Bot 記憶",
+      "de": "Bot-Erinnerungen aktualisieren",
+      "es": "Actualizar la memoria del Bot",
+      "fr": "Mettre à jour la mémoire du Bot",
+      "ja": "Bot の記憶を更新",
+      "ko": "봇 메모리 업데이트",
+      "ru": "Обновить память бота",
+      "pt-BR": "Atualizar a memória do Bot",
+      "ar": "تحديث ذاكرة Bot",
+      "it": "Aggiorna la memoria del Bot",
+      "hi": "Bot की मेमोरी अपडेट करें",
+      "id": "Perbarui memori Bot"
     }
   }
 }

@@ -1,17 +1,13 @@
 /* Français */
-"room.title" = "Discussions d’agents";
 "room.members" = "Membres";
-"room.remove" = "Retirer";
 "room.create_agent" = "Créer un expert";
 "room.agent_name" = "Nom de l’expert";
 "room.create" = "Créer une discussion";
 "room.name" = "Nom de la discussion";
 "room.done" = "Terminé";
 "room.select_model" = "Sélectionnez d’abord un modèle API ou local précis.";
-"room.sent_to" = "Vous → %@";
 
 /* Général */
-"app.name" = "Nola";
 "chat.context.metric.occupancy_unknown" = "Aucune utilisation du contexte confirmée";
 "chat.context.metric.cache_hit_rate" = "Taux de succès du cache de la conversation";
 "chat.context.metric.cache_reported" = "Requêtes rapportées";
@@ -52,16 +48,8 @@
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "Température";
 "model.parameters.save" = "Enregistrer les paramètres";
-"model.parameters.length_label" = "Longueur";
 
 /* Auto-added missing keys (copied from en) - MT: reviewed and translated */
-"chat.state.idle" = "Prêt";
-"chat.state.loading_local" = "Chargement du modèle local...";
-"chat.state.processing_local" = "Traitement avec le modèle local...";
-"chat.state.processing_cloud" = "Traitement avec le modèle cloud...";
-"chat.state.streaming_format" = "Traitement (%d%%)";
-"chat.state.error_format" = "Erreur: %1$@";
-"chat.state.completed" = "Terminé";
 "datasource.contacts.subtitle" = "Anniversaires et contacts importants";
 "datasource.calendars.subtitle" = "Événements et réunions";
 "datasource.reminders.subtitle" = "Tâches à faire";
@@ -81,7 +69,6 @@
 "urlsources.format.auto_detect" = "Auto";
 "urlsources.data_type.title" = "Format des données";
 "urlsources.data_type.will_detect" = "Sera détecté automatiquement lors de la validation";
-"urlsources.data_type.will_use_format" = "Sera analysé en %1$@";
 "urlsources.section.validation" = "Validation de la source";
 "urlsources.validation.ready_note" = "Prêt. Vous pouvez enregistrer et utiliser.";
 "urlsources.validation.failure_note" = "Vérifiez l’URL ou la connexion réseau.";
@@ -103,9 +90,7 @@
 "data_source_detail.permission_alert.title" = "Autorisation requise";
 "data_source_detail.permission_alert.message_format" = "L’accès à %1$@ est requis.";
 "data_source_detail.error_alert.title" = "Erreur";
-"data_source_detail.error.fetch_failed_format" = "Échec de récupération des données : %1$@";
 "data_source_detail.stat.permission_status" = "Autorisation";
-"data_source_detail.last_updated_prefix_format" = "Dernière mise à jour : %1$@";
 "health.dashboard.today" = "Aujourd’hui";
 "health.dashboard.steps" = "Pas";
 "health.dashboard.distance" = "Distance";
@@ -141,19 +126,11 @@
 "health.dashboard.unit.min" = "min";
 "health.dashboard.error.unavailable" = "Les données Santé ne sont pas disponibles sur cet appareil.";
 "permission.status.not_requested" = "Non demandé";
-"chat.attachment.extraction.docx" = "Texte DOCX";
 "chat.attachment.image_reference" = "Image jointe pour analyse visuelle.";
 "chat.attachment.extraction.image" = "Image";
 "chat.attachment.extraction.local_text" = "Texte local";
 "chat.attachment.extraction.web_host" = "Analyseur de l’hôte";
-"chat.attachment.extraction.unavailable" = "Texte indisponible";
-"chat.attachment.extraction.pdf_ocr" = "Texte PDF + OCR";
-"chat.attachment.extraction.pdf_text" = "Texte PDF";
-"chat.attachment.warning.web_host_failed" = "Échec de l’analyse par l’hôte : %@";
-"chat.attachment.warning.web_host_required" = "Ce format nécessite un hôte connecté pour extraire le texte.";
 "chat.attachment.warning.ocr_page_limit" = "%d pages numérisées n’ont pas été traitées par OCR.";
-"chat.attachment.warning.pdf_page_limit" = "%d pages PDF n’ont pas été traitées.";
-"chat.attachment.warning.no_pdf_text" = "Aucun texte lisible n’a été trouvé dans ce PDF.";
 "chat.attachment.warning.text_truncated" = "Le texte extrait a été raccourci pour tenir dans le contexte de la conversation.";
 "chat.attachment.error.not_regular" = "L’élément sélectionné n’est pas un fichier ordinaire.";
 "chat.attachment.error.file_too_large_format" = "Le fichier dépasse la limite de pièce jointe de %d Mo.";
@@ -161,14 +138,6 @@
 "chat.attachment.error.invalid_pdf" = "Impossible d’ouvrir le PDF.";
 "chat.attachment.error.unreadable_text" = "Le fichier ne contient aucun texte lisible.";
 "chat.attachment.error.image_normalization_failed" = "Impossible de préparer l’image pour l’envoi.";
-"office.docx.error.invalid_archive" = "L’archive DOCX est invalide.";
-"office.docx.error.missing_body" = "Le corps du document DOCX est absent.";
-"office.docx.error.encrypted" = "Les DOCX chiffrés ne peuvent pas être analysés localement.";
-"office.docx.error.unsupported_compression" = "Le DOCX utilise une compression non prise en charge.";
-"office.docx.error.decompression_failed" = "Impossible de décompresser le contenu DOCX.";
-"office.docx.error.part_too_large" = "Une partie du document DOCX est trop volumineuse.";
-"office.docx.error.invalid_xml" = "Le XML du DOCX est invalide.";
-"office.docx.error.no_text" = "Aucun texte lisible n’a été trouvé dans ce DOCX.";
 "relative.just_now" = "à l’instant";
 "relative.minutes_ago" = "il y a %d minutes";
 "relative.hours_ago" = "il y a %d heures";
@@ -230,20 +199,6 @@
 "home.feature.health.subtitle" = "Pas, sommeil, fréquence cardiaque, entraînements agrégés";
 "model.status.downloading" = "Téléchargement des fichiers du modèle…";
 "history.details.title" = "Détails de l’historique";
-"prompt.templates.section.current" = "Actuel";
-"prompt.templates.section.builtin_count" = "Intégrés · %@";
-"prompt.templates.section.custom" = "Personnalisés";
-"prompt.templates.section.custom_detail" = "Vos modèles peuvent être modifiés, dupliqués ou supprimés.";
-"prompt.templates.search" = "Rechercher des modèles";
-"prompt.templates.add" = "Ajouter un modèle";
-"prompt.templates.empty.title" = "Aucun modèle pour le moment";
-"prompt.templates.empty.message" = "Créez des instructions réutilisables pour vos tâches fréquentes.";
-"prompt.templates.search.empty.title" = "Aucun modèle correspondant";
-"prompt.templates.search.empty.message" = "Essayez un autre nom, une autre description, langue ou instruction.";
-"prompt.templates.search.clear" = "Effacer la recherche";
-"prompt.templates.delete.title" = "Supprimer le modèle de prompt ?";
-"prompt.templates.delete.detail" = "Cette action est irréversible.";
-"prompt.templates.selected" = "Sélectionné";
 "common.preview" = "Aperçu";
 "common.edit" = "Modifier";
 "common.copy" = "Copier";
@@ -251,11 +206,7 @@
 "model.picker.search" = "Rechercher des modèles";
 "common.delete" = "Supprimer";
 "common.save" = "Enregistrer";
-"prompt.content.title" = "Contenu du prompt";
-"prompt.template.new_title" = "Nouveau modèle";
-"prompt.template.edit_title" = "Modifier le modèle";
 "common.name" = "Nom";
-"common.description" = "Description";
 "settings.local_data_size" = "Taille des données locales";
 "chat.title" = "Chat";
 "chat.conversation.default_title" = "Conversation";
@@ -269,7 +220,6 @@
 "chat.empty.subtitle" = "Posez une question ou dites-moi ce dont vous voulez vous souvenir";
 "chat.input.placeholder" = "Écrire un message…";
 "chat.send" = "Envoyer";
-"chat.clear.action" = "Effacer";
 "data_sources.title" = "Sources de données";
 "common.back" = "Retour";
 "model.delete.confirm_single" = "Voulez-vous vraiment supprimer \\\"%1$@\\\" ? Vous devrez le retélécharger pour l’utiliser à nouveau.";
@@ -287,21 +237,12 @@
 "notification.marked.handled" = "Marqué comme traité";
 "notification.cancelled" = "Notification annulée";
 "notification.undo" = "Annuler";
-"prompt.current" = "Modèle actuel";
-"prompt.builtin" = "Modèles intégrés";
-"prompt.variables" = "Variables disponibles :";
 "prompt.use" = "Utiliser";
-"prompt.view" = "Afficher";
-"prompt.save_as_template" = "Enregistrer comme modèle";
-"prompt.estimate.tokens" = "~ %d jetons";
-"prompt.warning" = "Avertissement";
-"prompt.basic.info" = "Informations de base";
 "prompt.title" = "Modèles de prompts";
 "timeline.added_time" = "Heure ajoutée";
 "timeline.scheduled_notification" = "Notification planifiée";
 "notification.notes.title" = "Remarques";
 "chat.ai_thinking" = "L’IA réfléchit…";
-"chat.thinking.short" = "Processus de réflexion";
 "chat.thinking.process" = "Processus de réflexion";
 "model.no_available.title" = "Choisissez comment discuter";
 
@@ -322,15 +263,12 @@
 "settings.logs.reload" = "Recharger";
 "settings.logs.empty.title" = "Aucun journal";
 "settings.logs.empty.description" = "Les journaux apparaîtront ici après quelques actions de l’app.";
-"settings.logs.footer.size_format" = "Taille : %@";
-"settings.section.data_sources" = "Sources de données";
 "settings.data_source.contacts" = "Contacts";
 "settings.data_source.calendars" = "Calendriers";
 "settings.data_source.reminders" = "Rappels";
 "settings.section.data_management" = "Données & Export";
 "settings.export_data" = "Exporter les données";
 "settings.clear_all_data" = "Effacer toutes les données";
-"error.network.unauthorized" = "Non autorisé (401).";
 "error.no_data" = "Aucune donnée disponible.";
 "alert.title" = "Alerte";
 "model.management.title" = "Gestion des modèles";
@@ -342,8 +280,6 @@
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "Certaines sources ont échoué";
 
-"medication.title" = "Recherche de médicaments";
-"medication.not_found" = "Aucun médicament trouvé";
 
 "model.cloud" = "Nuage";
 "model.preset" = "Préréglage";
@@ -361,7 +297,6 @@
 "settings.clear_all_data.warning" = "Cela supprimera définitivement toutes les données locales.";
 
 /* Scheduled Actions */
-"scheduled_actions.title" = "Actions planifiées";
 "scheduled_actions.overview.last_run" = "Dernière";
 "scheduled_actions.overview.status.ok" = "D'ACCORD";
 "scheduled_actions.overview.status.partial" = "Partiel";
@@ -369,7 +304,6 @@
 "scheduled_actions.overview.status.failed" = "Échec";
 "scheduled_actions.run_now" = "Exécuter maintenant";
 "scheduled_actions.running" = "En cours…";
-"scheduled_actions.run_now.completed" = "Exécution terminée";
 "scheduled_actions.runs.title" = "Exécutions";
 "scheduled_actions.runs.empty" = "Aucun enregistrement d’exécution pour l’instant.";
 
@@ -421,11 +355,9 @@
 /* Added: full translations for missing keys */
 "common.confirm" = "Confirmer";
 
-"history.processing_info.title" = "Infos de traitement";
 
 "home.data_source.local_storage" = "Données stockées sur l’appareil";
 "home.data_source.privacy_description" = "Nola combine les sources de données autorisées pour produire le résumé et les suggestions du jour. Par défaut, les données sont traitées et stockées sur l’appareil lorsque c’est possible.";
-"home.priority.percent_format" = "%d%%";
 
 "mlx.test.logs_title" = "Journaux";
 "mlx.test.params_title" = "Paramètres d’inférence";
@@ -492,16 +424,9 @@
 "autogen.NotificationDetailView.ec7b537e" = "Tâche personnalisée";
 "autogen.ModelDownloadView.e0dab22b" = "Téléchargement échoué";
 "autogen.ModelDownloadView.238c0cc1" = "Échec de la suppression du modèle";
-"autogen.LLMResponseValidator.211ee58e" = "Une erreur inconnue s'est produite.";
-"autogen.LLMResponseValidator.e0bf4688" = "Impossible d'extraire un JSON exploitable de la réponse du modèle ; réessayez ou changez de modèle.";
-"autogen.LLMResponseValidator.a5a04700" = "Le modèle n'a suggéré aucune action (actions vide).";
-"autogen.LLMResponseValidator.b352d746" = "Le modèle a renvoyé un JSON au format invalide ; réessayez ou signalez le problème.";
-"autogen.LLMResponseValidator.89154a16" = "Le résumé renvoyé par le modèle est trop long à traiter.";
-"autogen.LLMResponseValidator.1cf6e0d8" = "Certaines actions renvoyées par le modèle manquent d'une dedupeKey.";
 "autogen.LLMClient.d01e6a95" = "(Pas de réponse)";
 "autogen.ModelService.e09bb0e6" = "Simulateur détecté – utilisant un fournisseur local d'espace réservé au lieu de MLX";
 "autogen.ServiceContainer.8cfe8d2a" = "HealthDataSource activé";
-"autogen.ServiceContainer.90b807d8" = "HealthDataSource ajouté à la liste des sources";
 "autogen.ServiceContainer.e2d798d4" = "HealthDataSource désactivé";
 "autogen.ServiceContainer.4d294c08" = "Échec de l’autorisation HealthKit";
 "autogen.ServiceContainer.8a634bbd" = "HealthKit autorisé et source activée";
@@ -540,7 +465,6 @@
 "autogen.NolaError.f03719c5" = "Échec de l'analyse de la réponse LLM";
 "autogen.NolaError.3d1e8609" = "Modèle non chargé";
 "autogen.NolaError.239f2c07" = "Erreur LLM inconnue";
-"autogen.NolaError.adfbef7a" = "Migration de la base de données échouée";
 "autogen.NolaError.4a919919" = "Données corrompues";
 "autogen.NolaError.3a1e2e0f" = "Aucune donnée disponible";
 "autogen.NolaError.7799860c" = "Échec de l'analyse des données";
@@ -548,13 +472,9 @@
 /* Chat attachment/context parity keys */
 "chat.attachments.analysis_default" = "Veuillez analyser en vous basant sur les pièces jointes.";
 "chat.attachments.display_line_format" = "%@: %@ (%@)";
-"chat.attachments.document.extract_failed" = "Fichier de document joint, mais Nola n'a pas pu extraire localement de texte lisible de ce format.";
-"chat.attachments.image.multimodal_hint" = "Image brute jointe ; elle sera utilisée comme entrée multimodale si le modèle sélectionné la prend en charge.";
 "chat.attachments.import_empty" = "Aucun contenu exploitable n'a été importé à partir des fichiers sélectionnés.";
 "chat.attachment.open_format" = "Ouvrir la pièce jointe %@";
 "chat.attachments.limit" = "Seules les 10 pièces jointes les plus récentes sont conservées.";
-"chat.attachments.pdf.no_selectable_text" = "Fichier PDF joint, mais aucun texte sélectionnable n'a été trouvé.";
-"chat.attachments.pdf.parse_failed" = "Fichier PDF joint, mais l'analyse locale du PDF a échoué.";
 "chat.attachments.type.document" = "Document";
 "chat.attachments.type.image" = "Image";
 "chat.composer.attach_files" = "Joindre des fichiers";
@@ -564,8 +484,6 @@
 "prompt.response_style.casual" = "Décontracté";
 "prompt.response_style.playful" = "Enjoué";
 "autogen.DataSources.33b55947" = "Statistiques des sources de données";
-"autogen.ModelDownloader.71608408" = "ModelScope (local)";
-"autogen.ModelDownloader.0d54c9d0" = "Modèle léger, adapté à l'usage quotidien";
 "autogen.HealthDataSource.5609f5e3" = "Votre moyenne quotidienne de pas est faible. Essayez d'augmenter votre activité quotidienne — visez au moins 7 000–10 000 pas par jour. Astuces : marcher après les repas, prendre les escaliers, se garer plus loin.";
 "autogen.HealthDataSource.f4335811" = "Pas : moyenne quotidienne %d pas";
 "autogen.HealthDataSource.6c1f3d50" = "Votre moyenne quotidienne de pas est acceptable mais peut être améliorée. Continuez et augmentez légèrement l'activité.";
@@ -589,8 +507,6 @@
 "autogen.HealthDataSource.9e5ab613" = "Yoga";
 "autogen.HealthDataSource.b66f447b" = "Natation";
 "autogen.HealthDataSource.a3350811" = "Exercice";
-"autogen.MorningBriefService.b053fef8" = "📅 Points clés d'aujourd'hui";
-"autogen.MorningBriefService.15081b04" = "Points clés";
 "autogen.NotificationService.f93b1b1c" = "Ignorer les notifications dupliquées";
 "autogen.NotificationService.78d2e66d" = "Limite quotidienne de notifications atteinte";
 "autogen.NotificationService.7d112e59" = "Notification envoyée";
@@ -665,14 +581,6 @@
 "autogen.PromptTemplateService.7864544e" = "Nombre d'items attendu en sortie";
 "autogen.PromptTemplateService.ccea14b5" = "Préférences utilisateur (JSON)";
 "autogen.PromptTemplateService.ce9829e6" = "Contexte additionnel (résultats RAG)";
-"autogen.PromptTemplateService.026d50c2" = "Ajouter un modèle";
-"autogen.PromptTemplateService.6b713a80" = "Ne peut pas modifier les modèles intégrés";
-"autogen.PromptTemplateService.3eb58aa9" = "Mettre à jour le modèle";
-"autogen.PromptTemplateService.2e2a4e49" = "Impossible de supprimer les modèles intégrés";
-"autogen.PromptTemplateService.b31745bd" = "Supprimer le modèle";
-"autogen.PromptTemplateService.b880979a" = "Dupliquer le modèle";
-"autogen.PromptTemplateService.860cb319" = "Choisir un modèle";
-"autogen.PromptTemplateService.67d328b4" = "Aucun modèle disponible";
 "autogen.PromptTemplateService.ccb412b9" = "Générer le prompt";
 "autogen.PromptTemplateService.db4dd68f" = "Contenu du modèle vide";
 "autogen.PromptTemplateService.5a6d1c7f" = "Modèle trop long (plus de 10000 caractères)";
@@ -739,8 +647,6 @@
 "autogen.Scheduler.7b6411d9" = "Analyse périodique des sources de données (placeholder, implémentation future)";
 
 /* Chat localization fallback entries (pending native fr translation) */
-"chat.context.prompt.picker" = "Modèle actuel";
-"chat.context.sheet.subtitle" = "Consultez le contexte utilisé et gérez la mémoire de la conversation, la mémoire à long terme et vos préférences.";
 "chat.context.sources.disabled" = "Désactivé";
 "chat.context.title" = "Contexte";
 "chat.empty.greeting" = "Par où commençons-nous ?";
@@ -774,8 +680,6 @@
 "chat.context.mcp.host.resources" = "Ressources";
 "chat.context.mcp.host.templates" = "Modèles de ressources";
 "chat.context.mcp.host.prompts" = "Invites";
-"chat.generation.cancelled" = "Génération arrêtée.";
-"chat.generation.cancelled_suffix" = "\n\n(Génération arrêtée)";
 "chat.model.missing_config_notice" = "Le modèle n’est pas entièrement configuré : ajoutez la Base URL, l’ID du modèle upstream et l’API Key";
 "chat.web_host.missing_config_notice" = "L’hôte n’est pas configuré. Associez d’abord cet appareil depuis Nola sur votre Mac.";
 "chat.web_host.auth_failed" = "Échec de l’authentification de l’hôte : %@";
@@ -803,7 +707,6 @@
 "chat.more_settings.model.not_selected" = "Aucun modèle sélectionné";
 "chat.more_settings.response_style" = "Style de réponse";
 "chat.more_settings.skills.host_managed" = "Fourni par l’hôte ; gérez-le dans la bibliothèque de compétences sur votre Mac.";
-"chat.more_settings.subtitle" = "Gérez les paramètres du modèle, l'exécution de l'agent, la mémoire contextuelle et les compétences pour cette conversation.";
 "chat.more_settings.temperature.hint" = "Des valeurs plus élevées augmentent la créativité ; des valeurs inférieures améliorent la stabilité.";
 "chat.more_settings.title" = "Plus de paramètres";
 "chat.more_settings.top_p.hint" = "Contrôle la masse de probabilité cumulée des jetons candidats.";
@@ -832,7 +735,6 @@
 "scheduled.run_detail.source.url" = "URL";
 "chat.topbar.accessibility.summary" = "%@, %@";
 "scheduled.run_detail.error.section" = "Erreur/Remarques";
-"scheduled.run_detail.processing.section" = "Traitement";
 "scheduled.run_detail.processing.tokens" = "Utilisation des jetons";
 "scheduled.run_detail.processing.tokens_value" = "Jetons %d";
 "scheduled.run_detail.processing.network_duration" = "Durée du réseau";
@@ -850,30 +752,6 @@
 "scheduled_actions.run_reason.server_processing_llm_generating" = "Traitement du serveur : génération d'un résumé";
 "scheduled_actions.run_reason.server_processing_persisting_result" = "Traitement du serveur : résultat de l'écriture";
 "scheduled_actions.run_reason.server_processing" = "Traitement du serveur : la tâche a démarré";
-"url_sources.custom_sources.title" = "Sources personnalisées";
-"url_sources.custom_sources.empty.title" = "Aucune source personnalisée pour l'instant";
-"url_sources.custom_sources.empty.message" = "Ajoutez des sites Web, des URL de résultats de recherche, des API ou des flux. Ensuite, référencez-les dans le chat ou utilisez-les dans le cadre d'un traitement planifié.";
-"url_sources.reason.not_eligible_yet" = "Fenêtre d'attente active";
-"url_sources.reason.llm_failed_tls" = "Échec de la génération du résumé (erreur TLS/certificat, vérification de la configuration du proxy ou du certificat)";
-"url_sources.reason.llm_failed" = "La génération du résumé a échoué";
-"url_sources.reason.notification_failed" = "Échec de l'envoi des notifications";
-"url_sources.reason.server_auth_missing" = "Échec de l'exécution du serveur : le compte push n'est pas connecté";
-"url_sources.reason.server_run_failed" = "Échec de l'exécution du serveur (erreur de passerelle/service)";
-"url_sources.reason.server_timeout" = "L'exécution du serveur a expiré (la tâche peut encore se terminer plus tard et repousser les résultats)";
-"url_sources.reason.server_processing" = "Le serveur est en cours de traitement ; les résultats seront renvoyés par notification push";
-"url_sources.reason.server_processing_loading_source" = "Traitement du serveur : chargement de la configuration des tâches";
-"url_sources.reason.server_processing_fetching_url" = "Traitement du serveur : lecture du contenu de la source de données";
-"url_sources.reason.server_processing_llm_generating" = "Traitement du serveur : génération d'un résumé";
-"url_sources.reason.server_processing_persisting_result" = "Traitement du serveur : résultat de l'écriture";
-"url_sources.reason.generic" = "Raison : %@";
-"url_sources.details.events_count" = "Événements : %d";
-"url_sources.details.execution_path.server" = "Chemin d'exécution : serveur";
-"url_sources.details.execution_path.local" = "Chemin d'exécution : local";
-"url_sources.details.next_eligible" = "Prochain éligible : %@";
-"url_sources.details.error" = "Erreur : %@";
-"url_sources.run_now.source_line" = "Source : %@";
-"url_sources.fetch_failed.with_content_type" = "Échec de la récupération (HTTP %@, %@)";
-"url_sources.fetch_failed.with_status" = "Échec de la récupération (HTTP %@)";
 "url_sources.local_source.folder_desc" = "Dossier local : %@";
 "url_sources.local_source.file_desc" = "Fichier local : %@";
 "notification.detail.source.calendar" = "Calendrier";
@@ -883,17 +761,12 @@
 "chars" = "caractères";
 "chat.bubble.archived_to_session" = "Archivé dans la mémoire de session";
 "chat.host_tool.args" = "Arguments";
-"chat.host_tool.loading_screenshot" = "Chargement de la capture…";
-"chat.host_tool.open_screenshot" = "Ouvrir la capture";
 "chat.host_tool.open_download" = "Ouvrir le téléchargement";
 "chat.host_tool.screenshot_warning" = "Avertissement capture : %@";
 "chat.host_tool.permission.allow_once" = "Autoriser cette opération une fois";
 "chat.host_tool.permission.allow_conversation" = "Autoriser dans cette conversation";
 "chat.host_tool.permission.allow_always" = "Toujours autoriser";
 "chat.host_tool.permission.allow_always_prefix" = "Toujours autoriser « %@ »";
-"chat.host_tool.permission.args_prefix" = "Arguments :";
-"chat.host_tool.permission.hint" = "Cela exécutera un véritable outil sur l’hôte Web. Pour les actions sensibles liées à une connexion, une autorisation, des identifiants ou une suppression, seule une confirmation ponctuelle est autorisée.";
-"chat.host_tool.permission.match_prefix" = "Portée de correspondance :";
 "chat.host_tool.permission.reject" = "Refuser";
 "chat.host_tool.result" = "Résultat";
 "chat.host_tool.sensitive_result_hidden" = "Le résultat peut contenir des données de compte, OAuth, token ou secret. Le contenu sensible et les captures ont été masqués sur iOS.";
@@ -936,13 +809,6 @@
 "data_source.url.display_name" = "Source lisible";
 "data_source.url.supported_events" = "Sites, résultats de recherche, RSS, iCalendar, JSON, fichiers/dossiers";
 "data_source.url.usage_description" = "Connectez toute source que Nola peut lire comme référence : sites web, résultats de recherche, flux, API, fichiers ou dossiers. Elles peuvent entrer dans le contexte du chat ou être traitées par des actions planifiées avec notification des résultats.";
-"data_sources.capability.configure_in_chat" = "Configurable dans le chat";
-"data_sources.capability.context" = "Injecter dans le contexte du chat";
-"data_sources.capability.local_first" = "Stockage local-first";
-"data_sources.capability.scheduled" = "Planifier et notifier";
-"data_sources.capability.section_subtitle" = "Les sources de données ne sont pas seulement des URL. Ce sont toutes les sources que Nola peut lire, résumer, rechercher et injecter dans le contexte. Vous pouvez les référencer dans le chat ou laisser Nola créer et ajuster des actions planifiées.";
-"data_sources.capability.section_title" = "Capacités unifiées des sources de données";
-"main.tab.data" = "Données";
 "model.center.cloud_models" = "Modèles cloud";
 "model.center.local_models" = "Modèles locaux";
 "model.center.host_models" = "Ordinateur";
@@ -950,7 +816,6 @@
 "model.center.parameters" = "Paramètres";
 "model.center.use" = "Utiliser";
 "model.parameters.behavior" = "Répétition et pénalités";
-"model.parameters.cloud_hint" = "Ces paramètres sont écrits dans les requêtes compatibles OpenAI et servent à ajuster stabilité, créativité et longueur de sortie selon la tâche.";
 "model.parameters.cloud_title" = "Paramètres du modèle cloud";
 "model.parameters.custom_system_prompt.hint" = "Facultatif : ajouté après le prompt système intégré. Utilisez des préférences stables à long terme comme le format de sortie, le ton et les priorités.";
 "model.parameters.frequency_penalty" = "Pénalité de fréquence";
@@ -997,13 +862,7 @@
 "url_sources.form.local_file_note" = "Les fichiers et dossiers sont lus uniquement sur cet appareil pour le contexte du chat ou les actions planifiées locales.";
 "url_sources.form.pick_file" = "Sélectionner un fichier local";
 "url_sources.form.pick_folder" = "Sélectionner un dossier local";
-"url_sources.form.section_source" = "Source";
 "url_sources.form.source_kind" = "Type de source";
-"url_sources.navigation.title" = "Sources de données";
-"url_sources.readable.section_subtitle" = "Gérez les sources lisibles via URL/API : sites web, pages de résultats de recherche, API JSON, RSS et iCalendar. Elles peuvent être injectées dans le contexte du chat et utilisées dans des actions planifiées avec notifications.";
-"url_sources.readable.section_title" = "Sources lisibles";
-"url_sources.run_now_log.source_prefix" = "Source : ";
-"url_sources.run_now_log.title" = "Journal d’exécution immédiate";
 "chat.more_settings.native_browser.title" = "Chrome natif";
 "chat.more_settings.native_browser.capacity" = "Pont Chrome";
 "chat.more_settings.native_browser.capacity_format" = "%d hôtes • %d en attente • %d en cours";
@@ -1043,19 +902,6 @@
 "data_sources.runtime.action.retry" = "Réessayer";
 "data_sources.runtime.action.turn_on" = "Activer et actualiser";
 
-"onboarding.core.brand_subtitle" = "Un contexte qui progresse avec vous";
-"onboarding.core.loop_eyebrow" = "PAS UN SIMPLE CHAT";
-"onboarding.core.loop_title" = "Votre contexte devient une intelligence utile";
-"onboarding.core.loop_body" = "Nola relie les informations choisies, montre les sources utilisées et ne conserve que les détails durables.";
-"onboarding.core.source_title" = "Connecter";
-"onboarding.core.source_detail" = "Données de l’appareil, documents et outils";
-"onboarding.core.answer_title" = "Comprendre";
-"onboarding.core.answer_detail" = "Des réponses fondées sur les sources réellement utilisées";
-"onboarding.core.learn_title" = "Progresser";
-"onboarding.core.learn_detail" = "Préférences et faits durables restent modifiables";
-"onboarding.core.local_note" = "L’expérience de base fonctionne d’abord localement. Un hôte ajoute des capacités sans être requis.";
-"onboarding.core.sources_eyebrow" = "COMMENCEZ PAR L’ESSENTIEL";
-"main.tab.intelligence" = "Intelligence";
 
 "chat.learning.title" = "Aidez Nola à mieux vous comprendre";
 "chat.learning.subtitle" = "Cette correction reste liée à la réponse. Elle devient une préférence durable uniquement avec votre accord.";
@@ -1089,7 +935,6 @@
 "chat.host_pairing.forget" = "Oublier cet ordinateur";
 "chat.permission.action.read_calendar" = "Partager les événements du calendrier";
 "model.web_host.missing_token" = "Pour une connexion manuelle, saisissez le jeton d’accès affiché sur votre ordinateur.";
-"chat.tool_activity.failed_format" = "%d échecs";
 "chat.attachments.partial_failure" = "%d fichiers sélectionnés n’ont pas pu être importés. Les autres sont prêts.";
 "chat.permission.action.location" = "Partager la position";
 "model.web_host.public_http_forbidden" = "Les adresses publiques exigent HTTPS. HTTP est réservé à cet appareil ou à un réseau privé.";
@@ -1124,7 +969,6 @@
 "model.web_host.connect.accessibility_hint" = "Vérifie l’ordinateur avant d’enregistrer la connexion.";
 "model.web_host.invalid_url" = "Collez un lien de jumelage ou saisissez l’adresse de l’ordinateur commençant par HTTP ou HTTPS.";
 "chat.model.group.device" = "Sur l’appareil";
-"chat.host_pairing.transport.encrypted_lan" = "Pont LAN chiffré";
 "chat.host_pairing.identity" = "Ordinateur jumelé";
 "chat.tool_activity.completed_format" = "%d terminés";
 "chat.error.dismiss" = "Fermer";
@@ -1150,8 +994,6 @@
 "model.web_host.recheck" = "Vérifier à nouveau";
 "chat.permission.action.write_clipboard" = "Mettre à jour le presse-papiers";
 "chat.model.group.cloud" = "Cloud";
-"chat.host_pairing.transport" = "Sécurité du transport";
-"chat.host_pairing.transport.system_https" = "HTTPS système";
 "model.web_host.token" = "Jeton d’accès";
 "chat.more_settings.hybrid_device_tools" = "Autoriser l’ordinateur à demander l’accès aux fonctions de cet appareil";
 "chat.hybrid.calendar" = "Calendrier";
@@ -1161,54 +1003,13 @@
 "chat.scope.across_conversations" = "Toutes les conversations";
 
 // MARK: - First-run guide v2
-"onboarding.guide.step_format" = "Étape %1$d sur %2$d";
-"onboarding.guide.runtime.eyebrow" = "CONNECTER UN MODÈLE";
-"onboarding.guide.runtime.title" = "Configurez un modèle avant de discuter";
-"onboarding.guide.runtime.body" = "Après ce guide, ouvrez Connexions pour ajouter une connexion ou télécharger un modèle local, puis sélectionnez-le.";
 "onboarding.guide.runtime.auto" = "Connexions de modèles";
 "onboarding.guide.runtime.auto_detail" = "Ajoutez une connexion dans Connexions, puis activez et sélectionnez un modèle.";
-"onboarding.guide.runtime.device" = "Modèles locaux";
-"onboarding.guide.runtime.device_detail" = "Téléchargez un modèle compatible dans Modèles avant d’utiliser l’inférence locale.";
-"onboarding.guide.runtime.host" = "Connecter un hôte";
-"onboarding.guide.runtime.host_detail" = "Connectez un Host dans les réglages du modèle pour utiliser ses outils Mac ou CLI. Les autorisations se gèrent sur cet hôte.";
-"onboarding.guide.runtime.note" = "Ce guide ne connecte aucun service, ne télécharge aucun modèle et n’accorde aucun accès. Les conversations utilisent votre sélection réelle.";
-"onboarding.guide.sources.title" = "Connecter les sources au besoin";
-"onboarding.guide.sources.body" = "Ajoutez des sources au moment de les utiliser. Autorisation système et accès de la conversation sont distincts ; le chat reste disponible sans accès aux données.";
-"onboarding.guide.sources.permission_note" = "L’autorisation système permet la lecture. La politique de la source et les choix de la conversation déterminent l’ajout au contexte du modèle.";
-"onboarding.guide.source.documents" = "Documents";
-"onboarding.guide.source.documents_detail" = "Joindre les fichiers directement au message concerné";
-"onboarding.guide.source.calendar" = "Calendrier";
-"onboarding.guide.source.health" = "Santé";
-"onboarding.guide.source.workspace" = "Espace de travail";
-"onboarding.guide.source.workspace_detail" = "Travailler avec les fichiers d’un dossier choisi";
-"onboarding.guide.source.web" = "Sources Web";
-"onboarding.guide.source.web_detail" = "Conserver des pages actualisables avec un historique visible";
-"onboarding.guide.source.iphone" = "Données iPhone";
-"onboarding.guide.source.iphone_detail" = "Utiliser les résumés Santé synchronisés et le contexte de l’appareil";
-"onboarding.guide.ready.eyebrow" = "PRÊT POUR UNE VRAIE TÂCHE";
-"onboarding.guide.ready.title" = "Commencez par le résultat";
-"onboarding.guide.ready.body" = "Connectez et sélectionnez un modèle dans Connexions, puis envoyez votre premier message. Sources et outils suivent leurs politiques d’accès.";
-"onboarding.guide.task.day" = "Planifier ma journée";
-"onboarding.guide.task.day_detail" = "Réunir agenda et tâches ouvertes en un plan pratique";
-"onboarding.guide.task.document" = "Travailler avec un document";
-"onboarding.guide.task.document_detail" = "Joindre un fichier puis extraire, comparer ou réviser";
-"onboarding.guide.task.research" = "Rechercher un sujet";
-"onboarding.guide.task.research_detail" = "Trouver des sources actuelles et citer les preuves";
-"onboarding.guide.task.project" = "Auditer un projet";
-"onboarding.guide.task.project_detail" = "Inspecter l’espace, identifier les risques et proposer un plan";
-"onboarding.guide.ready.memory_note" = "La mémoire à long terme est facultative, visible et modifiable. Nola apprend avec vous, jamais sans vous.";
-"onboarding.guide.action.start" = "Commencer avec Nola";
-"onboarding.guide.action.next" = "Continuer";
-"onboarding.guide.back" = "Retour";
-"onboarding.guide.source.calendar_detail" = "Utiliser les événements à venir pour planifier et répondre sur l’agenda";
 "chat.assistant.processing" = "Nola traite votre demande";
 "chat.assistant.phase.planning" = "Planification de la prochaine étape";
 "chat.assistant.phase.compacting" = "Compression du contexte";
 "chat.assistant.phase.searching" = "Recherche des sources";
-"chat.assistant.phase.tools" = "Utilisation des outils";
 "chat.assistant.phase.verifying" = "Vérification du résultat";
-"chat.assistant.phase.composing" = "Rédaction de la réponse";
-"chat.assistant.phase.waiting" = "En attente de confirmation";
 "chat.host_tool.resource.operation.read" = "Lu";
 "chat.host_tool.resource.operation.unknown" = "Opération non déclarée";
 "chat.host_tool.resource.operation.create" = "Créé";
@@ -1227,7 +1028,6 @@
 "data_source.policy.title" = "Accès par défaut";
 "data_source.policy.section" = "Accès au contexte";
 "data_source.policy.note" = "Choisissez si cette source est utilisée automatiquement, par conversation, après confirmation ou bloquée.";
-"data_source.contract.title" = "Contrat de lecture vérifié";
 "data_source.contract.summary" = "Éléments %d · Actualiser après %d min";
 "data_source.contract.verified" = "Vérifié";
 "data_source.contract.needs_validation" = "Validation requise";
@@ -1237,12 +1037,6 @@
 "data_source.contract.validated" = "Validée %@";
 "data_source.saved" = "%@ est prête";
 "data_sources.usage.title" = "Utilisation récente";
-"data_sources.usage.purpose.conversation_context" = "Contexte de conversation";
-"data_sources.usage.purpose.scheduled_refresh" = "Actualisation planifiée";
-"data_sources.usage.purpose.other" = "Accès aux données";
-"data_sources.usage.disclosure.cloud" = "Partagé avec le modèle cloud configuré";
-"data_sources.usage.disclosure.local" = "Resté sur cet appareil";
-"data_sources.usage.disclosure.pending" = "Le routage du modèle est enregistré à l’envoi";
 
 /* Cycle de vie explicite de l’API et du modèle local */
 "model.center.selected" = "Sélectionné";
@@ -1255,7 +1049,6 @@
 "model.parameters.local_context_memory_hint" = "64K est la cible de contexte recommandée. La mémoire dépend aussi de l’architecture et de la précision du cache KV ; choisissez 0,8B sur un appareil limité et 4B sur un appareil mieux doté.";
 "model.center.local_selected_format" = "%@ est sélectionné. Démarrez-le lorsque vous êtes prêt à exécuter le modèle localement.";
 "model.center.remote_selected_format" = "%@ est maintenant actif.";
-"settings.section.privacy" = "Confidentialité";
 
 /* Centre de données et capacités macOS */
 
@@ -1265,9 +1058,6 @@
 "chat.context.delete" = "Supprimer";
 "chat.context.skills.delete_title" = "Supprimer ce Skill ?";
 "chat.context.skills.delete_message" = "Il ne sera plus injecté dans les prochaines conversations.";
-"chat.context.mcp.delete_title" = "Supprimer ce point de terminaison MCP ?";
-"chat.context.mcp.delete_message" = "Ses outils et ressources ne seront plus disponibles.";
-"chat.context.mcp.endpoint_required" = "Point de terminaison requis";
 
 /* macOS extension detail and Chrome manager */
 
@@ -1304,7 +1094,6 @@
 "Waiting for log entries" = "En attente d’entrées de journal";
 "Detailed logging is active. New runtime events will appear here automatically." = "La journalisation détaillée est active. Les nouveaux événements apparaîtront automatiquement.";
 "Detailed logging is off." = "La journalisation détaillée est désactivée.";
-"Only warnings and errors are recorded until debug logging is enabled in Settings." = "Seuls les avertissements et erreurs sont enregistrés tant que le journal de débogage n’est pas activé.";
 "Warnings & Errors" = "Avertissements et erreurs";
 "Ready" = "Prêt";
 "Search templates" = "Rechercher des modèles";
@@ -1316,7 +1105,6 @@
 "Cached Content" = "Contenu en cache";
 "Refreshing" = "Actualisation";
 "Enable %@" = "Activer %@";
-"settings.section.reset" = "Réinitialisation";
 "settings.notifications.status.updating" = "Vérification de l’autorisation…";
 "settings.notifications.status.disabled" = "Désactivées dans Nola";
 "settings.notifications.status.ready" = "Autorisées par iOS";
@@ -1403,7 +1191,6 @@
 "scheduled.actions.toggle.accessibility" = "Activer %@";
 "scheduled_actions.journal.storage_unavailable" = "Le stockage local des résultats est indisponible.";
 "scheduled_actions.journal.not_found" = "Ce résultat d’exécution n’est plus disponible.";
-"url_sources.row.toggle.accessibility" = "Activer %@";
 "url_sources.preview.title" = "Aperçu vérifié";
 "url_sources.discard.title" = "Ignorer les modifications ?";
 "url_sources.discard.confirm" = "Ignorer";
@@ -1414,7 +1201,6 @@
 /* Personal intelligence capabilities */
 "personal.capabilities.title" = "Bibliothèque de capacités";
 "personal.capabilities.gateway.count" = "activés";
-"personal.capabilities.subtitle" = "Flux réutilisables et outils connectés disponibles entre les conversations.";
 "personal.capabilities.skills" = "Compétences";
 "personal.capabilities.type" = "Type de capacité";
 "personal.capabilities.search" = "Rechercher des capacités";
@@ -1422,8 +1208,6 @@
 "personal.capabilities.add_mcp" = "Ajouter un MCP";
 "personal.capabilities.no_results" = "Aucune capacité correspondante";
 "personal.capabilities.no_results.detail" = "Essayez un autre terme.";
-"personal.capabilities.empty" = "Aucune capacité";
-"personal.capabilities.empty.detail" = "Créez-en une pour l'utiliser entre les conversations.";
 "personal.capabilities.untitled_skill" = "Compétence sans titre";
 "personal.capabilities.saved" = "Modifications enregistrées";
 "personal.capabilities.edit" = "Modifier";
@@ -1454,8 +1238,6 @@
 "Open in New Window" = "Ouvrir dans une nouvelle fenêtre";
 "Rename…" = "Renommer…";
 "What should we work on?" = "Sur quoi souhaitez-vous travailler ?";
-"Ask a question, open a workspace, or bring in a document." = "Posez une question, ouvrez un espace de travail ou ajoutez un document.";
-"Copy as Markdown" = "Copier au format Markdown";
 "Quick Look" = "Coup d’œil";
 "Open" = "Ouvrir";
 "Reveal in Finder" = "Afficher dans le Finder";
@@ -1494,7 +1276,6 @@
 "model.parameters.frequency_penalty.hint" = "Réduit les répétitions de mots et d’expressions.";
 "model.parameters.presence_penalty.hint" = "Encourage le modèle à introduire de nouveaux sujets.";
 "model.parameters.repetition_penalty.hint" = "Contrôle les répétitions lors de l’inférence locale.";
-"model.parameters.top_k.hint" = "Limite l’échantillonnage aux jetons candidats les plus probables.";
 "scheduled.runs.load_failed" = "L’historique des exécutions est temporairement indisponible";
 "scheduled.runs.loading" = "Chargement de l’historique des exécutions…";
 "settings.notifications.frequency" = "Fréquence des notifications";
@@ -1549,10 +1330,7 @@
 "data_source.policy.summary.ask_when_relevant" = "Nola demande votre accord avant d’utiliser cette source lorsqu’elle devient pertinente.";
 "data_source.policy.summary.blocked" = "Jamais mise à disposition des conversations ni des automatisations.";
 "personal.capabilities.gateway.summary" = "%d Skills · %d MCP";
-"prompt.templates.discard.action" = "Ignorer les modifications";
-"prompt.templates.discard.title" = "Ignorer les modifications non enregistrées ?";
 "settings.logs.clear" = "Effacer les journaux";
-"settings.logs.clear.confirm.message" = "Cette action supprime définitivement le fichier journal de diagnostic local.";
 "settings.logs.clear.confirm.title" = "Effacer tous les journaux ?";
 "settings.logs.search" = "Rechercher dans les journaux";
 "settings.logs.share" = "Partager les journaux";
@@ -1566,7 +1344,6 @@
 "chat.task.guidance.send" = "Envoyer les instructions";
 "model.web_host.setup" = "Saisir l’adresse et le jeton";
 "model.web_host.setup.start" = "Dans Connexions sur l’ordinateur, autorisez les autres appareils à le contrôler et générez un code QR pour mobile.";
-"model.web_host.setup.copy" = "Générez un QR code et un lien pour téléphone ou tablette. Scannez le code ou collez le lien ici, puis confirmez. Ne les partagez pas.";
 "model.web_host.checking" = "Vérification de l’ordinateur…";
 "model.web_host.checking.detail" = "Nola enregistre le jumelage après avoir vérifié l’identité de l’ordinateur et les autorisations.";
 "model.web_host.error.protocol" = "Le protocole d’autorisation est incompatible. Mettez à jour Nola sur l’ordinateur et réessayez.";
@@ -1578,12 +1355,6 @@
 "model.web_host.error.unauthorized" = "Jeton d’accès refusé. Copiez le jeton actuel de Nola sur l’ordinateur et réessayez.";
 "model.web_host.error.generic" = "Impossible de vérifier l’ordinateur. Vérifiez les informations de connexion et réessayez.";
 
-"model.host.messaging.title" = "Canaux de messagerie";
-"model.host.messaging.summary" = "%1$lld sur %2$lld connectés · service en arrière-plan %3$@";
-"model.host.messaging.running" = "actif";
-"model.host.messaging.stopped" = "arrêté";
-"model.host.messaging.providers" = "Telegram · WhatsApp · compte officiel WeChat · WeCom";
-"model.host.messaging.manage" = "Gérer sur l’hôte";
 "chat.execution_unit.choose" = "Choisir l’unité d’exécution";
 "chat.execution_unit.not_installed" = "Non installé";
 "chat.execution_unit.sign_in_required" = "Connexion requise";
@@ -1610,9 +1381,6 @@
 "Configure API and local models" = "Configurer l’API et les modèles locaux";
 "Skills & MCP" = "Compétences et MCP";
 "Browse and configure available capabilities" = "Parcourir et configurer les capacités disponibles";
-"Create reusable instructions for conversations and automations." = "Créez des instructions réutilisables pour les conversations et les automatisations.";
-"onboarding.guide.selection.selected" = "Sélectionné";
-"onboarding.guide.selection.not_selected" = "Non sélectionné";
 
 "personal.intelligence.page.subtitle" = "Mémoire à long terme, capacités réutilisables et preuves d’apprentissage.";
 "chat.host_pairing.verified" = "Vérifié";
@@ -1632,7 +1400,6 @@
 
 "chat.empty.configure_host" = "Configurer l’hôte";
 
-"chat.host.connection.unavailable" = "Impossible de se connecter à l’hôte. Vérifiez que Nola fonctionne sur votre Mac et que les deux appareils utilisent le même réseau.";
 
 "chat.model.host_checking" = "Connexion à l’hôte";
 
@@ -1640,7 +1407,6 @@
 
 "chat.empty.mode.host_checking" = "Connexion à votre ordinateur et vérification des outils disponibles…";
 
-"chat.empty.mode.host_unavailable" = "Ordinateur inaccessible. Vérifiez le réseau et assurez-vous que Nola est ouvert sur l’ordinateur avec le partage activé.";
 
 "chat.empty.retry_host" = "Réessayer";
 
@@ -1653,13 +1419,11 @@
 "chat.style.inherit_model" = "Utiliser le réglage du modèle";
 "chat.more_settings.model_output.scoped_footer" = "Les limites de conversation ne concernent que cette conversation ; les réglages avancés s’appliquent à toutes les conversations utilisant ce modèle.";
 "chat.more_settings.conversation_model_limits" = "Limites du modèle pour cette conversation";
-"chat.more_settings.conversation_model_limits_hint" = "Personnaliser les limites de contexte et de sortie ou hériter des réglages du modèle.";
 "chat.more_settings.conversation_model_limits_footer" = "Les limites non définies héritent des réglages du modèle. Elles ne concernent que cette conversation et ce modèle.";
 "model.parameters.max_context_length" = "Fenêtre de contexte";
 "model.parameters.max_output_tokens" = "Limite de jetons de sortie";
 "chat.task.state.sealed" = "Exécution terminée";
 "chat.host_tool.status.pending" = "En attente";
-"chat.host_tool.status.waiting_input" = "Saisie requise";
 "chat.host_tool.status.sealed" = "Scellé";
 "chat.tool_reader.open" = "Ouvrir dans le lecteur";
 "chat.tool_reader.snapshot" = "Texte au moment de l’ouverture. Rouvrez pour voir les mises à jour.";
@@ -1707,29 +1471,8 @@
 "Original field not loaded" = "Champ original non chargé";
 "chat.permission.guidance" = "Consigne enregistrée. Les arguments de l’outil restent inchangés ; une autorisation explicite est toujours nécessaire.";
 "model.parameters.invalid_values" = "Vérifiez les plages de paramètres indiquées. La graine doit être un entier.";
-"chat.host.resume_existing_run" = "Reprendre la tâche existante";
 "chat.host.retry_observation" = "Se reconnecter à la tâche";
 "chat.host.observation_unavailable" = "Impossible de confirmer la tâche existante de l’hôte (HTTP %d). Reconnectez-vous avant d’envoyer un autre message.";
-"chat.recovery.other_conversation" = "Une autre conversation a une décision de reprise non confirmée.";
-"chat.recovery.open_conversation" = "Ouvrir cette conversation";
-"chat.recovery.title" = "L’opération précédente doit être vérifiée";
-"chat.recovery.risk" = "L’opération a peut-être déjà pris effet. Réessayer peut répéter les modifications. Vous pouvez la laisser non résolue.";
-"chat.recovery.retry_operation" = "Vérifier la relance de l’opération %ld";
-"chat.recovery.keep_blocked" = "Cesser d’attendre et conserver l’incertitude";
-"chat.recovery.independent_work" = "D’autres travaux sont en attente. Cette tâche ne peut pas encore être clôturée.";
-"chat.recovery.pending" = "Votre décision a été enregistrée, mais son résultat n’est pas confirmé. Vérifiez le reçu original sans prendre de nouvelle décision.";
-"chat.recovery.check_receipt" = "Vérifier la décision initiale";
-"chat.recovery.authorized" = "La relance à risque de la tâche initiale a été autorisée. Cela ne confirme pas la réussite de l’opération.";
-"chat.recovery.blocked" = "La tâche est clôturée comme bloquée. Le résultat de l’opération précédente reste inconnu.";
-"chat.recovery.changed" = "La tâche a changé. Vérifiez son état actuel avant de choisir à nouveau.";
-"chat.recovery.checking" = "Vérification de la tâche…";
-"chat.recovery.confirm_title" = "Vérifier la décision de reprise";
-"chat.recovery.confirm_retry" = "Accepter le risque et réessayer";
-"chat.recovery.confirm_risk" = "L’opération précédente a peut-être réussi. Réessayer peut dupliquer les modifications et ne peut pas annuler l’opération initiale.";
-"chat.recovery.confirm_block" = "Clôturer cette tâche comme bloquée sans réessayer. L’exécution externe peut continuer ; cela n’annule ni ne confirme l’opération.";
-"chat.recovery.check_status" = "Vérifier l’état de la tâche";
-"chat.recovery.action_failed" = "La décision n’a pas pu être confirmée. Vérifiez la tâche initiale avant de réessayer.";
-"chat.recovery.check_failed" = "Impossible de vérifier l’opération précédente. Réessayez la vérification ; aucune opération n’a été relancée.";
 "chat.host.cancel_submission" = "Annuler l’envoi en attente";
 "chat.compaction.source_unavailable" = "Le contexte original n’est plus disponible dans cette conversation.";
 "chat.compaction.source_load_failed" = "Impossible de charger le contexte original.";
@@ -1752,14 +1495,12 @@
 "Historical content" = "Contenu historique";
 "Incomplete" = "Incomplet";
 "Retry" = "Réessayer";
-"64–1,000,000" = "64–1,000,000";
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Conversation %@";
 "The result is still unconfirmed. Refresh before trying again." = "Le résultat reste à confirmer. Actualisez avant de réessayer.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "La demande %@ a été acceptée, mais son résultat n’est pas encore confirmé. Actualisez avant de la renvoyer.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "L’opération est en conflit avec une révision plus récente de %@ (%llu attendue, %llu actuelle).";
-"chat.execution_process" = "Déroulement de l’exécution";
 "chat.context.auxiliary.refresh_unavailable" = "État local chargé ; l’adaptateur du modèle actuel ne peut pas actualiser les sources auxiliaires d’origine.";
 "chat.context.auxiliary.refresh_report" = "Sources auxiliaires : %d actualisées, %d non confirmées, %d sur d’autres hôtes ignorées, %d en échec.";
 "chat.context.auxiliary.refresh_more" = "D’autres sources restent disponibles ; rechargez pour traiter le lot suivant.";
@@ -1775,46 +1516,23 @@
 "chat.permission_state.unavailable" = "Impossible de vérifier les autorisations de cette conversation. Vérifiez les réglages des autorisations et réessayez.";
 "room.model" = "Modèle";
 "room.older_messages" = "Messages précédents";
-"room.latest" = "Derniers messages";
-"room.stop" = "Arrêter";
 "room.resume" = "Reprendre";
 "Invalid model configuration field: %@" = "Champ de configuration du modèle invalide : %@";
 
 /* Localization coverage for current runtime UI. */
 "@" = "@";
-"Acknowledge A" = "Confirmer A";
 "Anthropic Messages" = "Messages Anthropic";
 "Chat Completions" = "Complétions de chat";
 "Responses" = "Réponses";
-"Room permission fixture" = "Test des autorisations de salon";
-"Save the draft before sending." = "Enregistrez le brouillon avant l’envoi.";
-"Submission status not confirmed. Retry checks the same request." = "Envoi non confirmé. Réessayez pour vérifier la même demande.";
-"Switch to B" = "Passer à B";
 "The mentioned assistant is unavailable. Remove or replace the mention." = "L’assistant mentionné est indisponible. Supprimez ou remplacez la mention.";
 "Unknown startup error" = "Erreur de démarrage inconnue";
-"移除未执行的表单操作" = "Supprimer l’action de formulaire non exécutée";
 
 /* French localization coverage. */
 "Unable to open Nola data" = "Impossible d’ouvrir les données de Nola.";
 "Your existing data has been preserved. No database was reset or converted." = "Vos données existantes ont été conservées. Aucune base de données n’a été réinitialisée ni convertie.";
-"room.member_unavailable" = "Assistant indisponible";
-"room.remove_mention" = "Supprimer la mention";
-"room.message_placeholder" = "Message, @ pour mentionner un assistant";
-"room.retry" = "Réessayer";
-"room.sending" = "Envoi…";
-"room.accepted" = "Reçu · en attente d’attribution";
-"room.selected" = "Reçu · en attente de démarrage";
-"room.executing" = "Traitement en cours";
-"room.cancel_pending" = "Annuler le message en attente";
-"room.failed" = "Échec";
 "room.agent_description" = "Responsabilités et points forts";
-"room.completed" = "Terminé";
-"room.incomplete" = "Incomplet";
-"room.blocked" = "Action requise";
-"room.status_unknown" = "État non confirmé";
 "chat.response.failed" = "Échec de la réponse. Ouvrez le processus pour afficher les détails.";
 "chat.response.cancelled" = "Réponse interrompue";
-"room.cancelled" = "Annulé";
 "model.connections.name" = "Nom de la connexion";
 "model.connections.endpoint" = "Point de terminaison API";
 "model.connections.protocol" = "Protocole";
@@ -1839,8 +1557,6 @@
 "chat.context.host.no_history" = "Aucun espace gagné. Conversation inchangée.";
 "chat.context.compact.completed" = "Maintenance du contexte terminée.";
 "Experts" = "Experts";
-"No available experts" = "Aucun expert disponible";
-"Retry expert reply" = "Réessayer la réponse de l’expert";
 "Search experts" = "Rechercher des experts";
 
 "chat.mention.no_matches" = "Aucun expert correspondant";
@@ -1871,13 +1587,6 @@
 "chat.more_settings.computer_use.disconnected" = "Hôte de bureau déconnecté";
 
 // Local composer commands
-"composer.command.model" = "Modèles";
-"composer.command.experts" = "Experts";
-"composer.command.resources" = "Ressources";
-"composer.command.permissions" = "Autorisations";
-"composer.command.plan" = "Plans";
-"composer.command.search" = "Rechercher";
-"composer.command.stop" = "Arrêter";
 "composer.command.help" = "Commandes";
 
 "workspace.title" = "Espace de travail";
@@ -1887,15 +1596,7 @@
 "workspace.records" = "Historique";
 
 /* Current prototype: Today, expert presentation and message actions. */
-"workspace.today.title" = "Aujourd’hui";
-"workspace.today.waiting" = "En attente de vous";
-"workspace.today.underway" = "En cours";
-"workspace.today.updates" = "Mises à jour récentes";
 "workspace.today.recent" = "Conversations récentes";
-"workspace.today.markRead" = "Marquer comme lu";
-"workspace.today.empty" = "Rien ne nécessite votre attention";
-"workspace.today.emptyDetail" = "Les nouveautés et conversations nécessitant une réponse apparaîtront ici.";
-"workspace.today.manage" = "Gérer l’espace de travail";
 "workspace.models" = "Modèles";
 "workspace.settings" = "Réglages";
 "expert.color.title" = "Couleur de bulle";
@@ -1910,24 +1611,16 @@
 "expert.color.pink" = "Rose";
 "chat.message.edit" = "Modifier et renvoyer";
 "chat.message.editWait" = "Arrêtez ou attendez la réponse en cours avant de modifier.";
+"chat.message.editStale" = "La conversation a changé. Ouvrez-la à nouveau avant de modifier ce message.";
 "chat.message.editPreservesOriginal" = "Ce message et tout ce qui suit seront remplacés dans la même conversation. Votre brouillon sera conservé.";
 "chat.message.saveResend" = "Enregistrer et renvoyer";
 "chat.message.resendUnavailable" = "Le renvoi est indisponible avant confirmation de la configuration d’exécution originale.";
 
-"workspace.today.upNext" = "À suivre";
-"workspace.today.noQueuedPlans" = "Aucune exécution planifiée en attente.";
-"workspace.today.queuedInstance" = "Exécution planifiée en attente";
 "workspace.today.needsResponse" = "Votre réponse est attendue";
 
-"workspace.today.moreFacts" = "Autres éléments dans les conversations et les plans";
 
-"workspace.today.attention" = "À vérifier";
 
-"workspace.today.expertDestinationUnconfirmed" = "Certaines tâches d’experts n’ont pas de conversation de destination confirmée.";
 
-"room.pending_expert_message" = "La demande aux experts attend de démarrer.";
-"room.resume_complete_experts" = "Reprendre le message initial aux experts";
-"room.retry_expert_reply" = "Réessayer la réponse de l’expert";
 
 // Expert directory management
 "experts.manage" = "Gérer les experts";
@@ -1943,7 +1636,6 @@
 
 "experts.savedModelUnavailable" = "Modèle enregistré (indisponible)";
 
-"experts.savedTemplateUnavailable" = "Instructions enregistrées (accès impossible)";
 
 "experts.templateUnavailable" = "Les instructions sélectionnées ne sont plus accessibles.";
 
@@ -1994,21 +1686,18 @@
 
 "model.setup.source" = "Source du modèle";
 
-"model.setup.service" = "Adresse du service";
 "model.setup.missing" = "Votre brouillon reste ici. Une fois la configuration terminée, revenez et touchez Envoyer.";
 
 "model.setup.discover" = "Rechercher des modèles";
 
 "model.setup.discovered" = "Choisir un modèle trouvé";
 
-"model.setup.choose" = "Choisir un modèle";
 "model.setup.discovery_empty" = "Aucun modèle n’a été renvoyé. Vous pouvez saisir un identifiant de modèle manuellement.";
 "model.setup.discovery_manual" = "Vous pouvez toujours saisir l’identifiant du modèle manuellement et enregistrer.";
 
 "model.setup.api_key" = "Clé API";
 "model.setup.show_key" = "Afficher la clé API";
 "model.setup.hide_key" = "Masquer la clé API";
-"model.connections.add" = "Ajouter un fournisseur de modèles";
 "model.connections.edit" = "Modifier la connexion";
 "model.connections.delete" = "Supprimer la connexion";
 "model.connections.delete_hint" = "La connexion et tous ses modèles seront supprimés de cet appareil. Vos conversations seront conservées.";
@@ -2030,7 +1719,6 @@
 "Response stopped" = "Réponse interrompue";
 "activity.agent" = "Agent";
 "activity.all" = "Tout";
-"activity.conversation" = "Discussion";
 "activity.loadMore" = "Charger plus";
 "activity.openSource" = "Ouvrir la conversation source";
 "activity.plan" = "Plans";
@@ -2065,18 +1753,12 @@
 "a2ui.history.version" = "Voir le contenu";
 "activity.emptyResponse" = "Aucune réponse n’est nécessaire pour le moment";
 "activity.fullResultInSource" = "Ouvrez la conversation d’origine pour consulter le résultat complet.";
-"activity.localScope" = "Exécutions conservées sur cet appareil, y compris les résultats distants reçus.";
-"activity.localSummaries" = "Résumés locaux";
-"activity.planHistory" = "Historique du programme";
 "activity.reviewSource" = "Examiner ou répondre dans la conversation d’origine";
 "activity.search" = "Rechercher un titre, une source ou un état de résultat";
-"activity.sourceActions" = "L’autorisation, la saisie et la récupération utilisent les commandes actuelles de la conversation d’origine.";
-"activity.sourceUnavailable" = "La conversation d’origine n’est pas accessible sur cet appareil.";
 "activity.unavailable" = "Cette exécution n’est plus disponible.";
 "appearance.system" = "Suivre le système";
 "chat.message.checkOriginalRequest" = "Vérifier la requête d’origine";
 "chat.permission_state.next_message" = "Enregistré ; s’applique au prochain message";
-"chat.run.unresolved.title" = "Tâche précédente en cours";
 "chat.run.unresolved" = "Arrêtez la tâche précédente pour envoyer votre brouillon dans cette conversation.";
 "experts.manageTemplates" = "Gérer les modèles d’instructions";
 "information.activity.empty" = "Aucune exécution pour le moment";
@@ -2086,7 +1768,6 @@
 "information.memory.detail" = "Catégories, preuves et niveau de confiance";
 "information.plans.detail" = "Horaires, état et historique des exécutions";
 "information.sources.detail" = "Documents, connexions et règles d’accès";
-"information.subtitle" = "Gardez l’essentiel au même endroit.";
 "model.execution.reasoning" = "Résumés du raisonnement";
 "personal.intelligence.memories.load_more" = "Charger plus de souvenirs";
 "prompt.templates.error.catalog" = "Le catalogue de modèles d’instructions contient des identités en conflit.";
@@ -2095,7 +1776,6 @@
 "prompt.templates.error.identity" = "Ce modèle ne possède pas d’identité d’accès valide.";
 "prompt.templates.error.missing" = "Le modèle sélectionné n’est pas disponible. Choisissez-en un autre.";
 "prompt.templates.error.unavailable" = "Impossible de lire le catalogue de modèles d’instructions.";
-"workspace.today.subtitle" = "Vos conversations, actualités et programmes à venir.";
 "Task conversation · Read only" = "Conversation de la tâche · Lecture seule";
 "Load earlier messages" = "Charger les messages précédents";
 "Task instructions" = "Instructions de la tâche";
@@ -2103,7 +1783,6 @@
 "Reasoning" = "Raisonnement";
 "Task result" = "Résultat de la tâche";
 "composer.command.noRun" = "Aucune tâche n’est en cours.";
-"composer.command.invalid" = "Commande ou arguments non valides. Saisissez / pour voir les commandes disponibles.";
 
 /* Execution ownership and context scope */
 "activity.execution" = "Cette exécution";
@@ -2113,14 +1792,10 @@
 "activity.context.task" = "Consigne, références sélectionnées et historique de travail distinct ; la conversation source n’est pas copiée intégralement.";
 "activity.context.conversation" = "Contexte conservé et références autorisées de cette conversation ; les données privées des autres conversations sont exclues.";
 "activity.context.unavailable" = "L’appartenance du contexte de cette entrée est indisponible";
-"activity.executionBoundary" = "La fin d’une exécution ne signifie pas que l’objectif entier est atteint.";
 
 /* Core-admitted reasoning tiers */
 "model.parameters.reasoning_tier" = "Effort de raisonnement";
 "model.parameters.reasoning_tier.automatic" = "Valeur par défaut du modèle";
-"model.parameters.reasoning_tier.concise" = "Simple";
-"model.parameters.reasoning_tier.balanced" = "Moyen";
-"model.parameters.reasoning_tier.detailed" = "Complexe";
 
 "navigation.directoryComputerHint" = "Changer de liste de discussions ne modifie ni votre ordinateur ni votre modèle par défaut.";
 "navigation.directoryPairFirst" = "Associez votre ordinateur pour reprendre une discussion";
@@ -2138,16 +1813,8 @@
 "mcp.permission.http_server" = "Serveur HTTP configuré";
 "mcp.permission.server_and_model" = "Serveur HTTP et modèle sélectionné";
 
-"execution.scope.local" = "Les outils s’exécutent localement avec les ressources et fichiers de cet appareil.";
 "execution.scope.host" = "Donnez vos instructions ici. Nola exécute la tâche sur l’ordinateur avec les fichiers et les outils de celui-ci.";
-"execution.scope.child" = "Les sous-tâches ont leur propre contexte et respectent les autorisations déléguées.";
 "execution.scope.noApprovalBridge" = "Pas de passerelle d’approbation Nola ; les droits natifs peuvent refuser les actions nécessitant une confirmation.";
-
-"chat.recovery.reason" = "Motif de cette décision";
-
-"task.recovery.source_host" = "Cette tâche appartient à un Host. Vérifiez la reprise sur le Host source ; aucune opération locale n’a été effectuée.";
-
-"task.recovery.none" = "Aucune décision de reprise n’est en attente pour cette tâche.";
 
 // Software update
 "softwareUpdate.title" = "Mise à jour du logiciel";
@@ -2161,15 +1828,12 @@
 "softwareUpdate.failed" = "Échec de la mise à jour. Réessayez.";
 "softwareUpdate.verified" = "Téléchargement terminé ; signature et intégrité vérifiées";
 "softwareUpdate.dataHint" = "Terminez les tâches avant l’installation. Les données de conversation ne sont jamais converties ou recréées automatiquement.";
-"softwareUpdate.hostHint" = "La mise à jour concerne le Host Nola connecté. L’interface web est livrée avec le Host.";
-"softwareUpdate.downloadRequested" = "Téléchargement demandé. Le navigateur enregistre après vérification ; les erreurs apparaissent dans la fenêtre de téléchargement.";
 "softwareUpdate.status.disabled" = "Source de mises à jour non configurée";
 "softwareUpdate.status.not_checked" = "Pas encore vérifié";
 "softwareUpdate.status.up_to_date" = "Vous disposez de la dernière version publiée";
 "softwareUpdate.status.ahead" = "Cette version est plus récente que la publication";
 "softwareUpdate.status.unavailable" = "Aucun paquet disponible pour cette plateforme";
 "softwareUpdate.status.available" = "Une mise à jour est disponible";
-"softwareUpdate.installPermission" = "Si nécessaire, autorisez Nola à installer des applications, puis revenez ouvrir le programme d’installation.";
 "softwareUpdate.status.incompatible_data" = "Le format de données diffère. La mise à jour est bloquée ; les données sont conservées.";
 
 "model.delete.failed" = "Le modèle n’a pas pu être supprimé. Réessayez.";
@@ -2205,16 +1869,12 @@
 // Compact bibliography and live process headings.
 "chat.sources.all" = "Afficher toutes les sources";
 "chat.sources.fewer" = "Réduire les sources";
-"chat.processing" = "Traitement en cours";
 "chat.skill.deep_research" = "Recherche approfondie";
 
 "model.protocol.guidance" = "Pour utiliser les outils avec le raisonnement, choisis Responses si ton service le permet. Certains modèles Chat Completions exigent de désactiver explicitement le raisonnement.";
 
-"information.recentKnowledge" = "Connaissances récentes";
 
-"information.recentConversations" = "Conversations récentes";
 
-"activity.recentLoaded" = "entrées récentes";
 
 /* Model connection draft protection */
 "model.setup.discard_title" = "Abandonner les modifications non enregistrées ?";
@@ -2228,9 +1888,7 @@
 "experts.useModelDefaults" = "Utiliser les réglages par défaut du modèle";
 "experts.reasoning.inherit" = "Hériter du réglage du modèle";
 "experts.reasoning.unknown" = "Ce modèle ne déclare aucun niveau de raisonnement. Son réglage par défaut est conservé.";
-"experts.role.details" = "Prompt, outils et Skills";
 "experts.role.tools" = "Ensemble d’outils";
-"experts.role.permissions" = "Ces capacités décrivent le rôle. L’exécution des outils exige toujours les autorisations applicables.";
 "experts.mention.changed" = "Cet expert a été modifié ou archivé. Sélectionnez-le à nouveau dans le répertoire actualisé.";
 "experts.mention.rejoin_title" = "Utiliser la dernière configuration de l’expert ?";
 "experts.mention.rejoin_message" = "Cette conversation utilise une ancienne configuration de cet expert. Le réintroduire applique la dernière configuration aux futurs messages et conserve les précédents.";
@@ -2256,7 +1914,6 @@
 "expert.history.unavailable" = "Historique indisponible";
 "expert.history.changed" = "La conversation de l’expert a changé. Actualisez et réessayez.";
 "expert.history.unsupportedParent" = "Cette conversation ne peut pas être poursuivie sur iOS. Ouvrez-la dans le client où elle a été créée.";
-"expert.history.peerName" = "Expert";
 
 "experts.mainHostUpgrade" = "Mettez à jour le Host connecté pour utiliser les experts depuis la conversation principale.";
 
@@ -2288,16 +1945,12 @@
 "chat.host.reconnect_bound" = "Pour poursuivre cette conversation, reconnectez-vous à l’ordinateur d’origine dans les réglages de connexion.";
 "chat.host.source_unavailable" = "Impossible de vérifier l’Hôte source.";
 
-"composer.command.goal" = "Objectif";
 "chat.composer.attach_photos" = "Photos";
 "model.center.start_blocked_hint" = "Arrêtez le modèle local en cours avant de démarrer celui-ci.";
 "model.web_host.forget_pairing" = "Oublier cet ordinateur";
 "model.web_host.forget_pairing.footer" = "Supprime le jumelage et le jeton enregistrés pour cet ordinateur. Vous devrez le jumeler à nouveau pour vous reconnecter.";
-"chat.context.mcp.empty" = "Aucun serveur MCP n’est encore configuré.";
-"chat.context.mcp.local.footer" = "Gérez les serveurs MCP locaux dans %1$@ → %2$@.";
 
 "onboarding.first_chat.body" = "Choisissez comment démarrer. Vous pourrez modifier ce choix dans « %@ ».";
-"onboarding.first_chat.choose_model" = "Choisir un modèle";
 "chat.context.documents.read_error" = "Impossible de lire les documents enregistrés. Fermez puis rouvrez ce panneau.";
 "chat.context.documents.conflict" = "Les documents ont été modifiés ailleurs. Rouvrez le panneau pour modifier la liste à jour.";
 "chat.context.import.limit" = "La limite de 30 fichiers est atteinte. Fichiers non ajoutés : %@";
@@ -2306,8 +1959,6 @@
 "chat.context.documents.blank" = "Saisissez du texte pour %@ ou supprimez le document vide.";
 
 "chat.history.otherClientReadOnly" = "Lecture seule. Pour poursuivre cette conversation, ouvre-la dans le client où elle a été créée.";
-"chat.history.ambiguousIDs" = "Deux identifiants de conversation diffèrent uniquement par la casse. Ouvre ces conversations dans leur client d’origine.";
-"experts.executor.requiresHost" = "Connectez-vous à l’hôte qui exécute cet agent de programmation, puis sélectionnez l’expert dans une conversation de cet hôte.";
 
 "harness.plugins" = "Extensions";
 "harness.host" = "Choisissez un ordinateur connecté";
@@ -2337,15 +1988,10 @@
 "model.setup.preset.custom" = "Saisie manuelle";
 "model.setup.presets" = "Préréglages du fournisseur";
 "onboarding.capability.cloud.detail" = "Connectez-vous à ChatGPT ou utilisez la clé API de votre fournisseur.";
-"onboarding.capability.cloud.title" = "Fournisseurs d’API cloud";
 "onboarding.capability.host.detail" = "Reprenez une conversation de votre ordinateur. Les tâches continuent de s’y exécuter.";
-"onboarding.capability.host.title" = "Nola Server sur Mac";
 "onboarding.capability.local.detail" = "Téléchargez un modèle pour utiliser cet appareil hors ligne.";
-"onboarding.capability.local.title" = "Modèles privés sur l’appareil";
 "settings.about.version" = "Version de l’application";
 "settings.diagnostics.logs" = "Journaux de diagnostic";
-"settings.group.about_diagnostics" = "À propos et diagnostic";
-"workspace.plans.empty_subtitle" = "Aucun plan à venir";
 "chat.context.pane.picker" = "Détails de la conversation";
 "chat.context.metric.measurement" = "Contexte";
 "chat.context.metric.estimated_request" = "Estimation de la prochaine requête";
@@ -2443,13 +2089,10 @@
 "chat.context.skills.category.workspace" = "Espace de travail et code";
 "chat.context.skills.category.custom" = "Autres";
 "chat.context.mcp.default_name" = "Serveur MCP";
-"chat.context.field.description_optional" = "Description (facultative)";
 "chat.context.skills.untitled" = "Compétence sans titre";
 "chat.context.skills.enabled_desc" = "Activée et disponible dans les conversations suivantes";
 "chat.context.skills.disabled_desc" = "Désactivée, n’occupe pas de contexte";
-"chat.context.skills.host.header" = "Compétences de l’hôte web";
 "chat.context.skills.host.enabled" = "Activée sur l’hôte";
-"chat.context.skills.host.disabled" = "Désactivée sur l’hôte";
 "chat.context.use" = "Utiliser";
 "chat.context.skills.invocation.default_name" = "Compétence";
 "chat.context.skills.invocation.format" = "Utilisez la compétence « %@ » :";
@@ -2484,7 +2127,6 @@
 "chat.task.stall_timeout" = "Le délai d’attente du sous-agent a expiré en raison d’une inactivité.";
 "experts.bubble_color.title" = "Couleur de bulle";
 "experts.empty.search" = "Aucun expert correspondant";
-"experts.empty.search_hint" = "Essayez un autre mot-clé ou créez un nouvel expert.";
 "experts.empty.subtitle" = "Touchez une carte de rôle ci-dessus pour en créer un rapidement, ou personnalisez le modèle, les instructions et la couleur de bulle de zéro.";
 "experts.empty.title" = "Aucun expert personnalisé pour le moment";
 "experts.preview.placeholder_desc" = "Répond dans les discussions et les fils de groupe avec une bulle d’identité dédiée";
@@ -2498,7 +2140,6 @@
 "experts.section.model" = "Modèle et raisonnement";
 "experts.section.role" = "Modèle et prompt système";
 "experts.section.tools" = "Suite d’outils et sous-agent";
-"experts.starter_roles.hint" = "Toucher pour utiliser";
 "experts.starter_roles.title" = "Création rapide · Rôles suggérés";
 "experts.subagent.caption" = "L’assistant principal peut déléguer directement des tâches complexes à cet expert, en héritant de son prompt et de sa suite d’outils.";
 "experts.subagent.toggle" = "Autoriser l’appel direct comme sous-agent";
@@ -2545,7 +2186,6 @@
 "model.local.downloads_count" = "%@ téléchargements";
 "chat.more_settings.select_conversation_first" = "Sélectionnez une conversation avant de modifier les paramètres";
 "chat.context.reload_memory_before_saving" = "Rechargez le profil mémoire avant d’enregistrer";
-"chat.more_settings.conversation_model_limits.invalid" = "Saisissez des limites de jetons valides dans la plage autorisée (contexte : 512–4 000 000, sortie : 64–1 000 000).";
 "chat.host.waiting_submission_confirmation" = "En attente de confirmation de l’envoi initial par l’hôte. Vous pouvez l’annuler sans le renvoyer.";
 "error.networking.server_error" = "Erreur du serveur (%d)";
 "error.networking.unknown" = "Erreur réseau : %@";
@@ -2581,7 +2221,6 @@
 "chat.host_workspace.select" = "Utiliser";
 "chat.host_workspace.loading" = "Chargement des répertoires…";
 "chat.host_workspace.empty_dirs" = "Aucun répertoire partageable disponible. Configurez des répertoires racine partagés sur votre hôte.";
-"model.host.manager.title" = "Mes ordinateurs";
 "model.host.back_paired" = "Retour aux ordinateurs jumelés";
 "model.host.add_host" = "Ajouter un ordinateur";
 "model.host.lan.discover" = "Rechercher un ordinateur sur ce réseau";
@@ -2590,14 +2229,11 @@
 "model.host.lan.none_found" = "Aucun ordinateur trouvé. Vérifiez que les deux appareils sont sur le même réseau ou collez un lien de jumelage ci-dessous.";
 "model.host.lan.select" = "Utiliser";
 "model.host.lan.section_title" = "Ordinateurs sur ce réseau";
-"model.host.roster.current_section" = "Connexion actuelle";
 "model.host.roster.previous_section" = "Autres ordinateurs jumelés";
 "model.host.roster.reconnect" = "Reconnecter";
 "model.host.status.online" = "En ligne";
 "model.host.status.offline" = "Hors ligne";
-"model.host.status.connecting" = "Connexion";
 "model.host.card.models_count_format" = "%@ (%lld au total)";
-"model.host.card.view_models" = "Voir";
 "chat.composer.placeholder_host" = "Envoyer un message à %@…";
 "chat.host_sheet.tab.directory" = "Répertoire";
 "chat.host_sheet.tab.models" = "Modèles de l'hôte";
@@ -2634,9 +2270,6 @@
 "personal.capabilities.github.close" = "Terminé";
 
 "host.permission.review_missing" = "L’hôte n’a pas fourni de détails à vérifier. Vous pouvez refuser cette demande.";
-"expert.host.expert_worker_unavailable" = "Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible.";
-"expert.host.configuration_unavailable" = "Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation.";
-"activity.emptyFiltered" = "Modifiez les filtres ou la recherche.";
 "activity.resetFilters" = "Réinitialiser les filtres";
 "chat.history.loadEarlier" = "Charger les messages précédents";
 "activity.tab.attention" = "À traiter";
@@ -2644,31 +2277,12 @@
 "activity.section.attention" = "Action requise";
 "activity.section.running" = "En cours";
 "activity.section.outcomes" = "Résultats récents";
-"activity.action.viewProgress" = "Progression";
-"activity.action.open" = "Ouvrir";
 "activity.technicalDetails" = "Détails techniques";
-"activity.section.personal" = "À venir · Agenda et anniversaires";
-"activity.personal.birthday" = "Anniversaire";
-"activity.personal.calendar" = "Agenda";
-"activity.personal.reminder" = "Rappel";
-"activity.personal.today" = "Aujourd'hui";
-"activity.personal.tomorrow" = "Demain";
-"activity.personal.inDays" = "Dans %d jours";
-"information.hero.total" = "Éléments totaux";
-"information.hero.notSynced" = "Pas encore mis à jour";
-"information.stat.knowledge" = "Savoir";
-"information.stat.memory" = "Mémoire";
-"information.stat.sources" = "Sources";
 "information.hero.attention" = "À surveiller";
 "information.hero.attentionSources" = "%d source(s) nécessitent une vérification";
-"information.hero.attentionEmpty" = "Ajoutez des fichiers ou sources pour enrichir le contexte de Nola";
-"information.hero.attentionHealthy" = "Tout est à jour · Vos savoirs et sources sont synchronisés";
-"information.section.entries" = "Accès rapides";
 "reply.attribution.expert" = "Expert";
 "reply.attribution.external_agent" = "Agent externe";
-"reply.attribution.via_backend" = "via %@";
 "model.chatgpt.account" = "Compte ChatGPT";
-"model.chatgpt.title" = "Se connecter avec ChatGPT";
 "model.chatgpt.subtitle" = "Aucune clé API supplémentaire requise.";
 "model.connections.api_title" = "Ajouter un modèle par API";
 "model.connections.api_detail" = "Choisissez un fournisseur ou saisissez une adresse personnalisée.";
@@ -2705,7 +2319,6 @@
 "chat.context.cache.hit_ratio_format" = "Succès %@ / Entrée %@";
 "chat.context.cache.no_data" = "Aucune donnée de cache";
 "chat.execution.steps_count" = "%d étapes";
-"chat.execution.stage.analyzing.completed" = "Analyse terminée";
 "chat.execution.stage.exploring.active" = "Exploration du code…";
 "chat.execution.stage.editing.active" = "Modification des fichiers…";
 "chat.execution.stage.command.active" = "Exécution des commandes de vérification…";
@@ -2727,29 +2340,16 @@
 "chat.execution.stage.delegating.group" = "Délégation";
 "chat.execution.stage.analyzing.group" = "Analyse";
 "chat.execution.stage.working.group" = "Actions";
-"chat.execution.stage.exploring.completed_count" = "%d explorés";
-"chat.execution.stage.editing.completed_count" = "%d modifiés";
-"chat.execution.stage.command.completed_count" = "%d exécutés";
-"chat.execution.stage.web.completed_count" = "%d recherches web";
-"chat.execution.stage.memory.completed_count" = "%d mémoire";
-"chat.execution.stage.delegating.completed_count" = "%d délégués";
-"chat.execution.stage.analyzing.completed_count" = "%d analysés";
-"chat.execution.stage.working.completed_count" = "%d terminés";
 "chat.more_settings.permissions_and_data.hint" = "Gérez les niveaux de confiance, le masquage PII, les politiques d'outils et les règles enregistrées.";
 "chat.more_settings.global.header" = "Sécurité et réglages globaux";
-"chat.more_settings.global.footer" = "Les règles globales de sécurité, de confidentialité et de frontière des données sont gérées dans Réglages → Autorisations et données.";
 "chat.execution.stage.reading.active" = "Lecture des fichiers…";
 "chat.execution.stage.reading.group" = "Lecture";
-"chat.execution.stage.reading.completed_count" = "%d lus";
 "chat.execution.stage.searching.active" = "Recherche dans le code…";
 "chat.execution.stage.searching.group" = "Recherche";
-"chat.execution.stage.searching.completed_count" = "%d recherchés";
 "chat.execution.stage.git.active" = "Vérification de Git…";
 "chat.execution.stage.git.group" = "Git";
-"chat.execution.stage.git.completed_count" = "Git %d";
 "chat.execution.stage.compacting.active" = "Compression du contexte…";
 "chat.execution.stage.compacting.group" = "Contexte compressé";
-"chat.execution.stage.compacting.completed_count" = "%d compressés";
 "chat.execution.stage.drafting.active" = "Rédaction de la réponse…";
 "chat.suggest.schedule.title" = "Planifier et exécuter";
 "chat.suggest.signals.title" = "Résumer les nouveautés";
@@ -2809,8 +2409,6 @@
 "tools.field.driver" = "Pilote";
 "tools.field.activation_mode" = "Mode d'activation";
 "tools.field.read_only_only" = "Outils en lecture seule uniquement";
-"tools.field.builtin_tools" = "Outils intégrés (séparés par des virgules)";
-"tools.field.mcp_servers" = "Serveurs MCP (séparés par des virgules)";
 "tools.field.excluded_tools" = "Outils exclus (séparés par des virgules)";
 "tools.field.http_method" = "Méthode HTTP";
 "tools.field.url_template" = "Modèle d'URL";
@@ -2861,12 +2459,6 @@
 "tools.ui.duplicate" = "Dupliquer";
 "tools.ui.advanced" = "Réglages avancés";
 "tools.ui.search" = "Rechercher des outils";
-"tools.ui.excluded" = "Outils exclus";
-"tools.ui.newExpert" = "Créer un expert";
-"tools.ui.templates" = "Experts intégrés";
-"tools.ui.mine" = "Mes experts";
-"tools.ui.name" = "Nom";
-"tools.ui.responsibility" = "Responsabilités";
 "tools.ui.sets" = "Ensembles d’outils";
 "tools.ui.default_set" = "Par défaut";
 "tools.ui.inherit" = "Utiliser les outils par défaut";
@@ -2880,10 +2472,7 @@
 "personal.intelligence.memory.other" = "Autre";
 "chat.execution.stage.savingMemory.active" = "Enregistrement des souvenirs…";
 "chat.execution.stage.savingMemory.group" = "Enregistrer les souvenirs";
-"chat.execution.stage.savingMemory.completed_count" = "Souvenirs enregistrés : %d";
 
-"llm.error.invalid_non_json_response" = "Le service en amont a renvoyé une réponse non-JSON impossible à analyser.";
-"llm.error.invalid_api_base_url" = "URL de base de l'API invalide";
 "The request could not be completed." = "La requête n'a pas pu être effectuée.";
 "chat.permission.hybrid_session" = "Uniquement cette session d'hôte";
 "chat.permission.sticky_banner.title" = "Action requise — Vérifier l'autorisation";
@@ -2899,9 +2488,7 @@
 "Enter a number" = "Saisissez un nombre";
 "Update service unavailable" = "Service de mise à jour indisponible";
 "%@, icon could not be rendered" = "%@, impossible d'afficher l'icône";
-"host.error.unsupported_permission_protocol" = "L'hôte connecté utilise une version du protocole d'autorisation non prise en charge.";
 "host.error.identity_changed" = "L'identité de l'hôte connecté a changé. Oubliez l'appairage existant avant de vous reconnecter.";
-"chat.room.retry_original_conversation" = "Réessayez le message d'expert en attente dans sa conversation d'origine.";
 "model.parameters.token_range" = "%d ... %d jetons";
 "context.error.text_too_long" = "%@ ne peut pas dépasser %d caractères.";
 "context.field.long_term_memory" = "Mémoire à long terme";
@@ -2933,12 +2520,6 @@
 "context.suggestion.healthy.detail" = "Aucun compactage nécessaire pour le moment ; poursuivez votre flux de travail actuel.";
 "context.search.source.compact_snapshot" = "Instantané de compactage";
 "context.search.source.archived_message" = "Message replié";
-"llm.error.invalid_json_output" = "Le contenu de la réponse du LLM n'a pas pu être décodé en JSON attendu (extrait initial : %@)";
-"llm.error.empty_choices" = "La complétion de chat a renvoyé des choices vides";
-"llm.error.unsupported_tool_calls" = "La complétion de chat a renvoyé tool_calls, ce qui n'est pas pris en charge dans ce flux";
-"llm.error.missing_message_content" = "Le premier choice de la complétion de chat ne contient pas message.content";
-"llm.error.bad_request" = "Requête mal formée";
-"llm.error.upstream_error" = "Le service en amont a renvoyé une erreur";
 "permission.error.denied" = "L'autorisation pour %@ a été refusée";
 "permission.error.request_failed" = "Échec de la demande d'autorisation pour %@ : %@";
 "health.workout.inactivity_reminder" = "Vous n'avez pas fait d'exercice depuis %d jours. Visez au moins 150 minutes d'activité aérobie modérée par semaine pour rester actif.";
@@ -2976,7 +2557,6 @@
 "sources.file.invalid_utf8" = "Impossible de lire %@ en texte UTF-8.";
 "chat.execution.stage.toolLookup.active" = "Recherche d’outils…";
 "chat.execution.stage.toolLookup.group" = "Rechercher des outils";
-"chat.execution.stage.toolLookup.completed_count" = "Recherches d’outils : %d";
 "chat.action.listAutomations" = "Afficher les automatisations";
 "chat.action.automationCount" = "Automatisations : %d";
 "chat.action.toolCount" = "Outils trouvés : %d";
@@ -2987,8 +2567,6 @@
 "chat.execution.stage.desktop.active" = "Contrôle du bureau…";
 "chat.execution.stage.desktop.group" = "Actions sur le bureau";
 
-"chat.thinking.live_seconds" = "Réflexion · %d s";
-"chat.thinking.thought_for_seconds" = "A réfléchi %d s";
 "chat.conversations.default_workspace" = "Espace par défaut";
 "settings.conversations.group_by_workspace" = "Grouper les conversations par espace de travail";
 "settings.conversations.auto_archive" = "Archiver automatiquement les conversations inactives";
@@ -3047,8 +2625,6 @@
 "hub.connectedCount" = "%d connectées";
 "hub.pairHostTitle" = "Connecter un ordinateur";
 "hub.pairHostSubtitle" = "Reprenez ici vos discussions sur ordinateur.";
-"hub.hostConnected" = "Connecté";
-"hub.hostOffline" = "Hors ligne";
 "hub.statusSynced" = "Synchronisé";
 "hub.statusNeedsAuth" = "À vérifier";
 "hub.statusDisabled" = "Désactivé";
@@ -3068,13 +2644,9 @@
 "hub.manageRules" = "Gérer les règles";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Planifications à venir";
-"hub.justNow" = "À l'instant";
-"hub.yesterday" = "Hier";
 
 "model.setup.step_provider" = "Choisir un fournisseur";
-"model.setup.step_credentials" = "Accès";
 "model.setup.endpoint_title" = "Point d’accès et clé API";
-"model.setup.step_model" = "Modèle";
 "model.setup.pick_model" = "Rechercher ou choisir un modèle";
 "model.setup.discovery_choice" = "Chargez la liste du fournisseur, choisissez une suggestion ou saisissez un identifiant de modèle.";
 "model.setup.found_count" = "Modèles disponibles (%lld)";
@@ -3089,13 +2661,6 @@
 "verify.empty" = "Générez un code ici, puis saisissez-le sur un autre ordinateur pour qu’il puisse recevoir des tâches de l’hôte.";
 "verify.mine" = "Tâches de cette discussion";
 "verify.active" = "Collaborations en cours · %1$d";
-"verify.coding" = "Préparation";
-"verify.verifying" = "Vérification";
-"verify.fixing" = "Correction";
-"verify.awaiting" = "À examiner";
-"verify.approved" = "Approuvé";
-"verify.failed" = "Échec";
-"verify.cancelled" = "Annulé";
 "verify.pending" = "En attente de l’hôte";
 "verify.action_error" = "L’hôte n’a pas confirmé l’action. Actualisez pour vérifier le résultat.";
 "verify.running" = "En cours";

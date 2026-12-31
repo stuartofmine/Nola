@@ -5,7 +5,7 @@
 //!   and optional network denial
 //! - Windows: clean shell resolution (`pwsh.exe` / `powershell.exe` / Git Bash / `cmd.exe /C`)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -89,6 +89,25 @@ pub fn probe_seatbelt_available() -> bool {
             false
         }
     })
+}
+
+/// Services of this computer that start programs for whoever may speak to them. A command that reaches one is
+/// out of the sandbox, so none of them is reachable from inside.
+fn service_sockets() -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = [
+        "/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock",
+        "/run/dbus/system_bus_socket", "/run/systemd/private",
+    ].iter().map(PathBuf::from).collect();
+    if let Some(home) = crate::RuntimeManager::real_user_home() {
+        places.extend([".docker/run/docker.sock", ".orbstack/run/docker.sock", ".colima/default/docker.sock", ".rd/docker.sock"].map(|name| home.join(name)));
+    }
+    if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from) {
+        places.extend(["docker.sock", "podman/podman.sock", "bus", "systemd/private"].map(|name| run.join(name)));
+    }
+    let mut found: Vec<PathBuf> = places.iter().filter_map(|place| std::fs::canonicalize(place).ok()).collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// Validate that a canonicalized temporary directory path is genuinely inside
@@ -277,6 +296,11 @@ pub(crate) fn build_seatbelt_profile_with_tmpdirs(
 
     if network_allowed {
         sbpl.push_str("(allow network*)\n");
+        if profile != PermissionProfile::AllowAll {
+            for socket in service_sockets() {
+                sbpl.push_str(&format!("(deny network-outbound (literal {}))\n", encode_path(&socket)?));
+            }
+        }
     } else {
         sbpl.push_str("(deny network*)\n");
     }
@@ -426,6 +450,11 @@ pub(crate) fn build_bwrap_args(
             args.extend(["--ro-bind".into(), nola_s.clone(), nola_s]);
         }
     }
+    if profile != PermissionProfile::AllowAll {
+        for socket in service_sockets() {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), socket.to_string_lossy().into_owned()]);
+        }
+    }
     if !network_allowed {
         args.push("--unshare-net".into());
     }
@@ -552,7 +581,7 @@ pub fn build_shell_command(
     profile: PermissionProfile,
     network_allowed: bool,
 ) -> Result<Command, String> {
-    build_shell_command_with_env_root(shell_cmd, workspace_root, cwd, mode, profile, network_allowed, None)
+    build_shell_command_with_env_root(shell_cmd, workspace_root, cwd, mode, profile, network_allowed, &[])
 }
 
 pub fn build_shell_command_with_env_root(
@@ -562,7 +591,7 @@ pub fn build_shell_command_with_env_root(
     mode: SandboxMode,
     profile: PermissionProfile,
     network_allowed: bool,
-    isolated_env_root: Option<&Path>,
+    writable: &[PathBuf],
 ) -> Result<Command, String> {
     let effective_mode = match mode {
         SandboxMode::Auto => SandboxMode::from_env(),
@@ -594,7 +623,7 @@ pub fn build_shell_command_with_env_root(
         }
 
         let mut sbpl = build_seatbelt_profile(workspace_root, profile, network_allowed)?;
-        if let Some(env_root) = isolated_env_root {
+        for env_root in writable {
             if let Ok(canon) = std::fs::canonicalize(env_root) {
                 if let Some(s) = canon.to_str().and_then(|v| serde_json::to_string(v).ok()) {
                     sbpl.push_str(&format!("(allow file-write* (subpath {s}))\n"));
@@ -640,7 +669,7 @@ pub fn build_shell_command_with_env_root(
             profile,
             network_allowed,
         );
-        if let Some(env_root) = isolated_env_root {
+        for env_root in writable {
             let root_str = env_root.to_string_lossy().into_owned();
             if let Some(pos) = bwrap_args.iter().position(|a| a == "--") {
                 bwrap_args.splice(pos..pos, ["--bind".to_string(), root_str.clone(), root_str]);
@@ -654,7 +683,7 @@ pub fn build_shell_command_with_env_root(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (workspace_root, profile, network_allowed, isolated_env_root);
+        let _ = (workspace_root, profile, network_allowed, writable);
         if effective_mode == SandboxMode::Required {
             return Err(
                 "NOLA_NATIVE_OS_SANDBOX=required, but no native OS sandbox backend is available on this platform"

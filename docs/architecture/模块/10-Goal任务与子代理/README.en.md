@@ -22,10 +22,9 @@ Test two turns with the same expert, edit and resend across an expert turn, canc
 
 - [nola-application/src/goal_execution.rs](../../../../crates/nola-modules/src/goals_sops.rs)
 - [src/agent_room/submission.rs](../../../../crates/nola-modules/src/rooms_peers.rs)
-- [nola-mobile-bindings/src/child_pump.rs](../../../../crates/nola-engine/src/subagents.rs)
 - [nola-application/src/main_expert_selection.rs](../../../../crates/nola-modules/src/rooms_peers.rs)
 - [nola-application/src/expert_peer_task.rs](../../../../crates/nola-modules/src/rooms_peers.rs)
 
 ## Detailed references
 
-[Agent Thread Architecture](AGENT_THREAD_ARCHITECTURE.md) · [Delegated Agent Host Contract](DELEGATED_AGENT_HOST_CONTRACT.md) · [Expert Subagent Execution](EXPERT_SUBAGENT_EXECUTION.en.md) · [Goals And Tasks](GOALS_AND_TASKS.md) · [Goal Long Horizon Architecture](GOAL_LONG_HORIZON_ARCHITECTURE.md) · [Room Dispatch](ROOM_DISPATCH.md)
+[Agent Thread Architecture](AGENT_THREAD_ARCHITECTURE.md) · [Delegated Agent Host Contract](DELEGATED_AGENT_HOST_CONTRACT.md) · [Expert Subagent Execution](EXPERT_SUBAGENT_EXECUTION.en.md) · [Goals And Tasks](GOALS_AND_TASKS.md) · [Goal Long Horizon Architecture](GOAL_LONG_HORIZON_ARCHITECTURE.md)

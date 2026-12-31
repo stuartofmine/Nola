@@ -458,15 +458,6 @@ impl McpConnection {
 
     pub fn supports_resources(&self) -> bool { self.supports_capability("resources") }
     pub fn supports_prompts(&self) -> bool { self.supports_capability("prompts") }
-    pub fn tools_list_dirty(&self) -> bool { self.flags.tools_dirty.load(Ordering::SeqCst) }
-    pub fn resources_list_dirty(&self) -> bool { self.flags.resources_dirty.load(Ordering::SeqCst) }
-    pub fn prompts_list_dirty(&self) -> bool { self.flags.prompts_dirty.load(Ordering::SeqCst) }
-
-    pub fn invalidate_caches(&self) {
-        for flag in [&self.flags.tools_dirty, &self.flags.resources_dirty, &self.flags.resource_templates_dirty, &self.flags.prompts_dirty] {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
 
     pub fn initialize(&self) -> Result<Value, McpError> { self.initialize_inner(true) }
 

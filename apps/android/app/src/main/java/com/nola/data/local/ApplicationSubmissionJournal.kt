@@ -19,8 +19,6 @@ import kotlin.concurrent.withLock
 /** Exact transport envelopes survive ambiguous native outcomes and process restarts. */
 internal class ApplicationSubmissionJournal(
     private val file: File,
-    private val privateCommandScope: ((JsonObject) -> ApplicationCommandScope)? = null,
-    private val resolveRun: (String) -> String? = { null },
 ) {
     private val json = Json
     private val path = file.toPath().toAbsolutePath().normalize()
@@ -81,8 +79,8 @@ internal class ApplicationSubmissionJournal(
             }
             return@transaction existing
         }
-        val scope = privateCommandScope?.invoke(command) ?: ApplicationCommandScope.command(command, resolveRun)
-        pending().firstOrNull { envelopeScope(it).conflicts(scope) }?.let {
+        val scope = ApplicationCommandScope.command(command)
+        pending().firstOrNull { ApplicationCommandScope.envelope(it).conflicts(scope) }?.let {
             throw PendingSubmission(it.getValue("request_id").jsonPrimitive.content, "An earlier command must finish before another is admitted")
         }
         val request = buildJsonObject {
@@ -99,25 +97,18 @@ internal class ApplicationSubmissionJournal(
         request
     }
 
-    private fun envelopeScope(envelope: JsonObject): ApplicationCommandScope {
-        val classifier = privateCommandScope ?: return ApplicationCommandScope.envelope(envelope, resolveRun)
-        val command = envelope.getValue("command").jsonObject
-        return classifier(JsonObject(command.getValue("arguments").jsonObject + ("type" to command.getValue("type"))))
-    }
-
     fun acceptResponse(request: JsonObject, response: ByteArray?): JsonObject {
         val receipt = ApplicationReceiptValidation.decode(request, response)
         return acceptReceipt(request, receipt)
     }
 
-    fun acceptReceipt(request: JsonObject, receipt: JsonObject, validateResult: (JsonObject) -> Unit = {}): JsonObject = transaction {
+    fun acceptReceipt(request: JsonObject, receipt: JsonObject): JsonObject = transaction {
         val id = request.getValue("request_id").jsonPrimitive.content
         require(pending().singleOrNull { it["request_id"] == request["request_id"] } == request) { "Receipt has no exact pending command" }
         ApplicationReceiptValidation.validate(request, receipt)
         if (receipt.getValue("status").jsonPrimitive.content == "accepted") {
             throw PendingSubmission(id, "Command has no terminal receipt")
         }
-        validateResult(receipt)
         remove(id)
         receipt
     }
@@ -130,35 +121,6 @@ internal class ApplicationSubmissionJournal(
         val id = request.getValue("request_id").jsonPrimitive.content
         require(pending().singleOrNull { it["request_id"] == request["request_id"] } == request)
         remove(id)
-    }
-
-    /** Used only by the separate native Host journal, never the renderer command journal. */
-    fun acceptExpertHostResponse(request: JsonObject, response: ByteArray?, validateResult: (JsonElement) -> Unit = {}): JsonObject = transaction {
-        require(request.getValue("command").jsonObject.getValue("type") == JsonPrimitive("native_expert_host_operation"))
-        val id = request.getValue("request_id").jsonPrimitive.content
-        require(pending().singleOrNull { it["request_id"] == JsonPrimitive(id) } == request)
-        val receipt = try {
-            checkNotNull(response).decodeToString(throwOnInvalidSequence = true).let { Json.parseToJsonElement(it).jsonObject }
-        } catch (_: Exception) { throw PendingSubmission(id, "Native Host response is unavailable or malformed") }
-        val ok = receipt["ok"]
-        if (ok == JsonPrimitive(true) && receipt.keys == setOf("ok", "result", "request_id") && receipt["request_id"] == JsonPrimitive(id)) {
-            try { validateResult(receipt.getValue("result")) }
-            catch (_: Exception) { throw PendingSubmission(id, "Native Host result has not been validated") }
-            remove(id)
-            return@transaction receipt
-        }
-        val error = receipt["error"] as? JsonObject
-        if (ok != JsonPrimitive(false) || receipt.keys != setOf("ok", "error") || error == null ||
-            !setOf("code", "message", "outcome_pending", "request_id", "reopen_required").containsAll(error.keys) ||
-            error["request_id"] != JsonPrimitive(id) ||
-            (error["code"] as? JsonPrimitive)?.isString != true || (error["message"] as? JsonPrimitive)?.isString != true ||
-            error["outcome_pending"] !in setOf(JsonPrimitive(true), JsonPrimitive(false)) ||
-            ("reopen_required" in error && error["reopen_required"] !in setOf(JsonPrimitive(true), JsonPrimitive(false)))) {
-            throw PendingSubmission(id, "Native Host response has no exact definitive outcome")
-        }
-        if (error["outcome_pending"] == JsonPrimitive(true)) return@transaction receipt
-        remove(id)
-        receipt
     }
 
     /** Retire a client-owned intent only after its transport reports a definitive outcome. */

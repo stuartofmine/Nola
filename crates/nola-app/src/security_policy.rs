@@ -110,6 +110,9 @@ pub struct SavedPermissionRule {
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
+    /// The pattern in facts that a client can put into words.
+    #[serde(default)]
+    pub covers: nola_engine::RuleCoverage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +196,10 @@ fn parse_saved_permission_rules(raw: Option<Value>) -> Vec<SavedPermissionRule> 
             .unwrap_or_else(|| {
                 synthetic_rule_id(&action, &tool_pattern, resource_pattern.as_deref())
             });
+        let mut covers = nola_engine::describe_resource_pattern(resource_pattern.as_deref());
+        if tool_pattern == "*" { covers.tool_domain = Some("any".into()); }
         out.push(SavedPermissionRule {
+            covers,
             id,
             action,
             tool_pattern,
@@ -286,7 +292,14 @@ fn parse_durable_permission_grant_rules(store: &Store) -> Vec<SavedPermissionRul
                     "permission_grant".to_string()
                 })
             });
+        let mut covers = nola_engine::describe_resource_pattern(resource_pattern.as_deref());
+        covers.one_chat = source.as_deref() == Some("session_grant");
+        covers.automation = rec.str_non_empty(&["automation_name"]).map(ToString::to_string);
+        covers.tool_domain = rec.str_non_empty(&["domain"]).filter(|domain| TOOL_DOMAINS.contains(domain))
+            .or((tool_pattern == "*").then_some("any")).map(ToString::to_string);
+        covers.workspace = covers.workspace.or_else(|| rec.str_non_empty(&["workspace_root"]).map(ToString::to_string));
         out.push(SavedPermissionRule {
+            covers,
             id,
             action,
             tool_pattern,
@@ -366,8 +379,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
         .unwrap_or("")
         .to_string();
 
-    let allowed_dirs = collect_string_array(settings.get("allowed_dirs"));
-    let shared_root_dirs = collect_string_array(settings.get("shared_root_dirs"));
+    let shared_root_dirs = settings.as_object().map(saved_shared_roots).unwrap_or_default();
     let bash_prefixes = collect_string_array(settings.get("bash_prefixes"));
 
     let mut connections: Vec<ConnectionBoundaryItem> = Vec::new();
@@ -469,13 +481,76 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
             domain_choices: TOOL_DOMAINS.iter().map(|&domain| (domain.to_string(), domain_choices(domain))).collect(),
             default_workspace_dir,
             is_scratch_workspace,
-            allowed_dirs,
+            allowed_dirs: shared_root_dirs.clone(),
             shared_root_dirs,
         },
         saved_rules: SavedRulesSection {
             permission_rules,
             bash_prefixes,
         },
+    }
+}
+
+/// A change to the default folder and to the folders other devices may open.
+/// Every settings route saves them here, so none of them reports a folder as
+/// saved that Core would then not use.
+pub(crate) struct FolderPatch { default: Option<String>, all: Option<Vec<String>>, add: Vec<String>, remove: Vec<String> }
+
+/// `allowed_dirs` is the older name of the same list.
+fn saved_shared_roots(settings: &serde_json::Map<String, Value>) -> Vec<String> {
+    collect_string_array(settings.get("shared_root_dirs").filter(|roots| roots.is_array()).or_else(|| settings.get("allowed_dirs")))
+}
+
+impl FolderPatch {
+    pub(crate) const FIELDS: [&'static str; 5] =
+        ["default_workspace_dir", "shared_root_dirs", "allowed_dirs", "shared_root_dirs_add", "shared_root_dirs_remove"];
+
+    pub(crate) fn read(sources: &[&Value]) -> Result<Self, (&'static str, String)> {
+        let field = |names: &[&str]| sources.iter().find_map(|source| source.val_any(names));
+        let list = |names: &[&str]| field(names).map(|value| {
+            value.as_array().and_then(|items| items.iter().map(|item| Some(item.as_str()?.trim().to_string())).collect::<Option<Vec<_>>>())
+                .map(|items| items.into_iter().filter(|item| !item.is_empty()).collect::<Vec<_>>())
+                .ok_or_else(|| ("invalid_shared_root_dirs", format!("{} must be an array of directory paths", names[0])))
+        }).transpose();
+        let default = match sources.iter().find_map(|source| source.get("default_workspace_dir")) {
+            None => None,
+            Some(Value::Null) => Some(String::new()),
+            Some(Value::String(path)) => Some(path.trim().to_string()),
+            Some(_) => return Err(("invalid_workspace_path", "default_workspace_dir must be a string or null".into())),
+        };
+        if let Some(path) = default.as_deref().filter(|path| !path.is_empty()) { crate::web_api::validate_host_shared_root_candidate(path)?; }
+        let mut all = list(&["shared_root_dirs", "allowed_dirs"])?;
+        let mut add = list(&["shared_root_dirs_add"])?.unwrap_or_default();
+        let mut remove = list(&["shared_root_dirs_remove"])?.unwrap_or_default();
+        // The list it started from tells what this page changed. The rest may be older than what is saved.
+        if let (Some(before), Some(wanted)) = (list(&["shared_root_dirs_baseline"])?, &all) {
+            add.extend(wanted.iter().filter(|path| !before.contains(path)).cloned());
+            remove.extend(before.into_iter().filter(|path| !wanted.contains(path)));
+            all = None;
+        }
+        let valid = |paths: Vec<String>| paths.iter()
+            .map(|path| crate::web_api::validate_host_shared_root_candidate(path).map(|found| found.display().to_string()))
+            .collect::<Result<Vec<_>, _>>();
+        Ok(Self { default, all: all.map(valid).transpose()?, add: valid(add)?, remove })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.default.is_none() && self.all.is_none() && self.add.is_empty() && self.remove.is_empty()
+    }
+
+    pub(crate) fn apply(&self, settings: &mut serde_json::Map<String, Value>) {
+        if let Some(path) = &self.default { settings.insert("default_workspace_dir".into(), json!(path)); }
+        if self.all.is_none() && self.add.is_empty() && self.remove.is_empty() { return; }
+        // A folder that is gone from the disk can still be taken off the list.
+        let same = |path: &str| crate::web_api::validate_host_shared_root_candidate(path).map_or_else(|_| path.to_string(), |found| found.display().to_string());
+        let removed: Vec<String> = self.remove.iter().map(|path| same(path)).collect();
+        let saved = || saved_shared_roots(settings);
+        let mut roots: Vec<String> = Vec::new();
+        for path in self.all.clone().unwrap_or_else(saved).into_iter().filter(|path| !removed.contains(&same(path))).chain(self.add.iter().cloned()) {
+            if !roots.iter().any(|root| same(root) == same(&path)) { roots.push(path); }
+        }
+        settings.insert("shared_root_dirs".into(), json!(roots));
+        settings.insert("allowed_dirs".into(), json!(roots));
     }
 }
 
@@ -644,18 +719,7 @@ pub fn patch_security_policy(
         }
     }
 
-    let default_workspace_dir = tool_policy
-        .and_then(|o| o.get("default_workspace_dir"))
-        .or_else(|| root.get("default_workspace_dir"))
-        .map(|v| {
-            v.as_str().map(ToString::to_string).ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "default_workspace_dir must be a string".to_string(),
-                )
-            })
-        })
-        .transpose()?;
+    let folders = FolderPatch::read(&[patch.get("tool_policy").unwrap_or(&Value::Null), patch])?;
 
     let parse_str_list = |v: &Value, field: &str| -> Result<Vec<String>, (&'static str, String)> {
         let arr = v.as_array().ok_or_else(|| {
@@ -674,23 +738,15 @@ pub fn patch_security_policy(
         Ok(out)
     };
 
-    let allowed_dirs = tool_policy
-        .and_then(|o| o.get("allowed_dirs"))
-        .or_else(|| root.get("allowed_dirs"))
-        .map(|v| parse_str_list(v, "allowed_dirs"))
-        .transpose()?;
-
-    let shared_root_dirs = tool_policy
-        .and_then(|o| o.get("shared_root_dirs"))
-        .or_else(|| root.get("shared_root_dirs"))
-        .map(|v| parse_str_list(v, "shared_root_dirs"))
-        .transpose()?;
-
-    let bash_prefixes = saved_rules
-        .and_then(|o| o.get("bash_prefixes"))
-        .or_else(|| root.get("bash_prefixes"))
-        .map(|v| parse_str_list(v, "bash_prefixes"))
-        .transpose()?;
+    // A page names the one it adds or removes. The whole list may be older than the saved one.
+    let prefix_patch = |field: &str| saved_rules
+        .and_then(|o| o.get(field))
+        .or_else(|| root.get(field))
+        .map(|v| parse_str_list(v, field))
+        .transpose();
+    let bash_prefixes = prefix_patch("bash_prefixes")?;
+    let added_prefixes = prefix_patch("bash_prefixes_add")?.unwrap_or_default();
+    let removed_prefixes = prefix_patch("bash_prefixes_remove")?.unwrap_or_default();
 
     // 2. All validations succeeded — apply mutations atomically inside a write transaction.
     let mut final_pii_mode = None;
@@ -731,10 +787,10 @@ pub fn patch_security_policy(
             let needs_settings_sync = default_permission_profile.is_some()
                 || enable_local_dev_tools.is_some()
                 || auto_recall_memory_default.is_some()
-                || default_workspace_dir.is_some()
-                || allowed_dirs.is_some()
-                || shared_root_dirs.is_some()
-                || bash_prefixes.is_some();
+                || !folders.is_empty()
+                || bash_prefixes.is_some()
+                || !added_prefixes.is_empty()
+                || !removed_prefixes.is_empty();
 
             if needs_settings_sync {
                 let mut settings = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
@@ -750,16 +806,13 @@ pub fn patch_security_policy(
                     if let Some(en) = enable_local_dev_tools {
                         obj.insert("enable_local_dev_tools".into(), json!(en));
                     }
-                    if let Some(ref ws) = default_workspace_dir {
-                        obj.insert("default_workspace_dir".into(), json!(ws));
+                    folders.apply(obj);
+                    let mut prefixes = bash_prefixes.clone().unwrap_or_else(|| collect_string_array(obj.get("bash_prefixes")));
+                    prefixes.retain(|prefix| !removed_prefixes.contains(prefix));
+                    for prefix in &added_prefixes {
+                        if !prefixes.contains(prefix) { prefixes.push(prefix.clone()); }
                     }
-                    if let Some(ref dirs) = allowed_dirs {
-                        obj.insert("allowed_dirs".into(), json!(dirs));
-                    }
-                    if let Some(ref roots) = shared_root_dirs {
-                        obj.insert("shared_root_dirs".into(), json!(roots));
-                    }
-                    if let Some(ref prefixes) = bash_prefixes {
+                    if bash_prefixes.is_some() || !added_prefixes.is_empty() || !removed_prefixes.is_empty() {
                         obj.insert("bash_prefixes".into(), json!(prefixes));
                     }
                 }

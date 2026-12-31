@@ -108,16 +108,6 @@ pub fn estimate_history_tokens(history: &[HistoryMessage]) -> usize {
 
 pub type HistorySummarizer<'a> = &'a dyn Fn(&[HistoryMessage]) -> Option<String>;
 
-/// Run Tier-1 -> Tier-2 -> Tier-3 compaction when estimated tokens exceed auto-compact trigger.
-pub fn compact_history(
-    history: &mut Vec<HistoryMessage>,
-    budget: ContextBudget,
-    fixed_overhead_tokens: usize,
-    summarizer: Option<HistorySummarizer<'_>>,
-) -> CompactionReport {
-    compact_history_budgeted(history, budget, fixed_overhead_tokens, &|slice, _| summarizer.and_then(|f| f(slice)), false)
-}
-
 /// Force immediate compaction regardless of local token estimate (used for reactive HTTP 400
 /// context-length-exceeded recovery when provider tokenizer counts higher than local heuristic).
 pub fn compact_history_force(

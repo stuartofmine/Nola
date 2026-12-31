@@ -8,8 +8,6 @@ import Darwin
 nonisolated enum IOSPendingCommandOwner: Equatable {
     case global
     case conversation(String)
-    case run(String)
-
     case journalSnapshot(String)
 
     static func decode(_ envelope: [String: Any]) throws -> Self {
@@ -27,16 +25,14 @@ nonisolated enum IOSPendingCommandOwner: Equatable {
               !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        if AppleCommandContract.runOwners.contains(type) { return .run(id) }
         if AppleCommandContract.snapshotOwners.contains(type) { return .journalSnapshot(id) }
         return .conversation(id)
     }
 
-    static func blockingRequest(for envelope: [String: Any], pending: [String: [String: Any]],
-                                resolve: (Self) throws -> Self) throws -> String? {
-        let target = try resolve(decode(envelope))
+    static func blockingRequest(for envelope: [String: Any], pending: [String: [String: Any]]) throws -> String? {
+        let target = try decode(envelope)
         for id in pending.keys.sorted() {
-            let owner = try resolve(decode(pending[id]!))
+            let owner = try decode(pending[id]!)
             if target == .global || owner == .global || target == owner { return id }
         }
         return nil

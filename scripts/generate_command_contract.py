@@ -338,9 +338,8 @@ def emit(contract, swift):
             args = ", ".join(json.dumps(v) for v in paths)
             lines.append(f'        "{key}": [{args}],' if swift else f'        "{key}" to listOf({args}),')
         lines.append("    ]" if swift else "    )")
-    for field in ["runOwners", "snapshotOwners"]:
-        values = ", ".join(json.dumps(v) for v in contract[field])
-        lines.append(f"    static let {field}: Set<String> = [{values}]" if swift else f"    val {field} = setOf({values})")
+    values = ", ".join(json.dumps(v) for v in contract["snapshotOwners"])
+    lines.append(f"    static let snapshotOwners: Set<String> = [{values}]" if swift else f"    val snapshotOwners = setOf({values})")
     return "\n".join(lines + ["}", ""])
 
 
@@ -354,8 +353,6 @@ def main():
     body = CORE.with_suffix(".rs").read_text().split("pub fn dispatch_command(", 1)[1]
     body = body.split("\n}", 1)[0]
     nested = contract["nested_observations"]
-    if nested["host_expert_template_operation"] != nested["native_expert_host_operation"]:
-        raise SystemExit("Expert command aliases must share the same contract")
     if set(contract["write_if_present"]) - (set(contract["observations"]) | set(nested)):
         raise SystemExit("Write guards require a classified query")
     if any(len(ops) != len(set(ops)) for ops in nested.values()):
@@ -369,7 +366,7 @@ def main():
     scoped = {name for names in contract["owners"].values() for name in names}
     if scoped - dispatched != set(contract["retained_journal_only"]):
         raise SystemExit("Review owner mappings for commands outside the dispatcher")
-    if (set(contract["runOwners"]) | set(contract["snapshotOwners"])) - scoped:
+    if set(contract["snapshotOwners"]) - scoped:
         raise SystemExit("Missing owner paths for indirect commands")
     bindings = [(APPLE, emit(contract, True)), (ANDROID, emit(contract, False)), *presentation_bindings(), *composer_bindings()]
     for path, expected in bindings:

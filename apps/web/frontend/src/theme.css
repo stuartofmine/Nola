@@ -215,7 +215,7 @@ button.danger:disabled { color: var(--btn-destructive-disabled-fg); background: 
 :focus-visible { outline: 2px solid var(--info); outline-offset: 2px; box-shadow: 0 0 0 4px var(--focus-ring); }
 a { color: inherit; text-decoration: none; }
 .workspace { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100dvh; }
-.sidebar { background: var(--sidebar-bg); padding: 24px 14px; border-right: 1px solid var(--hairline); }
+.sidebar { background: var(--sidebar-bg); padding: 24px 14px; border-inline-end: 1px solid var(--hairline); }
 .sidebar .brand { display: block; font-size: var(--text-heading); font-weight: 650; padding: 0 12px 24px; }
 nav { display: grid; gap: 5px; }
 nav a { padding: 10px 14px; border: 1px solid transparent; border-radius: 10px; transition: background-color var(--motion-selection) var(--motion-disclosure), border-color var(--motion-selection) var(--motion-disclosure), color var(--motion-selection) var(--motion-disclosure); }
@@ -273,6 +273,8 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
     background: var(--surface); border: 1px solid var(--hairline);
     border-radius: var(--panel-radius); box-shadow: var(--surface-shadow);
 }
+/* An empty list stands on the page itself, like on the Mac. */
+.card:has(> .information-empty.page) { padding: 0; border-color: transparent; background: transparent; box-shadow: none; }
 /* A closed card has one row. The gap belongs between the title and open content. */
 details.card:not([open]) { row-gap: 0; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .between { justify-content: space-between; }
@@ -287,14 +289,17 @@ select { min-height: max(36px, var(--control-hit-size)); cursor: pointer; appear
 select option { background: var(--surface); color: var(--content); }
 select optgroup { background: var(--surface); color: var(--muted); }
 input[type='search']::-webkit-search-cancel-button { cursor: pointer; opacity: .65; }
+/* A filter beside a search field has its shape. */
+:is(.search-field ~ select, .search-field ~ label > select) { border-radius: 999px; padding-inline-start: 14px; }
 label:has(select), label[for] { cursor: pointer; }
 :where(label:has(> input:is([type='checkbox'], [type='radio']))) { display: flex; align-items: center; gap: 8px; min-height: var(--control-hit-size); padding: 6px 8px; border-radius: var(--radius-control); cursor: pointer; }
 :where(label:has(> input:is([type='checkbox'], [type='radio']):disabled), label:has(select:disabled)) { cursor: not-allowed; }
 input[type='checkbox']:not([role='switch']), input[type='radio'] { flex-shrink: 0; width: auto; accent-color: var(--switch-on); }
 input[type='checkbox'][role='switch'] { appearance: none; -webkit-appearance: none; flex-shrink: 0; position: relative; width: 36px; height: 20px; min-width: 36px; min-height: 20px; margin: 0; padding: 0; border-radius: 999px; corner-shape: round; border: 1px solid var(--switch-off-border); background: var(--switch-off); box-shadow: none; cursor: pointer; transition: background-color var(--motion-base) ease, border-color var(--motion-base) ease; }
-input[type='checkbox'][role='switch']::after { content: ''; position: absolute; top: 1px; left: 1px; width: 16px; height: 16px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgb(0 0 0 / .22); transition: transform var(--motion-base) ease; }
+input[type='checkbox'][role='switch']::after { content: ''; position: absolute; top: 1px; inset-inline-start: 1px; width: 16px; height: 16px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgb(0 0 0 / .22); transition: transform var(--motion-base) ease; }
 input[type='checkbox'][role='switch']:checked { background: var(--switch-on); border-color: var(--switch-on); }
 input[type='checkbox'][role='switch']:checked::after { transform: translateX(16px); }
+input[type='checkbox'][role='switch']:checked:dir(rtl)::after { transform: translateX(-16px); }
 input[type='checkbox'][role='switch']:disabled { opacity: 0.55; cursor: not-allowed; }
 details.disclosure > summary { list-style: none; width: 100%; min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-radius: var(--radius-control); background: var(--panel); border: 1px solid var(--glass-rim); font-size: .875rem; font-weight: 550; box-sizing: border-box; }
 details.disclosure > summary::-webkit-details-marker, summary.disclosure-toggle::-webkit-details-marker { display: none; }
@@ -408,7 +413,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
     :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; --text-section: 1.0625rem; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
-    .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-right: 0; border-bottom: 1px solid var(--border); }
+    .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-inline-end: 0; border-bottom: 1px solid var(--border); }
     .sidebar .brand { padding: 0 8px 8px; }
     .sidebar nav { display: flex; overflow: auto; }
     .sidebar nav a { white-space: nowrap; }
@@ -430,12 +435,12 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     }
     .page-header:not(.mobile-root-heading):has(> .page-actions) > div:first-child { display: contents; }
     .page-header:not(.mobile-root-heading) > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
-    .page-header:not(.mobile-root-heading):has(> .page-actions) p { grid-column: 1 / -1; }
+    .page-header:not(.mobile-root-heading):has(> .page-actions) p { grid-column: 1 / -1; margin-top: 8px; }
 }
 /* Goes back to the parent page on a phone. */
 .mobile-back { padding: calc(4px + env(safe-area-inset-top, 0px)) var(--mobile-gutter, 16px) 0; }
 .mobile-back button, button.mobile-back {
-    display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin-inline-start: -6px; padding: 4px 12px 4px 0;
+    display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin-inline-start: -6px; padding-block: 4px; padding-inline: 0 12px;
     border: 0; background: transparent; box-shadow: none; color: var(--content); font-size: var(--text-body); font-weight: 500;
 }
 @media (pointer: coarse) { :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; } }
@@ -511,7 +516,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .fact-list > :is(dt, dd):nth-of-type(n+2), .preferences-card > :is(.card-head, p) + .fact-list > :is(dt, dd) { border-top: 1px solid var(--row-divider); }
 /* The value opens its choices. The arrow ends where a switch ends. */
 .preferences-card > label select, .row-list > li > select {
-    field-sizing: content; width: auto; max-width: min(100%, 20rem); min-height: 32px; margin-inline: auto -10px; padding: 5px 28px 5px 9px;
+    field-sizing: content; width: auto; max-width: min(100%, 20rem); min-height: 32px; margin-inline: auto -10px; padding-block: 5px; padding-inline: 9px 28px;
     background-color: transparent; background-position: right 8px center; border-color: transparent; border-radius: 8px; box-shadow: none;
     text-align: end; text-align-last: end; text-overflow: ellipsis; color: var(--content); font-size: var(--text-panel);
 }
@@ -571,6 +576,43 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 /* A saved model choice that Core can no longer route to. */
 .model-missing { margin: 0; color: var(--warning); font-size: var(--text-panel); line-height: 1.45; }
 
+/* A dialog with a form: a title, fields that scroll, and the actions below them.
+   As on the Mac, all have one inset, and a line appears only where content is cut off. */
+dialog.form-dialog { --dialog-inset: 20px; max-width: 640px; padding: 0; overflow: hidden; }
+dialog.form-dialog > :is(form, .dialog-frame) { display: flex; flex-direction: column; gap: 0; max-width: none; max-height: calc(100dvh - 36px); }
+.dialog-head { flex: none; margin: 0; padding: 18px var(--dialog-inset) 10px; max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; }
+.dialog-head h2 { margin: 0; }
+.dialog-head p { margin: 4px 0 0; color: var(--muted); font-size: var(--text-panel); line-height: 1.5; }
+.dialog-body {
+    flex: 0 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 16px;
+    padding: 6px var(--dialog-inset) 14px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; scroll-padding-block: 12px;
+    background:
+        linear-gradient(var(--dialog-bg), var(--dialog-bg)) top / 100% 2px no-repeat local,
+        linear-gradient(var(--dialog-bg), var(--dialog-bg)) bottom / 100% 2px no-repeat local,
+        linear-gradient(var(--hairline), var(--hairline)) top / 100% 1px no-repeat scroll,
+        linear-gradient(var(--hairline), var(--hairline)) bottom / 100% 1px no-repeat scroll;
+}
+/* Browsers give a fieldset a margin of its own. */
+:where(.dialog-body fieldset) { margin: 0; }
+.dialog-body > p, .dialog-body > fieldset > p { margin: 0; font-size: var(--text-panel); line-height: 1.5; }
+.dialog-foot { flex: none; display: grid; gap: 10px; padding: 12px var(--dialog-inset) 18px; }
+.dialog-foot > :is([role="alert"], [role="status"], p) { margin: 0; max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+.dialog-foot button { min-width: 74px; }
+.dialog-foot .actions > :is(.danger, .alternative):first-child:not(:last-child) { margin-inline-end: auto; }
+@media (max-width: 600px) { dialog.form-dialog { --dialog-inset: 16px; } }
+/* A name at the start and its switch at the end, like the settings pages. */
+.switch-rows { display: grid; }
+.switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; margin: 0; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
+.switch-rows label + label { border-top: 1px solid var(--row-divider); }
+
+/* Words from people and models keep their own direction. As a label they stay at the page's edge. */
+:is(span, strong, h1)[dir='auto'] { text-align: left; }
+:root[dir='rtl'] :is(span, strong, h1)[dir='auto'] { text-align: right; }
+
+/* Which way an arrow turns to point down at what it opened. */
+:root { --arrow-open: 90deg; }
+:root[dir='rtl'] { --arrow-open: -90deg; }
+
 /* Multilingual script & RTL (Arabic) layout polish */
 :root:lang(ar), :root[dir="rtl"] {
     --font-sans-default: 'SF Arabic', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Nola Inter', 'Segoe UI', 'Noto Sans Arabic', 'Tahoma', system-ui, sans-serif;
@@ -583,18 +625,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 :root[dir="rtl"] .preferences-card > label select,
 :root[dir="rtl"] .row-list > li > select {
     background-position: left 8px center;
-    padding-inline: 9px 28px;
 }
-:root[dir="rtl"] pre,
-:root[dir="rtl"] code,
-:root[dir="rtl"] .code-block,
-:root[dir="rtl"] .monospaced,
-:root[dir="rtl"] input[type="url"],
-:root[dir="rtl"] input[type="email"] {
-    direction: ltr;
-    unicode-bidi: isolate;
-}
-:root[dir="rtl"] pre,
-:root[dir="rtl"] .code-block {
-    text-align: left;
-}
+/* Code and addresses read from left to right, also inside a reply that does not. */
+:dir(rtl) :is(pre, code, input[type='url'], input[type='email']) { direction: ltr; unicode-bidi: isolate; }
+:dir(rtl) pre { text-align: left; }

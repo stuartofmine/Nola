@@ -13,15 +13,13 @@ struct ChatSmoothStreamingMarkdownView: View {
     let isStreaming: Bool
     let showsActivity: Bool
     let conversationID: String?
-    private let fitsContent: Bool
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
-    init(content: String, isStreaming: Bool, showsActivity: Bool = true, conversationID: String? = nil, fitsContent: Bool = false) {
+    init(content: String, isStreaming: Bool, showsActivity: Bool = true, conversationID: String? = nil) {
         self.showsActivity = showsActivity
         self.content = content
         self.isStreaming = isStreaming
         self.conversationID = conversationID
-        self.fitsContent = fitsContent
         _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
             .init(content: content, isStreaming: isStreaming)
         ))
@@ -35,7 +33,7 @@ struct ChatSmoothStreamingMarkdownView: View {
         VStack(alignment: .leading, spacing: 0) {
             // A paragraph keeps its native text view through a partition seal
             // and the final parse. Only the unfinished tail needs repair.
-            ChatMarkdownView(content: visibleText, conversationID: conversationID, fitsContent: fitsContent,
+            ChatMarkdownView(content: visibleText, conversationID: conversationID,
                              partitions: usesPartitions ? presentation.buffer.renderBlocks(settleTail: !snapshot.isStreaming) : nil,
                              initialBlockCount: presentation.initialBlockCount)
                 .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
@@ -46,7 +44,7 @@ struct ChatSmoothStreamingMarkdownView: View {
                 IOSReplyWaitingDot(label: Text("chat.streaming.active"))
             }
         }
-        .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if presentation.needsFrameTick {
                 TimelineView(.animation) { timeline in
@@ -113,7 +111,6 @@ struct ChatMarkdownView: View {
     @Environment(\.appleStreamingRevealMode) private var revealMode
     var conversationID: String? = nil
 
-    var fitsContent = false
     var partitions: [AppleStreamingMarkdownRenderBlock]? = nil
     var initialBlockCount = 0
     var prose = IOSChatProseMetrics()
@@ -155,7 +152,7 @@ struct ChatMarkdownView: View {
                 .padding(.top, topSpacing)
             }
         }
-        .frame(maxWidth: fitsContent ? nil : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .fontDesign(nil)
     }
 

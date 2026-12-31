@@ -9,6 +9,7 @@ import com.nola.core.*
 import com.nola.data.local.*
 import com.nola.data.local.db.entity.*
 import com.nola.data.repository.*
+import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.domain.projection.CanonicalConversationProjector
 import com.nola.notifications.LocalNotificationService
@@ -68,50 +69,35 @@ class ScheduledActionWorker @AssistedInject constructor(
         applicationRuntime.reconcileAutomationExecution(run.id)?.let {
             return@coroutineScope publishReceipt(action, occurrenceID, run.id, it, observation.bool("notification_delivered") == true)
         }
-        val binding = observation["binding"]?.takeUnless { it == JsonNull }?.jsonObject
-        if (binding != null) {
-            val prev = scheduledActionRepo.getResult(scheduledExecutionResultId(occurrenceID))
-            if (prev?.failureReason == "permission_required" && prev.journalSessionId == binding.getValue("conversation_id").jsonPrimitive.content) {
-                return@coroutineScope ScheduledActionOutcome.Deferred
-            }
+        // A turn already carries out this run. Its result is read when it ends.
+        if (observation["binding"] is JsonObject) return@coroutineScope ScheduledActionOutcome.Deferred
+        val definition = applicationRuntime.loadAutomationDefinition(action.id) ?: error("Scheduled action has no canonical execution definition")
+        require(definition.revision == run.definitionRevision) { "Occurrence definition changed before admission; original intent remains pending" }
+        require(definition.metadata.str("url") == action.url && definition.metadata.str("format") == action.format) {
+            "Local source projection differs from the canonical definition; refresh before admission"
         }
-        val definition = if (binding == null) applicationRuntime.loadAutomationDefinition(action.id) ?: error("Scheduled action has no canonical execution definition") else null
-        val lease = if (binding == null) {
-            val def = checkNotNull(definition)
-            require(def.revision == run.definitionRevision) { "Occurrence definition changed before admission; original intent remains pending" }
-            require(def.metadata.str("url") == action.url && def.metadata.str("format") == action.format) {
-                "Local source projection differs from the canonical definition; refresh before admission"
-            }
-            val workerId = "android:${applicationContext.packageName}:$id"
-            val witness = AndroidAutomationLease(run.id, run.definitionRevision, workerId, UUID.randomUUID().toString())
-            val now = System.currentTimeMillis()
-            if (!applicationRuntime.claimAutomationRun(run.id, workerId, witness.leaseToken, now, now + LEASE_DURATION_MS)) return@coroutineScope ScheduledActionOutcome.Deferred
-            witness
-        } else null
+        val workerId = "android:${applicationContext.packageName}:$id"
+        val lease = AndroidAutomationLease(run.id, run.definitionRevision, workerId, UUID.randomUUID().toString())
+        val now = System.currentTimeMillis()
+        if (!applicationRuntime.claimAutomationRun(run.id, workerId, lease.leaseToken, now, now + LEASE_DURATION_MS)) return@coroutineScope ScheduledActionOutcome.Deferred
         try {
-            executeAction(action, occurrenceID, scheduledAt, definition?.spec, lease, observation)
+            executeAction(action, occurrenceID, scheduledAt, definition.spec, lease, observation)
             val committed = applicationRuntime.reconcileAutomationExecution(run.id)
             if (committed == null) ScheduledActionOutcome.Deferred else publishReceipt(action, occurrenceID, run.id, committed, false)
         } catch (c: CancellationException) { throw c }
-        catch (wait: AndroidScheduledPermissionWait) {
-            val row = checkNotNull(scheduledActionRepo.getResult(scheduledExecutionResultId(occurrenceID)))
-            val session = observation.getValue("identity").jsonObject.getValue("conversation_id").jsonPrimitive.content
-            require(wait.conversationId == session && row.actionId == action.id)
-            scheduledActionRepo.recordResult(row.copy(
-                status = "needs_attention", failureReason = "permission_required",
-                eventsJson = buildEventJournal(session, "needs_attention", row.journal?.get("trace")) { put("pending_permission", wait.pending) },
-            ))
-            ScheduledActionOutcome.Deferred
-        } catch (e: Exception) {
+        catch (e: Exception) {
+            // The turn took the run over and then failed. Core has its result.
+            applicationRuntime.reconcileAutomationExecution(run.id)?.let { return@coroutineScope publishReceipt(action, occurrenceID, run.id, it, false) }
             val reason = e.message ?: e.javaClass.simpleName
-            lease?.let { applicationRuntime.observeAutomationWorker(it, reason) }
+            val final = isPermanentScheduledError(e) || runAttemptCount >= MAX_RETRY_ATTEMPTS
+            applicationRuntime.releaseAutomationRun(lease, reason, retry = !final)
             val existing = runCatching { scheduledActionRepo.getResult(scheduledExecutionResultId(occurrenceID)) }.getOrNull()
             if (existing != null && existing.status.lowercase() in setOf("pending", "running")) {
                 runCatching {
                     scheduledActionRepo.recordResult(existing.copy(status = "failed", failureReason = reason, eventsJson = buildEventJournal(existing.journalSessionId, "failed", existing.journal?.get("trace"))))
                 }
             }
-            if (isPermanentScheduledError(e) || runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+            if (final) {
                 try {
                     notifyResult(action, reason, succeeded = false, notificationID = "failed:$occurrenceID")
                 } catch (c: CancellationException) {
@@ -158,56 +144,41 @@ class ScheduledActionWorker @AssistedInject constructor(
 
     private suspend fun executeAction(
         action: ScheduledActionEntity, occurrenceID: String, scheduledAt: Long,
-        spec: AndroidAutomationSpec?, lease: AndroidAutomationLease?, observation: JsonObject,
+        spec: AndroidAutomationSpec, lease: AndroidAutomationLease, observation: JsonObject,
     ) {
         val resultId = scheduledExecutionResultId(occurrenceID)
         val identity = observation.getValue("identity").jsonObject
         val sessionId = identity.getValue("conversation_id").jsonPrimitive.content
-        val binding = observation["binding"]?.takeUnless { it == JsonNull }?.jsonObject
-        val recovering = binding != null
         val runningResult = ExecutionResultEntity(resultId, action.id, action.name, action.url, action.format, status = "running", scheduledAt = scheduledAt, createdAt = scheduledAt)
         scheduledActionRepo.recordResult(runningResult)
         val traceEvents = mutableListOf<AgentTraceEvent>()
-        val prompt = if (recovering) "" else checkNotNull(spec).prompt
-        val model = if (recovering) null else agentTurnService.captureActiveModel()
-        val source = if (recovering) null else {
-            val activeSpec = checkNotNull(spec)
-            require(activeSpec.skillRefs.isEmpty()) { "Scheduled Android Skill execution is not configured" }
-            actionSources.load(
-                action, activeSpec, sessionId, resultId,
-                cloud = checkNotNull(model).model.source != ModelInfo.ModelSource.Local,
-            )
-        }
-        val permission = if (recovering) applicationRuntime.conversationPermissionMode(sessionId)
-            else AndroidAgentPermissionMode.fromWireValue(checkNotNull(spec).permissionProfile)
+        val model = agentTurnService.captureActiveModel()
+        val source = actionSources.load(action, spec, sessionId, resultId, modelName = model.model.coreModelName())
+        val permission = AndroidAgentPermissionMode.fromWireValue(spec.permissionProfile)
         val toolPlan = agentTurnService.toolPlan(sessionId, resultEgressAuthorized = true, permissionMode = permission)
-        val admission = if (recovering) null else applicationRuntime.loadConversation(sessionId, lastOnly = true)
-        val descriptor = if (recovering) loadAndroidRecoveryDescriptor(sessionId, action.name, binding!!.getValue("run_id").jsonPrimitive.content, applicationRuntime::executeQuery)
-        else AndroidCanonicalTurnDescriptor(
+        val admission = applicationRuntime.loadConversation(sessionId, lastOnly = true)
+        val descriptor = AndroidCanonicalTurnDescriptor(
             sessionId, action.name, identity.getValue("submission_id").jsonPrimitive.content,
-            identity.getValue("user_message_id").jsonPrimitive.content, prompt, null,
+            identity.getValue("user_message_id").jsonPrimitive.content, spec.prompt, null,
             identity.getValue("assistant_message_id").jsonPrimitive.content,
             automationLease = lease, automationSpec = spec,
             expectedConfigurationRevision = admission?.configurationRevision, expectedParentMessageId = admission?.messages?.lastOrNull()?.id,
         )
-        val prepared = if (source != null && model != null) {
-            AndroidContextCoordinator().prepare(AndroidContextRequest(
+        val references = source?.let {
+            val prepared = AndroidContextCoordinator().prepare(AndroidContextRequest(
                 route = if (model.model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud,
-                messages = listOf(buildJsonObject { put("role", "user"); put("content", prompt) }),
-                components = listOf(source.component),
+                messages = listOf(buildJsonObject { put("role", "user"); put("content", spec.prompt) }),
+                components = listOf(it.component),
                 tools = model.modelFacingTools(toolPlan.tools),
                 budget = AgentCoreContextPrepareBudget(model.parameters.maxContextTokens, model.parameters.maxCompletionTokens),
             ))
-        } else null
-        val references = prepared?.modelReferences().orEmpty()
-        if (source != null) {
-            actionSources.validateForUse(source, sessionId, checkNotNull(prepared), references)
-        }
+            prepared.modelReferences().also { used -> actionSources.validateForUse(it, sessionId, prepared, used, model.model.coreModelName()) }
+        }.orEmpty()
         agentTurnService.start(AndroidAgentTurnRequest(
-            model = model, sessionId = sessionId, input = prompt, tools = toolPlan.tools, toolPlan = toolPlan,
+            model = model, sessionId = sessionId, input = spec.prompt, tools = toolPlan.tools, toolPlan = toolPlan,
             inputOrigin = DeviceAgentInputOrigin.SCHEDULED_ACTION,
             preparedReferences = references,
-            canonicalTurn = descriptor, recoverExistingRun = recovering, resultEgressAuthorized = true,
+            canonicalTurn = descriptor, resultEgressAuthorized = true,
         )).events.collect { event ->
             if (event is DeviceAgentCoordinatorEvent.JournalPublications) {
                 val text = CanonicalConversationProjector.project(conversationRepo.getProjectionWindow(sessionId, null).projection)

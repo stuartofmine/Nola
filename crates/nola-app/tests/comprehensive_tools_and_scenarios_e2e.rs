@@ -92,7 +92,7 @@ impl ModelCaller for ScriptedCaller {
 
 fn test_route(image_input: bool) -> ModelRouteConfig {
     ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "scripted".into(),
         model: "scripted-reasoner".into(),
         endpoint: "http://127.0.0.1:1/v1".into(),
@@ -1667,17 +1667,18 @@ fn scripted_200_round_long_task_cancel_resend_and_security_guards() {
         )
         .unwrap();
 
-    // Case-insensitive message ID lookup + unpersisted failed turn 2 must NOT abort prepare_resend!
+    // Case-insensitive message ID lookup + unpersisted failed turn 2 must NOT abort the edit!
     let prepared = store
-        .prepare_resend(
+        .prepare_edit(
             &lower_sid,
-            Some(nola_store::HistoryBoundary::Message("MSG-TURN-1")),
-            "prepared_in_place_resend_op:op-long-1",
-            &format!("prepared_in_place_resend:{lower_sid}"),
-            json!({"ok": true}),
+            nola_store::HistoryBoundary::Message("MSG-TURN-1"),
+            "op-long-1",
+            json!({"conversation_id": lower_sid, "ok": true}),
         )
-        .expect("prepare_resend after failed turn must succeed");
+        .expect("an edit after a failed turn must succeed");
     assert_eq!(prepared["ok"], true);
+    store.with_write_tx(|tx| tx.cut_for_edit(&lower_sid, "op-long-1")).unwrap();
+    assert!(store.last_event(&lower_sid, &["user_message"]).unwrap().is_none());
 
     // 3. Verify SQLite backup enforces 0600 permissions on Unix
     let backup_path = dir.path().join("backup_secure.db");

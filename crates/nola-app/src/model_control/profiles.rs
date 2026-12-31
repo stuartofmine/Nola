@@ -80,14 +80,32 @@ pub(crate) fn get(store: &Store, id: &str) -> Outcome<Value> {
 /// Limits and sampling of a connected model belong to its entry in the
 /// configured catalog. Web, Bots, native profiles and Core runs all read them
 /// there. A native row only holds what the catalog has no field for.
-const OWNED_PARAMETERS: [(&str, &str, u64); 6] = [
-    ("maxContextLength", "context_window", 512),
-    ("compactThresholdTokens", "compact_threshold_tokens", 1024),
-    ("maxOutputTokens", "max_output_tokens", 1),
-    ("temperature", "temperature", 0),
-    ("topP", "top_p", 0),
-    ("topK", "top_k", 1),
+pub(crate) const OWNED_PARAMETERS: [(&str, &str, Accepts); 10] = [
+    ("maxContextLength", "context_window", Accepts::From(512)),
+    ("compactThresholdTokens", "compact_threshold_tokens", Accepts::From(1024)),
+    ("maxOutputTokens", "max_output_tokens", Accepts::From(1)),
+    ("temperature", "temperature", Accepts::Number),
+    ("topP", "top_p", Accepts::Number),
+    ("topK", "top_k", Accepts::From(1)),
+    ("presencePenalty", "presence_penalty", Accepts::Number),
+    ("frequencyPenalty", "frequency_penalty", Accepts::Number),
+    ("seed", "seed", Accepts::Integer),
+    ("stopSequences", "stop_sequences", Accepts::Text),
 ];
+
+pub(crate) enum Accepts { From(u64), Number, Integer, Text }
+
+impl Accepts {
+    fn value(&self, v: &Value) -> bool {
+        match self {
+            Self::From(min) => v.as_u64().is_some_and(|n| n >= *min),
+            Self::Number => v.is_number(),
+            Self::Integer => v.is_i64(),
+            Self::Text => v.as_str().is_some_and(|text| !text.is_empty()),
+        }
+    }
+}
+
 const PARAMETERS_MOVED: &str = "model_parameters_in_catalog";
 const WEB_PROFILES: &str = "web_model_profiles";
 
@@ -128,12 +146,9 @@ impl Catalog {
         let mut params = native_parameters(row)?;
         let entry = self.entry_mut(&connection, &model)?;
         let mut changed = false;
-        for (camel, snake, min) in OWNED_PARAMETERS {
+        for (camel, snake, accepts) in OWNED_PARAMETERS {
             let given = params.remove(camel);
-            let next = given.or(params.remove(snake)).filter(|v| match min {
-                0 => v.is_number(),
-                _ => v.as_u64().is_some_and(|n| n >= min),
-            }).unwrap_or(Value::Null);
+            let next = given.or(params.remove(snake)).filter(|v| accepts.value(v)).unwrap_or(Value::Null);
             if entry.get(snake).unwrap_or(&Value::Null) == &next { continue; }
             entry.insert(snake.into(), next);
             changed = true;
@@ -141,6 +156,68 @@ impl Catalog {
         set_native_parameters(row, params);
         changed.then_some(connection)
     }
+}
+
+fn declaration(row: &Value) -> Value {
+    crate::model_catalog::normalize_execution_capabilities(Some(&source(row)["executionCapabilities"]), row.str_or(&["model_name"], ""))
+}
+
+/// What a phone declares about a connected model counts for the connection, like
+/// a declaration from the test page. In the row alone only that phone would follow it.
+fn keep_declaration(tx: &StoreTx<'_>, row: &Value) -> Result<bool, StoreError> {
+    let src = source(row);
+    let (Some(id), true) = (row.str_non_empty(&["id"]), src["executionCapabilities"].is_object()) else { return Ok(false) };
+    let Some(connection) = src.str_non_empty(&["connectionID"]) else { return Ok(false) };
+    if !tx.get_module_record::<Value>("model", id)?.is_some_and(|before| live(&before) && declaration(&before) != declaration(row)) { return Ok(false); }
+    declare(tx, connection, row, now_ms())?;
+    Ok(true)
+}
+
+fn declare(tx: &StoreTx<'_>, connection: &str, row: &Value, ts: i64) -> Result<(), StoreError> {
+    let protocol = source(row).str_or(&["wireProtocol"], "chat_completions").to_owned();
+    let mut record = tx.get_module_record::<Value>("model_connection", connection)?;
+    let mut rows = match &mut record {
+        Some(record) => record["capability_assessments"].as_array_mut().map(std::mem::take).unwrap_or_default(),
+        None => tx.get_module_record::<Vec<Value>>("model_assessments", connection)?.unwrap_or_default(),
+    };
+    crate::model_catalog::set_assessment(&mut rows, row.str_or(&["model_name"], ""), &protocol, "user_override", declaration(row));
+    match record {
+        Some(mut record) => {
+            record["capability_assessments"] = json!(rows);
+            record["updated_at_ms"] = json!(ts);
+            tx.put_module_record("model_connection", connection, &record)
+        }
+        None => tx.put_module_record("model_assessments", connection, &rows),
+    }
+}
+
+const DECLARATIONS_SHARED: &str = "model_declarations_shared";
+
+/// Native rows did not get what the Web form declares about a model, and kept what
+/// a phone declared to themselves. Bring both together once.
+pub(crate) fn share_declarations(store: &Store) -> Outcome<()> {
+    if store.get_kv(DECLARATIONS_SHARED).storage_err()?.is_some() { return Ok(()); }
+    let cfg = crate::config::load_active_config(store);
+    let managed: HashSet<String> = store.with_write_tx(|tx| tx.list_module_record_ids("model_connection")).storage_err()?.into_iter().collect();
+    let rows = store.list_module_records::<Value>("model").storage_err()?;
+    for conn in cfg.llm.connections.iter().filter(|c| !managed.contains(&c.id)) {
+        if store.get_kv(&format!("model_conn_selections:{}", conn.id)).storage_err()?.is_none() { continue; }
+        store.with_write_tx(|tx| {
+            let said = tx.get_module_record::<Vec<Value>>("model_assessments", &conn.id)?.unwrap_or_default();
+            for row in rows.iter().filter(|row| live(row) && source(row)["connectionID"] == conn.id.as_str()) {
+                let name = row.str_or(&["model_name"], "");
+                let declared = conn.models.iter().any(|m| m.id == name && m.capabilities.is_some())
+                    || said.iter().any(|a| a["model_id"] == name && a["user_override"].is_object());
+                let guessed = crate::model_catalog::normalize_execution_capabilities(None, name);
+                if !declared && ["toolCalls", "imageInput", "reasoning", "samplingParameters"].iter().any(|key| declaration(row)[*key] != guessed[*key]) {
+                    declare(tx, &conn.id, row, now_ms())?;
+                }
+            }
+            Ok(())
+        }).storage_err()?;
+        refresh(store, &super::connections::config_connection_to_canonical_record(store, &cfg, conn), now_ms())?;
+    }
+    store.set_kv(DECLARATIONS_SHARED, &json!(1)).storage_err()
 }
 
 fn native_parameters(row: &Value) -> Option<serde_json::Map<String, Value>> {
@@ -159,12 +236,28 @@ fn set_native_parameters(row: &mut Value, params: serde_json::Map<String, Value>
 /// Native rows kept their own copy of these values before the catalog owned
 /// them. Keep what the user set there: only an endpoint saved from Web, or a
 /// row the user never filled in, already has its current value in the catalog.
-fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
-    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some() { return Ok(()); }
+/// The second step takes what only the saved Web form knew, so no run could follow it.
+pub(crate) fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
+    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some_and(|step| step == 2) { return Ok(()); }
     store.with_write_tx(|tx| {
         let mut catalog = Catalog::read(tx)?;
         let web = tx.get_kv(WEB_PROFILES)?.unwrap_or(Value::Null);
         let mut touched = HashSet::new();
+        for profile in web.as_array().into_iter().flatten() {
+            let Some(connection) = profile["endpoint"].str_non_empty(&["id"]) else { continue };
+            let Some(model) = profile.str_non_empty(&["modelName", "model_name"]) else { continue };
+            let Some(entry) = catalog.entry_mut(connection, model) else { continue };
+            let Ok(Value::Object(saved)) = serde_json::to_value(super::remote::catalog_entry(profile, model)) else { continue };
+            for field in ["presence_penalty", "frequency_penalty", "seed", "stop_sequences", "reasoning_effort",
+                "thinking_budgets", "chat_output_token_field", "sampling_requires_no_reasoning"] {
+                let Some(value) = saved.get(field).filter(|v| !v.is_null()) else { continue };
+                if entry.get(field) == Some(value) { continue; }
+                // Another client may have chosen a level since. Only a name that no provider knows is replaced.
+                if field == "reasoning_effort" && !matches!(entry[field].as_str(), Some("concise" | "balanced" | "detailed")) { continue; }
+                entry.insert(field.into(), value.clone());
+                touched.insert(connection.to_owned());
+            }
+        }
         for mut row in tx.list_module_records::<Value>("model")?.into_iter().filter(live) {
             let connection = source(&row).str_or(&["connectionID"], "").to_owned();
             let Some(entry) = catalog.entry(&connection, row.str_or(&["model_name"], "")).cloned() else { continue };
@@ -182,7 +275,7 @@ fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
             touched.extend(catalog.absorb(&mut row));
         }
         if let (false, Some(config)) = (touched.is_empty(), &catalog.0) { tx.set_kv(crate::config::KV_APPLIED_CONFIG, config)?; }
-        tx.set_kv(PARAMETERS_MOVED, &json!(1))
+        tx.set_kv(PARAMETERS_MOVED, &json!(2))
     }).storage_err()?;
     crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(())
@@ -508,6 +601,9 @@ pub(crate) fn mutate(store: &Store, op: &str, payload: &Value, args: &Value) -> 
             let mut touched = HashSet::new();
             for row in changes.writes.iter_mut().filter(|row| live(row) && row["enabled"] != false) {
                 touched.extend(catalog.absorb(row));
+            }
+            for row in changes.writes.iter().filter(|row| live(row)) {
+                if keep_declaration(tx, row)? { touched.extend(source(row).str_non_empty(&["connectionID"]).map(str::to_owned)); }
             }
             for id in changes.removals { tx.delete_module_record("model", &id)?; }
             for row in changes.deselected.into_iter().chain(changes.writes) {

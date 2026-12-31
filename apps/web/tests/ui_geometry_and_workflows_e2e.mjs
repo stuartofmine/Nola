@@ -1080,7 +1080,7 @@ async function run() {
         await createDialog.locator('details.disclosure summary').click();
         await createDialog.locator('.advanced-fields input').first().fill('Mock Geo Model');
         // Enable reasoning capability checkbox
-        await createDialog.locator('.uses').nth(1).locator('input[type="checkbox"]').nth(2).check();
+        await createDialog.locator('.switch-rows').getByRole('switch').nth(2).check();
         await createDialog.locator('button.primary').click();
         await createDialog.waitFor({ state: 'hidden' });
 

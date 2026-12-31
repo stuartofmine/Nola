@@ -22,26 +22,22 @@ internal class CanonicalDataSourceOverrides(
 ) {
     private val projectionJson = NolaJson.Default
 
-    fun resolve(conversationId: String, nowMs: Long, disclosesToCloud: Boolean = false): List<CanonicalDataSourceSelection> {
+    /** Without a [model], Core takes the one of the conversation. */
+    fun resolve(conversationId: String, model: String? = null): List<CanonicalDataSourceSelection> {
         require(conversationId.isNotBlank())
-        return selections(conversationId, nowMs, disclosesToCloud)
+        return selections(conversationId, model)
     }
 
-    fun resolveDefaults(nowMs: Long, disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
-        selections(null, nowMs, disclosesToCloud)
+    /** What a new conversation starts with, whichever model reads: see [CanonicalDataSourceSelection.localOnly]. */
+    fun resolveDefaults(): List<CanonicalDataSourceSelection> = selections(null, null)
 
-    private fun selections(
-        conversationId: String?,
-        nowMs: Long,
-        disclosesToCloud: Boolean,
-    ): List<CanonicalDataSourceSelection> {
+    private fun selections(conversationId: String?, model: String?): List<CanonicalDataSourceSelection> {
         val result = execute(buildJsonObject {
             put("type", "data_source")
             put("command", buildJsonObject {
                 put("type", "resolve_for_conversation")
-                if (conversationId != null) put("conversation_id", conversationId)
-                put("now_ms", nowMs)
-                put("discloses_to_cloud", disclosesToCloud)
+                if (conversationId != null) put("conversation_id", conversationId) else put("any_model", true)
+                if (model != null) put("model", model)
             })
         })
         return projectionJson.decodeFromJsonElement(ListSerializer(CanonicalDataSourceSelection.serializer()), result)
@@ -91,6 +87,7 @@ internal data class CanonicalDataSourceSelection(
     @SerialName("should_refresh") val shouldRefresh: Boolean,
     val reason: String,
     @SerialName("can_select") val canSelect: Boolean = false,
+    @SerialName("local_only") val localOnly: Boolean = false,
     @SerialName("policy_reason") val policyReason: String? = null,
     @SerialName("content_reference") val contentReference: CanonicalSourceContentReference?,
     @SerialName("observed_at_ms") val observedAtMs: Long?,

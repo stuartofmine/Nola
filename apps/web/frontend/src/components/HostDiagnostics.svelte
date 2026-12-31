@@ -12,6 +12,7 @@
     let loading = $state(false), failed = $state(false), logsError = $state(false);
     let copyNotice = $state('');
     let checkedAt = $state('');
+    let latency = $state(0);
     let canOpenLogs = $state(false);
     let controller: AbortController | undefined;
     let disposed = false;
@@ -30,10 +31,12 @@
         if (loading) return;
         loading = true; failed = false; copyNotice = ''; logsError = false;
         const request = new AbortController(); controller = request;
+        const started = performance.now();
         try {
             const next = hostDiagnostics(await api('/api/health', { signal: request.signal }));
             if (!disposed) {
                 snapshot = next;
+                latency = Math.max(1, Math.round(performance.now() - started));
                 checkedAt = new Date().toISOString();
             }
         } catch { if (!disposed) failed = true; }
@@ -68,10 +71,9 @@
     <p>{t($locale, 'diagnostics.scope')}</p>
     {#if snapshot}
         <dl class="fact-list">
-            <dt>{t($locale, 'diagnostics.service')}</dt><dd>{snapshot.service}</dd>
-            <dt>{t($locale, 'diagnostics.mode')}</dt><dd>{snapshot.mode}</dd>
+            {#if snapshot.version}<dt>{t($locale, 'diagnostics.version')}</dt><dd>{snapshot.version}</dd>{/if}
+            <dt>{t($locale, 'diagnostics.latency')}</dt><dd>{latency.toLocaleString($locale)} ms</dd>
             <dt>{t($locale, 'settings.host')}</dt><dd><code>{snapshot.hostId}</code></dd>
-            <dt>{t($locale, 'diagnostics.protocol')}</dt><dd>{snapshot.permissionProtocolVersion}</dd>
         </dl>
         <p class="muted">{t($locale, 'activity.updated', { time: resultTime(checkedAt, $locale) })}</p>
         <div class="actions">

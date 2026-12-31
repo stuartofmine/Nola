@@ -290,7 +290,7 @@
                         <ul class="row-list">
                             {#each review.files as file (file.path)}
                                 <li>
-                                    <span class="workspace-file"><PrototypeIcon name={file.isDir ? 'folder' : 'file'} size={16} /><span>{file.path}</span></span>
+                                    <span class="workspace-file"><PrototypeIcon name={file.isDir ? 'folder' : 'file'} size={16} /><bdi dir="ltr">{file.path}</bdi></span>
                                     <span class="file-meta">{file.isDir ? t($locale, 'chatInspector.directory') : formatFileSize(file.size)}</span>
                                 </li>
                             {/each}
@@ -298,13 +298,13 @@
                         {#if review.truncated}<p role="status">{t($locale, 'chatInspector.filesTruncated')}</p>{/if}
                     </section>
                 {:else}
-                    <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} detail={review.root} />
+                    <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} />
                 {/if}
             {:else if review && !changes?.count}
                 {#if review.truncated}
                     <InformationEmpty page icon="error" title={t($locale, 'chatInspector.reviewTruncated')} />
                 {:else if panel === 'none'}
-                    <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} detail={review.root} />
+                    <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} />
                 {/if}
             {:else if review}
                 {#if review.truncated}<p role="status" class="status-banner">{t($locale, 'chatInspector.reviewTruncated')}</p>{/if}

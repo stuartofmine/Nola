@@ -7522,85 +7522,85 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wähle die Fähigkeiten aus, die diese geplante Aufgabe unbeaufsichtigt nutzen darf."
+            "value": "Wähle, was diese Aufgabe im Hintergrund tun darf."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Select the capabilities this scheduled task is allowed to use when running unattended."
+            "value": "Choose what this task may do when it runs in the background."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Selecciona las capacidades que esta tarea programada puede usar sin supervisión."
+            "value": "Elige qué puede hacer esta tarea cuando se ejecuta en segundo plano."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sélectionnez les capacités que cette tâche planifiée peut utiliser sans surveillance."
+            "value": "Choisissez ce que cette tâche peut faire en arrière-plan."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスケジュールタスクがバックグラウンド実行時に使用できる機能を選択します。"
+            "value": "このタスクがバックグラウンドで実行できることを選びます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 예약 작업이 백그라운드에서 자동 실행될 때 사용할 수 있는 기능을 선택하세요."
+            "value": "이 작업이 백그라운드에서 할 수 있는 일을 선택하세요."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выберите возможности, которые эта запланированная задача может использовать в фоновом режиме."
+            "value": "Выберите, что эта задача может делать в фоновом режиме."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择此定时任务在后台自动运行时允许使用的能力范围。"
+            "value": "选择这个任务在后台运行时可以做什么。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "選擇此排程任務於背景自動執行時允許使用的能力範圍。"
+            "value": "選擇這個任務在背景執行時可以做什麼。"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Selecione os recursos que esta tarefa agendada tem permissão para usar ao ser executada sem supervisão."
+            "value": "Escolha o que esta tarefa pode fazer quando for executada em segundo plano."
           }
         },
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "اختر القدرات التي يُسمح لهذه المهمة المجدولة باستخدامها عند التشغيل دون إشراف."
+            "value": "اختر ما يمكن لهذه المهمة فعله عند تشغيلها في الخلفية."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Seleziona le funzionalità che questa attività pianificata è autorizzata a usare quando viene eseguita senza supervisione."
+            "value": "Scegli cosa può fare questa attività quando viene eseguita in background."
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "चुनें कि बिना निगरानी के चलते समय इस शेड्यूल किए गए कार्य को किन क्षमताओं का उपयोग करने की अनुमति है।"
+            "value": "चुनें कि बैकग्राउंड में चलते समय यह कार्य क्या कर सकता है।"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pilih kemampuan yang diizinkan untuk digunakan tugas terjadwal ini saat berjalan tanpa pengawasan."
+            "value": "Pilih apa yang boleh dilakukan tugas ini saat berjalan di latar belakang."
           }
         }
       }

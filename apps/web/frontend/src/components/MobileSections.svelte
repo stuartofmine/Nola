@@ -39,13 +39,13 @@
             position: relative; isolation: isolate;
             display: grid; gap: 0; grid-template-columns: repeat(2, minmax(0, 1fr));
             margin: 0 var(--mobile-gutter, 16px) 14px; padding: var(--inset);
-            border-radius: 999px; background: var(--surface-subtle);
+            border-radius: 999px; background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border);
         }
         .mobile-sections::before {
             content: ''; z-index: -1; position: absolute; inset-block: var(--inset);
             inset-inline-start: var(--inset); inline-size: calc(50% - var(--inset));
-            border-radius: inherit; background: var(--surface-elevated);
-            box-shadow: 0 1px 3px rgb(0 0 0 / .06), inset 0 0 0 1px var(--hairline);
+            box-sizing: border-box; border-radius: inherit;
+            background: var(--glass-pill-bg); border: 1px solid var(--glass-pill-border); box-shadow: var(--glass-pill-shadow);
             transition: transform var(--motion-slow) cubic-bezier(.22, 1, .36, 1);
         }
         .mobile-sections { --other-side: 100%; --origin: var(--other-side); }

@@ -211,6 +211,8 @@ pub(super) fn pending_permissions_list(
                 expires_at_ms,
                 ..
             } => Some(json!({
+                // The phones read these rows with the reader of their live stream, which goes by the type.
+                "type": "permission_request",
                 "request_id": request_id, "id": request_id, "nonce": request_id,
                 "session_id": conv_id, "canonical_run_id": run,
                 "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,

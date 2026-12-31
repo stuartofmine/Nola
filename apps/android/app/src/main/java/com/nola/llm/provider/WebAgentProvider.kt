@@ -32,10 +32,9 @@ private val CONVERSATION_ID_REGEX = Regex("[a-zA-Z0-9_-]+")
 private val PERMISSION_CONFIG_KEYS = setOf("conversation_id", "configuration_revision", "permission_profile", "settings", "owner", "state", "active_run_id", "active_policy")
 private val PERMISSION_PROFILES = setOf("workspace_auto", "cautious", "allow_all")
 private val PERMISSION_PROFILES_NULLABLE = PERMISSION_PROFILES + "null"
-private val EXPERT_READ_OPS = setOf("directory", "role_templates", "read", "for_conversation", "submission", "submissions", "child_conversations", "child_history", "peer_exchanges")
-private val EXPERT_WRITE_OPS = setOf("ensure_for_conversation", "join", "rejoin", "configure_agent")
-private val EXPERT_HISTORY_OPS = setOf("child_conversations", "child_history", "peer_exchanges", "for_conversation")
-private val EXPERT_RESERVED_INPUT_KEYS = setOf("expected_host_id", "client_id", "authority", "actor", "builtins", "context")
+private val EXPERT_READ_OPS = setOf("directory", "role_templates", "read", "for_conversation", "child_conversations", "child_history")
+private val EXPERT_WRITE_OPS = setOf("rejoin", "configure_agent")
+private val EXPERT_HISTORY_OPS = setOf("child_conversations", "child_history", "for_conversation")
 
 fun interface WebAgentDeviceToolResolver {
     fun resolve(
@@ -247,20 +246,6 @@ class WebAgentProvider @Inject constructor(
         }
     }
 
-    suspend fun expertMessageRequest(operation: String, input: JsonObject, configuration: Config): JsonObject {
-        require(operation in setOf("parent", "admit", "manifest") && configuration.expectedHostId.isNotBlank() && configuration.clientId.isNotBlank())
-        require(input.keys.none { it in EXPERT_RESERVED_INPUT_KEYS })
-        val response = webHostApi.expertMessageCommand(
-            configuration.hostBaseUrl, configuration.token, operation,
-            buildJsonObject { put("expected_host_id", configuration.expectedHostId); put("client_id", configuration.clientId); input.forEach { (k, v) -> put(k, v) } },
-            configuration.pinnedCertificateSha256,
-        )
-        require(response["host_id"]?.jsonPrimitive?.content == configuration.expectedHostId && response["client_id"]?.jsonPrimitive?.content == configuration.clientId) {
-            "Expert message source changed"
-        }
-        return response
-    }
-
     suspend fun expertRoomReply(command: JsonObject, configuration: Config, expectedStoreEpoch: String?): JsonObject {
         val operation = command["type"]?.jsonPrimitive?.content
         val readOnly = operation in EXPERT_READ_OPS
@@ -346,12 +331,12 @@ class WebAgentProvider @Inject constructor(
         input: ModelInput, conversationId: String? = null, agentMode: Boolean = true,
         responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
         hybridDeviceToolsEnabled: Boolean = false, hybridDeviceCapabilities: Set<String> = emptySet(),
-        executionBackend: String = "nola", submissionId: String,
+        executionBackend: String? = "nola", submissionId: String,
         currentUserDisplayText: String? = null, configuration: Config? = config,
         expectedConfigurationRevision: Long? = null, expectedParentMessageId: String? = null,
         queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null,
         expertMentions: JsonObject? = null, expertSourceEpoch: String? = null,
-        mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null,
+        mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null, replacement: JsonObject? = null,
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
@@ -375,6 +360,7 @@ class WebAgentProvider @Inject constructor(
             currentUserDisplayText?.let { put("current_user_display_text", JsonPrimitive(it)) }
             expertMentions?.let { put("expert_mentions", it) }
             uiAction?.let { put("ui_action", it) }
+            replacement?.let { put("replacement", it) }
             selectedExperts?.takeIf { it.isNotEmpty() }?.let {
                 put("selected_experts", it); put("expected_source_store_epoch", JsonPrimitive(checkNotNull(expertSourceEpoch)))
             }
@@ -453,8 +439,6 @@ class WebAgentProvider @Inject constructor(
         withConfig(configuration) { webHostApi.v2CompactConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
     suspend fun v2BranchConversation(conversationId: String, configuration: Config? = config): JsonObject =
         withConfig(configuration) { webHostApi.v2BranchConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
-    suspend fun v2TruncateConversation(conversationId: String, fromSeq: Long, configuration: Config? = config): JsonObject =
-        withConfig(configuration) { webHostApi.v2TruncateConversation(it.hostBaseUrl, it.token, conversationId, fromSeq, it.pinnedCertificateSha256) }
     suspend fun v2WorkspaceReview(conversationId: String, configuration: Config? = config): JsonObject =
         withConfig(configuration) { webHostApi.v2WorkspaceReview(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
     suspend fun listWorkspaceDirectories(path: String? = null, configuration: Config? = config): HostWorkspaceDirectoryListing =
@@ -500,9 +484,9 @@ class WebAgentProvider @Inject constructor(
 
     suspend fun mutateQueue(
         conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
-        value: String, configuration: Config, expectedRunId: String? = null,
+        value: String, configuration: Config, expectedRunId: String? = null, hostSendsWith: String? = null,
     ) = webHostApi.mutateQueue(configuration.hostBaseUrl, configuration.token, conversationId, action,
-        value, configuration.pinnedCertificateSha256, expectedRunId)
+        value, configuration.pinnedCertificateSha256, expectedRunId, hostSendsWith)
 
     suspend fun conversationPermissionMode(conversationId: String, configuration: Config): AndroidAgentPermissionMode =
         withConfig(configuration) { webHostApi.conversationPermissionMode(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }

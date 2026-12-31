@@ -372,10 +372,10 @@ struct MacAutomationCenterView: View {
                 Label(latestStatusTitle, systemImage: latestRunCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
-                if let latestFinishedAt { Text(latestFinishedAt, style: .relative).font(.system(size: 13)).foregroundStyle(.secondary) }
+                if let latestFinishedAt { AppleRelativeTime(date: latestFinishedAt).font(.system(size: 13)).foregroundStyle(.secondary) }
             }
             if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {
-                Label { Text(nextRun, style: .relative) } icon: { Image(systemName: "clock") }
+                Label { AppleRelativeTime(date: nextRun) } icon: { Image(systemName: "clock") }
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             }
         }
@@ -576,7 +576,7 @@ private struct MacAutomationEditor: View {
         _weekday = State(initialValue: automation?.weekday ?? 1)
         _time = State(initialValue: Calendar.current.date(from: components) ?? Date())
         _workspacePath = State(initialValue: automation?.workspacePath
-            ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()?.path
+            ?? MacWorkspaceFolders.shared.defaultFolder?.path
             ?? MacAppEnvironment.shared.scratchWorkspaceURL.path)
         if let existingCapabilities = automation?.approvedCapabilities, !existingCapabilities.isEmpty {
             _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
@@ -629,7 +629,7 @@ private struct MacAutomationEditor: View {
                 Toggle(autoText("Run when selected data changes"), isOn: $runWhenDataChanges).toggleStyle(.macSwitch)
                 HStack {
                     TextField(autoText("Workspace"), text: $workspacePath)
-                    Button { Task { if let url = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() { workspacePath = url.path } } } label: {
+                    Button { Task { if let url = await MacWorkspaceFolders.shared.chooseDefault() { workspacePath = url.path } } } label: {
                         Label(autoText("Choose…"), systemImage: "folder")
                     }
                 }

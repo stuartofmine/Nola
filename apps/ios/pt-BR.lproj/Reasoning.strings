@@ -1,6 +1,6 @@
 /* pt-BR Localizations for Nola */
 "reasoning.effort.title" = "Esforço de raciocínio";
-"reasoning.effort.automatic" = "Padrão do provedor";
+"reasoning.effort.automatic" = "Padrão";
 "reasoning.effort.none" = "Nenhum";
 "reasoning.effort.minimal" = "Mínimo";
 "reasoning.effort.low" = "Baixo";

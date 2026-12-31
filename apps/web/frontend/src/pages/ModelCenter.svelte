@@ -12,6 +12,7 @@
     import { onCoreChange } from '../lib/changes';
     import { slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import SearchField from '../components/SearchField.svelte';
     import { untrack, setContext } from 'svelte';
     import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
@@ -710,17 +711,6 @@
         finally { if (!disposed) busy = ''; }
     }
     const modelTabs = ['local', 'api', 'external'] as const;
-    function tabKey(event: KeyboardEvent) {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        const index = modelTabs.indexOf(tab);
-        const next = event.key === 'Home' ? 0
-            : event.key === 'End' ? modelTabs.length - 1
-            : event.key === 'ArrowRight' ? (index + 1) % modelTabs.length
-            : (index + modelTabs.length - 1) % modelTabs.length;
-        selectTab(modelTabs[next]);
-        pageElements.element(`tab-${modelTabs[next]}`)?.focus();
-    }
     const beforeUnload = workspaceBeforeUnload(() => dirty || Object.values(agentProfileDrafts).some(profileDirty));
 </script>
 
@@ -755,7 +745,6 @@
                     aria-selected={tab === value}
                     tabindex={tab === value ? 0 : -1}
                     onclick={() => selectTab(value as 'local' | 'api' | 'external')}
-                    onkeydown={tabKey}
                 >
                     {t($locale, value === 'local' ? 'models.local' : value === 'external' ? 'chatInspector.attributionExternalAgent' : 'models.api')}
                 </button>
@@ -1065,14 +1054,8 @@
                                     <div class="external-models-drawer-inner">
                                         {#if allItemModels.length > 8}
                                             <div class="external-models-search">
-                                                <input
-                                                    type="search"
-                                                    class="external-models-search-input"
-                                                    value={modelQuery}
-                                                    oninput={e => { externalModelSearch = { ...externalModelSearch, [item.id]: e.currentTarget.value }; }}
-                                                    placeholder={t($locale, 'models.searchPlaceholder')}
-                                                    aria-label={t($locale, 'models.searchPlaceholder')}
-                                                />
+                                                <SearchField label={t($locale, 'models.searchPlaceholder')}
+                                                    bind:value={() => modelQuery, value => { externalModelSearch = { ...externalModelSearch, [item.id]: value }; }} />
                                             </div>
                                         {/if}
                                         <ul class="external-models-list">
@@ -1180,10 +1163,11 @@
         {/if}
     </div>
 </div>
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
     {#if draft && editing}
         <form onsubmit={save} aria-busy={!!busy}>
-            <div><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>
+            <div class="dialog-head"><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>
+            <div class="dialog-body">
             {#if editorError}<div class="notice error" role="alert">{modelValidationText($locale, editorError)} <button type="button" onclick={reloadEditor} disabled={!!busy}>{t($locale, 'models.reload')}</button></div>{/if}
             <div class="fields">
                 {#each numericFields.filter(field => field.key === 'contextTokens') as field}
@@ -1202,7 +1186,8 @@
                 </div>
                 {#if editing.runtime !== 'vllm'}<label class="row" style="margin-top: 10px;"><input class="check" type="checkbox" role="switch" bind:checked={draft.flashAttention} disabled={!!busy} />{t($locale, 'modelDisplay.flashAttention')}</label>{/if}
             </details>
-            <div class="actions"><button type="button" onclick={() => closeEditor()} disabled={!!busy}>{t($locale, 'models.cancel')}</button><button class="primary" disabled={!!busy || !dirty}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div>
+            </div>
+            <div class="dialog-foot"><div class="actions"><button type="button" onclick={() => closeEditor()} disabled={!!busy}>{t($locale, 'models.cancel')}</button><button class="primary" disabled={!!busy || !dirty}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div></div>
         </form>
     {/if}
 </dialog>
@@ -1251,16 +1236,13 @@
     .storage-card h2 { font-size: .875rem; }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
-    dialog { max-width: 720px; }
-    dialog form > div:first-child h2 { overflow-wrap: anywhere; }
-    dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .default-model-picker {
         max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
         gap: 4px; min-height: 34px; font-size: var(--text-panel);
     }
     .default-model-picker span { flex: none; max-width: 55%; color: var(--content); overflow-wrap: anywhere; }
     .default-model-picker select {
-        width: auto; max-width: 236px; min-width: 0; min-height: 34px; padding: 4px 28px 4px 8px;
+        width: auto; max-width: 236px; min-width: 0; min-height: 34px; padding-block: 4px; padding-inline: 8px 28px;
         text-overflow: ellipsis; border-color: transparent; box-shadow: none; background-color: transparent; font-weight: 550;
     }
     .default-model-picker select:not(:disabled):hover { background-color: var(--row-hover); }
@@ -1290,7 +1272,7 @@
     .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone)), color-mix(in srgb, var(--quota-fill, var(--agent-tone)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-install {
-        display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 12px;
+        display: flex; align-items: center; gap: 8px; min-width: 0; padding-block: 6px; padding-inline: 12px 8px;
         border-radius: var(--field-radius); background: var(--surface-subtle);
     }
     .external-agent-install code {
@@ -1309,12 +1291,11 @@
     .agent-row > .toggle-chevron { margin-inline-start: auto; color: var(--muted); }
     .agent-row > .agent-row-value + .toggle-chevron { margin-inline-start: 0; }
     .toggle-chevron { display: inline-flex; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
-    .toggle-chevron[data-open] { transform: rotate(90deg); }
+    .toggle-chevron[data-open] { transform: rotate(var(--arrow-open)); }
     .external-models-drawer { flex: 0 0 100%; min-width: 0; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
     .external-models-search { padding: 8px 0 2px; }
-    .external-models-search-input { width: 100%; min-height: 32px; padding: 4px 10px; font-size: .78rem; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg, var(--canvas)); color: var(--content); box-sizing: border-box; }
     .external-models-list { list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 6px; max-height: 230px; overflow-y: auto; }
     .external-models-list li { display: grid; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; transition: border-color 150ms ease, background-color 150ms ease; }
     .external-models-list li:hover { background: color-mix(in srgb, var(--border) 36%, transparent); }

@@ -1,0 +1,22 @@
+<resources>
+    <string name="scheduled_saving">सहेजा जा रहा है…</string>
+    <string name="scheduled_save_failed">सहेजा नहीं जा सका। आपका ड्राफ़्ट अब भी यहाँ है; फिर कोशिश करें।</string>
+    <string name="scheduled_save_partial">कार्य सहेजा गया, पर शेड्यूल नहीं हो सका। आपका ड्राफ़्ट अब भी यहाँ है; शेड्यूल लागू करने के लिए फिर कोशिश करें।</string>
+    <string name="scheduled_pick_date">तारीख़</string>
+    <string name="scheduled_pick_time">समय</string>
+    <string name="scheduled_pick_zone">समय क्षेत्र</string>
+    <string name="scheduled_not_selected">चुनें…</string>
+    <string name="scheduled_zone_wall_time">समय क्षेत्र बदलने पर दिखाई गई तारीख़ और घड़ी का समय वही रहता है। चलने का असल क्षण बदल जाता है।</string>
+    <string name="scheduled_recurring_dst">शेड्यूल स्थानीय समय पर चलते हैं। घड़ी बदलने पर छूटे हुए समय छोड़ दिए जाते हैं और दोहराए गए समय दो बार शेड्यूल होते हैं।</string>
+    <string name="scheduled_dst_gap">यह स्थानीय समय मौजूद नहीं है क्योंकि घड़ी आगे बढ़ती है। कोई दूसरा समय चुनें।</string>
+    <string name="scheduled_dst_overlap">घड़ी पीछे जाती है, इसलिए यह समय दो बार आता है। चुनें कि कौन-सा इस्तेमाल करना है।</string>
+    <string name="scheduled_dst_first">पहली बार — घड़ी बदलने से पहले (%1$s)</string>
+    <string name="scheduled_dst_second">दूसरी बार — घड़ी बदलने के बाद (%1$s)</string>
+    <string name="scheduled_exact_time">चलने का समय: %1$s</string>
+    <string name="scheduled_zone_search">शहर या समय क्षेत्र खोजें</string>
+    <string name="scheduled_zone_device">डिवाइस का समय क्षेत्र इस्तेमाल करें (%1$s)</string>
+    <string name="scheduled_zone_selected">चुना गया: %1$s</string>
+    <string name="scheduled_zone_no_matches">कोई मेल खाता समय क्षेत्र नहीं।</string>
+    <string name="scheduled_frequency_unsupported">यह एडिटर “%1$s” का समर्थन नहीं करता। मौजूदा शेड्यूल नहीं बदला है। उसे बदलने के लिए समर्थित आवृत्ति चुनें।</string>
+    <string name="scheduled_next_run">अगला: %1$s</string>
+</resources>

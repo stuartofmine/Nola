@@ -83,7 +83,7 @@ struct OnboardingView: View {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
                     .foregroundStyle(DesignTokens.secondaryContentColor)
             }
             .padding(DesignTokens.spacing_lg)

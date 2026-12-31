@@ -2,11 +2,14 @@
     import PrototypeIcon from '../PrototypeIcon.svelte';
     import { slide } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
+    import { formatDisplayError } from '../../lib/chatHelpers';
     import type { V2QueuedMessageItem } from '../../lib/v2Chat';
 
-    let { items, streaming, busy, steerDisabled, onSteer, onRemove }: {
+    let { items, streaming, paused, busy, steerDisabled, onSteer, onRemove }: {
         items: V2QueuedMessageItem[];
         streaming: boolean;
+        /** No reply runs and the host sends nothing on its own: after Stop or a failed reply. */
+        paused: boolean;
         busy: boolean;
         steerDisabled: boolean;
         onSteer: (id: string) => void;
@@ -17,7 +20,15 @@
     let height = $state<number>();
     let overflow = $state(false);
     let atEnd = $state(false);
-    const title = $derived(t($locale, 'chatPage.queuedHeader', { count: items.length }));
+    // An app that sends its own messages may be about to go on, so say it only once it lasts.
+    let stands = $state(false);
+    $effect(() => {
+        if (!paused) return;
+        const timer = setTimeout(() => { stands = true; }, 1200);
+        return () => { clearTimeout(timer); stands = false; };
+    });
+    const reason = $derived(paused ? formatDisplayError(items[0]?.error?.user_message ?? '') : '');
+    const title = $derived(t($locale, stands ? 'chatPage.queuePaused' : 'chatPage.queuedHeader', { count: items.length }));
 
     function readPosition() {
         if (list) atEnd = list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
@@ -67,10 +78,11 @@
     {:else}
         <div class="queued-tray-head">{title}</div>
     {/if}
+    {#if reason}<p class="queued-tray-reason" role="alert">{reason}</p>{/if}
     <div class="queued-tray-list" bind:this={list} onscroll={readPosition} style:max-height={height ? height + 'px' : undefined}>
         {#each items as item (item.id)}
             <div class="queued-item" class:steering={item.mode === 'steer'}>
-                <span class="queued-item-text" title={item.content}>{item.content}</span>
+                <span class="queued-item-text" dir="auto" title={item.content}>{item.content}</span>
                 <div class="queued-item-actions">
                     <button type="button" class="queued-steer-btn" disabled={busy || steerDisabled}
                         onclick={() => onSteer(item.id)}>{t($locale, streaming ? 'chatPage.interruptAndSend' : 'chatPage.steerNow')}</button>
@@ -90,7 +102,7 @@
         text-align: start; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
     }
     .queue-jump {
-        min-height: 28px; padding: 0 2px 0 0; background: transparent; border: none; border-radius: 6px;
+        min-height: 28px; padding-block: 0; padding-inline: 0 2px; background: transparent; border: none; border-radius: 6px;
         box-shadow: none; cursor: pointer;
     }
     .queue-jump span:first-child { margin-inline-end: auto; }
@@ -100,6 +112,7 @@
         stroke-linecap: round; stroke-linejoin: round; transition: transform var(--motion-fast) ease;
     }
     .queue-jump svg.up { transform: rotate(180deg); }
+    .queued-tray-reason { margin: 0; color: var(--danger); font-size: .9em; overflow-wrap: anywhere; }
     .queued-tray-list {
         position: relative; display: grid; align-content: start; max-height: 20dvh; min-width: 0;
         grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
@@ -109,7 +122,7 @@
         min-width: 28px; min-height: 28px; border: 0; background: transparent; box-shadow: none;
         color: var(--content); cursor: pointer; padding: 0; font-size: 1.15em;
     }
-    .queued-messages-tray { display: flex; flex-direction: column; gap: 4px; padding: 8px 6px 4px 12px; border-radius: 12px; background: var(--surface-subtle); }
+    .queued-messages-tray { display: flex; flex-direction: column; gap: 4px; padding-block: 8px 4px; padding-inline: 12px 6px; border-radius: 12px; background: var(--surface-subtle); }
     .queued-item { display: flex; scroll-snap-align: start; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
     .queued-item + .queued-item { border-top: 1px solid var(--hairline); }
     .queued-item.steering .queued-item-text { color: var(--accent); }

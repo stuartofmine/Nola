@@ -9,11 +9,6 @@ nonisolated public enum ApplePermissionMode: String, CaseIterable, Codable, Iden
     public var title: String { ApplePermissionText(.current)("mode." + rawValue) }
     public var detail: String { ApplePermissionText(.current)("modeDesc." + rawValue) }
 
-    /// A run that was frozen with a stricter mode, or the same one, may go on.
-    func permitsResuming(frozen: Self) -> Bool {
-        Self.allCases.firstIndex(of: self)! >= Self.allCases.firstIndex(of: frozen)!
-    }
-
     /// A chat without a mode of its own uses the default. A mode nobody knows is refused.
     static func configured(_ value: String?, default standard: Self = .workspaceAuto) throws -> Self {
         guard let value else { return standard }

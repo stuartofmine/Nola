@@ -88,7 +88,7 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
     }
 
     /// Executes one full remote turn using the EXACT iOS ChatManager remote pipeline:
-    /// prepareRemoteSubmission -> confirmedTerminalOwner -> prepareHostToolPlan (frontier + model + tool-plan) ->
+    /// prepareRemoteSubmission -> confirmedTerminalOwner -> makeHostAgentPayload ->
     /// bindRemoteSubmissionRequest -> generateAgentEventStream (real URLSession SSE) ->
     /// submissionReceipt + permission approval + journalConsumer hints + terminal seal.
     @MainActor
@@ -137,22 +137,9 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
             permissionProfile: permissionProfile
         )
 
-        let rawPayload = provider.makeHostAgentPayload(input: input)
-        let semanticRequest: [String: Any]
-        do {
-            semanticRequest = try await provider.prepareHostToolPlan(
-                rawPayload,
-                sourceRunID: sourceWitness?.run_id,
-                sourceAssistantMessageID: sourceWitness?.assistant_message_id
-            )
-        } catch {
-            _ = try? convStore.abandonPreparedSubmission(intent.identity)
-            log("[E2E \(label)] prepareHostToolPlan failed: \(error)")
-            throw error
-        }
+        let semanticRequest = provider.makeHostAgentPayload(input: input)
 
         let frontierParent = semanticRequest["expected_parent_message_id"] as? String
-        log("[E2E \(label)] Frontier prepared: expected_parent_message_id=\(frontierParent ?? "nil") config_rev=\(String(describing: semanticRequest["expected_configuration_revision"]))")
 
         let frozenPayload = try JSONDecoder().decode(
             AgentCoreJSONValue.self,

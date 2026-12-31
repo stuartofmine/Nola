@@ -223,6 +223,35 @@ nonisolated struct AppleCanonicalDataSourceValidation: Codable, Equatable, Senda
     }
 }
 
+/// One use of a source, as Core lists it.
+nonisolated struct AppleDataSourceUse: Decodable, Equatable, Identifiable, Sendable {
+    let id, sourceID, sourceTitle, consumer: String
+    /// Nil for an old record that did not say.
+    let disclosedToCloud: Bool?
+    let usedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, consumer, sourceID = "source_id", sourceTitle = "source_title"
+        case disclosedToCloud = "disclosed_to_cloud", usedAtMs = "used_at_ms"
+    }
+
+    var usedAt: Date { Date(timeIntervalSince1970: Double(usedAtMs) / 1_000) }
+    /// "Used in a chat".
+    var place: String { ApplePermissionText(.current)("dataSources." + (consumer == "automation" ? "usedInAutomation" : "usedInChat")) }
+    /// "Sent to a cloud model".
+    var destination: String? {
+        disclosedToCloud.map { ApplePermissionText(.current)("dataSources." + ($0 ? "sentToCloud" : "stayedLocal")) }
+    }
+
+    /// Core fills in the rest: when, by whom, and whether the model runs in the cloud. Only a source
+    /// that the device provides itself, such as the calendar, needs a title.
+    static func record(sourceID: String, title: String? = nil, conversationID: String?, model: String?) -> AppleDynamicRPCCommand {
+        AppleDynamicRPCCommand(type: "record_usage", [
+            "source_id": sourceID, "source_title": title, "conversation_id": conversationID, "model": model
+        ])
+    }
+}
+
 nonisolated enum AppleCanonicalDataSourceOverride: String, Codable, Sendable {
     case inherit
     case enabled

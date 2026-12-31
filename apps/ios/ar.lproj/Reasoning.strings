@@ -1,6 +1,6 @@
 /* ar Localizations for Nola */
 "reasoning.effort.title" = "جهد التفكير";
-"reasoning.effort.automatic" = "افتراضي المزوّد";
+"reasoning.effort.automatic" = "الافتراضي";
 "reasoning.effort.none" = "لا شيء";
 "reasoning.effort.minimal" = "بسيط";
 "reasoning.effort.low" = "منخفض";

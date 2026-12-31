@@ -1,5 +1,6 @@
 package com.nola.domain.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -118,16 +119,15 @@ data class CustomDataSourceConfig(
         }
 }
 
+/** One use of a source, as Core lists it. */
 @Serializable
 data class DataSourceUsageRecord(
-    val id: String = UUID.randomUUID().toString(),
-    val sourceId: String,
-    val sourceTitle: String,
+    val id: String,
+    @SerialName("source_title") val sourceTitle: String,
     val consumer: String,
-    val purpose: String,
-    val conversationId: String? = null,
-    val disclosedToCloud: Boolean = false,
-    val usedAt: Long = System.currentTimeMillis()
+    /** Null for an old record that did not say. */
+    @SerialName("disclosed_to_cloud") val disclosedToCloud: Boolean? = null,
+    @SerialName("used_at_ms") val usedAt: Long,
 )
 
 @Serializable

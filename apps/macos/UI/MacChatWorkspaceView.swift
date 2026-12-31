@@ -271,7 +271,6 @@ struct MacChatWorkspaceView: View {
     @Environment(\.macActivityApplicationClient) private var activityClient
     @StateObject private var modelOwner: MacWorkspaceModelOwner
     @StateObject private var roomWorkspace: MacAgentRoomWorkspace
-    @State private var returningExpertChild: (parentID: String, agentID: String)?
     @State private var expertChildPresentation: MacExpertChildPresentation?
     @State private var showsExpertManagement = false
     @State private var opensLibraryAfterPicker = false
@@ -295,7 +294,6 @@ struct MacChatWorkspaceView: View {
     @State private var verifyTabSession: AppleVerifySession?
     @State private var lastWorkerPanel: AppleVerifySession?
     @State private var selectingPickerExpertID: String?
-    @State private var pendingPickerReintroduction: (agent: MacPersistentAgent, owner: String)?
     @State private var messageEditSession: MacMessageEditSession?
     @State private var messageEditError: String?
     @State private var quotesByConversation: [String: MacComposerQuotedMessage] = [:]
@@ -307,7 +305,7 @@ struct MacChatWorkspaceView: View {
         model.setDraft(insertion.text, conversationID: owner, mentions: insertion.mentions)
     }
 
-    private func selectExpertFromPicker(_ agent: MacPersistentAgent, owner: String, allowReintroduction: Bool) {
+    private func selectExpertFromPicker(_ agent: MacPersistentAgent, owner: String) {
         guard selectingPickerExpertID == nil else { return }
         selectingPickerExpertID = agent.id
         roomWorkspace.directoryError = nil
@@ -315,20 +313,12 @@ struct MacChatWorkspaceView: View {
         Task { @MainActor in
             defer { selectingPickerExpertID = nil }
             do {
-                try await roomWorkspace.prepareExpertMention(agentID: agent.id, expectedRevision: agent.revision,
-                    conversationID: owner, isPersisted: persisted, allowReintroduction: allowReintroduction,
-                    useMemberSnapshot: false)
+                let member = try await roomWorkspace.prepareExpertMention(agent, conversationID: owner, isPersisted: persisted)
                 guard model.selectedConversationID == owner else { return }
-                let member = roomWorkspace.conversationAssociation.flatMap {
-                    $0.conversationID == owner ? $0.room.room.participants.first { $0.active && $0.agentID == agent.id } : nil
-                }
                 appendMention(.init(agentID: agent.id, agentRevision: member?.agentRevision ?? agent.revision,
                         participantID: member?.id, contextConversationID: member?.contextConversationID),
                     name: member?.displayName ?? agent.name, owner: owner)
                 showsAgentRooms = false
-            } catch MacExpertMentionPreparationError.reintroductionRequired {
-                guard model.selectedConversationID == owner else { return }
-                pendingPickerReintroduction = (agent, owner)
             } catch {
                 roomWorkspace.directoryError = error.localizedDescription
                 await roomWorkspace.refreshExpertDirectory()
@@ -487,22 +477,10 @@ struct MacChatWorkspaceView: View {
         _remoteHostConnectionState = State(initialValue: hostConfigurationStore.isConfigured ? .unverified : .notConfigured)
         self.inspectorDependencies = inspectorDependencies
         self.previewRepository = canonicalRepository
-        let roomExecution = MacRoomExecutionService(repository: canonicalRepository,
-            localRuntime: localAgentRuntime, remoteHost: remoteHost)
-        let roomWorkspace = MacAgentRoomWorkspace(service: canonicalRepository.makeAgentRoomService(),
-            executeOwner: { try await roomExecution.execute($0, intent: $1) })
+        let roomWorkspace = MacAgentRoomWorkspace(service: canonicalRepository.makeAgentRoomService())
         roomWorkspace.requiresMainSource = true
-        roomWorkspace.prepareOwner = { try await roomExecution.prepare($0) }
-        roomWorkspace.recoverOwner = { receipt, _ in
-            guard let context = receipt.contextConversationID else { throw MacEditedResendError.sourceUnavailable }
-            roomExecution.observe(contextID: context)
-        }
-        roomWorkspace.cancelPreparedOwner = { try await roomExecution.cancelPrepared($0) }
-        roomWorkspace.executionService = roomExecution
         roomWorkspace.agentModelOptions = { try canonicalRepository.agentModelOptions() }
         roomWorkspace.agentReasoningEfforts = { try canonicalRepository.agentReasoningEfforts(modelSelectionID: $0) }
-        let roomRouting = canonicalRepository.makeRoomRoutingService()
-        roomWorkspace.routeSubmission = { try await roomRouting.route($0, room: $1) }
         _roomWorkspace = StateObject(wrappedValue: roomWorkspace)
         _inspectorNavigation = StateObject(wrappedValue: MacInspectorNavigationState(captureTab: initialInspectorCaptureTab))
         _modelOwner = StateObject(wrappedValue: MacWorkspaceModelOwner(model: injectedModel ?? MacWorkspaceModel(
@@ -647,7 +625,7 @@ struct MacChatWorkspaceView: View {
         let value = try await model.expertRoomCommand(owner: parent, command: .object([
             "type": .string("child_history"), "conversation_id": .string(parent),
             "child_conversation_id": .string(presentation.child.id), "before_ordinal": before.map(MacCanonicalJSONValue.signedInteger) ?? .null,
-            "limit": .signedInteger(16), "content_byte_limit": .signedInteger(160_000)]))
+            "limit": .signedInteger(16), "content_byte_limit": .signedInteger(160_000), "locale": .string(ComposerCommand.locale)]))
         guard identity == model.mainExpertSourceIdentity(parent) else { throw CancellationError() }
         let page = try JSONDecoder().decode(MacExpertChildHistoryReader.Page.self, from: JSONEncoder().encode(value))
         guard page.sourceOwner == .local else { throw MacRemoteHostError.invalidResponse }
@@ -685,7 +663,7 @@ struct MacChatWorkspaceView: View {
         workspaceCanvas
         .environment(\.expertMentionProfile, mentionProfile)
         .environment(\.macComposerEditorPlaceholder, contextualComposerPlaceholder)
-        .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.inspectorSelectedConversationIsRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
+        .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.inspectorSelectedConversationIsRunning) { conversation, message in
             Task { @MainActor in
                 do { messageEditSession = .init(draft: try await model.editedResendDraft(conversationID: conversation, message: message)) }
                 catch { messageEditError = error.localizedDescription }
@@ -694,7 +672,7 @@ struct MacChatWorkspaceView: View {
         .environment(\.macMessageRegenerateAction, MacMessageRegenerateAction(
             sourceAllowsRegenerating: canReadLocalConversationFiles,
             latestAssistantMessageID: model.selectedLatestAssistantMessageID,
-            enabled: !model.inspectorSelectedConversationIsRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)
+            enabled: !model.inspectorSelectedConversationIsRunning
         ) { conversation, assistantMessage in
             Task { @MainActor in
                 let messages = model.selectedMessages
@@ -702,7 +680,7 @@ struct MacChatWorkspaceView: View {
                       let precedingUser = messages[..<assistantIndex].last(where: { $0.role == .user }) else { return }
                 do {
                     let draft = try await model.editedResendDraft(conversationID: conversation, message: precedingUser)
-                    try await model.performEditedResend(draft, expertWorkspace: roomWorkspace)
+                    try await model.performEditedResend(draft)
                 } catch { messageEditError = error.localizedDescription }
             }
         })
@@ -752,7 +730,7 @@ struct MacChatWorkspaceView: View {
                 return .init(expert: .init(agentID: agent.id, agentRevision: member?.agentRevision ?? agent.revision,
                     participantID: member?.id, contextConversationID: member?.contextConversationID), name: member?.displayName ?? agent.name, detail: agent.description)
             }, submit: { draft in
-                try await model.performEditedResend(draft, expertWorkspace: roomWorkspace)
+                try await model.performEditedResend(draft)
                 messageEditSession = nil
             }, cancel: {
                 if let source = session.draft.sourceConversationID { model.selectedConversationID = source }
@@ -813,7 +791,6 @@ struct MacChatWorkspaceView: View {
             }
             roomWorkspace.mainIsRemote = { [weak model] in model?.executionHost == .remote }
             roomWorkspace.mainSourceEpoch = { [weak model] owner in model?.mainExpertSelectionSourceEpoch(owner) }
-            roomWorkspace.mainSourceIdentity = { [weak model] owner in model?.mainExpertSourceIdentity(owner) }
             await Task.yield()
             guard !Task.isCancelled else { return }
             await model.loadSelectedConversationIfNeeded()
@@ -975,25 +952,15 @@ struct MacChatWorkspaceView: View {
                   !expertSelection.isEmpty, model.mainExpertDraftSource(owner) == nil else { return }
             await roomWorkspace.refreshExpertDirectory()
         }
-        .task(id: model.selectedConversationID) {
+        // Experts can join with any message, so read them again when messages are added.
+        .task(id: "\(model.selectedConversationID ?? "")/\(model.selectedConversation?.isPersisted == true)/\(model.selectedStoredMessageCount)/\(roomWorkspace.mainSourceReady)") {
             if let id = model.selectedConversationID, model.selectedConversation?.isPersisted == true {
                 await roomWorkspace.restoreConversation(id)
-            }
-        }
-        .task(id: "\(model.selectedConversationID ?? "")/\(model.inspectorSelectedConversationIsRunning)/\(model.selectedStoredMessageCount)") {
-            guard let id = model.selectedConversationID,
-                  model.selectedConversation?.isPersisted == true else { return }
-            await roomWorkspace.refreshPeerExchanges(for: id)
-            while model.inspectorSelectedConversationIsRunning, !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                guard !Task.isCancelled else { return }
-                await roomWorkspace.refreshPeerExchanges(for: id)
             }
         }
         .onChange(of: model.selectedConversationID) { _, selectedID in
             if isEditingTitle { commitInlineTitle() }
             isTitleHovered = false
-            if returningExpertChild?.parentID != selectedID { returningExpertChild = nil }
             activeOverlay = nil
             codeReference = nil
             if let session = verifyTabSession, !workerSessionMatches(session) {
@@ -1099,22 +1066,19 @@ struct MacChatWorkspaceView: View {
         }
         .sheet(item: $expertChildPresentation) { presentation in
             MacExpertChildHistoryView(presentation: presentation,
-                execution: presentation.remoteIdentity == nil ? roomWorkspace.executionService : nil,
+                source: presentation.remoteIdentity == nil ? .init(repository: previewRepository, remoteHost: remoteHost) : nil,
                 remoteRead: { before in try await readRemoteChild(presentation, before: before) },
                 remoteText: { cursor in try await model.expertHistoryMarkdown(parent: presentation.parentID, child: presentation.child.id,
                     identity: presentation.remoteIdentity, cursor: cursor) }) {
                 guard presentation.sourceID == ObjectIdentifier(roomWorkspace.service) else {
                     throw MacApplicationPortError.serviceUnavailable
                 }
-                try await roomWorkspace.selectCurrentChild(presentation.child, parentID: presentation.parentID)
+                let member = try await roomWorkspace.currentMember(presentation.child, parentID: presentation.parentID)
                 guard expertChildPresentation?.id == presentation.id else { throw CancellationError() }
-                returningExpertChild = (presentation.parentID, presentation.child.agentID)
                 navigationActions.selectConversation(presentation.parentID)
                 guard model.selectedConversationID == presentation.parentID else { throw CancellationError() }
-                if let member = roomWorkspace.conversationAssociation?.room.room.participants.first(where: { $0.id == presentation.child.participantID && $0.active }) {
-                    appendMention(.init(agentID: member.agentID, agentRevision: member.agentRevision, participantID: member.id,
-                        contextConversationID: member.contextConversationID), name: member.displayName, owner: presentation.parentID)
-                }
+                appendMention(.init(agentID: member.agentID, agentRevision: member.agentRevision, participantID: member.id,
+                    contextConversationID: member.contextConversationID), name: member.displayName, owner: presentation.parentID)
                 requestComposerFocus()
             }
         }
@@ -1132,14 +1096,13 @@ struct MacChatWorkspaceView: View {
             )
         }
         .sheet(isPresented: $showsAgentRooms, onDismiss: {
-            pendingPickerReintroduction = nil
             if opensLibraryAfterPicker { opensLibraryAfterPicker = false; showsExpertManagement = true }
         }) {
             VStack {
                 MacChatExpertPicker(agents: roomWorkspace.directory, selection: .constant(expertSelection),
                     manage: model.executionHost == .remote ? nil : { opensLibraryAfterPicker = true; showsAgentRooms = false }, selected: { agent in
                         if let owner = model.selectedConversationID {
-                            selectExpertFromPicker(agent, owner: owner, allowReintroduction: true)
+                            selectExpertFromPicker(agent, owner: owner)
                         }
                     })
                     .disabled(selectingPickerExpertID != nil)
@@ -1150,19 +1113,6 @@ struct MacChatWorkspaceView: View {
                 }
             }.frame(minWidth: 420, minHeight: 400)
                 .task(id: roomWorkspace.mainSourceReady) { await roomWorkspace.refreshExpertDirectory() }
-                .confirmationDialog(String(localized: "Use the expert’s latest configuration?"), isPresented: Binding(
-                        get: { pendingPickerReintroduction != nil },
-                        set: { if !$0 { pendingPickerReintroduction = nil } }
-                    )) {
-                    Button(String(localized: "Reintroduce expert")) {
-                        guard let pending = pendingPickerReintroduction else { return }
-                        pendingPickerReintroduction = nil
-                        selectExpertFromPicker(pending.agent, owner: pending.owner, allowReintroduction: true)
-                    }
-                    Button(String(localized: "Cancel"), role: .cancel) { pendingPickerReintroduction = nil }
-                } message: {
-                    Text(String(localized: "This adds a new expert context with the latest model and template. Previous replies stay in this conversation."))
-                }
         }
         .sheet(isPresented: $showsCommandPalette, onDismiss: {
             let action = pendingPaletteNavigation
@@ -1384,12 +1334,8 @@ struct MacChatWorkspaceView: View {
                 if let activePeerTab {
                     peerTabContent(for: activePeerTab)
                 } else {
-                let scopedAdmissionError = roomWorkspace.admissionError(for: model.selectedConversationID)
-                if let error = scopedAdmissionError ?? roomWorkspace.directoryError {
-                    MacInlineNotice(message: error, kind: .failure, dismiss: scopedAdmissionError == nil
-                            ? { roomWorkspace.directoryError = nil }
-                            : { roomWorkspace.dismissAdmissionError() }
-                    )
+                if let error = roomWorkspace.directoryError {
+                    MacInlineNotice(message: error, kind: .failure, dismiss: { roomWorkspace.directoryError = nil })
                     .padding(.horizontal, 24)
                     .padding(.top, 10)
                     .accessibilityIdentifier("chat.expert-admission-error")
@@ -2026,7 +1972,7 @@ struct MacChatWorkspaceView: View {
         let waiting = listIsVisible ? nil : AppleLiveChats.shared.waiting(except: model.selectedConversationID)
         let label = [String(localized: "Toggle Sidebar"), waiting?.text].compactMap { $0 }.joined(separator: " · ")
         return Button(action: toggleSidebar) {
-            Image(systemName: "sidebar.left")
+            Image(systemName: "sidebar.leading")
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())

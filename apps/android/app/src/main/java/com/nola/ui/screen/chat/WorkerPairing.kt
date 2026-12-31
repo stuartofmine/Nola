@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaTextField
 import androidx.compose.foundation.layout.*
@@ -315,7 +316,7 @@ private fun WorkerOptions(
                     Spacer(Modifier.width(6.dp))
                     ExposedDropdownMenuDefaults.TrailingIcon(expanded = choosing)
                 }
-                DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                NolaMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
                     listOf("host", "worker", "delegated").forEach { source ->
                         DropdownMenuItem(
                             text = { Text(workerCopy(source + "Model")) },

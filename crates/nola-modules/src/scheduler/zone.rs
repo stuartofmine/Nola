@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use chrono::{DateTime, Datelike, FixedOffset, Local, Months, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -90,30 +90,4 @@ impl ScheduleZone {
     }
 
     // Explicit monthly days clamp to month end. Cron day 31 instead skips shorter months.
-    pub fn next_monthly(self, after: i64, day: u32, hour: u32, minute: u32) -> Option<i64> {
-        fn next<T: TimeZone>(after: DateTime<T>, day: u32, hour: u32, minute: u32) -> Option<i64> {
-            let mut first = after.date_naive().with_day(1)?;
-            for _ in 0..3 {
-                let following = first.checked_add_months(Months::new(1))?;
-                let date = first.with_day(day).unwrap_or(following.pred_opt()?);
-                let local = date.and_hms_opt(hour, minute, 0)?;
-                if let Some(dt) = after
-                    .timezone()
-                    .from_local_datetime(&local)
-                    .earliest()
-                    .filter(|dt| dt > &after)
-                {
-                    return Some(dt.timestamp_millis());
-                }
-                first = following;
-            }
-            None
-        }
-        let utc = DateTime::<Utc>::from_timestamp_millis(after)?;
-        match self {
-            Self::Named(tz) => next(utc.with_timezone(&tz), day, hour, minute),
-            Self::Fixed(tz) => next(utc.with_timezone(&tz), day, hour, minute),
-            Self::System => next(utc.with_timezone(&Local), day, hour, minute),
-        }
-    }
 }

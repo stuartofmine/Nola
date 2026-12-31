@@ -1,0 +1,4 @@
+<resources>
+    <string name="room_agent_name">Nama pakar</string>
+    <string name="room_create_agent">Buat pakar</string>
+</resources>

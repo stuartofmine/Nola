@@ -142,7 +142,7 @@ data class ConversationProjectionV1(
     }
 
     data class AffectedResource(val resourceType: String, val uri: String, val operation: String)
-    data class ActiveRun(val runId: String, val state: ActivityState, val activePartId: String?, val displayKey: String?, val progress: Double?)
+    data class ActiveRun(val runId: String, val assistantMessageId: String?, val state: ActivityState, val activePartId: String?, val displayKey: String?, val progress: Double?)
 
     data class ContextUsage(
         val usedTokens: Long, val windowTokens: Long, val promptTokenLimit: Long, val estimated: Boolean,
@@ -372,7 +372,7 @@ object ConversationProjectionV1Decoder {
     }
 
     private fun decodeActiveRun(v: JsonObject) = ConversationProjectionV1.ActiveRun(
-        v.requiredString("run_id"), decodeActivityState(v.requiredString("state")), v.optionalString("active_part_id"),
+        v.requiredString("run_id"), v.optionalString("assistant_message_id"), decodeActivityState(v.requiredString("state")), v.optionalString("active_part_id"),
         v.optionalString("display_key"), v.optionalDouble("progress"),
     )
 

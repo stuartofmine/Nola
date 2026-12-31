@@ -1,0 +1,6 @@
+"NSCalendarsFullAccessUsageDescription" = "Nola कैलेंडर इवेंट सिर्फ़ उन सहायक कार्रवाइयों में पढ़ता और बदलता है जिन्हें आप मंज़ूर करते हैं।";
+"NSRemindersFullAccessUsageDescription" = "Nola रिमाइंडर सिर्फ़ उन सहायक कार्रवाइयों में पढ़ता और बदलता है जिन्हें आप मंज़ूर करते हैं।";
+"NSContactsUsageDescription" = "Nola संपर्क सिर्फ़ उन सहायक कार्रवाइयों में पढ़ता है जिन्हें आप मंज़ूर करते हैं।";
+"NSAppleEventsUsageDescription" = "Nola दूसरे ऐप सिर्फ़ तब नियंत्रित करता है जब आप मंज़ूर किया गया ऑटोमेशन टूल चलाते हैं।";
+"NSMicrophoneUsageDescription" = "Nola माइक्रोफ़ोन सिर्फ़ तब इस्तेमाल करता है जब आप वॉइस इनपुट शुरू करते हैं।";
+"NSLocalNetworkUsageDescription" = "आपके चुनने पर Nola स्थानीय नेटवर्क के मॉडल सर्वर और Nola होस्ट से जुड़ता है।";

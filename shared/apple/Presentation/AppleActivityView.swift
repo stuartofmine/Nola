@@ -259,7 +259,7 @@ private struct AppleActivityRow: View {
     private var origin: String {
         var facts = [entry.routingPillText, entry.branch].compactMap { $0 }.filter { !$0.isEmpty }
         if let count = entry.count, count > 1 { facts.append("×\(count)") }
-        if !running { facts.append(entry.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))) }
+        if !running { facts.append(appleRelativeTime(entry.date, locale: locale)) }
         return facts.joined(separator: " · ")
     }
 
@@ -274,7 +274,8 @@ private struct AppleActivityRow: View {
                             Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         }
                         HStack(spacing: 6) {
-                            if !origin.isEmpty { Text(origin).lineLimit(1) }
+                            // "Now" moves on while the page stays open.
+                            if !origin.isEmpty { TimelineView(.everyMinute) { _ in Text(origin).lineLimit(1) } }
                             if running { Text(entry.date, style: .timer).monospacedDigit() }
                         }
                         .font(.caption).foregroundStyle(.secondary)
@@ -284,7 +285,7 @@ private struct AppleActivityRow: View {
                     .overlay(alignment: .topLeading) {
                         Circle().fill(dotColor).frame(width: 7, height: 7).offset(x: -17, y: 7).accessibilityHidden(true)
                     }
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())

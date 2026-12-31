@@ -54,7 +54,7 @@
 
 ## 当前跨端消费边界（2026-10-28）
 
-各端消费同一Core业务状态与A2UI v0.9.1投影；草稿、IME、焦点和滚动属于客户端。Apple共享submission frontier DTO；同一源记录的camelCase嵌套诊断不能被外层snake_case策略改写。
+各端消费同一Core业务状态与A2UI v0.9.1投影；草稿、IME、焦点和滚动属于客户端。同一源记录的camelCase嵌套诊断不能被外层snake_case策略改写。
 
 具体字段、返回值、错误和源码索引见[当前 Core 与 Host 接口](../01-领域与协议/CURRENT_RUNTIME_INTERFACES.md)。本次仅核对文档，不新增运行验收结论。
 

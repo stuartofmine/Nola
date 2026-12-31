@@ -1063,7 +1063,7 @@ private struct PersonalCapabilityCard: View {
                             Image(icon).renderingMode(.template).resizable().scaledToFit()
                                 .frame(width: 16, height: 16).accessibilityHidden(true)
                             Text(title).font(.body.weight(.semibold))
-                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .accessibilityHidden(true)
                         }

@@ -48,28 +48,3 @@ fun currentExpertChildMember(room: AgentRoomSnapshot, child: ExpertChildConversa
     else room.room.participants.singleOrNull {
         it.active && it.id == child.participantId && it.agentId == child.agentId && it.agentRevision == child.agentRevision && it.contextConversationId == child.conversationId
     }
-
-/** Canonical exchange IDs, never message text or the live expert directory, establish authorship. */
-internal data class ExpertHistorySender(val name: String, val agentId: String)
-
-internal fun expertChildExchangeSenders(value: kotlinx.serialization.json.JsonElement?, parent: String, child: ExpertChildConversation): Map<String, ExpertHistorySender> {
-    if (value == null) return emptyMap()
-    val peers = value as? kotlinx.serialization.json.JsonArray ?: error("Invalid expert exchange provenance")
-    val result = mutableMapOf<String, ExpertHistorySender>()
-    fun kotlinx.serialization.json.JsonObject.string(name: String) = (get(name) as? kotlinx.serialization.json.JsonPrimitive)?.content
-    for (item in peers) {
-        val peer = item as? kotlinx.serialization.json.JsonObject ?: error("Invalid expert exchange")
-        val target = peer["target"] as? kotlinx.serialization.json.JsonObject ?: error("Missing expert target")
-        val source = peer["source"] as? kotlinx.serialization.json.JsonObject ?: error("Missing expert source")
-        val id = checkNotNull(peer.string("exchange_id")).also { require(it.isNotBlank()) }
-        require(peer.string("parent_conversation_id") == parent && target.string("context_conversation_id") == child.conversationId &&
-            target.string("participant_id") == child.participantId && target.string("agent_id") == child.agentId)
-        val main = source.string("kind") == "main_agent"
-        require(source.string("kind") == null || main)
-        require(if (main) source.string("context_conversation_id") == parent else !source.string("agent_id").isNullOrBlank())
-        val targetName = peer.string("target_display_name").orEmpty().ifBlank { child.title }
-        require(result.put("$id:assistant", ExpertHistorySender(targetName, child.agentId)) == null)
-        require(result.put("$id:user", ExpertHistorySender(peer.string("source_display_name").orEmpty().ifBlank { if (main) "Nola" else "" }, if (main) parent else checkNotNull(source.string("agent_id")))) == null)
-    }
-    return result
-}

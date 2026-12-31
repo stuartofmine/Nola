@@ -88,21 +88,6 @@ public struct URLDataSourceValidationContract: Codable, Hashable {
     }
 }
 
-public struct URLDataSourceUsageRecord: Identifiable, Codable, Hashable {
-    public var id: UUID
-    public var sourceID: UUID
-    public var sourceTitle: String
-    public var consumer: String
-    public var purpose: String
-    public var conversationID: UUID?
-    public var usedAt: Date
-    public var disclosedToCloud: Bool?
-    public init(id: UUID = UUID(), sourceID: UUID, sourceTitle: String, consumer: String, purpose: String, conversationID: UUID?, usedAt: Date = Date(), disclosedToCloud: Bool?) {
-        self.id = id; self.sourceID = sourceID; self.sourceTitle = sourceTitle; self.consumer = consumer
-        self.purpose = purpose; self.conversationID = conversationID; self.usedAt = usedAt; self.disclosedToCloud = disclosedToCloud
-    }
-}
-
 /// URL data source configuration
 public struct URLDataSource: Identifiable, Codable, Hashable {
     public let id: UUID
@@ -451,7 +436,7 @@ public final class URLFetcherService: ObservableObject {
     
     /// Stored URL sources
     @Published public var sources: [URLDataSource] = []
-    @Published public private(set) var usageRecords: [URLDataSourceUsageRecord] = []
+    @Published private(set) var usageRecords: [AppleDataSourceUse] = []
 
     // MARK: - Schedule validation
 
@@ -763,11 +748,12 @@ public final class URLFetcherService: ObservableObject {
         persistSource(sources[index], rollbackTo: previous); notifySourcesUpdated()
     }
 
+    /// The list follows from Core's change.
     @MainActor
-    public func recordUsage(_ record: URLDataSourceUsageRecord) {
-        usageRecords.insert(record, at: 0)
-        if usageRecords.count > 200 { usageRecords.removeLast(usageRecords.count - 200) }
-        persistenceQueue.async { [applicationRuntime] in try? applicationRuntime?.appendDataSourceUsage(record.canonicalRecord) }
+    func recordUsage(sourceIDs: [String], conversationID: String, model: String?) {
+        persistenceQueue.async { [applicationRuntime] in
+            for id in sourceIDs { try? applicationRuntime?.recordDataSourceUse(sourceID: id, conversationID: conversationID, model: model) }
+        }
     }
 
     @MainActor
@@ -1307,7 +1293,7 @@ public final class URLFetcherService: ObservableObject {
         let shown = sources, shownUsage = usageRecords
         persistenceQueue.async { [weak self] in
             guard let records = try? applicationRuntime.listDataSources() else { return }
-            let usage = try? applicationRuntime.listDataSourceUsage(limit: 200).compactMap(\.iosUsageRecord)
+            let usage = try? applicationRuntime.listDataSourceUsage(limit: 200)
             let latest = records.compactMap(\.iosURLSource)
             Task { @MainActor [weak self] in
                 guard let self, self.reloadRevision == revision else { return }
@@ -1326,8 +1312,7 @@ public final class URLFetcherService: ObservableObject {
     }
 
     private func loadUsageRecords() {
-        usageRecords = ((try? applicationRuntime?.listDataSourceUsage(limit: 200)) ?? [])
-            .compactMap(\.iosUsageRecord)
+        usageRecords = (try? applicationRuntime?.listDataSourceUsage(limit: 200)) ?? []
     }
 
     private func notifySourcesUpdated() {
@@ -1447,11 +1432,11 @@ nonisolated struct IOSCanonicalReadableSource {
 
 extension URLFetcherService {
     /// Refresh only the selected source. Every suspension can invalidate its selection.
-    func canonicalQuerySource(id: String, conversationID: String, disclosesToCloud: Bool,
+    func canonicalQuerySource(id: String, conversationID: String, model: String?,
                               offset: Int, limit: Int, matches: @escaping @Sendable (RawEvent) -> Bool) async throws -> IOSCanonicalReadableSource {
         func snapshot() async throws -> (IOSCanonicalDataSourceContextSelection, IOSCanonicalDataSource, URLDataSource) {
             try Task.checkCancellation()
-            let state = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
+            let state = try await canonicalContextSnapshot(conversationID: conversationID, model: model)
             guard let selection = state.selections.first(where: { $0.sourceID == id && $0.enabled }),
                   let record = state.records.first(where: { $0.id == id && $0.revision == selection.sourceRevision }),
                   let source = record.iosURLSource, source.id.uuidString == id else {
@@ -1478,13 +1463,13 @@ extension URLFetcherService {
         return .init(source: source, authorization: record.authorization, selection: selection, events: events)
     }
 
-    private func canonicalContextSnapshot(conversationID: String, disclosesToCloud: Bool) async throws -> (records: [IOSCanonicalDataSource], selections: [IOSCanonicalDataSourceContextSelection]) {
+    private func canonicalContextSnapshot(conversationID: String, model: String?) async throws -> (records: [IOSCanonicalDataSource], selections: [IOSCanonicalDataSourceContextSelection]) {
         try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async { [self] in
                 do {
                     guard let applicationRuntime else { throw IOSApplicationRuntimeError.applicationUnavailable }
                     let records = try applicationRuntime.listDataSources()
-                    let selections = try applicationRuntime.resolveDataSources(conversationID: conversationID, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+                    let selections = try applicationRuntime.resolveDataSources(conversationID: conversationID, model: model)
                     continuation.resume(returning: (records, selections))
                 } catch { continuation.resume(throwing: error) }
             }

@@ -262,7 +262,7 @@ extension EnvironmentValues {
 enum MacPageNavigationKind {
     case sidebar, back
 
-    var symbol: String { self == .back ? "chevron.left" : "sidebar.left" }
+    var symbol: String { self == .back ? "chevron.backward" : "sidebar.leading" }
 }
 
 struct MacPageHeader<Subtitle: View, Actions: View>: View {

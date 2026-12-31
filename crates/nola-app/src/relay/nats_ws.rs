@@ -219,17 +219,30 @@ impl NatsWsClient {
         };
         let host = parsed.host_str().ok_or("ws url missing host")?;
         let port = parsed.port().unwrap_or(if use_tls { 443 } else { 80 });
-        let addrs: Vec<_> = format!("{host}:{port}")
+        let mut addrs: Vec<_> = format!("{host}:{port}")
             .to_socket_addrs()
             .map_err(|e| format!("dns resolve failed: {e}"))?
             .collect();
         if addrs.is_empty() {
             return Err("no socket address resolved".into());
         }
+        // Prefer IPv4 first so blackholed IPv6 routes on mobile Wi-Fi/cellular
+        // do not exhaust the per-relay connection timeout budget.
+        addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+        let deadline = std::time::Instant::now() + connect_timeout;
+        let per_addr_cap = if addrs.len() > 1 {
+            (connect_timeout / 2).max(Duration::from_millis(1200))
+        } else {
+            connect_timeout
+        };
         let mut last_err = None;
         let mut tcp_opt = None;
         for addr in addrs {
-            match TcpStream::connect_timeout(&addr, connect_timeout) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(&addr, remaining.min(per_addr_cap)) {
                 Ok(stream) => {
                     tcp_opt = Some(stream);
                     break;

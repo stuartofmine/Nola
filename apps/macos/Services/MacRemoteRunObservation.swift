@@ -3,19 +3,13 @@
 import Foundation
 
 nonisolated struct MacRemoteRunObservation: Decodable, Sendable {
-    enum Recovery: String, Decodable, Sendable { case observe, resume_required, terminal, inconsistent }
-    struct Worker: Decodable, Sendable {
-        enum State: String, Decodable, Sendable { case running, absent, starting, unknown }
-        let state: State
-        let generation: String?
-    }
+    enum Recovery: String, Decodable, Sendable { case observe, terminal, inconsistent }
     let protocol_version: Int
     let conversation_id: String
     let client_id: String
     let run_id: String
     let assistant_message_id: String
     let status: String
-    let worker: Worker
     let recovery: Recovery
     let admission: MacRunMessageAdmissionCursor?
     let terminal_seal: MacAssistantRunTerminalSeal?
@@ -50,19 +44,7 @@ nonisolated struct MacRemoteRunObservation: Decodable, Sendable {
                 throw MacRemoteHostError.invalidResponse
             }
         }
-        switch worker.state {
-        case .absent:
-            guard worker.generation == nil,
-                  recovery == .resume_required || recovery == .terminal else { throw MacRemoteHostError.invalidResponse }
-        case .running, .starting:
-            guard let generation = worker.generation, let parsed = UInt64(generation),
-                  String(parsed) == generation,
-                  recovery == .observe || recovery == .terminal else { throw MacRemoteHostError.invalidResponse }
-        case .unknown:
-            guard let generation = worker.generation, let parsed = UInt64(generation), String(parsed) == generation,
-                  recovery == .inconsistent || recovery == .terminal else { throw MacRemoteHostError.invalidResponse }
-        }
-        guard permissions.isEmpty || (worker.state == .running && recovery == .observe) else {
+        guard permissions.isEmpty || recovery == .observe else {
             throw MacRemoteHostError.invalidResponse
         }
     }

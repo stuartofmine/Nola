@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "reasoning.effort.title" = "사고 강도";
-"reasoning.effort.automatic" = "제공업체 기본값";
+"reasoning.effort.automatic" = "기본값";
 "reasoning.effort.none" = "없음";
 "reasoning.effort.minimal" = "최소";
 "reasoning.effort.low" = "낮음";

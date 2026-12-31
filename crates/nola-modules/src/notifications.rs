@@ -31,12 +31,6 @@ const FOCUS_TTL_MS: i64 = 90_000;
 /// Maximum inbox items retained in SQLite (oldest read items pruned first).
 const MAX_INBOX_ITEMS: usize = 200;
 
-/// Supported 9 Nola locales in canonical order.
-pub const SUPPORTED_LOCALES: [&str; 14] = [
-    "zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru",
-    "pt-BR", "ar", "it", "hi", "id",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationTier {

@@ -51,9 +51,6 @@ internal fun normalizedPermissionInstruction(
     return text
 }
 
-internal class AndroidScheduledPermissionWait(val conversationId: String, val pending: JsonObject) :
-    Exception("Scheduled permission requires interactive review")
-
 data class AndroidQueuedUserAdmission(
     val commandId: String,
     val leaseOwner: String,
@@ -76,7 +73,6 @@ data class AndroidCanonicalTurnDescriptor(
     val expectedConfigurationRevision: Long? = null,
     val expectedParentMessageId: String? = null,
     val queuedUserAdmission: AndroidQueuedUserAdmission? = null,
-    val editedResendOperationId: String? = null,
     val mainExpertSelection: JsonObject? = null,
     val queuedMessageId: String? = null,
 )
@@ -122,6 +118,12 @@ data class AndroidCanonicalRunTerminalSeal internal constructor(
     val sealDigest: String,
 )
 
+/** What the page shows when Core kept no seal of a turn. It never counts as a receipt: its digests are empty. */
+internal fun AndroidCanonicalTurnDescriptor.withoutSeal(kind: String, text: String = "") = AndroidCanonicalRunTerminalSeal(
+    conversationId, submissionId, assistantMessageId, conversationId,
+    buildJsonObject { put("value", buildJsonObject { put("kind", kind); put("final_text", text) }) }, "", "",
+)
+
 internal fun loadAndroidCanonicalTerminalSeal(
     descriptor: AndroidCanonicalTurnDescriptor,
     coreSessionId: String,
@@ -165,32 +167,6 @@ internal fun loadAndroidCanonicalTerminalSeal(
         result,
         checkNotNull(resultDigest),
         checkNotNull(digest),
-    )
-}
-
-/** Resolve execution ownership from Core, never from the newest visible assistant. */
-internal fun loadAndroidRecoveryDescriptor(
-    conversationId: String,
-    conversationTitle: String,
-    expectedRunId: String,
-    execute: (JsonObject) -> JsonElement,
-): AndroidCanonicalTurnDescriptor {
-    require(conversationId.isNotBlank() && expectedRunId.isNotBlank())
-    val active = execute(buildJsonObject {
-        put("type", "active_run")
-        put("conversation_id", conversationId)
-    }) as? JsonObject ?: error("Conversation has no active Run")
-    require(active.string("run_id") == expectedRunId) { "The active recovery Run changed" }
-    val assistant = active.string("assistant_message_id")?.takeIf(String::isNotBlank)
-        ?: error("The active recovery Run has no admitted assistant owner")
-    return AndroidCanonicalTurnDescriptor(
-        conversationId = conversationId,
-        conversationTitle = conversationTitle,
-        submissionId = expectedRunId,
-        assistantMessageId = assistant,
-        userMessageId = "",
-        userText = "",
-        userContentJson = null,
     )
 }
 

@@ -94,14 +94,15 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="endpoint-credential-title">
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="endpoint-credential-title">
     <form onsubmit={event => { event.preventDefault(); void write('replace'); }} aria-busy={busy || loading}>
-        <header><h2 id="endpoint-credential-title">{t($locale, 'credential.title', { name: name || t($locale, 'credential.endpoint') })}</h2><p class="muted">{t($locale, 'credential.storage')}</p></header>
+        <header class="dialog-head"><h2 id="endpoint-credential-title">{t($locale, 'credential.title', { name: name || t($locale, 'credential.endpoint') })}</h2><p class="muted">{t($locale, 'credential.storage')}</p></header>
+        <div class="dialog-body">
         {#if loading}<p role="status">{t($locale, 'credential.loading')}</p>{/if}
         {#if error}<p class="notice error" role="alert">{t($locale, error)}</p><button type="button" onclick={load} disabled={busy || loading}>{t($locale, 'credential.reload')}</button>{/if}
         {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
         {#if snapshot}
-            <dl><dt>{t($locale, 'credential.address')}</dt><dd dir="ltr">{endpointAddress(snapshot.baseURL)}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{protocolTitle(snapshot.wireProtocol)}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
+            <dl class="fact-list"><dt>{t($locale, 'credential.address')}</dt><dd dir="ltr">{endpointAddress(snapshot.baseURL)}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{protocolTitle(snapshot.wireProtocol)}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
             <label>
                 {t($locale, 'credential.newKey')}
                 <div class="secret-row">
@@ -111,11 +112,12 @@
             </label>
             <p class="muted">{t($locale, 'credential.bindingHint')}</p>
         {/if}
-        <div class="actions">
+        </div>
+        <div class="dialog-foot"><div class="actions">
             {#if snapshot}<button type="button" class="danger" disabled={busy || loading || !snapshot.hasCredential} onclick={() => write('clear')}>{t($locale, 'credential.clear')}</button>{/if}
             <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'credential.close')}</button>
             <button class="primary" disabled={busy || loading || !snapshot || !secret.trim()}>{t($locale, busy ? 'credential.submitting' : 'credential.save')}</button>
-        </div>
+        </div></div>
     </form>
 </dialog>
-<style>dd { overflow-wrap: anywhere; } header p { margin-top: 8px; } .secret-row { display: flex; align-items: center; gap: 8px; } .secret-row input { flex: 1; min-width: 0; } .toggle-secret { flex: none; white-space: nowrap; }</style>
+<style>.secret-row { display: flex; align-items: center; gap: 8px; } .secret-row input { flex: 1; min-width: 0; } .toggle-secret { flex: none; white-space: nowrap; }</style>

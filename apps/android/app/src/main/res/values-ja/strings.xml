@@ -229,7 +229,6 @@
     <string name="data_health_update_required">ローカルの健康要約を読み取るには Health Connect をインストールまたは更新してください。</string>
     <string name="models_title">モデル</string>
     <string name="models_web_host">パソコン</string>
-    <string name="models_official_models">公式モデル</string>
     <string name="models_configured_endpoint_models">設定済みのモデル</string>
     <string name="models_local_models">ローカルモデル</string>
     <string name="models_cloud_detail">クラウド · OpenAI互換エンドポイント</string>
@@ -417,9 +416,7 @@
     <string name="chat_error_host_permission_protocol">接続先ホストは未対応の権限プロトコルを使用しています。再接続する前に Nola を更新してください。</string>
     <string name="chat_hybrid_device_tools">ホストによるデバイスツールの要求を許可</string>
     <string name="chat_hybrid_device_tools_hint">各リクエストには引き続き承認が必要です。デバイスの結果はこのホストセッションにのみ返されます。</string>
-    <string name="chat_execution_device">デバイス上</string>
     <string name="chat_execution_cloud">クラウド</string>
-    <string name="chat_execution_host">Web ホスト</string>
     <string name="chat_execution_hybrid">ホスト + デバイス</string>
     <string name="chat_hybrid_files">選択したファイル</string>
     <string name="chat_hybrid_clipboard">クリップボード</string>
@@ -457,8 +454,6 @@
     <string name="data_sources_records_count">%1$d 件</string>
     <string name="data_sources_characters_count">%1$s 文字</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">クラウド</string>
-    <string name="data_sources_usage_local">ローカル</string>
     <string name="data_sources_editor_add_title">データソースを追加</string>
     <string name="data_sources_editor_edit_title">データソースを編集</string>
     <string name="data_sources_editor_subtitle">会話に追加する前にテスト成功が必要です。</string>
@@ -710,20 +705,6 @@
     <string name="compaction_source_unavailable">この会話では元のコンテキストを利用できなくなりました。</string>
     <string name="compaction_source_failed">元のコンテキストを読み込めませんでした。</string>
     <string name="model_attempt_failed">モデルへのリクエストに失敗しました</string>
-    <string name="chat_unknown_title">一部の操作の結果が不明です</string>
-    <string name="chat_unknown_detail">これらの操作はすでに反映されている可能性があります。状態確認では再実行されません。</string>
-    <string name="chat_unknown_pending">復旧判断は未確認です。新たに判断する前に元の受領記録を取得してください。</string>
-    <string name="chat_unknown_receipt">判断の受領記録を取得</string>
-    <string name="chat_unknown_reason">この判断の理由</string>
-    <string name="chat_unknown_review_retry">再試行のリスクを確認</string>
-    <string name="chat_unknown_block">不明のままブロック状態で終了</string>
-    <string name="chat_unknown_independent">他の作業が保留中です。このタスクはまだブロック状態で終了できません。</string>
-    <string name="chat_unknown_confirm_title">結果が不明な操作を再試行しますか？</string>
-    <string name="chat_unknown_risk">前の試行ですでにファイルや外部システムが変更されている可能性があります。再試行すると変更が重複することがあり、前の試行は取り消せません。</string>
-    <string name="chat_unknown_authorize">リスクを承認して再試行</string>
-    <string name="chat_unknown_check">不確定な操作を確認</string>
-    <string name="chat_unknown_check_failed">復旧状態を確認できませんでした。操作は再試行されていません。</string>
-    <string name="chat_unknown_changed">復旧状態が変更されました。再度判断する前に現在の状態を確認してください。</string>
 
     <!-- Japanese translations for conversation, model connection, and room UI. -->
     <string name="chat_ui_action_not_executed">このフォーム操作は実行されませんでした。新しい操作を送信する前に、キューから削除してください。</string>
@@ -772,7 +753,6 @@
     <string name="ui_version_readonly">読み取り専用</string>
     <string name="ui_version_unavailable">このバージョンは利用できません</string>
     <string name="ui_version_view">内容を表示</string>
-    <string name="chat_resume_expert_message">元の専門家メッセージを再開</string>
     <string name="canonical_part_error">このステップは失敗しました。</string>
     <string name="canonical_message_owner_error">この返信の会話の帰属が無効なため、表示できません。</string>
     <string name="tab_information">資料</string>
@@ -807,7 +787,6 @@
     <string name="model_attempt_details">技術情報</string>
     <string name="scheduled_result_delegated">委任済み</string>
     <string name="chat_copy_manually">テキストを選択してコピー</string>
-    <string name="chat_edit_expert_delivery_progress">エキスパートへの送信を確認済み：%1$d/%2$d。残りのエキスパートにも同じ編集内容を保持します。</string>
     <string name="chat_edit_preserves_original">このメッセージ以降を同じ会話内で置き換えて再送信します。入力中の下書きは保持されます。</string>
     <string name="chat_previous_turn_settling">前のリクエストを終了処理中です。入力は保持されています。完了後にもう一度送信してください。</string>
     <string name="chat_task_details">タスクの詳細 · 読み取り専用</string>
@@ -816,9 +795,6 @@
     <string name="expert_archive">アーカイブ</string>
     <string name="expert_archived">アーカイブ済み</string>
     <string name="expert_color_preview">このエキスパートの応答のプレビュー。</string>
-    <string name="expert_host_awaiting_confirmation">確認を待っています。元のリクエストと下書きは保持されています。</string>
-    <string name="expert_host_check_original">元のリクエストを確認</string>
-    <string name="expert_host_reopen_confirmation">確認を待っています。ローカル接続を復旧するには元のリクエストを確認してください。</string>
     <string name="expert_manage_source_local">このデバイスのエキスパート</string>
     <string name="expert_model_unavailable">利用できないモデル：%1$s</string>
     <string name="expert_source_unavailable">この会話のエキスパートを読み込めません。ホスト接続を確認して再試行してください。</string>
@@ -858,13 +834,6 @@
     <string name="models_reasoning_simple">簡単</string>
     <string name="models_reasoning_medium">標準</string>
     <string name="models_reasoning_complex">複雑</string>
-    <string name="execution_scope_local">ツールはこの端末で実行され、この端末の利用可能なツールとファイルを使用します。</string>
-    <string name="execution_scope_host">ツールとファイルは選択した Host のものです。接続しても端末の権限は付与されません。</string>
-    <string name="execution_scope_child">子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。</string>
-    <string name="chat_unknown_blocked">タスクはブロック状態で終了しました。前の操作の結果は不明のままです。</string>
-    <string name="task_recovery_source_host">このタスクはホストに属します。元のホストで復旧状態を確認してください。本機では何も実行していません。</string>
-    <string name="chat_unknown_close_detail">再試行せず、タスクをブロック状態で終了します。外部での実行は継続している可能性があり、操作の取り消しや結果の確認を意味しません。</string>
-    <string name="task_recovery_none">このタスクに未処理の復旧判断はありません。</string>
     <string name="chat_awaiting_recovery">復旧待ち</string>
 
     <string name="software_update_title">ソフトウェア更新</string>
@@ -953,7 +922,6 @@
     <string name="expert_mention_needs_text">専門家に依頼したいことを入力してください。</string>
     <string name="expert_mention_plain">通常のテキストにする</string>
     <string name="expert_mention_upgrade_host">専門家をメンションするには接続先のホストを更新してください。通常のテキストとして送ることもできます。</string>
-    <string name="expert_executor_requires_host">このコーディングエージェントを実行するホストに接続し、ホストの会話でエキスパートを選択してください。</string>
     <string name="chat_permission_install_github_skill">%1$s からスキルをダウンロードし、この端末の今後のチャットで使えるようにします。</string>
     <string name="harness_plugins">プラグイン</string>
     <string name="harness_device_note">プラグインを実行しているコンピュータに接続すると、ここで利用できます。</string>
@@ -1027,6 +995,7 @@
     <string name="inspector_focus_main_session">現在のフォーカス · メインセッション</string>
     <string name="dispatch_title">委任したタスク</string>
     <string name="dispatch_continue_hint">次に何をしますか？</string>
+    <string name="dispatch_action_failed">操作できませんでした。更新して Git の状態を確認してください。</string>
     <string name="inspector_delegation_title">メインセッションと委任関係</string>
     <string name="inspector_delegation_running_total">%1$d 件実行中 · 計 %2$d</string>
     <string name="inspector_delegation_total">計 %1$d</string>
@@ -1064,9 +1033,6 @@
     <string name="models_local_search_hint">GGUF モデルを検索、または URL / owner/repo を貼り付け</string>
     <string name="models_local_search_empty">一致する GGUF モデルが見つかりません。</string>
     <string name="models_local_import_url">カスタム GGUF URL をダウンロード</string>
-    <string name="expert_plain_text_only">エキスパート専用メッセージは現在プレーンテキストのみに対応しています。添付ファイルを削除して再試行してください。</string>
-    <string name="expert_retrying_original_selection">元のエキスパート選択でこのメッセージを再試行しています。</string>
-    <string name="expert_messages_unconfirmed">エキスパートメッセージを確認できませんでした</string>
     <string name="chat_save_failed_detail">保存に失敗しました：%1$s</string>
     <string name="common_open_link_failed">リンクまたはファイルを開けません。</string>
     <string name="settings_system_language">システムの言語設定</string>
@@ -1119,10 +1085,6 @@
     <string name="host_roster_rename_title">パソコンの名前を変更</string>
     <string name="host_roster_rename_label">パソコンの名前</string>
     <string name="host_time_just_now">たった今</string>
-    <string name="host_time_minutes_ago">%1$d分前</string>
-    <string name="host_time_hours_ago">%1$d時間前</string>
-    <string name="host_time_yesterday">昨日</string>
-    <string name="host_time_days_ago">%1$d日前</string>
     <string name="host_workspace_custom_path">カスタムパスを入力…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">適用</string>
@@ -1156,8 +1118,6 @@
     <string name="skill_github_install_action">インストール</string>
     <string name="skill_github_source_required">GitHub リポジトリまたは URL を入力してください。</string>
     <string name="skill_github_installed_success">スキル「%1$s」をインストールしました。</string>
-    <string name="expert_host_expert_worker_unavailable">このホストでは専門家を実行できません。メインの会話で続けるか、専門家に対応したホストに切り替えてください。</string>
-    <string name="expert_host_configuration_unavailable">専門家ライブラリで使用可能なモデルを選び、専門家を会話に追加し直してください。</string>
     <string name="activity_tab_attention">要対応</string>
     <string name="activity_section_attention">対応が必要</string>
     <string name="activity_section_running">実行中</string>
@@ -1332,8 +1292,8 @@
     <string name="chat_error_select_conversation_first">先に会話を選択してください</string>
     <string name="chat_error_select_model_first">先にモデルを選択してください</string>
     <string name="chat_error_select_model_before_starting">開始前にモデルを選択してください</string>
+    <string name="automation_error_no_default_model">バックグラウンドでタスクを実行するには、先にデフォルトのモデルを選択してください</string>
     <string name="chat_error_config_changed">会話設定が変更されました。再読み込みしてから送信してください（下書きは保持されます）。</string>
-    <string name="chat_error_waiting_execution_resource">デバイスの実行リソースを待機しています。</string>
     <string name="chat_error_waiting_execution_resource_draft_retained">デバイスの実行リソースを待機しています。下書きは保持されます。</string>
     <string name="chat_conversation_copy_title">%1$s（コピー）</string>
     <string name="chat_error_permission_denied">ユーザーまたはシステムにより権限が拒否されました</string>
@@ -1356,12 +1316,13 @@
     <string name="settings_about_me">制作者について</string>
     <string name="settings_about_created_by">Gao によって制作されました。</string>
     <string name="chat_queue_header">待機キュー · %1$d</string>
+    <string name="chat_queue_paused">送信待ちを一時停止中 · %1$d</string>
     <string name="chat_queue_text_only">キューと /now はテキスト専用です。添付ファイルや @メンションは応答後に直接送信してください。</string>
     <string name="chat_queue_empty">キューは空です。/now の後にメッセージを入力してください。</string>
     <string name="chat_queue_send">キューに追加</string>
     <string name="chat_queue_steer_now">今すぐ送信</string>
     <string name="chat_queue_interrupt_send">中断して送信</string>
-    <string name="chat_queue_stale">送信待ちの内容が変わったため、自動送信を一時停止しました。キューを確認してください。</string>
+    <string name="chat_queue_stale">送信していません。キューがほかの場所で変更されました。確認してからもう一度お試しください。</string>
     <string name="chat_queue_remove">キューから削除</string>
     <string name="models_subagent_routing_title">サブエージェントのモデル</string>
     <string name="models_subagent_routing_subtitle">通常は現在の会話のモデルを使います。別のモデルを使いたい作業の項目だけ変更してください。</string>
@@ -1392,8 +1353,6 @@
     <string name="activity_tab_running">実行中</string>
     <string name="activity_tab_automation">自動化</string>
     <string name="activity_section_briefings">実行結果</string>
-    <string name="activity_tag_briefing">レポート</string>
-    <string name="activity_tag_highlight">注目</string>
     <string name="chat_queue_error">キューを更新できません。再読み込みして再試行してください。</string>
     <string name="bot_context_title">直近の Bot コンテキスト</string>
     <string name="bot_context_trimmed">要約済み</string>

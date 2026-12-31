@@ -96,17 +96,6 @@ nonisolated struct IOSCanonicalAutomationDefinition: Codable, Equatable {
     }
 }
 
-nonisolated struct IOSCanonicalDataSourceUsage: Codable, Equatable {
-    let id, sourceID, sourceTitle, consumer, purpose: String
-    let conversationID: String?; let disclosedToCloud: Bool?
-    let metadata: [String: AgentCoreDataSourceJSON]; let usedAtMs: Int64
-    enum CodingKeys: String, CodingKey {
-        case id, consumer, purpose, metadata
-        case sourceID = "source_id", sourceTitle = "source_title", conversationID = "conversation_id"
-        case disclosedToCloud = "disclosed_to_cloud", usedAtMs = "used_at_ms"
-    }
-}
-
 nonisolated struct IOSCanonicalMemoryNamespace: Codable, Equatable { let kind: String; let name: String? }
 nonisolated struct IOSCanonicalMemoryRetention: Codable, Equatable {
     let mode: String; let expiresAt: String?
@@ -211,7 +200,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     let dataSourceContentDirectory: URL
     private let lock = NSLock()
     private let pendingCommandJournal: ApplePendingCommandJournal
-    private let expertHostJournal: ApplePendingCommandJournal
     #if canImport(NolaCore)
     private var handle: OpaquePointer?
     #endif
@@ -256,16 +244,9 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         #endif
     }
 
-    private let expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)?
-    private let childPumpObserver: (@Sendable (AppleChildPump) -> Void)?
-
-    init(databaseURL: URL, expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)? = nil,
-         childPumpObserver: (@Sendable (AppleChildPump) -> Void)? = nil) throws {
-        self.expertHostAcknowledgementObserver = expertHostAcknowledgementObserver
-        self.childPumpObserver = childPumpObserver
+    init(databaseURL: URL) throws {
         self.databaseURL = databaseURL.standardizedFileURL
-        pendingCommandJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .application, validateOwners: IOSPendingCommandOwner.validateJournalOwners)
-        expertHostJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .expertHost, validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
+        pendingCommandJournal = ApplePendingCommandJournal(databaseURL: databaseURL, validateOwners: IOSPendingCommandOwner.validateJournalOwners)
         dataSourceContentDirectory = databaseURL.deletingLastPathComponent().appendingPathComponent("DataSourceContent", isDirectory: true)
         #if canImport(NolaCore)
         let abi = nola_core_application_abi_version()
@@ -429,6 +410,29 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return window.projection.activeRun != nil
     }
 
+    /// The turn that runs in this chat now, whichever part of the app started it.
+    nonisolated func activeLocalRun(conversationID: String) async throws -> IOSLocalRun? {
+        try await runDetached { try $0.executeOptional(AppleDynamicRPCCommand(type: "active_run", ["conversation_id": conversationID])) }
+    }
+
+    nonisolated func localRunHeads(conversationID: String, runID: String) async throws -> [IOSAssistantJournalCursor] {
+        try await runDetached {
+            try $0.executeList(AppleDynamicRPCCommand(type: "local_run_assistant_journal_heads",
+                ["conversation_id": conversationID, "run_id": runID]), wrapperKeys: [])
+        }
+    }
+
+    /// Core ignores this when that turn is over.
+    nonisolated func stopLocalRun(_ run: IOSLocalRun, conversationID: String) async throws {
+        try await runDetached {
+            let id = UUID().uuidString.lowercased()
+            _ = try $0.submitReceipt(AgentCoreJSONValue.object(["type": .string("request_run_cancellation"), "input": .object([
+                "conversation_id": .string(conversationID), "expected_run_id": .string(run.run_id),
+                "assistant_message_id": .string(run.assistant_message_id), "cancellation_id": .string(id)
+            ])]), requestID: id)
+        }
+    }
+
     nonisolated func listConversationsAsync() async throws -> [IOSCanonicalConversationSummary] {
         try await runDetached { try $0.listConversations() }
     }
@@ -448,16 +452,16 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     nonisolated func resolveDataSourcesAsync(
-        conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true
+        conversationID: String, model: String?
     ) async throws -> [IOSCanonicalDataSourceContextSelection] {
-        try await runDetached { try $0.resolveDataSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud) }
+        try await runDetached { try $0.resolveDataSources(conversationID: conversationID, model: model) }
     }
 
     nonisolated func listMemoriesAsync(limit: Int = Int.max) async throws -> [IOSCanonicalMemoryRecord] {
         try await runDetached { try $0.listMemories(limit: limit) }
     }
 
-    nonisolated func listDataSourceUsageAsync(limit: Int = 200) async throws -> [IOSCanonicalDataSourceUsage] {
+    nonisolated func listDataSourceUsageAsync(limit: Int = 200) async throws -> [AppleDataSourceUse] {
         try await runDetached { try $0.listDataSourceUsage(limit: limit) }
     }
 
@@ -529,33 +533,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return revision.uint64Value
     }
 
-    /// A fixed, pure Application query. It neither creates a command receipt nor stages a pending mutation file.
-    func admitHostOutput(routes: [AgentCoreJSONValue], preference: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        #if canImport(NolaCore)
-        struct Arguments: Encodable { let routes: [AgentCoreJSONValue]; let preference: AgentCoreJSONValue }
-        let arguments = try Self.encodeToFoundation(Arguments(routes: routes, preference: preference))
-        let requestID = UUID().uuidString.lowercased()
-        let input: [String: Any] = [
-            "protocol_version": nola_core_application_service_protocol_version(),
-            "client_id": "ios-application", "request_id": requestID,
-            "command": ["type": "admit_host_output", "arguments": arguments],
-        ]
-        lock.lock(); defer { lock.unlock() }
-        let receipt = try transmitEnvelope(input)
-        switch receipt["status"] as? String {
-        case "committed":
-            guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-            return try AgentCoreJSONValue(foundationValue: result)
-        case "rejected":
-            throw IOSApplicationRuntimeError.rejected((receipt["error"] as? [String: Any])?["message"] as? String ?? "Output admission rejected")
-        default:
-            throw IOSApplicationRuntimeError.outcomePending(requestID)
-        }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
     // MARK: - Transport & Receipt Submission
 
     private func submitReceipt<Command: Encodable>(_ command: Command, expectedRevision: UInt64? = nil, requestID: String) throws -> [String: Any] {
@@ -596,7 +573,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         if type == "relay_client_start" || sideQuestion {
             guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
             let receipt = try transmitEnvelope(envelopeInput)
-            try validateUnknownEffectReceipt(receipt, envelope: envelopeInput)
             return try checkedMutationReceipt(receipt, requestID: requestID)
         }
         lock.lock(); defer { lock.unlock() }
@@ -612,8 +588,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             envelopeInput = existing.value
             recoveringOriginal = true
         } else {
-            while let unresolved = try IOSPendingCommandOwner.blockingRequest(
-                for: envelopeInput, pending: pending, resolve: resolvePendingOwner) {
+            while let unresolved = try IOSPendingCommandOwner.blockingRequest(for: envelopeInput, pending: pending) {
                 guard let prior = pending[unresolved],
                       (prior["command"] as? [String: Any])?["type"] as? String == "conversation_control_patch",
                       let receipt = try? Self.lookupApplicationReceipt(prior, transmit: transmitEnvelope),
@@ -629,7 +604,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         pending[activeID] = envelopeInput
         try journal.save(pending)
         let receipt = recoveringOriginal ? try recoverEnvelope(envelopeInput) : try transmitEnvelope(envelopeInput)
-        try validateUnknownEffectReceipt(receipt, envelope: envelopeInput)
         if ["committed", "conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
             pending.removeValue(forKey: activeID)
             try journal.save(pending)
@@ -668,17 +642,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
     }
 
-    private func resolvePendingOwner(_ owner: IOSPendingCommandOwner) throws -> IOSPendingCommandOwner {
-        guard case .run(let runID) = owner else { return owner }
-        let receipt = try transmitEnvelope(["protocol_version": Self.expectedServiceProtocol,
-            "client_id": "ios-application", "request_id": UUID().uuidString.lowercased(),
-            "command": ["type": "load_run_identity", "arguments": ["run_id": runID]]])
-        guard receipt["status"] as? String == "committed", let result = receipt["result"] as? [String: Any],
-              result["run_id"] as? String == runID, let context = result["conversation_id"] as? String,
-              !context.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        return .conversation(context)
-    }
-
     @discardableResult
     func recoverPendingCommands() throws -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
@@ -695,9 +658,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
             let receipt: [String: Any]
             do {
-                if try Self.unknownEffectIntent(envelope) != nil { continue }
                 receipt = try recoverEnvelope(envelope)
-                try validateUnknownEffectReceipt(receipt, envelope: envelope)
             } catch { continue }
             receipts.append(receipt)
             if ["committed", "conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
@@ -705,115 +666,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
         }
         return receipts
-    }
-
-    // MARK: - Unknown Effect & Owned Task Recovery
-
-    func inspectUnknownEffectRecovery(conversationID: String, runID: String,
-                                      assistantMessageID: String) throws -> IOSUnknownEffectRecoveryInspection? {
-        guard [conversationID, runID, assistantMessageID].allSatisfy(IOSUnknownEffectRecoveryDecision.validID) else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let result: IOSUnknownEffectRecoveryInspection? = try executeOptional(AgentCoreJSONValue.object([
-            "type": .string("inspect_unknown_effect_recovery"), "conversation_id": .string(conversationID),
-            "expected_run_id": .string(runID), "assistant_message_id": .string(assistantMessageID),
-        ]))
-        if let result {
-            guard result.conversation_id == conversationID, result.run_id == runID,
-                  result.assistant_message_id == assistantMessageID, result.targets.count <= 256 else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-        return result
-    }
-
-    func resolveUnknownEffectRecovery(_ decision: IOSUnknownEffectRecoveryDecision,
-                                      requestID: String) throws -> IOSUnknownEffectRecoveryReply {
-        try decision.validate()
-        guard IOSUnknownEffectRecoveryDecision.validID(requestID) else { throw IOSApplicationRuntimeError.invalidResponse }
-        let reply: IOSUnknownEffectRecoveryReply = try executeMutation(
-            AppleInputCommand(type: "resolve_unknown_effect_recovery", input: decision), requestID: requestID)
-        try reply.validate(for: decision)
-        return reply
-    }
-
-    func inspectOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner) throws -> IOSUnknownEffectRecoveryInspection? {
-        struct Query: Encodable { let type = "inspect_owned_task_recovery"; let owner: AppleOwnedTaskRecoveryOwner }
-        return try executeOptional(Query(owner: owner))
-    }
-
-    func resolveOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner,
-                                  decision: IOSUnknownEffectRecoveryDecision) throws -> IOSUnknownEffectRecoveryReply {
-        try decision.validate()
-        guard decision.choice.kind == .keepUnknownBlocked else { throw IOSApplicationRuntimeError.invalidResponse }
-        struct Command: Encodable { let type = "resolve_owned_task_recovery"; let owner: AppleOwnedTaskRecoveryOwner; let input: IOSUnknownEffectRecoveryDecision }
-        let reply: IOSUnknownEffectRecoveryReply = try executeMutation(Command(owner: owner, input: decision), requestID: decision.resolution_id)
-        try reply.validate(for: decision)
-        return reply
-    }
-
-    func pendingOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner) throws -> IOSPendingUnknownEffectRecovery? {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        return try journal.load().values.compactMap { envelope in
-            guard let command = envelope["command"] as? [String: Any],
-                  command["type"] as? String == "resolve_owned_task_recovery",
-                  let rawOwner = (command["arguments"] as? [String: Any])?["owner"],
-                  try Self.decodeFoundation(AppleOwnedTaskRecoveryOwner.self, from: rawOwner) == owner else { return nil }
-            return try Self.unknownEffectIntent(envelope)
-        }.first
-    }
-
-    func pendingUnknownEffectRecovery(conversationID: String) throws -> IOSPendingUnknownEffectRecovery? {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        let matches = try journal.load().values
-            .filter { try IOSPendingCommandOwner.decode($0) == .conversation(conversationID) }
-            .compactMap(Self.unknownEffectIntent)
-            .filter { $0.decision.conversation_id == conversationID }
-        guard matches.count <= 1 else { throw IOSApplicationRuntimeError.invalidResponse }
-        return matches.first
-    }
-
-    func recoverPendingUnknownEffectRecovery(_ expected: IOSPendingUnknownEffectRecovery) throws -> IOSUnknownEffectRecoveryReply {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        var pending = try journal.load()
-        guard let envelope = pending[expected.requestID],
-              try Self.unknownEffectIntent(envelope) == expected else { throw IOSApplicationRuntimeError.invalidResponse }
-        let receipt = try recoverEnvelope(envelope)
-        try validateUnknownEffectReceipt(receipt, envelope: envelope)
-        guard receipt["status"] as? String == "committed", let result = receipt["result"] else {
-            if ["conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
-                pending.removeValue(forKey: expected.requestID); try journal.save(pending)
-                throw IOSApplicationRuntimeError.rejected("Recovery command rejected; inspect the exact Run again")
-            }
-            throw IOSApplicationRuntimeError.outcomePending(expected.requestID)
-        }
-        let reply = try Self.decodeFoundation(IOSUnknownEffectRecoveryReply.self, from: result)
-        pending.removeValue(forKey: expected.requestID); try journal.save(pending)
-        return reply
-    }
-
-    static func unknownEffectIntent(_ envelope: [String: Any]) throws -> IOSPendingUnknownEffectRecovery? {
-        guard let command = envelope["command"] as? [String: Any],
-              ["resolve_unknown_effect_recovery", "resolve_owned_task_recovery"].contains(command["type"] as? String ?? "") else { return nil }
-        guard let requestID = envelope["request_id"] as? String,
-              IOSUnknownEffectRecoveryDecision.validID(requestID),
-              envelope["client_id"] as? String == "ios-application",
-              (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true,
-              let input = (command["arguments"] as? [String: Any])?["input"] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let decision = try decodeFoundation(IOSUnknownEffectRecoveryDecision.self, from: input)
-        try decision.validate()
-        return .init(requestID: requestID, decision: decision)
-    }
-
-    private func validateUnknownEffectReceipt(_ receipt: [String: Any], envelope: [String: Any]) throws {
-        guard let intent = try Self.unknownEffectIntent(envelope), receipt["status"] as? String == "committed" else { return }
-        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-        try Self.decodeFoundation(IOSUnknownEffectRecoveryReply.self, from: result).validate(for: intent.decision)
     }
 
     private func recoverEnvelope(_ input: [String: Any]) throws -> [String: Any] {
@@ -864,176 +716,14 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         #endif
     }
 
-    // MARK: - Expert Host Operations
-
-    func expertHostOperation<Result: Decodable>(_ operation: AppleExpertHostOperation<AgentCoreJSONValue>) throws -> Result {
-        guard let original = try Self.encodeToFoundation(operation) as? [String: Any] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        return try executeExpertHostOperation(original, isReadOnly: operation.isReadOnly)
-    }
-
-    private func loadPendingExpertOperations() throws -> [String: [String: Any]] {
-        let transaction = try expertHostJournal.beginTransaction()
-        defer { transaction.close() }
-        let pending = try transaction.load()
-        for (id, envelope) in pending {
-            guard envelope["request_id"] as? String == id, envelope["client_id"] as? String == "native-expert-host",
-                  (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-        return pending
-    }
-
-    func reconcilePendingExpertAdmission(_ input: AppleAdmitExpertConversationMessage) throws -> AppleExpertMessageManifest<AgentCoreJSONValue>? {
-        let expectedInput = try Self.encodeToFoundation(input)
-        let currentAuthority = try Self.encodeToFoundation(AppleExpertTemplateAuthority.local())
-        for envelope in try loadPendingExpertOperations().values {
-            let operation = try AppleExpertHostIntentScope.operation(in: envelope)
-            guard operation["kind"] as? String == "admit", let saved = operation["input"] as? [String: Any],
-                  NSDictionary(dictionary: saved).isEqual(expectedInput),
-                  NSDictionary(dictionary: try AppleExpertHostIntentScope.authority(operation)).isEqual(currentAuthority) else { continue }
-            return try executeExpertHostOperation(operation, isReadOnly: false)
-        }
-        return nil
-    }
-
-    func reconcilePendingExpertPeerAdmission(_ input: AppleExpertPeerInput, authority: AppleExpertTemplateAuthority) throws -> AppleExpertPeerMaterial<AgentCoreJSONValue>? {
-        let expectedAuthority = try Self.encodeToFoundation(authority)
-        for envelope in try loadPendingExpertOperations().values {
-            let operation = try AppleExpertHostIntentScope.operation(in: envelope)
-            guard operation["kind"] as? String == "admit_peer",
-                  try Self.decodeFoundation(AppleExpertPeerInput.self, from: operation["input"] ?? NSNull()) == input,
-                  NSDictionary(dictionary: try AppleExpertHostIntentScope.authority(operation)).isEqual(expectedAuthority) else { continue }
-            return try executeExpertHostOperation(operation, isReadOnly: false)
-        }
-        return nil
-    }
-
-    private func executeExpertHostOperation<Result: Decodable>(_ original: [String: Any], isReadOnly: Bool) throws -> Result {
-        #if canImport(NolaCore)
-        lock.lock(); defer { lock.unlock() }
-        guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-        let transaction = isReadOnly ? nil : try expertHostJournal.beginTransaction()
-        defer { transaction?.close() }
-        var pending = try transaction?.load() ?? [:]
-        var requestID = UUID().uuidString.lowercased()
-        var actual = original
-        let authority = try AppleExpertHostIntentScope.authority(original)
-        guard NSDictionary(dictionary: authority).isEqual(try Self.encodeToFoundation(AppleExpertTemplateAuthority.local())) else {
-            throw IOSApplicationRuntimeError.rejected("Expert template actor changed")
-        }
-        if !isReadOnly {
-            let expected = try AppleExpertHostIntentScope.stableIdentity(original)
-            for (id, envelope) in pending {
-                guard envelope["request_id"] as? String == id, envelope["client_id"] as? String == "native-expert-host",
-                      (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true else {
-                    throw IOSApplicationRuntimeError.invalidResponse
-                }
-                let retained = try AppleExpertHostIntentScope.operation(in: envelope)
-                if try AppleExpertHostIntentScope.stableIdentity(retained) == expected { requestID = id; actual = retained }
-                else if AppleExpertHostIntentScope.intersects(original, retained) { throw IOSApplicationRuntimeError.outcomePending(id) }
-            }
-            pending[requestID] = ["request_id": requestID, "client_id": "native-expert-host",
-                "protocol_version": Self.expectedServiceProtocol,
-                "command": ["type": "host_expert_template_operation", "arguments": ["operation": actual]]]
-            try transaction?.save(pending)
-        }
-        var confirmed = false
-        do {
-            let bytes = try JSONSerialization.data(withJSONObject: ["request_id": requestID, "operation": actual], options: [.sortedKeys])
-            let pointer = bytes.withUnsafeBytes { nola_core_application_expert_host_operation(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-            guard let pointer else { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            defer { nola_core_free_c_string(pointer) }
-            guard let reply = try JSONSerialization.jsonObject(with: Data(String(cString: pointer).utf8)) as? [String: Any],
-                  let ok = reply["ok"] as? Bool else { throw IOSApplicationRuntimeError.invalidResponse }
-            let failure = reply["error"] as? [String: Any]
-            guard (reply["request_id"] as? String ?? failure?["request_id"] as? String) == requestID else {
-                throw IOSApplicationRuntimeError.outcomePending(requestID)
-            }
-            if !ok, failure?["outcome_pending"] as? Bool != false { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            let decoded: Result? = ok ? try Self.decodeFoundation(Result.self, from: reply["result"] ?? NSNull()) : nil
-            if ok, let expertHostAcknowledgementObserver {
-                try expertHostAcknowledgementObserver(
-                    JSONSerialization.data(withJSONObject: actual, options: [.sortedKeys]),
-                    JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys]))
-            }
-            if ok, !isReadOnly {
-                let resultData = try JSONSerialization.data(withJSONObject: reply["result"] ?? NSNull())
-                switch actual["kind"] as? String {
-                case "admit":
-                    guard let input = actual["input"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                    let expected = try Self.decodeFoundation(AppleAdmitExpertConversationMessage.self, from: input)
-                    let manifest = try AppleJSONCodec.decoder.decode(AppleExpertMessageManifest<AgentCoreJSONValue>.self, from: resultData)
-                    guard manifest.version == 1, manifest.input == expected,
-                          manifest.entries.map(\.participant) == expected.selected_participants,
-                          Set(manifest.entries.map(\.child_submission_id)).count == manifest.entries.count else {
-                        throw IOSApplicationRuntimeError.invalidResponse
-                    }
-                case "prepare_edited_resend":
-                    guard let input = actual["input"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                    let expected = try Self.decodeFoundation(ApplePrepareEditedResend.self, from: input)
-                    let prepared = try AppleJSONCodec.decoder.decode(ApplePreparedExpertResend<AgentCoreJSONValue>.self, from: resultData)
-                    guard prepared.input == expected, !prepared.entries.isEmpty,
-                          Set(prepared.entries.map { $0.prepared.run_id }).count == prepared.entries.count else {
-                        throw IOSApplicationRuntimeError.invalidResponse
-                    }
-                default: try IOSExpertHostMutationValidation.validate(resultData, operation: actual)
-                }
-            }
-            if transaction != nil { pending.removeValue(forKey: requestID); try transaction?.save(pending) }
-            confirmed = true
-            guard ok else {
-                switch failure?["code"] as? String {
-                case "expert_worker_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.expert_worker_unavailable"))
-                case "configuration_unavailable": throw IOSApplicationRuntimeError.rejected(String(localized: "expert.host.configuration_unavailable"))
-                default: throw IOSApplicationRuntimeError.rejected(failure?["message"] as? String ?? "Expert template authorization failed")
-                }
-            }
-            guard let decoded else { throw IOSApplicationRuntimeError.invalidResponse }
-            return decoded
-        } catch {
-            if !isReadOnly && !confirmed { throw IOSApplicationRuntimeError.outcomePending(requestID) }
-            throw error
-        }
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
-    func attestEditedResendHostPolicy(conversationID: String, coreConfig: AgentCoreJSONValue, submission: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        #if canImport(NolaCore)
-        let target = Data(conversationID.utf8)
-        let config = try AppleJSONCodec.encoder.encode(AgentCoreJSONValue.object(["core_config": coreConfig, "submission": submission]))
-        lock.lock(); defer { lock.unlock() }
-        guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-        let pointer = target.withUnsafeBytes { tb in
-            config.withUnsafeBytes { cb in
-                nola_core_application_attest_resend_host_policy(handle, tb.bindMemory(to: UInt8.self).baseAddress, tb.count, cb.bindMemory(to: UInt8.self).baseAddress, cb.count)
-            }
-        }
-        guard let pointer else { throw IOSApplicationRuntimeError.invalidResponse }
-        defer { nola_core_free_c_string(pointer) }
-        struct Reply: Decodable { let ok: Bool; let result: AgentCoreJSONValue? }
-        let reply = try AppleJSONCodec.decoder.decode(Reply.self, from: Data(String(cString: pointer).utf8))
-        guard reply.ok, let result = reply.result else {
-            throw IOSApplicationRuntimeError.rejected("The fresh resend Host configuration could not be verified")
-        }
-        return result
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
-
     // MARK: - Data Sources, Memory, Automations, Skills & MCP
 
-    func appendDataSourceUsage(_ input: IOSCanonicalDataSourceUsage) throws {
-        _ = try executeBoolMutation(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "record_usage", input: input)))
+    func recordDataSourceUse(sourceID: String, conversationID: String, model: String?) throws {
+        _ = try executeBoolMutation(AppleDomainEnvelope.dataSource(AppleDataSourceUse.record(sourceID: sourceID, conversationID: conversationID, model: model)))
     }
 
-    func listDataSourceUsage(limit: Int = 200) throws -> [IOSCanonicalDataSourceUsage] {
-        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["usage", "items", "records"])
+    func listDataSourceUsage(limit: Int = 200) throws -> [AppleDataSourceUse] {
+        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["items"])
     }
 
     func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
@@ -1153,12 +843,13 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func loadConversationProjectionV1(id: String) throws -> IOSConversationProjectionV1 {
-        try executeQuery(AppleConversationIDCommand(type: "load_conversation_projection_v1", conversationID: id))
+        try executeQuery(AppleDynamicRPCCommand(type: "load_conversation_projection_v1", ["conversation_id": id, "locale": ComposerCommand.locale]))
     }
 
     func loadConversationProjectionWindowV1(id: String, beforeOrdinal: Int64?, limit: Int, contentByteLimit: Int) throws -> IOSConversationProjectionWindowV1 {
         try executeQuery(AppleDynamicRPCCommand(type: "load_conversation_projection_window_v1", [
-            "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true
+            "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true,
+            "locale": ComposerCommand.locale
         ]))
     }
 
@@ -1292,26 +983,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             requestID: "ui-interaction:\(input.interaction.identity.owner.conversation_id):\(input.submission_id)")
     }
 
-    // MARK: - Child Pump, Mobile MCP & Agent Commands
-
-    func startChildPump(_ input: AgentCoreJSONValue) throws -> AppleChildPump {
-        #if canImport(NolaCore)
-        let data = try AppleJSONCodec.encoder.encode(input)
-        let transport: AppleChildPump = try {
-            lock.lock(); defer { lock.unlock() }
-            guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-            var error: UnsafeMutablePointer<CChar>?
-            let pump = data.withUnsafeBytes { nola_core_child_pump_start(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &error) }
-            defer { if let error { nola_core_free_c_string(error) } }
-            guard let pump else { throw IOSApplicationRuntimeError.rejected(error.map { String(cString: $0) } ?? "Child admission is unconfirmed") }
-            return AppleChildPump(admittedHandle: pump)
-        }()
-        childPumpObserver?(transport)
-        return transport
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
+    // MARK: - Mobile MCP & Agent Commands
 
     func mobileMcpHost(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
         #if canImport(NolaCore)
@@ -1349,14 +1021,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         switch fields["type"]?.stringScalar {
         case "prepare_in_place_resend":
             return input["operation_id"]?.stringScalar.map { "in-place-resend:\($0)" }
-        case "admit_conversation_user_message":
-            guard let owner = input["conversation_id"]?.stringScalar, let message = input["message_id"]?.stringScalar else { return nil }
-            return "expert-admission:\(owner):\(message)"
-        case "begin_queued_user_turn":
-            guard let id = input["command_id"]?.stringScalar, let attempt = input.iosInt64("delivery_attempt") else { return nil }
-            return "queued-admission:\(id):\(attempt)"
-        case "reduce_and_commit_active_submission":
-            return input["transition_id"]?.stringScalar.map { "active-submission:\($0)" }
         case "step_goal":
             guard let operation = fields["control"]?.objectFields?["operation_id"]?.stringScalar,
                   let owner = fields["conversation_id"]?.stringScalar else { return nil }
@@ -1465,9 +1129,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         ])))
     }
 
-    nonisolated func resolveDataSources(conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true) throws -> [IOSCanonicalDataSourceContextSelection] {
+    /// Core decides what `model` may read. Without one it takes the model of the conversation.
+    nonisolated func resolveDataSources(conversationID: String, model: String?) throws -> [IOSCanonicalDataSourceContextSelection] {
         try executeQuery(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "resolve_for_conversation", [
-            "conversation_id": conversationID, "now_ms": nowMs, "discloses_to_cloud": disclosesToCloud
+            "conversation_id": conversationID, "model": model
         ])))
     }
 
@@ -1662,25 +1327,6 @@ extension IOSCanonicalDataSource {
             source.validationContract = decoded
         }
         return source
-    }
-}
-
-extension URLDataSourceUsageRecord {
-    var canonicalRecord: IOSCanonicalDataSourceUsage {
-        IOSCanonicalDataSourceUsage(
-            id: id.uuidString, sourceID: sourceID.uuidString, sourceTitle: sourceTitle,
-            consumer: consumer, purpose: purpose, conversationID: conversationID?.uuidString,
-            disclosedToCloud: disclosedToCloud, metadata: [:], usedAtMs: Int64(usedAt.timeIntervalSince1970 * 1_000))
-    }
-}
-
-extension IOSCanonicalDataSourceUsage {
-    var iosUsageRecord: URLDataSourceUsageRecord? {
-        guard let id = UUID(uuidString: id), let sourceID = UUID(uuidString: sourceID) else { return nil }
-        return URLDataSourceUsageRecord(
-            id: id, sourceID: sourceID, sourceTitle: sourceTitle, consumer: consumer, purpose: purpose,
-            conversationID: conversationID.flatMap(UUID.init(uuidString:)),
-            usedAt: Date(timeIntervalSince1970: Double(usedAtMs) / 1_000), disclosedToCloud: disclosedToCloud)
     }
 }
 

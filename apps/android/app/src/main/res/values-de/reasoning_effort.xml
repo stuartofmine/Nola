@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="reasoning_effort_title">Denkaufwand</string>
-    <string name="reasoning_effort_automatic">Anbietervorgabe</string>
+    <string name="reasoning_effort_automatic">Standard</string>
     <string name="reasoning_effort_none">Kein</string>
     <string name="reasoning_effort_minimal">Minimal</string>
     <string name="reasoning_effort_low">Niedrig</string>

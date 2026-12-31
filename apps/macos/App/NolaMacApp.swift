@@ -79,20 +79,12 @@ private enum MacBackgroundGoalRunner {
 
     private static func run(sessionID: String) async throws {
         let repository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
-        guard var archive = try repository.load(conversationID: sessionID) else { throw failure("The scheduled Goal conversation is unavailable.") }
         let goal = try loadGoalControl(sessionID: sessionID, repository: repository)
-        let workspace = MacSecurityScopedBookmarkStore.shared.restoreWorkspace(conversationID: sessionID) ?? MacAppEnvironment.shared.scratchWorkspaceURL
-        var request = try MacLocalAgentRunRequest(conversationID: sessionID, prompt: "", projectURL: workspace, attachmentURLs: [], inputOrigin: "scheduled_action")
+        var request = MacLocalAgentRunRequest(conversationID: sessionID, prompt: "",
+            projectURL: MacAppEnvironment.shared.sessionWorkspaceURL(for: sessionID))
         request.goalWakeID = goal.id
         var terminalFailure: String?, reachedSuccessfulTerminal = false
         for try await event in await MacAgentHostRuntime.shared.run(request) {
-            if event.detail == "external_session_started", let eventBackend = event.title, !event.text.isEmpty {
-                var updated = archive.conversation
-                var sessions = updated.externalExecutionSessionIDs ?? [:]
-                sessions[eventBackend] = event.text; updated.externalExecutionSessionIDs = sessions
-                archive = MacStoredConversation(conversation: updated, messages: archive.messages, knowledge: archive.knowledge)
-                try repository.saveMetadata(conversation: updated, knowledge: nil)
-            }
             if event.kind == .finished { reachedSuccessfulTerminal = true; terminalFailure = nil }
             else if event.kind == .failed || event.kind == .cancelled { terminalFailure = event.detail ?? event.text }
         }
@@ -785,7 +777,7 @@ struct MacSettingsView: View {
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
     @State private var externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
     @State private var userHooks: [MacCommandHook] = MacHooksStore.loadUserHooks()
-    @State private var pendingDeleteHookIndex: Int?
+    @State private var pendingDeleteHook: MacCommandHook?
     @State private var newHookEvent = "PreToolUse"
     @State private var newHookMatcher = "*"
     @State private var newHookCommand = ""
@@ -1501,6 +1493,7 @@ struct MacSettingsView: View {
         hooksEnabled = MacAssistantPreferences.hooksEnabled
         pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
         externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
+        userHooks = MacHooksStore.loadUserHooks()
         // Text being typed is saved a moment later, so it stays.
         if userPreferencesSaveTask == nil { userPreferences = MacAssistantPreferences.userPreferences }
         Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
@@ -1767,7 +1760,12 @@ struct MacSettingsView: View {
                             Text(latency.map { "\(String(localized: "Online")) · \($0)ms · \(transport)" } ?? "\(String(localized: "Online")) · \(transport)")
                                 .font(.caption2).foregroundStyle(MacDesignColor.success)
                         } else {
-                            Text(offlineSubtitle(for: host)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Group {
+                                if let seen = host.lastConnectedAt {
+                                    AppleRelativeTime(date: seen) { "\(String(localized: "Offline")) · \(String(localized: "Last connected")) \($0)" }
+                                } else { Text("Offline") }
+                            }
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     HStack(spacing: 6) {
@@ -1841,16 +1839,6 @@ struct MacSettingsView: View {
         case .notConfigured, .unverified:
             return String(localized: "Unverified")
         }
-    }
-
-    private func offlineSubtitle(for host: MacSavedRemoteHost) -> String {
-        if let lastConnected = host.lastConnectedAt {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            let relative = formatter.localizedString(for: lastConnected, relativeTo: Date())
-            return "\(String(localized: "Offline")) · \(String(localized: "Last connected")) \(relative)"
-        }
-        return String(localized: "Offline")
     }
 
     private func selectDiscoveredLanHost(_ discovered: AppleDiscoveredLanHost) {
@@ -2750,7 +2738,7 @@ struct MacSettingsView: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
@@ -2806,9 +2794,8 @@ struct MacSettingsView: View {
                 if userHooks.isEmpty {
                     Text(macL9(["暂无自定义 Hook，可在下方添加或导入 JSON。", "尚無自訂 Hook，可在下方新增或匯入 JSON。", "No custom hooks yet. Add one below or import JSON.", "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。", "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.", "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.", "Aún no hay hooks personalizados. Añade uno o importa JSON.", "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.", "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON.", "Ainda não há hooks personalizados. Adicione um abaixo ou importe JSON.", "لا توجد خطافات مخصصة بعد. أضف واحدًا أدناه أو استورد JSON.", "Nessun hook personalizzato. Aggiungine uno sotto o importa JSON.", "अभी तक कोई कस्टम हुक नहीं है। नीचे एक जोड़ें या JSON आयात करें।", "Belum ada hook kustom. Tambahkan di bawah atau impor JSON."])).font(.callout).foregroundStyle(.secondary)
                 } else {
-                    let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", idx: $0.offset, hook: $0.element) }
+                    let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", hook: $0.element) }
                     ForEach(hookRows, id: \.id) { row in
-                        let idx = row.idx
                         let hook = row.hook
                         HStack(spacing: 10) {
                             Text(verbatim: hook.event).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2.5).background(Color.accentColor.opacity(0.12), in: Capsule())
@@ -2816,7 +2803,7 @@ struct MacSettingsView: View {
                             Text(verbatim: hook.command).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 8)
                             Button(role: .destructive) {
-                                pendingDeleteHookIndex = idx
+                                pendingDeleteHook = hook
                             } label: { Image(systemName: "trash").font(.callout) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(.secondary)
@@ -2827,22 +2814,25 @@ struct MacSettingsView: View {
                     .confirmationDialog(
                         macL9(["删除该 Hook？", "刪除此 Hook？", "Delete this hook?", "この Hook を削除しますか？", "이 Hook을 삭제할까요?", "Diesen Hook löschen?", "¿Eliminar este hook?", "Supprimer ce hook ?", "Удалить этот хук?", "Excluir este hook?", "هل تريد حذف هذا الـ Hook؟", "Eliminare questo hook?", "क्या यह Hook हटाएं?", "Hapus hook ini?"]),
                         isPresented: Binding(
-                            get: { pendingDeleteHookIndex != nil },
-                            set: { if !$0 { pendingDeleteHookIndex = nil } }
+                            get: { pendingDeleteHook != nil },
+                            set: { if !$0 { pendingDeleteHook = nil } }
                         ),
                         titleVisibility: .visible
                     ) {
                         Button(String(localized: "Delete"), role: .destructive) {
-                            if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
-                                var next = userHooks; next.remove(at: idx)
-                                do { try MacHooksStore.saveUserHooks(next); userHooks = next } catch { settingsError = error.localizedDescription }
+                            if let removed = pendingDeleteHook {
+                                do {
+                                    userHooks = try MacHooksStore.editUserHooks { list in
+                                        if let index = list.firstIndex(of: removed) { list.remove(at: index) }
+                                    }
+                                } catch { settingsError = error.localizedDescription }
                             }
-                            pendingDeleteHookIndex = nil
+                            pendingDeleteHook = nil
                         }
-                        Button(String(localized: "Cancel"), role: .cancel) { pendingDeleteHookIndex = nil }
+                        Button(String(localized: "Cancel"), role: .cancel) { pendingDeleteHook = nil }
                     } message: {
-                        if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
-                            Text(verbatim: "\(userHooks[idx].event) · \(userHooks[idx].command)")
+                        if let hook = pendingDeleteHook {
+                            Text(verbatim: "\(hook.event) · \(hook.command)")
                         }
                     }
                 }
@@ -2882,8 +2872,8 @@ struct MacSettingsView: View {
                     Spacer()
                     Button(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук", "Adicionar hook personalizado", "إضافة Hook مخصّص", "Aggiungi hook personalizzato", "कस्टम Hook जोड़ें", "Tambah Hook Kustom"])) {
                         let cmd = newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines); guard !cmd.isEmpty else { return }
-                        var next = userHooks; next.append(MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed))
-                        do { try MacHooksStore.saveUserHooks(next); userHooks = next; newHookCommand = ""; newHookMatcher = "*"; newHookFailClosed = false }
+                        let added = MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed)
+                        do { userHooks = try MacHooksStore.editUserHooks { if !$0.contains(added) { $0.append(added) } }; newHookCommand = ""; newHookMatcher = "*"; newHookFailClosed = false }
                         catch { settingsError = error.localizedDescription }
                     }.buttonStyle(.nolaProminent).disabled(newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding(.top, 4)
@@ -3343,6 +3333,7 @@ struct MacApplicationStartupGate<Content: View>: View {
             ready = startupFailure == nil
             if startupFailure == nil {
                 Task.detached(priority: .utility) {
+                    MacBuiltInSkillRegistry.removeFormerRouter()
                     try? MacBuiltInSkillRegistry.synchronizeCatalog(store: port)
                 }
             }
@@ -4192,7 +4183,7 @@ private struct MacMessagingChannelsSettingsPage: View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 Button { selectedSessionId = nil; messages = []; messagesError = nil } label: {
-                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]), systemImage: "chevron.left")
+                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]), systemImage: "chevron.backward")
                 }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(activeConv.title.isEmpty ? (senderMeta.isEmpty ? activeConv.session_id : senderMeta) : activeConv.title)
@@ -4270,7 +4261,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                         Button { openSessionInMainChat(conv.session_id) } label: {
                             Label(openInChatLabel, systemImage: "arrow.up.forward.app").lineLimit(1)
                         }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 13)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MacDesignColor.subtleFill.opacity(0.65)))

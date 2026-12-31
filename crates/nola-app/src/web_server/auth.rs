@@ -552,11 +552,6 @@ pub fn validate_native_browser_token_with_store(
     }
 }
 
-/// Fail-closed validation for Chrome Native Browser Extension host routes without a `Store` handle.
-pub fn validate_native_browser_token(request: &Request) -> bool {
-    validate_native_browser_token_with_store(request, None)
-}
-
 pub(super) fn method_as_str(m: &Method) -> &'static str {
     match m {
         Method::Get => "GET",
@@ -719,7 +714,8 @@ fn default_code_for_http_status(status: u16) -> &'static str {
     }
 }
 
-fn derive_canonical_error_from_http(
+/// The error that a client reads from a refusal of this host.
+pub(super) fn canonical_error(
     status: u16,
     map: &serde_json::Map<String, Value>,
 ) -> CanonicalError {
@@ -790,28 +786,12 @@ pub(super) fn enrich_api_error_payload(status: u16, value: &Value) -> Value {
     if map.contains_key("error_detail") {
         return value.clone();
     }
-    let ce = derive_canonical_error_from_http(status, map);
+    let ce = canonical_error(status, map);
     let mut enriched = map.clone();
     if let Ok(detail) = serde_json::to_value(&ce) {
         enriched.insert("error_detail".to_string(), detail);
     }
     Value::Object(enriched)
-}
-
-#[allow(dead_code)]
-pub(super) fn respond_api_error(
-    req: Request,
-    err: &CanonicalError,
-    encrypt_for_token: Option<&str>,
-) -> std::io::Result<()> {
-    let payload = json!({
-        "ok": false,
-        "code": err.code,
-        "error": err.code,
-        "message": err.user_message,
-        "error_detail": err,
-    });
-    respond_api_json(req, err.default_http_status(), &payload, encrypt_for_token)
 }
 
 pub(super) fn reply_ok(req: Request, value: &Value, tok: Option<&str>) {

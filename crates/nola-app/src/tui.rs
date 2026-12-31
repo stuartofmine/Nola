@@ -1685,13 +1685,15 @@ impl TuiApp {
                 return;
             }
         }
+        // The host sends what another client left to it.
+        if head.host_send.is_some() { return; }
         self.push_system(self.locale.queue_hint(list.len(), true));
     }
 
     /// Keeps a message for the end of the current reply.
     fn queue_message(&mut self, text: &str) -> bool {
         let rt = crate::shared_conversation_runtime();
-        match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "queue", None) {
+        match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "queue", None, None) {
             Ok((item, list, _)) => {
                 if !self.cancel.load(Ordering::Acquire) && list.first().is_some_and(|head| head.id == item.id) {
                     self.authorized_queue_head = Some(item.id);
@@ -1728,9 +1730,9 @@ impl TuiApp {
                 self.push_system(self.locale.queue_error("empty"));
                 return false;
             };
-            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).steer(&head.id, Some(&run))
+            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).steer(&head.id, Some(&run), None)
         } else {
-            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "steer", Some(&run))
+            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "steer", Some(&run), None)
         };
         match result {
             Ok((item, _, _)) => {
@@ -2527,7 +2529,7 @@ impl TuiApp {
             }
         } else { None };
         if let Some((from, latest)) = edit {
-            match self.store.replace_user_turn(&self.session_id, from, latest, json!({"content": raw_prompt})) {
+            match crate::daemon::host_run::replace_question(&self.store, &self.session_id, from, latest, json!({"content": raw_prompt})) {
                 Ok(true) => {
                     self.cancel_message_edit();
                     self.clear_transcript();
@@ -2673,7 +2675,7 @@ impl TuiApp {
                     let res = if let Some(agent) = &agent {
                         let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
                         crate::turn_context::run_agent_turn_in_terminal(
-                            &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, None, run_cfg, questions, expert, false, on_event,
+                            &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, run_cfg, questions, expert, false, on_event,
                         )
                     } else {
                         engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, on_event)
@@ -2737,7 +2739,7 @@ impl TuiApp {
             let res = if let Some(agent) = &agent {
                 let expert = expert.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
                 crate::turn_context::run_agent_turn_in_terminal(
-                    &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, None, run_cfg, questions, expert, false, on_line_ev,
+                    &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, run_cfg, questions, expert, false, on_line_ev,
                 )
             } else {
                 self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, on_line_ev)
@@ -6145,7 +6147,7 @@ fn launch_route(
     };
     if let Some(saved) = session {
         let settings = store.get_kv(&format!("conv_settings:{}", saved.id)).map_err(|e| e.to_string())?;
-        crate::conversation_model::Selections::default().apply_limits(store, &mut route, settings.as_ref());
+        crate::conversation_model::Selections::default().apply_overrides(store, &mut route, settings.as_ref());
     }
     Ok(route)
 }

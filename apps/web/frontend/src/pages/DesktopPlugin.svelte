@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import PageAction from '../components/PageAction.svelte';
     import InformationEmpty from '../components/InformationEmpty.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import { api as base, errorMessage } from '../lib/api';
@@ -41,15 +42,6 @@
     const displayTitle = $derived(
         activePage ? localizedPluginPageTitle(activePage, $locale) : t($locale, 'plugin.pages'),
     );
-    const modeLabel = $derived.by(() => {
-        switch (renderMode) {
-            case 'dsh_cordis': return t($locale, 'plugin.modeDsh');
-            case 'a2ui': return t($locale, 'plugin.modeA2ui');
-            case 'local_service': return t($locale, 'plugin.modeLocal');
-            default: return t($locale, 'plugin.modeHtml');
-        }
-    });
-
     const currentLoaded = $derived(loaded?.id === id ? loaded : undefined);
 
     const loopbackEmbedUrl = $derived.by(() => {
@@ -282,53 +274,26 @@
     });
 </script>
 
+{#snippet manage(primary = false)}<a class="button" class:primary href="/capabilities?tab=plugins">{t($locale, 'plugin.manage')}</a>{/snippet}
 <div class="plugin-host">
     {#if activePage}
         <header class="plugin-header">
-            <div class="plugin-header-title">
-                <PrototypeIcon name="overview" size={16} />
-                <h1 title={displayTitle}>{displayTitle}</h1>
-                <span class="plugin-mode-badge" data-mode={renderMode}>{modeLabel}</span>
-            </div>
-            <div class="plugin-header-actions">
-                <button
-                    type="button"
-                    class="plugin-header-btn"
-                    onclick={handleRefresh}
-                    title={t($locale, 'plugin.refresh')}
-                >
-                    {t($locale, 'plugin.refresh')}
-                </button>
-                <button
-                    type="button"
-                    class="plugin-header-btn primary"
-                    onclick={handleSendToChat}
-                >
-                    <PrototypeIcon name="chat" size={14} />
-                    <span>{t($locale, 'plugin.sendToChat')}</span>
-                </button>
+            <h1 title={displayTitle}>{displayTitle}</h1>
+            <div class="page-actions">
+                <PageAction icon="refresh" label={t($locale, 'plugin.refresh')} onclick={handleRefresh} />
+                <PageAction icon="chat" primary label={t($locale, 'plugin.sendToChat')} onclick={handleSendToChat} />
             </div>
         </header>
     {/if}
 
     <div class="plugin-body">
         {#if dshCliMissing}
-            <section class="plugin-status-card" role="status">
-                <h2>{t($locale, 'plugin.dshCliMissingTitle')}</h2>
-                <p>{t($locale, 'plugin.dshCliMissing')}</p>
-                <pre class="plugin-code-snippet"><code>npm install -g @deepseek-ai/dsh</code></pre>
-                <div class="plugin-status-actions">
-                    <button type="button" class="plugin-header-btn primary" onclick={handleRefresh}>
-                        {t($locale, 'plugin.refresh')}
-                    </button>
-                    <a class="plugin-manage-link" href="/capabilities?tab=plugins">{t($locale, 'plugin.manage')}</a>
-                </div>
-            </section>
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale, 'plugin.dshCliMissingTitle')} detail={t($locale, 'plugin.dshCliMissing')}>
+                <button type="button" class="primary" onclick={handleRefresh}>{t($locale, 'plugin.refresh')}</button>
+                {@render manage()}
+            </InformationEmpty>
         {:else if invalidLocalServiceUrl}
-            <section class="plugin-status-card" role="alert">
-                <p>{t($locale, 'plugin.localServiceInvalid')}</p>
-                <a class="plugin-manage-link" href="/capabilities?tab=plugins">{t($locale, 'plugin.manage')}</a>
-            </section>
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale, 'plugin.unavailable')} detail={t($locale, 'plugin.localServiceInvalid')}>{@render manage()}</InformationEmpty>
         {:else if loopbackEmbedUrl && (renderMode === 'dsh_cordis' || renderMode === 'local_service')}
             <iframe
                 bind:this={iframeEl}
@@ -355,7 +320,7 @@
                             {#each a2uiPayload.items as item, idx (idx)}
                                 {#if item && typeof item === 'object'}
                                     {@const card = item as Record<string, unknown>}
-                                    <article class="a2ui-card">
+                                    <article class="card a2ui-card">
                                         {#if typeof card.title === 'string'}
                                             <h3>{card.title}</h3>
                                         {/if}
@@ -367,7 +332,6 @@
                                         {#if typeof card.prompt === 'string' && card.prompt.trim()}
                                             <button
                                                 type="button"
-                                                class="plugin-header-btn"
                                                 onclick={() => openPromptInChat(String(card.prompt), false)}
                                             >
                                                 {typeof card.actionLabel === 'string' ? card.actionLabel : t($locale, 'plugin.sendToChat')}
@@ -380,9 +344,7 @@
                     {/if}
                 </section>
             {:else}
-                <section class="plugin-status-card" role="status">
-                    <p>{t($locale, 'plugin.a2uiUnsupported')}</p>
-                </section>
+                <InformationEmpty icon={conceptIcons.capabilities} title={t($locale, 'plugin.a2uiUnsupported')} />
             {/if}
         {:else if frameDocument && frameURL && loaded}
             <iframe
@@ -398,7 +360,7 @@
                 {#if error || $desktopPluginCatalog.error}
                     <button type="button" class="primary" onclick={handleRefresh}>{t($locale, 'plugin.refresh')}</button>
                 {/if}
-                <a class="button" class:primary={!error && !$desktopPluginCatalog.error} href="/capabilities?tab=plugins">{t($locale, 'plugin.manage')}</a>
+                {@render manage(!error && !$desktopPluginCatalog.error)}
             </InformationEmpty>
         {:else}
             <p class="content" role="status">{t($locale, 'shell.pageLoading')}</p>
@@ -417,89 +379,12 @@
         background: var(--canvas);
     }
     .plugin-header {
-        height: 44px;
-        min-height: 44px;
-        flex: none;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 0 14px;
-        border-bottom: 1px solid var(--hairline);
-        background: var(--surface, var(--canvas));
+        min-height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 6px 16px; border-bottom: 1px solid var(--hairline);
     }
-    .plugin-header-title {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        color: var(--content);
-    }
-    .plugin-header-title h1 {
-        margin: 0;
-        font-size: 0.875rem;
-        font-weight: 600;
-        line-height: 1.2;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .plugin-mode-badge {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 7px;
-        border-radius: 999px;
-        font-size: var(--text-micro);
-        font-weight: 600;
-        letter-spacing: 0.02em;
-        color: var(--muted);
-        background: var(--composer-pill-hover-bg, rgba(127, 127, 127, 0.12));
-        border: 1px solid var(--hairline);
-    }
-    .plugin-mode-badge[data-mode='dsh_cordis'] {
-        color: var(--accent, var(--content));
-        background: var(--accent-subtle);
-    }
-    .plugin-header-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex: none;
-    }
-    .plugin-header-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: 28px;
-        padding: 4px 10px;
-        border-radius: 8px;
-        border: 1px solid var(--hairline);
-        background: var(--control-bg);
-        color: var(--content);
-        font-size: 0.78rem;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 140ms ease, border-color 140ms ease;
-    }
-    .plugin-header-btn:hover:not(:disabled) {
-        background: var(--composer-pill-hover-bg);
-    }
-    .plugin-header-btn.primary {
-        background: var(--primary-bg);
-        border-color: var(--primary-border);
-        color: var(--on-primary-btn, var(--on-primary));
-        font-weight: 600;
-    }
-    .plugin-header-btn.primary:hover:not(:disabled) {
-        background: var(--primary-hover-bg);
-        border-color: var(--primary-hover-border);
-        color: var(--on-primary-btn, var(--on-primary));
-    }
-    .plugin-header-btn.primary:active:not(:disabled) {
-        background: var(--primary-active-bg);
-        border-color: var(--primary-hover-border);
-        color: var(--on-primary-btn, var(--on-primary));
+    .plugin-header h1 {
+        margin: 0; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.3;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .plugin-body {
         display: flex;
@@ -513,63 +398,9 @@
         width: 100%;
         height: 100%;
         flex: 1;
-        min-height: calc(100dvh - 93px);
+        min-height: 0;
         border: 0;
         background: var(--canvas);
-    }
-    :global(.content-document-panel) iframe {
-        min-height: 100%;
-    }
-    @media (max-width: 700px) {
-        iframe {
-            min-height: calc(100dvh - 174px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-        }
-    }
-    .plugin-status-card {
-        max-width: 560px;
-        margin: 32px auto;
-        padding: 20px 24px;
-        border-radius: 14px;
-        border: 1px solid var(--hairline);
-        background: var(--surface, var(--canvas));
-        color: var(--content);
-    }
-    .plugin-status-card h2 {
-        margin: 0 0 8px;
-        font-size: 1rem;
-        font-weight: 600;
-    }
-    .plugin-status-card p {
-        margin: 0 0 12px;
-        color: var(--muted);
-        font-size: 0.875rem;
-        line-height: 1.5;
-    }
-    .plugin-code-snippet {
-        margin: 0 0 16px;
-        padding: 10px 12px;
-        border-radius: 8px;
-        background: var(--canvas);
-        border: 1px solid var(--hairline);
-        font-size: 0.8125rem;
-        overflow-x: auto;
-    }
-    .plugin-status-actions {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-    }
-    .plugin-manage-link {
-        display: inline-flex;
-        align-items: center;
-        min-height: 32px;
-        font-size: 0.85rem;
-        color: var(--accent, var(--content));
-        text-decoration: none;
-    }
-    .plugin-manage-link:hover {
-        text-decoration: underline;
     }
     .plugin-a2ui-surface {
         max-width: 820px;
@@ -593,15 +424,7 @@
         grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
         gap: 12px;
     }
-    .a2ui-card {
-        padding: 14px 16px;
-        border-radius: 12px;
-        border: 1px solid var(--hairline);
-        background: var(--surface, var(--canvas));
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
+    .a2ui-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; padding: 14px 16px; }
     .a2ui-card h3 {
         margin: 0;
         font-size: 0.9rem;
@@ -616,5 +439,12 @@
         font-size: 1.25rem !important;
         font-weight: 600;
         color: var(--content) !important;
+    }
+    @media (max-width: 760px) {
+        .plugin-header { padding: 0 var(--mobile-gutter, 16px) 8px; border-bottom: 0; }
+        .plugin-header h1 { font-size: var(--text-title); line-height: 1.25; }
+        .plugin-a2ui-surface { padding: 8px var(--mobile-gutter, 16px) 32px; }
+        /* The page scrolls as one here, so the plugin takes what the bars leave. */
+        iframe { min-height: calc(100dvh - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
     }
 </style>

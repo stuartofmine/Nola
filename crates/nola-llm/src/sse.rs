@@ -5,15 +5,11 @@ use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use nola_types::ModelStreamDelta;
 
 use crate::LlmError;
 
 /// Maximum permitted length of a single SSE line (16 MiB).
 pub const MAX_SSE_LINE_BYTES: usize = 16 * 1024 * 1024;
-
-/// Canonical error code identifying a degenerate repetitive reasoning abort.
-pub const REPETITIVE_REASONING_CODE: &str = "model_repetitive_reasoning";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -50,11 +46,6 @@ impl<'a> SseReader<'a> {
 
     pub fn with_cancel(mut self, cancel: Option<Arc<AtomicBool>>) -> Self {
         self.cancel = cancel;
-        self
-    }
-
-    pub fn with_max_line_bytes(mut self, max_line_bytes: usize) -> Self {
-        self.max_line_bytes = max_line_bytes.max(1);
         self
     }
 
@@ -199,27 +190,6 @@ fn should_stop_repetitive_chars(recent: &[char]) -> bool {
     false
 }
 
-/// Conservative tail repeated-block detector shared across all protocols.
-/// Detects a degenerate loop repeating a substantial block (>= 128 chars, <= 1024 chars)
-/// 3 contiguous times at the output tail once at least 1800 characters have accumulated.
-pub fn should_stop_repetitive_output(text: &str) -> bool {
-    if text.len() < REPETITIVE_MIN_CHARS {
-        return false;
-    }
-
-    let mut recent = text
-        .chars()
-        .rev()
-        .take(REPETITIVE_RECENT_CHAR_WINDOW)
-        .collect::<Vec<_>>();
-    if recent.len() < REPETITIVE_MIN_CHARS {
-        return false;
-    }
-    recent.reverse();
-
-    should_stop_repetitive_chars(&recent)
-}
-
 /// Per-physical-attempt streaming reasoning guard, independent of SSE chunk
 /// boundaries and provider protocol.
 ///
@@ -234,13 +204,6 @@ pub struct ReasoningProgressGuard {
 impl ReasoningProgressGuard {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn observe_delta(&mut self, delta: &ModelStreamDelta) -> Result<(), LlmError> {
-        let ModelStreamDelta::Reasoning(text) = delta else {
-            return Ok(());
-        };
-        self.observe_reasoning(text)
     }
 
     pub fn observe_reasoning(&mut self, delta: &str) -> Result<(), LlmError> {

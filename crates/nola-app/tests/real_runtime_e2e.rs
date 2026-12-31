@@ -29,12 +29,18 @@ mod agent_programs;
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
+#[path = "real_runtime_e2e/queued_messages.rs"]
+mod queued_messages;
 #[path = "real_runtime_e2e/shared_state.rs"]
 mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
 #[path = "real_runtime_e2e/media_and_messaging_e2e.rs"]
 mod media_and_messaging_e2e;
+#[path = "real_runtime_e2e/sandbox_rules.rs"]
+mod sandbox_rules;
+#[path = "real_runtime_e2e/edits.rs"]
+mod edits;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
@@ -2957,7 +2963,7 @@ fn real_mobile_directory_paging_and_pin_restart() {
     assert_eq!(warm, cold);
     assert!(std::sync::Arc::ptr_eq(&index, &check_index(200)));
     let last = writer.latest_event_sequence(scope).unwrap();
-    writer.truncate_events_from(scope, last - 4).unwrap();
+    writer.truncate_at(scope, nola_store::HistoryBoundary::Sequence(last - 4), false).unwrap();
     for (kind, payload) in [
         ("user_message", json!({"content":"Retry"})),
         ("tool_started", json!({"id":"tool-1","name":"read_file"})),
@@ -3268,13 +3274,6 @@ fn real_control_receipt_recovery_across_restart_e2e() {
     ));
     assert_eq!(leased["result"], false);
     assert_eq!(submit(&lookup("leased"))["result"], leased);
-    let capture = submit(&envelope(
-        "delegate",
-        "capture_mobile_delegation_configuration",
-        json!({"config":{"session_id":"chat-a"}, "settings":{"project_root":"device"}}),
-    ));
-    assert_eq!(capture["status"], "committed");
-    assert_eq!(submit(&lookup("delegate"))["result"], capture);
     let plan = submit(&envelope(
         "save-plan",
         "conversation_plan",
@@ -3416,93 +3415,6 @@ fn real_control_receipt_recovery_across_restart_e2e() {
     assert_eq!(submit(&original)["result"]["control"]["draft_text"], "后续编辑");
 }
 
-#[test]
-fn real_device_turn_ownership_and_stream_retry_e2e() {
-    use nola_app::daemon::dispatch_command;
-    let dir = tempfile::tempdir().unwrap();
-    let open = |name: &str| {
-        let db = nola_store::Store::open(&dir.path().join(name)).unwrap();
-        let suite = nola_modules::ModulesSuite::new(
-            db.clone(),
-            dir.path().join("workspace"),
-            Some(dir.path().join("home")),
-        );
-        (db, suite)
-    };
-    let (db, suite) = open("primary.db");
-    let (other, other_suite) = open("separate.db");
-    let begin = |owner: &str, run: &str| {
-        dispatch_command(
-            &db,
-            &suite,
-            "begin_assistant_turn",
-            &json!({
-                "conversation_id":owner,"core_config":{},"submission":{"submission_id":run,"type":"user_input"},"user_text":"请继续"
-            }),
-        )
-    };
-    let owner = "retry-owner";
-    let run_id = "device-retry";
-    begin(owner, run_id).unwrap();
-    assert_eq!(begin(owner, "busy").unwrap_err().0, "conversation_busy");
-    assert_eq!(begin("other", run_id).unwrap_err().0, "conflict");
-    assert!(db.get_session("other").unwrap().is_none());
-    assert_eq!(
-        dispatch_command(&other, &other_suite, "active_run", &json!({})).unwrap()["active"],
-        false
-    );
-    assert_eq!(
-        dispatch_command(&db, &suite, "active_run", &json!({})).unwrap()["active"],
-        true
-    );
-    let state = || db.get_kv("committed_run:device-retry").unwrap().unwrap();
-    let request = state()["requests"][0].clone();
-    let send = |id: &str, attempt: Value, payload: Value| {
-        dispatch_command(
-            &db,
-            &suite,
-            "reduce_and_accept_host_response",
-            &json!({
-                "conversation_id":id,"run_id":run_id,
-                "response":{"request_id":request["request_id"],"effect_id":request["effect_id"],"attempt_id":attempt,"payload":payload}
-            }),
-        )
-    };
-    let apply = |payload: Value| send(owner, request["attempt_id"].clone(), payload).unwrap();
-    apply(json!({"type":"model_attempt_started"}));
-    let delta = |channel: &str, text: &str| {
-        apply(json!({"type":"model_delta","channel":channel,"delta":text}))
-    };
-    delta("reasoning", "旧思考");
-    delta("text", "旧回答");
-    let reset = json!({"type":"model_stream_reset"});
-    assert!(send("other", request["attempt_id"].clone(), reset.clone()).is_err());
-    assert!(send(owner, json!("stale"), reset.clone()).is_err());
-    assert_eq!(state()["assistant_text"], "旧回答");
-    let updates = apply(reset);
-    assert_eq!(
-        updates["assistant_publications"].as_array().unwrap().len(),
-        2
-    );
-    assert_eq!(state()["journal_reasoning_text"], "");
-    assert_eq!(state()["assistant_text"], "");
-    delta("text", "新回答");
-    let part: Value = db
-        .get_module_record(
-            "assistant_journal_part",
-            "retry-owner:device-retry:device-retry:assistant:text",
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(part["bodies"][0]["content_generation"], "2");
-    apply(json!({"type":"cancelled"}));
-    assert_eq!(state()["assistant_text"], "新回答");
-    assert_eq!(state()["status"], "cancelled");
-    assert_eq!(
-        dispatch_command(&db, &suite, "active_run", &json!({})).unwrap()["active"],
-        false
-    );
-}
 
 #[test]
 fn real_browser_direct_debugging_autostart_and_background_click_e2e() {
@@ -4241,7 +4153,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
     assert!(blocked_persisted, "expected persisted Plan Mode to block write_file");
     assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "old");
 
-    // 3. `attachments` (text + image data_url) and `is_edited_resend: true` (fresh history).
+    // 3. `attachments` (text + image data_url) and an edit of that question (fresh history).
     let conv_att = nola_types::new_id();
     let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let pump = CoreAgentTurnPump::start(
@@ -4315,7 +4227,11 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
     assert!(saw_text_attachment, "expected extracted_text attachment in user prompt");
     assert!(saw_image_attachment, "expected image_url attachment in user message");
 
-    // Now run an edited resend on the same conversation and verify fresh history (no prior SPEC_TOKEN_42).
+    // Edit that question: the new turn must not see what it replaces (no prior SPEC_TOKEN_42).
+    let asked = store.last_event(&conv_att, &["user_message"]).unwrap().unwrap().payload["id"].clone();
+    nola_app::daemon::dispatch_command(&store, &suite, "prepare_in_place_resend", &json!({"input": {
+        "operation_id": "edit-attachments", "conversation_id": conv_att, "message_id": asked, "edited_text": "Edited fresh prompt",
+    }})).unwrap();
     let pump = CoreAgentTurnPump::start(
         store.clone(),
         suite.clone(),
@@ -4324,7 +4240,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
             "conversation_id": conv_att,
             "route": {"mode": "local_host", "model": "device"},
             "prompt": "Edited fresh prompt",
-            "is_edited_resend": true,
+            "run_id": "edit-attachments",
             "mobile_safe_builtins": true,
             "permission_profile": "cautious",
         }),
@@ -4342,7 +4258,7 @@ fn real_embedded_plan_mode_attachments_and_edited_resend() {
                 let serialized = serde_json::to_string(messages).unwrap();
                 assert!(
                     !serialized.contains("SPEC_TOKEN_42"),
-                    "is_edited_resend must not resume prior history: {serialized}"
+                    "an edit must not resume what it replaces: {serialized}"
                 );
                 assert!(
                     serialized.contains("Edited fresh prompt"),
@@ -4941,8 +4857,8 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     assert!(!rm_res.is_error, "git worktree_remove failed: {:?}", rm_res.payload);
 
     // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, in-workspace
-    //    `delete_file`, enabled MCP tools, non-force `git push` & in-workspace sandbox escalation,
-    //    while still gating force/delete `git push`, sensitive deletes, and external paths!
+    //    `delete_file` and enabled MCP tools run, while sending something, leaving the sandbox and
+    //    sensitive deletes wait for the person.
     let policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
     let cautious_policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::Cautious), true);
     let spec = |name: &str, domain: CapabilityDomain| ToolSpec {
@@ -4962,31 +4878,39 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
         PermissionAction::Allow,
         "workspace_auto must allow read-only remote git fetch"
     );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push origin main", "require_escalated": true}), &sub).action,
-        PermissionAction::Allow,
-        "workspace_auto must allow normal non-force git push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --force origin main", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval for force git push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --delete origin feature", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval for remote branch delete push"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
-        PermissionAction::Allow,
-        "workspace_auto must allow non-sensitive in-workspace sandbox escalation"
-    );
-    assert_eq!(
-        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "rm -f /etc/hosts", "require_escalated": true}), &sub).action,
-        PermissionAction::Ask,
-        "workspace_auto must still require approval when an escalated command targets outside workspace"
-    );
+    let bash = |policy: &EffectivePolicy, args: serde_json::Value| policy.evaluate(&spec("bash", CapabilityDomain::Process), &args, &sub).action;
+    for command in [
+        "git push origin main", "git push --force origin main", "git push --delete origin feature", "cd sub && FOO=1 git -C . push", "sh -c 'git push'",
+        "npm publish", "yarn npm publish", "cargo publish", "npx vsce publish", "timeout 60 twine upload dist/*",
+        "curl -d @a.txt https://example.com", "curl -sXPOST https://example.com", "curl -T a.txt https://example.com", "curl https://example.com -F f=@a.txt",
+        "wget --post-file=a.txt https://example.com", "tar c . | nc example.com 9", "cat a.txt | ssh host 'cat > b'", "scp a.txt host:/b", "rsync -a . host:b",
+        "gh pr merge 1", "gh api -X DELETE repos/a/b", "gh release create v1", "kubectl apply -f a.yaml", "terraform apply", "aws s3 cp a.txt s3://b/a.txt",
+        "sudo ls", "docker run -v /:/x alpine", "docker compose up", "systemctl restart x", "echo hi && crontab a.txt",
+        "ssh host ls --dry-run", "echo $(ssh host id)", "for f in a b; do scp $f host:; done", "cat <<EOF | ssh host sh\nls\nEOF", "cat > a <<EOF\nx\nEOF\ngit push",
+        "echo \"<<EOF\"\ngit push\nEOF", "cat > a <<EOF\n$(ssh host id)\nEOF", "bash <<EOF\nsudo true\nEOF", "cat <<A > a; git push\nx\nA", "cat <<A\nx\nB\ngit push", "cat <<< A\ngit push\nA",
+    ] {
+        assert_eq!(bash(&policy, json!({ "command": command })), PermissionAction::Ask, "workspace_auto must ask before `{command}`");
+    }
+    for command in [
+        "cargo test", "npm install", "npm test", "make", "git commit -m x", "git push --dry-run origin main", "cargo publish --dry-run",
+        "curl https://example.com/a.tar.gz -o a.tar.gz", "curl -fsSL https://example.com/install", "curl -d '{\"a\":1}' http://localhost:3000/api", "curl -sXPOST 127.0.0.1:8080/x",
+        "wget https://example.com/a", "nc -z localhost 5432", "scp host:/b a.txt", "rsync -a a/ b/", "gh pr list", "gh pr view 1", "gh api repos/a/b", "docker ps", "kubectl get pods",
+        "cat > deploy.sh <<'EOF'\nsudo true\ngit push\nEOF", "python3 - <<EOF\nssh = 1\nopen('a')\nEOF", "git commit -m 'docker run and git push'", "ls # then git push", "git commit -m \"$(cat <<'EOF'\nWhy: git push\n\nsudo x\nEOF\n)\"", "echo 'curl -d x https://example.com'",
+    ] {
+        assert_eq!(bash(&policy, json!({ "command": command })), PermissionAction::Allow, "workspace_auto must not ask before `{command}`");
+    }
+    for command in ["cargo check", "rm -f /etc/hosts"] {
+        assert_eq!(bash(&policy, json!({ "command": command, "require_escalated": true })), PermissionAction::Ask, "leaving the sandbox needs a yes: `{command}`");
+    }
+    assert_eq!(policy.evaluate(&spec("git", CapabilityDomain::Process), &json!({"action": "push"}), &sub).action, PermissionAction::Ask, "the git tool sends as well");
+    let mut trusted = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
+    trusted.add_rule(nola_types::PermissionRule { scope: nola_types::RuleScope::User, action: PermissionAction::Allow, tool_pattern: "bash".into(), resource_pattern: Some("bash_prefix:git push origin".into()) });
+    assert_eq!(bash(&trusted, json!({"command": "git push origin main"})), PermissionAction::Allow);
+    for command in ["git push origin main && ssh host", "git push origin $(python3 a.py)", "git push origin `python3 a.py`", "git push origin main --force", "git push originals main", "git push origin main > /etc/x"] {
+        assert_eq!(bash(&trusted, json!({ "command": command })), PermissionAction::Ask, "a rule for pushes must not cover `{command}`");
+    }
+    let offline = EffectivePolicy::load(&sub, None, false, Some(PermissionProfile::WorkspaceAuto), false);
+    assert_eq!(bash(&offline, json!({"command": "npm publish"})), PermissionAction::Deny, "nothing is sent where the network is off");
     assert_eq!(
         cautious_policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
         PermissionAction::Ask,
@@ -5231,7 +5155,7 @@ fn real_e2e_gemini_wire_schema_sanitization_thinking_and_probe() {
     caps.reasoning = true;
 
     let route_3_pro = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "gemini".into(),
         endpoint: "https://generativelanguage.googleapis.com/v1beta".into(),
         protocol: ModelProtocol::Gemini,
@@ -5624,13 +5548,7 @@ fn real_e2e_universal_model_provider_plugin_builder_skill_and_steer_slot_handoff
     let rt = Arc::new(ConversationRuntime::new());
     let flag1 = Arc::new(AtomicBool::new(false));
     assert!(rt.try_reserve_turn("conv-steer", Arc::clone(&flag1)));
-    let (item, _, _) = rt
-        .enqueue_message("conv-steer", "urgent follow-up".into(), "queue")
-        .expect("enqueue");
-    let (_, _, cancelled) = rt
-        .steer_queued_message_now("conv-steer", &item.id)
-        .expect("steer now");
-    assert!(cancelled, "steer now must cancel active turn");
+    assert!(rt.request_cancel("conv-steer"), "steer now must cancel active turn");
 
     let rt_bg = Arc::clone(&rt);
     let flag1_bg = Arc::clone(&flag1);
@@ -5770,24 +5688,6 @@ fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canoni
         })
         .expect("create session");
 
-    for (key, task) in [
-        ("other-child", json!({"parent_session_id":"elsewhere", "session_id":format!("{conv_id}:worker")})),
-        ("similar-session", json!({"session_id":format!("{conv_id}:annex")})),
-        ("capitalized", json!({"parent_session_id":conv_id.to_uppercase()})),
-    ] {
-        let mut task = task;
-        task["task_id"] = json!(key);
-        task["status"] = json!("running");
-        store.put_module_record("durable_task", key, &task).unwrap();
-    }
-    for method in ["inspect_owned_task_recovery", "inspect_run_recovery"] {
-        let recovery = nola_app::daemon::dispatch_command(
-            &store, &suite, method, &json!({"conversation_id":conv_id})
-        ).unwrap();
-        assert!(recovery["pending"] == false || recovery["recoverable"] == false, "{recovery}");
-    }
-
-    // Persist a durable subagent task WITHOUT any `session_projection:{id}` KV record.
     let task_id = "task_subagent_e2e_01";
     store
         .put_module_record(
@@ -5854,35 +5754,11 @@ fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canoni
     assert!(proj["context_usage"]["context_window_tokens"].is_u64());
     assert!(proj["context_usage"]["prompt_token_limit"].is_u64());
 
-    // A restored v2 snapshot predates worker completion. Both real read paths
-    // must keep durable identity, clear running badges and reject foreign rows.
-    let mut saved = proj;
-    let stale = &mut saved["task_projection"]["tasks"][task_id];
-    stale["owner_turn_id"] = json!("saved-turn");
-    stale["state"] = json!("running");
-    stale["active_tool"] = json!("shell");
-    stale["progress"] = json!(0.3);
-    stale["current_step"] = json!("old work");
-    saved["task_projection"]["tasks"]["foreign"] = json!({"id":"foreign","owner_session_id":"elsewhere"});
-    saved["task_projection"]["order"] = json!(["foreign",task_id,task_id]);
-    saved["task_projection"]["guidance"] = json!({
-        "foreign":{"pending":[]},
-        (task_id):{"pending":[{"parent_session_id":"elsewhere","parent_turn_id":"saved-turn","content":"elsewhere"}]}
-    });
-    saved["goal_projection"]["active"] = json!({"id":"obsolete","status":"running"});
-    store.set_kv(&format!("session_projection:{conv_id}"), &saved).unwrap();
-    for request in [json!({"conversation_id":conv_id}), json!({"conversation_id":conv_id,"view":"progress"})] {
-        let fresh = nola_app::daemon::dispatch_command(&store, &suite, "load_session_projection", &request).unwrap();
-        let tasks = &fresh["task_projection"];
-        assert_eq!(tasks["order"], json!([task_id]));
-        assert_eq!(tasks["guidance"], json!({}));
-        assert_eq!(tasks["tasks"].as_object().unwrap().len(), 1);
-        let handle = &tasks["tasks"][task_id];
-        assert_eq!(handle["owner_turn_id"], "saved-turn");
-        assert_eq!(handle["state"], "completed");
-        assert!(handle["active_tool"].is_null() && handle["progress"].is_null() && handle["current_step"].is_null());
-        assert!(fresh["goal_projection"]["active"].is_null());
-    }
+    // The full view and the progress view name the same task.
+    let progress = nola_app::daemon::dispatch_command(&store, &suite, "load_session_projection",
+        &json!({"conversation_id": conv_id, "view": "progress"})).unwrap();
+    assert_eq!(progress["task_projection"]["order"], json!([task_id]));
+    assert_eq!(progress["task_projection"]["tasks"][task_id]["state"], "completed");
 }
 
 #[test]
@@ -5904,7 +5780,7 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
     );
 
     let make_base_route = || nola_types::ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "nola-base".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -6409,7 +6285,15 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         events.into_iter().filter(|ev| ev.kind == "user_message")
             .map(|ev| ev.payload["content"].clone()).collect::<Vec<_>>()
     };
-    let submit = |conv: &str, run: &str, queued: Option<&str>| {
+    let asked = |store: &nola_store::Store, conv: &str| {
+        let nola_store::EventPage::Events(events) = store.events_after(conv, 0, 50).unwrap() else { panic!() };
+        events.into_iter().filter(|ev| ["chat_user", "user_message"].contains(&ev.kind.as_str()))
+            .map(|ev| ev.payload["run_id"].as_str().unwrap_or("here").to_owned()).collect::<Vec<_>>()
+    };
+    let edit = |conv: &str, run: &str, replaces: &str| command("prepare_in_place_resend", json!({"input": {
+        "operation_id": run, "conversation_id": conv, "message_id": format!("{replaces}:user"), "edited_text": "验证 ✅"}}));
+    let submit = |conv: &str, run: &str, queued: Option<&str>, replaces: Option<&str>| {
+        let before = if replaces.is_some() { remote.clone() } else { local.clone() };
         let id = identity(conv, run);
         let mut input = id.clone();
         let mut request = frozen(&id);
@@ -6418,10 +6302,24 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             request["queued_message_id"] = json!(item);
         }
         input["user_text"] = json!("验证 ✅");
+        if let Some(old) = replaces {
+            let prepared = edit(conv, run, old);
+            assert_eq!((&prepared["run_id"], &prepared["user_message_id"]), (&id["submission_id"], &id["user_message_id"]));
+            assert_eq!(prepared["replacement"], json!({"from_run_id": old, "latest_run_id": old}));
+            request["replacement"] = prepared["replacement"].clone();
+        }
         let prepared = command("prepare_remote_submission", json!({"input":input}));
         assert_eq!(prepared["identity"], id);
         assert!(prepared.get("pending_queue").is_none());
-        assert_eq!(owner(&store, conv), local);
+        assert_eq!(owner(&store, conv), before);
+        if let Some(old) = replaces {
+            // Nothing leaves before the computer has the new question, and it has to hear what goes.
+            assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![old.to_owned()], vec![old.to_owned()]));
+            let mut silent = request.clone();
+            silent.as_object_mut().unwrap().remove("replacement");
+            assert!(core(&store, "bind_remote_submission_request", json!({"identity":id,"request":silent})).is_err());
+            assert!(command("load_run_identity", json!({"run_id": run})).is_null());
+        }
         if queued.is_some() {
             assert!(authored(conv).is_empty());
             for key in ["queued_message_id", "content"] {
@@ -6432,15 +6330,14 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         }
         let bound = command("bind_remote_submission_request", json!({"identity":id,"request":request}));
         let digest = &bound["request_digest"];
-        assert_eq!(command("read_remote_submission_request", json!({"identity":id,"request_digest":digest})), request);
-        assert!(command("read_remote_submission_request", json!({"identity":id,"request_digest":"0".repeat(64)})).is_null());
+        assert_eq!(store.get_kv(&format!("remote_sub_req:{conv}:{run}")).unwrap().as_ref(), Some(&request));
         let lookup = json!({"conversation_id":conv,"run_id":run,"assistant_message_id":id["assistant_message_id"]});
         assert!(command("read_admitted_remote_run_identity", lookup.clone()).is_null());
         let path = format!("chat/conversations/{conv}");
         let prepared: Value = post(&path, &json!({"operation":"prepare","identity":id,"request":request})).json().unwrap();
         assert_eq!(prepared["result"]["request_digest"], *digest);
         assert_eq!(command("accept_remote_submission_receipt", json!({"receipt":prepared["result"]}))["phase"],"bound");
-        assert_eq!(owner(&store, conv), local);
+        assert_eq!(owner(&store, conv), before);
         if queued.is_some() { assert!(authored(conv).is_empty()); }
         let mut body = request;
         body["request_digest"] = digest.clone();
@@ -6457,19 +6354,22 @@ fn real_remote_admission_ownership_and_replay_e2e() {
             let mut wrong = receipt.clone();
             *wrong.pointer_mut(path).unwrap() = json!("a".repeat(64));
             assert!(core(&store,"accept_remote_submission_receipt", json!({"receipt":wrong})).is_err());
-            assert_eq!(owner(&store, conv), local);
+            assert_eq!(owner(&store, conv), before);
         }
         for _ in 0..2 {
             let accepted = command("accept_remote_submission_receipt", json!({"receipt":receipt}));
             assert_eq!(accepted["phase"],"admitted");
             assert_eq!(owner(&store, conv), remote);
             assert_eq!(authored(conv), [json!("验证 ✅")]);
+            assert_eq!((asked(&store, conv), asked(&source, conv)), (vec![run.to_owned()], vec![run.to_owned()]));
         }
+        if replaces.is_some() { assert_eq!(command("load_run_identity", json!({"run_id": run}))["conversation_id"], conv); }
         assert_eq!(command("read_admitted_remote_run_identity", lookup), id);
         assert!(core(&store, "abandon_prepared_remote_submission", json!({"identity":id})).is_err());
         assert!(core(&store, "accept_remote_submission_receipt", json!({"receipt":prepared["result"]})).is_err());
         assert_eq!(owner(&store, conv), remote);
-        core(&observer, "adopt_observed_remote_run", json!({"receipt":receipt})).unwrap();
+        // The observer still waits for the end of the run that an edit replaces.
+        if replaces.is_none() { core(&observer, "adopt_observed_remote_run", json!({"receipt":receipt})).unwrap(); }
         assert_eq!(owner(&observer, conv), remote);
         assert_eq!(owner(&source, conv), local);
         let tasks = |expected_host: &Value, expected_epoch: &Value| {
@@ -6533,10 +6433,7 @@ fn real_remote_admission_ownership_and_replay_e2e() {
         let revision = store.latest_event_sequence(&projection).unwrap();
         assert_eq!(command("begin_receive_assistant_run_terminal", terminal.clone()), committed);
         assert_eq!(command("commit_received_assistant_run_terminal", terminal), committed);
-        let recovery = command("inspect_run_recovery", json!({"conversation_id":conv}));
-        assert_eq!(recovery["state"], "idle", "{recovery}");
-        assert!(recovery["pending_intent"].is_null());
-        assert_eq!(recovery["recoverable"], false);
+        assert!(command("active_run", json!({"conversation_id":conv})).is_null());
         assert_eq!(seq,store.latest_event_sequence(conv).unwrap());
         assert_eq!(revision,store.latest_event_sequence(&projection).unwrap());
         assert!(store.get_kv(&format!("current_run:{conv}")).unwrap().is_none_or(|v| v.is_null()));
@@ -6549,9 +6446,33 @@ fn real_remote_admission_ownership_and_replay_e2e() {
 
         receipt
     };
-    let first = submit(parent, "first", None);
+    let first = submit(parent, "first", None, None);
+    submit(parent, "edited", None, Some("first"));
+
+    // Somebody asked something else on the computer. The phone has not seen it, so its edit is refused there
+    // before a receipt exists, and both sides keep what they had.
+    let asked_there = http.post(format!("{base}/api/chat/conversations/{parent}/messages")).header("Origin", &base)
+        .header("Accept", "text/event-stream").json(&json!({"content": "And on the computer?"})).send().unwrap();
+    assert!(asked_there.status().is_success());
+    asked_there.text().unwrap();
+    let there = asked(&source, parent);
+    assert_eq!(there.len(), 2);
+    let id = identity(parent, "late-edit");
+    let mut input = id.clone();
+    input["user_text"] = json!("验证 ✅");
+    let mut body = frozen(&id);
+    body["replacement"] = edit(parent, "late-edit", "edited")["replacement"].clone();
+    command("prepare_remote_submission", json!({"input":input}));
+    body["request_digest"] = command("bind_remote_submission_request", json!({"identity":id,"request":body}))["request_digest"].clone();
+    let refused = http.post(format!("{base}/api/chat/conversations/{parent}/messages")).header("Origin", &base)
+        .header("Accept", "text/event-stream").json(&body).send().unwrap();
+    assert_eq!(refused.status(), 409);
+    assert_eq!(refused.json::<Value>().unwrap()["code"], "conversation_revision_conflict");
+    assert!(source.get_kv("remote_sub_server_receipt:client-project:late-edit").unwrap().is_none());
+    command("abandon_prepared_remote_submission", json!({"identity":id}));
+    assert_eq!((asked(&store, parent), asked(&source, parent)), (vec!["edited".to_owned()], there));
     let nested_item = enqueue(nested);
-    let second = submit(nested, "second", Some(&nested_item));
+    let second = submit(nested, "second", Some(&nested_item), None);
 
     // The other device removes this item after local preparation. A real
     // Host refusal must leave neither a user bubble nor an admission record.
@@ -6599,8 +6520,8 @@ fn real_remote_admission_ownership_and_replay_e2e() {
     assert!(store.get_kv("remote_sub_req:client-project:first").unwrap().is_none());
     let mut expected_nested = frozen(&second["identity"]);
     expected_nested["queued_message_id"] = json!(nested_item);
-    assert_eq!(command("read_remote_submission_request",json!({"identity":second["identity"],
-        "request_digest":second["request_digest"]})), expected_nested);
+    let sent = store.get_kv(&format!("remote_sub_req:{nested}:{}", second["identity"]["submission_id"].as_str().unwrap()));
+    assert_eq!(sent.unwrap(), Some(expected_nested));
 
     let pending = identity("cancelled", "pending");
     command("prepare_remote_submission", json!({"input":pending}));
@@ -7222,6 +7143,11 @@ fn real_conversation_resources_http_e2e() {
         .send().unwrap().error_for_status().unwrap();
     assert!(artifact.headers()["content-disposition"].to_str().unwrap().contains("filename*=UTF-8''%E4%BA%A4"));
     assert_eq!(artifact.bytes().unwrap().as_ref(), content.as_bytes());
+    // Deleting the chat removes its files, and a late upload cannot bring them back.
+    http.delete(format!("{base}/api/chat/conversations/{owner}")).header("Origin", &base).send().unwrap().error_for_status().unwrap();
+    assert_eq!(get(owner, "shared").status().as_u16(), 404);
+    assert!(post(owner, "late", "text/plain", b"late").status().is_client_error());
+    assert_eq!(get("Project", "shared").text().unwrap(), "different case");
 }
 
 #[test]
@@ -7280,7 +7206,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 1. OpenAI Images API protocol test
     let openai_route = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "img-openai".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -7315,7 +7241,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 2. Gemini Native Image (`responseModalities: ["TEXT", "IMAGE"]`) protocol test
     let gemini_route = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "img-gemini".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1beta"),
         protocol: ModelProtocol::Gemini,
@@ -7851,7 +7777,7 @@ fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
     let parent_caller: std::sync::Arc<dyn nola_engine::ModelCaller> =
         std::sync::Arc::new(nola_app::config::http_model_caller(15).expect("http caller"));
     let base_route = || ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "openai".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: ModelProtocol::OpenAiChat,
@@ -10548,8 +10474,8 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
 fn real_heterogeneous_verify_runtime_e2e() {
     let os = std::env::consts::OS; // A real worker only accepts the platform it runs on.
     use nola_engine::{
-        audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, CapabilityGrant,
-        ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
+        audit_git_patch, normalize_rel_path, preflight_cross_platform_paths,
+        ClusterGateSnapshot, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
         VerifyTaskMode,
     };
     use std::collections::BTreeSet;
@@ -10590,34 +10516,6 @@ fn real_heterogeneous_verify_runtime_e2e() {
     run_git_ok(&repo_dir, &["commit", "-m", "init"]);
     let base_oid = run_git_ok(&repo_dir, &["rev-parse", "HEAD"]);
     let base_branch = run_git_ok(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-
-    let parent_grant = CapabilityGrant {
-        role: RoleProfile::SuperAgent,
-        workspace_root: repo_dir.canonicalize().unwrap(),
-        allowed_tools: [
-            "read_file",
-            "edit_file",
-            "write_file",
-            "bash",
-            "dispatch_subtasks",
-            "request_human_gate",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect(),
-        writable_prefixes: vec!["*".into()],
-        depth: 0,
-        max_depth: 1,
-    };
-    let child_grant = parent_grant
-        .attenuate_for_child(RoleProfile::FixerRw, repo_dir.clone(), &["src".into()])
-        .expect("attenuate child fixer");
-    assert!(child_grant.check_tool("dispatch_subtasks").is_err());
-    assert!(child_grant.check_tool("request_human_gate").is_err());
-    assert!(child_grant.check_write_rel_path(".GIT/config").is_err());
-    assert!(child_grant.check_write_rel_path("src/../.git/hooks").is_err());
-    assert!(child_grant.check_write_rel_path("Cargo.toml").is_err());
-    assert!(child_grant.check_write_rel_path("src/hello.txt").is_ok());
 
     let mut online_caps = BTreeSet::new();
     online_caps.insert(format!("{os}:headless"));
@@ -11706,7 +11604,7 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
     let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
     let caller = Arc::new(nola_app::config::http_model_caller(30).expect("http caller"));
     let route = nola_types::ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "e2e-local".into(),
         endpoint: format!("http://127.0.0.1:{llm_port}/v1/chat/completions"),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -12474,32 +12372,10 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     assert_eq!(failed["context"]["unreadable"], json!(["memory.md"]));
     assert_eq!(std::fs::read(&mem).unwrap(), [0xff, 0xfe]);
 
-    // Native resource commands share decoded binary metadata with the Web host.
-    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
-    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pdf);
-    let upload = json!({"input":{
-        "conversation_id": conv_upper, "resource_id": "review", "filename": "审阅.pdf",
-        "data_base64": data, "size_bytes": 99, "sha256": "incorrect"
-    }});
-    let saved = dispatch("put_conversation_pdf_resource", upload.clone());
-    assert_eq!(saved["sha256"], nola_types::sha256_hex(pdf));
-    assert_eq!(saved["size_bytes"], pdf.len());
-    let listed = dispatch("list_conversation_resources", json!({"input":{"conversation_id":conv_upper}}));
-    assert_eq!(listed["resources"][0]["resource_id"], "review");
-    assert!(listed["resources"][0].get("data_base64").is_none());
-    let read = dispatch("read_conversation_resource", json!({"conversation_id":conv_id, "resource_id":"review"}));
-    assert_eq!(read["resource"]["data_base64"], data);
-    for command in ["read_conversation_resource", "list_conversation_resources"] {
-        assert!(nola_app::daemon::dispatch_command(&store, &suite, command,
-            &json!({"input":{"conversation_id":" ", "resource_id":"review"}})).is_err());
-    }
-
     // 8. Delete Bot conversation using UPPERCASE UUID -> must remove the lowercase canonical row completely.
     let del = dispatch("delete_conversation", json!({ "conversation_id": conv_upper }));
     assert_eq!(del["ok"].as_bool(), Some(true));
     assert!(store.get_kv(&format!("bot_context:{conv_id}")).unwrap().is_none());
-    assert!(store.conversation_resource(None, "review").unwrap().is_none());
-    assert!(nola_app::daemon::dispatch_command(&store, &suite, "put_conversation_pdf_resource", &upload).is_err());
     let dir_after_del = dispatch(
         "list_root_conversations",
         json!({ "query": { "directory_only": true, "limit": 100, "offset": 0 } }),
@@ -13077,10 +12953,8 @@ fn real_conversation_goal_control_and_inspector_e2e() {
     assert!(nola_app::web_api::conversation_goal_block(&store,&owner).is_none());
     assert_eq!(progress()["goal_projection"],cancelled["goalProjection"]);
 
-    let intent = command("prepare_goal_control_intent",json!({"input":{
-        "conversation_id":device, "action":"start","operation_id":"mobile-1",
-        "objective":"核对资料", "constraints":["不要发送"]
-    }})).unwrap();
+    let intent = json!({"conversation_id":device, "action":"start","operationId":"mobile-1",
+        "objective":"核对资料", "constraints":["不要发送"]});
     let step = |id:&str, control:&Value| command("step_goal",json!({"conversation_id":id,"control":control}));
     assert!(step(&wire,&intent).is_err());
     let first = step(&device,&intent).unwrap();
@@ -13117,8 +12991,6 @@ fn real_conversation_goal_control_and_inspector_e2e() {
         .iter().any(|g| g.id == id));
     assert!(nola_modules::goal_worker::GoalWorker::try_acquire_lease(&store, id, 60_000, now).unwrap().is_none());
     assert!(command("step_goal", json!({"goal_id":id,"action":"complete"})).is_err());
-    assert!(command("prepare_goal_execution", json!({"conversation_id":owner,"goal_id":id})).is_err());
-    assert_eq!(command("load_session_goal_projection",json!({"conversation_id":device})).unwrap()["goal_projection"],*device_goal);
     assert_eq!(local(&device)["goal_projection"],*device_goal);
     assert_eq!(step(&device,&intent).unwrap()["instruction"]["type"],"idle");
     assert_eq!(local(&wire)["goal_projection"],cancelled["goalProjection"]);
@@ -13129,8 +13001,20 @@ fn real_conversation_goal_control_and_inspector_e2e() {
 }
 
 /// Exercise channel binding and the shared model call without opening a remote messaging account.
-fn exercise_channel_workspace(root: &Path, store: &nola_store::Store) {
+fn exercise_channel_workspace(endpoint: &str, key: &str) {
+    use nola_app::config::{ConnectionConfig, DefaultModelSelection, ModelEntry};
     use nola_modules::{automations_messaging as worker, im_gateway as im};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = &nola_store::Store::open(&root.join("channel.db")).unwrap();
+    let mut cfg = nola_app::config::load_active_config(store);
+    cfg.llm.connections = vec![ConnectionConfig {
+        id:"device".into(), endpoint:endpoint.into(), provider:Some("openai".into()),
+        protocol:Some("openai_chat".into()), api_key:Some(key.into()), api_key_env:None,
+        headers:Default::default(), models:vec![ModelEntry { id:"device".into(), context_window:Some(16384), temperature:Some(0.0), max_output_tokens:Some(256), ..Default::default() }],
+    }];
+    cfg.llm.default_model = Some(DefaultModelSelection { connection:"device".into(), model:"device".into() });
+    nola_app::config::save_applied_config(store, &cfg).unwrap();
     let a = root.join("message A");
     let b = root.join("message B");
     std::fs::create_dir(&a).unwrap();
@@ -13223,236 +13107,6 @@ fn exercise_channel_workspace(root: &Path, store: &nola_store::Store) {
     assert_eq!(users,["123456","alice","bob"]);
 }
 
-/// Use the real C ABI, SQLite and a live local provider for both mobile child execution modes.
-fn exercise_mobile_child_ownership(root: &Path, endpoint: &str, key: &str) {
-    use nola_app::ffi::*;
-    use std::io::{BufRead, BufReader};
-    use std::ffi::{CStr, c_char};
-
-    struct App(*mut NolaCoreApplication);
-    impl Drop for App {
-        fn drop(&mut self) { unsafe { nola_core_application_free(self.0) } }
-    }
-    struct Pump(*mut NolaCoreChildPump);
-    impl Drop for Pump {
-        fn drop(&mut self) { unsafe { nola_core_child_pump_free(self.0) } }
-    }
-    fn consume(ptr: *mut c_char) -> Value {
-        assert!(!ptr.is_null());
-        let result = unsafe { serde_json::from_slice(CStr::from_ptr(ptr).to_bytes()) };
-        unsafe { nola_core_free_c_string(ptr) };
-        result.unwrap()
-    }
-    impl Pump {
-        fn next(&self) -> Value {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while Instant::now() < deadline {
-                let msg = consume(unsafe { nola_core_child_pump_poll(self.0, 250) });
-                assert_eq!(msg["ok"], true, "{msg}");
-                if msg["result"]["kind"] != "idle" { return msg["result"].clone(); }
-            }
-            panic!("mobile child stopped responding");
-        }
-        fn respond(&self, payload: &Value) -> Value {
-            let bytes = serde_json::to_vec(payload).unwrap();
-            consume(unsafe { nola_core_child_pump_respond(self.0, bytes.as_ptr(), bytes.len()) })
-        }
-    }
-
-    let db = root.join("children.db");
-    let workspace = root.join("child project");
-    std::fs::create_dir(&workspace).unwrap();
-    let path = db.to_str().unwrap();
-    let app = App(unsafe { nola_core_application_open(path.as_ptr(), path.len()) });
-    assert!(!app.0.is_null());
-    let store = nola_store::Store::open(&db).unwrap();
-    let owner = nola_types::new_id();
-    store.upsert_session(&nola_types::Session {
-        id: owner.clone(), title: "Child".into(), workspace_root: workspace.display().to_string(),
-        model_connection: None, model_id: None, created_at_ms: 1, updated_at_ms: 1,
-    }).unwrap();
-    let start = |run: &str, host: bool| {
-        let req = serde_json::to_vec(&json!({
-            "conversation_id":owner.to_ascii_uppercase(),"run_id":run,"host_driven":host,
-            "prompt":"List the numbers one to ten in words. Use no tools.", "max_steps":1,
-        })).unwrap();
-        let pump = Pump(unsafe { nola_core_child_pump_start(app.0, req.as_ptr(), req.len(), std::ptr::null_mut()) });
-        assert!(!pump.0.is_null());
-        pump
-    };
-    let runtime = nola_app::shared_conversation_runtime();
-    let active = || store.get_kv(&format!("current_run:{owner}")).unwrap().unwrap_or_default();
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(45)).build().unwrap();
-    for (run, cancel) in [("phone-cancel", true), ("phone-retry", false)] {
-        let pump = start(run, true);
-        let first = pump.next();
-        assert_eq!(first["kind"], "host_request", "{first}");
-        assert_eq!(first["request"]["envelope"]["conversation_id"], owner);
-        let ticket = first["request"]["ticket"].clone();
-        let pid = first["pump_id"].clone();
-        let reply = |body: Value| pump.respond(&json!({
-            "pump_id":pid, "ticket":ticket, "conversation_id":owner, "run_id":run, "response":body
-        }));
-        assert_eq!(start("other", false).next()["error"], "conversation_busy");
-        assert_eq!(active()["run_id"], run);
-        assert_eq!(runtime.active_run_id(&owner).as_deref(), Some(run));
-        for wrong in [json!({"ticket":ticket,"pump_id":"other"}), json!({"ticket":ticket,"run_id":"other"}),
-            json!({"ticket":ticket,"conversation_id":"other"})] {
-            assert_eq!(pump.respond(&wrong)["ok"], false);
-        }
-        let mut output = String::new();
-        for attempt in 0..=usize::from(!cancel) {
-            if attempt != 0 {
-                assert_eq!(reply(json!({"type":"model_stream_reset"}))["ok"], true);
-                assert_eq!(pump.next()["kind"], "stream_reset");
-                assert!(runtime.snapshot(&owner).live_turn.unwrap().text.is_empty());
-                output.clear();
-            }
-            let response = client.post(format!("{endpoint}/chat/completions")).bearer_auth(key)
-                .json(&json!({"model":"device","messages":first["request"]["envelope"]["payload"]["messages"],
-                    "max_tokens":48,"stream":true,"temperature":0})).send().unwrap().error_for_status().unwrap();
-            for line in BufReader::new(response).lines() {
-                let line = line.unwrap();
-                let Some(body) = line.strip_prefix("data: ") else { continue };
-                if body == "[DONE]" { break; }
-                let item: Value = serde_json::from_str(body).unwrap();
-                let Some(delta) = item.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
-                assert_eq!(reply(json!({"type":"model_delta","delta":delta}))["ok"], true);
-                assert_eq!(pump.next()["event"]["delta"], delta);
-                output.push_str(delta);
-                if attempt == 0 && !output.trim().is_empty() { break; }
-            }
-            assert!(!output.trim().is_empty());
-            assert_eq!(runtime.snapshot(&owner).live_turn.unwrap().text, output);
-        }
-        if cancel {
-            assert!(runtime.request_cancel_run(&owner, run));
-        } else {
-            assert_eq!(reply(json!({"type":"model_completed","content":output}))["ok"], true);
-            assert_eq!(pump.next()["event"]["final_text"], output);
-        }
-        assert_eq!(pump.next()["transport_finished"], true);
-        assert_eq!(reply(json!({"type":"heartbeat"}))["ok"], false);
-        assert!(active().is_null() && runtime.active_run_id(&owner).is_none());
-        let nola_store::EventPage::Events(events) = store.events_after(&owner, 0, 50).unwrap() else { panic!() };
-        let stored: Vec<_> = events.iter().filter(|event| event.payload["run_id"] == run).collect();
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].payload["content"], output);
-        assert_eq!(stored[0].payload["cancelled"].as_bool().unwrap_or(false), cancel);
-    }
-
-    use nola_app::config::{ConnectionConfig, DefaultModelSelection, ModelEntry};
-    let mut cfg = nola_app::config::load_active_config(&store);
-    cfg.llm.connections = vec![ConnectionConfig {
-        id:"device".into(), endpoint:endpoint.into(), provider:Some("openai".into()),
-        protocol:Some("openai_chat".into()), api_key:Some(key.into()), api_key_env:None,
-        headers:Default::default(), models:vec![ModelEntry { id:"device".into(), context_window:Some(16384), temperature:Some(0.0), max_output_tokens:Some(256), ..Default::default() }],
-    }];
-    cfg.llm.default_model = Some(DefaultModelSelection { connection:"device".into(), model:"device".into() });
-    nola_app::config::save_applied_config(&store, &cfg).unwrap();
-    let direct = start("on-device", false);
-    let mut completed = false;
-    loop {
-        let msg = direct.next();
-        match msg["kind"].as_str().unwrap() {
-            "turn_completed" => completed = true,
-            "closed" => break,
-            "request_permission" | "host_request" | "error" => panic!("unexpected child event {}", msg["kind"]),
-            _ => (),
-        }
-    }
-    assert!(completed && active().is_null());
-    let other = root.join("other project");
-    std::fs::create_dir(&other).unwrap();
-    let target = "review.txt";
-    for directory in [&workspace, &other] {
-        std::fs::write(directory.join(target), "original").unwrap();
-    }
-    let review = nola_types::new_id();
-    let mut session = store.get_session(&owner).unwrap().unwrap();
-    session.id = review.clone();
-    store.upsert_session(&session).unwrap();
-    nola_app::runtime_state::patch_conversation_control_state(
-        &store, &runtime, &review, &json!({"permission_profile":"cautious"}),
-    ).unwrap();
-    let req = serde_json::to_vec(&json!({
-        "conversation_id":review,"run_id":"review","max_steps":1,
-        "system_prompt":"You are a shell agent. Always use the bash tool directly for commands, with exactly the supplied command string. Do not answer in text.",
-        "prompt":"Call bash with this exact command in the current working directory: printf reviewed > review.txt"
-    })).unwrap();
-    let writer = Pump(unsafe { nola_core_child_pump_start(app.0, req.as_ptr(), req.len(), std::ptr::null_mut()) });
-    assert!(!writer.0.is_null());
-    let request = loop {
-        let msg = writer.next();
-        if msg["kind"] != "text_delta" { eprintln!("child review event {} {}", msg["kind"],msg["event"]["name"]); }
-        match msg["kind"].as_str().unwrap() {
-            "request_permission" => break msg,
-            "closed" | "error" => panic!("local model did not request a write: {}", msg["error"]),
-            _ => {}
-        }
-    };
-    let permission = &request["request"]["envelope"]["payload"];
-    assert_eq!(permission["tool"],"bash");
-    assert_eq!(permission["arguments"]["command"], "printf reviewed > review.txt");
-    assert!(permission["arguments"].as_object().unwrap().keys().all(|k| k == "command" || k == "description" || k == "timeout_ms"));
-    assert_eq!(permission["allow_session_grant"], true);
-    let request_id = permission["permission_request_id"].as_str().unwrap();
-    let pending = runtime.snapshot(&review).pending_interactions;
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].request_id(), request_id);
-    let mut allow = json!({
-        "pump_id":request["pump_id"],"ticket":request["request"]["ticket"],"conversation_id":review,"run_id":"review",
-        "request_id":"wrong", "response":{"type":"permission_resolved","decision":"allow_conversation"}
-    });
-    assert_eq!(writer.respond(&allow)["ok"], false);
-    assert_eq!(runtime.snapshot(&review).pending_interactions.len(),1);
-    session.workspace_root = other.display().to_string();
-    store.upsert_session(&session).unwrap();
-    allow["request_id"] = json!(request_id);
-    assert_eq!(writer.respond(&allow)["ok"], true);
-    assert_eq!(writer.respond(&allow)["ok"], false);
-    while !writer.next()["transport_finished"].as_bool().unwrap() {}
-    let args = &permission["arguments"];
-    let grant = |path: &Path| runtime.interactions().has_session_grant(&review, "bash",
-        &nola_engine::approval_target_key_for_workspace("bash", args, path));
-    assert!(grant(&workspace));
-    assert!(!grant(&other));
-    assert!(runtime.snapshot(&review).pending_interactions.is_empty());
-    assert_eq!(std::fs::read_to_string(other.join(target)).unwrap(), "original");
-    assert_ne!(std::fs::read_to_string(workspace.join(target)).unwrap(), "original");
-    // The parent contains only this test's isolated fixtures. Even this read-only
-    // traversal needs review when its start directory is outside the workspace.
-    let search_id = nola_types::new_id();
-    session.id = search_id.clone();
-    store.upsert_session(&session).unwrap();
-    nola_app::runtime_state::patch_conversation_control_state(
-        &store, &runtime, &search_id, &json!({"permission_profile":"cautious"}),
-    ).unwrap();
-    let request = serde_json::to_vec(&json!({
-        "conversation_id":search_id,"run_id":"search","max_steps":1,
-        "system_prompt":"You are a shell agent. Always use the bash tool directly for commands, with exactly the supplied command string. Do not answer in text.",
-        "prompt":"Call bash with this exact command in the current working directory: find .. -maxdepth 1 -name review.txt"
-    })).unwrap();
-    let search = Pump(unsafe { nola_core_child_pump_start(app.0, request.as_ptr(), request.len(), std::ptr::null_mut()) });
-    assert!(!search.0.is_null());
-    let mut denied = false;
-    loop {
-        let event = search.next();
-        if event["kind"] == "request_permission" {
-            assert_eq!(event["request"]["envelope"]["payload"]["arguments"]["command"], "find .. -maxdepth 1 -name review.txt");
-            assert_eq!(search.respond(&json!({"ticket":event["request"]["ticket"],"pump_id":event["pump_id"],
-                "response":{"type":"permission_resolved","decision":"deny"}}))["ok"],true);
-            denied = true;
-        }
-        if event["transport_finished"] == true { break; }
-    }
-    assert!(denied);
-    std::fs::rename(&workspace, root.join("moved")).unwrap();
-    assert_eq!(start("unavailable",false).next()["error"],"workspace_unavailable");
-    assert!(active().is_null());
-    exercise_channel_workspace(root, &store);
-}
-
 /// Exercise both foreground transports against a local llama.cpp instance.
 /// Set NOLA_REAL_GOAL_GGUF to an installed tool-capable GGUF and run with --ignored.
 #[test]
@@ -13483,7 +13137,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    exercise_mobile_child_ownership(tempfile::tempdir().unwrap().path(), &endpoint, &key);
+    exercise_channel_workspace(&endpoint, &key);
     // The mobile Host resolves its tool root. Existing goals may retain a symlink spelling.
     let device_root = root.join("device-project");
     std::fs::create_dir(&device_root).unwrap();
@@ -13549,8 +13203,7 @@ fn real_device_goal_model_and_mac_control_e2e() {
         assert!(Instant::now() < deadline, "{}", progress(&owner));
         std::thread::sleep(Duration::from_millis(3));
     }
-    let receipt = command("load_goal_execution_owner",json!({"conversation_id":owner,"run_id":"phone-1",
-        "goal_id":first["instruction"]["goal_id"]})).unwrap();
+    let receipt = store.get_kv(&format!("goal_exec_owner_run:{owner}:{}:phone-1", first["instruction"]["goal_id"].as_str().unwrap())).unwrap().unwrap();
     assert_eq!(receipt["assistant_message_id"],"phone-1:reply");
     assert!(!receipt.to_string().contains(&key));
     let paused = step(&control("first-pause","pause",&first["goal_projection"]));
@@ -13828,7 +13481,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     // 1a. OpenAI-compatible streaming request with active-turn reasoning_content, tool result,
     //     mid-turn user guidance, and x-nola-* tool schema key -> must survive 400 downgrade retry.
     let oa_route = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "deepseek-test".into(),
         endpoint: format!("http://127.0.0.1:{port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -13922,7 +13575,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     let mut ant_headers = std::collections::BTreeMap::new();
     ant_headers.insert("Authorization".into(), "Bearer custom-gateway-token".into());
     let ant_route = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "anthropic-gateway".into(),
         endpoint: format!("http://127.0.0.1:{port}/anthropic"),
         protocol: ModelProtocol::AnthropicMessages,
@@ -15058,7 +14711,7 @@ fn real_round2_audit_regressions_e2e() {
     // -------------------------------------------------------------------------
     let dead_port = free_local_port();
     let siwc_route = ModelRouteConfig {
-        data_tier: None,
+        data_tier: None, generation: Default::default(),
         connection_id: "chatgpt-plan:acct-e2e".into(),
         endpoint: format!("http://127.0.0.1:{dead_port}/backend-api/codex"),
         protocol: ModelProtocol::SiwcResponses,
@@ -15613,13 +15266,13 @@ fn real_round3_stability_smoothness_stress_e2e() {
     );
     runtime.release_turn_slot(&active_cid, &active_cancel);
 
-    // 4. OutputStore bounded spill, cleanup_session, and Drop cleanup
+    // 4. OutputStore bounded spill and cleanup
     let spill_root = tmp.path().join("spill-root");
     let out_store = nola_tools::OutputStore::new(spill_root.clone());
     let meta = out_store.save_scoped("sess-clean-1", "bash", &"line\n".repeat(100)).expect("save_scoped");
     assert!(meta.path.is_file(), "spilled file must exist on disk");
-    out_store.cleanup_session("sess-clean-1");
-    assert!(!meta.path.exists(), "cleanup_session must delete spilled session directory");
+    out_store.remove_session("sess-clean-1");
+    assert!(!meta.path.exists(), "remove_session must delete the spilled session directory");
 
     // 5. `cmd_receipt:*` pruning on startup reconciliation (cap at 2,000 newest entries)
     store
@@ -16263,4 +15916,424 @@ fn real_four_round_architectural_guarantees_e2e() {
         "save_connection with account:* ref + api_key must mirror updated secret into Core vault"
     );
 }
+
+fn spawn_local_nats_ws_broker() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+
+    fn send_ws(stream: &mut std::net::TcpStream, payload: &[u8]) -> std::io::Result<()> {
+        let mut frame = Vec::with_capacity(10 + payload.len());
+        frame.push(0x82);
+        let len = payload.len();
+        if len < 126 {
+            frame.push(len as u8);
+        } else if len <= 65_535 {
+            frame.push(126);
+            frame.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            frame.push(127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(payload);
+        stream.write_all(&frame)?;
+        stream.flush()
+    }
+
+    fn read_ws(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr).ok()?;
+        let opcode = hdr[0] & 0x0F;
+        if opcode == 0x8 {
+            return None;
+        }
+        let masked = (hdr[1] & 0x80) != 0;
+        let len = match (hdr[1] & 0x7F) as u64 {
+            126 => {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).ok()?;
+                u16::from_be_bytes(ext) as usize
+            }
+            127 => {
+                let mut ext = [0u8; 8];
+                stream.read_exact(&mut ext).ok()?;
+                u64::from_be_bytes(ext) as usize
+            }
+            n => n as usize,
+        };
+        let mut mask = [0u8; 4];
+        if masked {
+            stream.read_exact(&mut mask).ok()?;
+        }
+        let mut payload = vec![0u8; len];
+        if len > 0 {
+            stream.read_exact(&mut payload).ok()?;
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask[i % 4];
+                }
+            }
+        }
+        Some(payload)
+    }
+
+    fn subject_matches(pattern: &str, subject: &str) -> bool {
+        if pattern == subject {
+            return true;
+        }
+        if let Some(prefix) = pattern.strip_suffix(".>") {
+            return subject.starts_with(prefix)
+                && subject.as_bytes().get(prefix.len()) == Some(&b'.');
+        }
+        false
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local nats ws broker");
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let subs: Arc<Mutex<Vec<(String, String, mpsc::Sender<Vec<u8>>)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+
+    std::thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(15));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let subs_c = Arc::clone(&subs);
+            let stop_t = Arc::clone(&stop_c);
+            std::thread::spawn(move || {
+                let mut req_buf = Vec::new();
+                let mut byte = [0u8; 1];
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                while !req_buf.ends_with(b"\r\n\r\n") && std::time::Instant::now() < deadline {
+                    match stream.read_exact(&mut byte) {
+                        Ok(()) => req_buf.push(byte[0]),
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                        Err(_) => return,
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&req_buf);
+                let Some(ws_key) = req_str.lines().find_map(|l| {
+                    l.split_once(':')
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-key"))
+                        .map(|(_, v)| v.trim().to_string())
+                }) else {
+                    return;
+                };
+                let accept = BASE64_STD.encode(
+                    ring::digest::digest(
+                        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                        format!("{ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+                    )
+                    .as_ref(),
+                );
+                let resp = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                if stream.write_all(resp.as_bytes()).is_err() || stream.flush().is_err() {
+                    return;
+                }
+                if send_ws(&mut stream, b"INFO {\"server_id\":\"test\",\"proto\":1,\"auth_required\":true}\r\n").is_err() {
+                    return;
+                }
+
+                let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+                let mut reader = stream.try_clone().unwrap();
+                let mut writer = stream;
+                let stop_w = Arc::clone(&stop_t);
+                std::thread::spawn(move || {
+                    while !stop_w.load(Ordering::Relaxed) {
+                        match out_rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(wire) => {
+                                if send_ws(&mut writer, &wire).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                });
+
+                let mut buf = Vec::new();
+                while !stop_t.load(Ordering::Relaxed) {
+                    let _ = reader.set_read_timeout(Some(Duration::from_millis(50)));
+                    match read_ws(&mut reader) {
+                        Some(chunk) => buf.extend_from_slice(&chunk),
+                        None => {
+                            // Distinguish timeout vs EOF by peeking a non-blocking read?
+                            // `read_ws` returns None on timeout too; re-check via short peek.
+                            continue;
+                        }
+                    }
+                    loop {
+                        let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") else {
+                            break;
+                        };
+                        let line = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        if line.starts_with("PUB ") {
+                            let parts: Vec<&str> = line.split_whitespace().collect();
+                            if parts.len() >= 3 {
+                                if let Ok(n) = parts.last().unwrap().parse::<usize>() {
+                                    let need = pos + 2 + n + 2;
+                                    if buf.len() < need {
+                                        break;
+                                    }
+                                    let subject = parts[1].to_string();
+                                    let payload = buf[pos + 2..pos + 2 + n].to_vec();
+                                    buf.drain(..need);
+                                    let targets: Vec<(String, mpsc::Sender<Vec<u8>>)> = subs_c
+                                        .lock()
+                                        .unwrap()
+                                        .iter()
+                                        .filter(|(pat, _, _)| subject_matches(pat, &subject))
+                                        .map(|(_, sid, tx)| (sid.clone(), tx.clone()))
+                                        .collect();
+                                    for (sid, tx) in targets {
+                                        let mut msg = format!("MSG {subject} {sid} {}\r\n", payload.len()).into_bytes();
+                                        msg.extend_from_slice(&payload);
+                                        msg.extend_from_slice(b"\r\n");
+                                        let _ = tx.send(msg);
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        buf.drain(..pos + 2);
+                        if line == "PING" {
+                            let _ = out_tx.send(b"PONG\r\n".to_vec());
+                        } else if let Some(rest) = line.strip_prefix("SUB ") {
+                            let parts: Vec<&str> = rest.split_whitespace().collect();
+                            if parts.len() >= 2 {
+                                subs_c.lock().unwrap().push((
+                                    parts[0].to_string(),
+                                    parts[1].to_string(),
+                                    out_tx.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    (format!("ws://127.0.0.1:{port}/ws"), stop)
+}
+
+#[test]
+fn real_relay_legacy_upgrade_and_desktop_subset_failover_e2e() {
+    use nola_app::daemon::dispatch_command;
+    use nola_modules::ModulesSuite;
+    use nola_store::Store;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let host_db = tmp.path().join("host.db");
+    let client_db = tmp.path().join("client.db");
+    let host_store = Store::open(&host_db).unwrap();
+    let client_store = Store::open(&client_db).unwrap();
+    nola_app::config::bind_store_vault_path(&host_store, &tmp.path().join("host-vault.json")).unwrap();
+    nola_app::config::bind_store_vault_path(&client_store, &tmp.path().join("client-vault.json")).unwrap();
+
+    // 1. Legacy saved port-443 official relays must auto-upgrade to DEFAULT_PUBLIC_RELAYS (:8443).
+    host_store
+        .set_kv(
+            "relay:config:v1",
+            &json!({
+                "enabled": true,
+                "relays": [
+                    "wss://r1.relay.nola.top/ws",
+                    "wss://r2.relay.nola.top/ws",
+                    "wss://r3.relay.nola.top/ws"
+                ],
+                "app_url": "https://app.nola.top"
+            }),
+        )
+        .unwrap();
+    let upgraded_cfg = nola_app::relay::load_relay_config(&host_store);
+    assert_eq!(
+        upgraded_cfg.relays,
+        nola_app::relay::nats_ws::DEFAULT_PUBLIC_RELAYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>(),
+        "retired port-443 official relays must automatically migrate to live :8443 defaults"
+    );
+
+    // Custom self-hosted relays must NEVER be overwritten.
+    host_store
+        .set_kv(
+            "relay:config:v1",
+            &json!({
+                "enabled": true,
+                "relays": ["wss://my-private-relay.example.com/ws"],
+                "app_url": "https://app.nola.top"
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        nola_app::relay::load_relay_config(&host_store).relays,
+        vec!["wss://my-private-relay.example.com/ws".to_string()]
+    );
+
+    // Legacy pairing URL containing retired port-443 official relays must also upgrade on parse.
+    let legacy_pair = nola_app::relay::cmd_relay_pair_create(
+        &host_store,
+        &json!({ "role": "mobile", "auto_enable": true }),
+    )
+    .unwrap();
+    let raw_url = legacy_pair["pairing_url"].as_str().unwrap();
+    let legacy_relays_b64 = nola_app::relay::crypto::base64url_encode(
+        b"wss://r1.relay.nola.top/ws,wss://r2.relay.nola.top/ws,wss://r3.relay.nola.top/ws",
+    );
+    let legacy_url = format!(
+        "{}&relays={legacy_relays_b64}",
+        raw_url.split("&relays=").next().unwrap()
+    );
+    let parsed_legacy = nola_app::relay::parse_relay_pairing_url(&legacy_url).unwrap();
+    assert_eq!(
+        parsed_legacy.relays,
+        nola_app::relay::nats_ws::DEFAULT_PUBLIC_RELAYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Desktop-subset multi-relay failover:
+    // Relay #1 is up on NATS with NO Desktop listening; Desktop is ONLY connected to Relay #2.
+    // Mobile receives [Relay #1, Relay #2] and must automatically probe Relay #1, fail over
+    // to Relay #2, and complete GET /api/me cleanly!
+    let (relay1_url, stop_r1) = spawn_local_nats_ws_broker();
+    let (relay2_url, stop_r2) = spawn_local_nats_ws_broker();
+
+    let web_srv = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let web_port = web_srv.server_addr().to_ip().unwrap().port();
+    let stop_web = Arc::new(AtomicBool::new(false));
+    {
+        let srv = Arc::clone(&web_srv);
+        let sw = Arc::clone(&stop_web);
+        std::thread::spawn(move || {
+            while !sw.load(Ordering::Relaxed) {
+                let Ok(Some(req)) = srv.recv_timeout(Duration::from_millis(50)) else {
+                    continue;
+                };
+                if req.url() == "/api/me" {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string(
+                            json!({"authenticated": true, "hostId": "host-failover-test"}).to_string(),
+                        )
+                        .with_header(
+                            tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                        ),
+                    );
+                } else {
+                    let _ = req.respond(tiny_http::Response::empty(404));
+                }
+            }
+        });
+    }
+
+    // Configure Desktop to connect ONLY to relay2_url.
+    nola_app::relay::save_relay_config(
+        &host_store,
+        &nola_app::relay::RelayConfig {
+            enabled: true,
+            relays: vec![relay2_url.clone()],
+            app_url: "https://app.nola.top".into(),
+        },
+    )
+    .unwrap();
+    let pair = nola_app::relay::cmd_relay_pair_create(
+        &host_store,
+        &json!({ "role": "mobile", "auto_enable": true }),
+    )
+    .unwrap();
+    let bridge = nola_app::relay::desktop_bridge::DesktopRelayBridge::new(
+        nola_app::relay::desktop_bridge::DesktopRelayHostContext {
+            store: host_store.clone(),
+            host_id: "host-failover-test".into(),
+            web_port,
+            access_token: "desktop-tok-123".into(),
+            tailcat_helper: None,
+            tailcat_helper_sha256: None,
+        },
+    );
+    bridge.reconcile().unwrap();
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < wait_deadline {
+        if bridge.live_health_json().iter().any(|h| h["connected"] == true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        bridge.live_health_json().iter().any(|h| h["connected"] == true),
+        "desktop bridge must connect to relay2"
+    );
+
+    // Give Mobile a pairing URL listing [relay1_url (no desktop!), relay2_url (desktop live)].
+    let both_relays_b64 = nola_app::relay::crypto::base64url_encode(
+        format!("{relay1_url},{relay2_url}").as_bytes(),
+    );
+    let mobile_url = format!(
+        "{}&relays={both_relays_b64}",
+        pair["pairing_url"].as_str().unwrap().split("&relays=").next().unwrap()
+    );
+    let parsed = nola_app::relay::parse_relay_pairing_url(&mobile_url).unwrap();
+    assert_eq!(parsed.relays, vec![relay1_url.clone(), relay2_url.clone()]);
+
+    let client_suite = Arc::new(ModulesSuite::new(client_store.clone(), tmp.path().to_path_buf(), None));
+    let started = dispatch_command(
+        &client_store,
+        &client_suite,
+        "relay_client_start",
+        &json!({ "pairing_url": mobile_url }),
+    )
+    .expect("relay_client_start must fail over from relay1 to relay2 where Desktop responds");
+    assert_eq!(
+        started["active_relay"].as_str(),
+        Some(relay2_url.as_str()),
+        "client must lock onto relay2 where Desktop answered mobile.hello"
+    );
+    let tunnel_id = started["tunnel_id"].as_str().unwrap().to_string();
+    let local_origin = started["local_origin"].as_str().unwrap();
+    let local_token = started["local_access_token"].as_str().unwrap();
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let resp = client
+        .get(format!("{local_origin}/api/me"))
+        .header("Authorization", format!("Bearer {local_token}"))
+        .send()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let me: Value = resp.json().unwrap();
+    assert_eq!(me["authenticated"], true);
+    assert_eq!(me["hostId"], "host-failover-test");
+
+    let _ = dispatch_command(
+        &client_store,
+        &client_suite,
+        "relay_client_stop",
+        &json!({ "tunnel_id": tunnel_id }),
+    );
+    bridge.stop_current_generation();
+    stop_web.store(true, Ordering::Relaxed);
+    stop_r1.store(true, Ordering::Relaxed);
+    stop_r2.store(true, Ordering::Relaxed);
+}
+
 

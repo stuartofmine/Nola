@@ -149,30 +149,6 @@ impl GoalWorker {
             .ok_or_else(|| format!("goal '{id}' lease no longer active"))
     }
 
-    /// Pause a goal in `needs_user` state with an explicit question awaiting user input.
-    pub fn mark_needs_user(
-        store: &Store,
-        goal_id: &str,
-        question: &str,
-    ) -> Result<GoalRecord, String> {
-        let q = question.trim();
-        if q.is_empty() {
-            return Err("needs_user question must not be empty".into());
-        }
-        let ts = now_ms();
-        store
-            .update_module_record(KIND_GOAL, goal_id, |goal: &mut GoalRecord| {
-                goal.status = GoalStatus::Paused;
-                goal.lease_until_ms = None;
-                goal.needs_user_question = Some(q.to_string());
-                goal.progress_notes.push(format!("[needs_user] {q}"));
-                goal.updated_at_ms = ts;
-                true
-            })
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("goal '{goal_id}' not found"))
-    }
-
     /// Resume a paused/`needs_user` goal with the user's answer so the worker picks it up again.
     pub fn resume_from_user_input(
         store: &Store,
@@ -195,22 +171,6 @@ impl GoalWorker {
             })
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("goal '{goal_id}' not found"))
-    }
-
-    /// Record a failed execution attempt and schedule exponential retry backoff (`30s * 2^attempt`, capped at `30m`).
-    pub fn schedule_retry_backoff(
-        store: &Store,
-        goal_id: &str,
-        error: &str,
-        now: i64,
-    ) -> Result<GoalRecord, String> {
-        store
-            .update_module_record(KIND_GOAL, goal_id, |goal: &mut GoalRecord| {
-                Self::record_retry(goal, error, now);
-                true
-            })
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("unknown goal '{goal_id}'"))
     }
 
     fn record_retry(goal: &mut GoalRecord, error: &str, now: i64) {

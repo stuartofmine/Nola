@@ -17,6 +17,7 @@
 </script>
 
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import { externalAgents } from '../lib/externalAgents';
     import { appearance, readingFont, uiFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -35,11 +36,12 @@
     $effect(() => { if (pageLocation.active()) untrack(resize); });
     import { onMount, untrack, tick } from 'svelte';
     import { workspaceDestinations } from '../lib/workspaceDestinations';
+    import { desktopPluginCatalog, desktopPluginPath, localizedPluginPageTitle, pluginPageIcon } from '../lib/desktopPluginPages';
     import { settingsCategories as categories, settingsCategoryIcons as categoryIcons, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
-    import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
+    import { navigateTabs, revealTab } from '../lib/slideTabs';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
@@ -81,6 +83,7 @@
     let hooksFileInput = $state<HTMLInputElement | null>(null);
 
     let hooksReady = $state(false);
+    let hooksUnreadable = $state(false);
     let hooksLoading = $state(false);
     let hookSettingsChanged = false;
     let hookListChanged = false;
@@ -90,12 +93,13 @@
         hooksLoading = true;
         hooksError = '';
         try {
-            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks');
+            const res = await api<{ user_hooks?: CommandHookItem[]; user_hooks_unreadable?: boolean }>('/api/settings/hooks');
             if (disposed) return;
             if (!Array.isArray(res?.user_hooks)) throw new Error('invalid_settings_response');
             userHooks = res.user_hooks;
             cachedUserHooks = userHooks;
-            hooksReady = true;
+            hooksUnreadable = res.user_hooks_unreadable === true;
+            hooksReady = !hooksUnreadable;
         } catch {
             if (!disposed) hooksError = t($locale, 'settings.readFailed');
         } finally {
@@ -126,11 +130,11 @@
     async function addCustomHook() {
         const cmd = newHookCommand.trim();
         if (!cmd || hooksBusy || !hooksReady) return;
-        await mutateUserHooks({ action: 'save', hooks: [...userHooks, { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed }] });
+        await mutateUserHooks({ action: 'add', hook: { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed } });
         if (!hooksError) { newHookCommand = ''; newHookMatcher = '*'; newHookFailClosed = false; }
     }
 
-    const removeUserHook = (index: number) => mutateUserHooks({ action: 'save', hooks: userHooks.filter((_, i) => i !== index) });
+    const removeUserHook = (hook: CommandHookItem) => mutateUserHooks({ action: 'remove', hook });
 
     async function importHooksFile(event: Event) {
         const input = event.currentTarget as HTMLInputElement;
@@ -244,7 +248,8 @@
         }
         if (!hookListChanged && typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
     }
-    onCoreChange(['settings'], loadAgentSettings, () => hooksBusy || externalAgentMcpBridgeBusy);
+    onCoreChange(['settings'], () => Promise.all([loadAgentSettings(), hooksReady || hooksUnreadable ? loadUserHooks() : undefined]),
+        () => hooksBusy || hooksLoading || externalAgentMcpBridgeBusy);
     let confirmation: ConfirmationDialog;
     let disposed = false;
     let appVersion = $state(cachedAppVersion);
@@ -260,6 +265,10 @@
     // On a phone, models and data have tabs of their own.
     const managedHere = ['/bots', '/capabilities', '/automations'];
     let selected = $state<Category>('general');
+    /** What a section shows beside the title on a phone. */
+    const beside = $state<Partial<Record<Category, Snippet>>>({});
+    const placeMessaging = (actions?: Snippet) => { beside.messaging = actions; };
+    const placePermissions = (actions?: Snippet) => { beside.permissions = actions; };
     const mobileCategories = categories.filter(category => category !== 'providers' && category !== 'connections');
     let narrow = $state(window.innerWidth <= 760);
     let overview = $state(!resolveSettingsCategory(pageLocation.read().searchParams.get('section')));
@@ -275,7 +284,7 @@
         const url = pageLocation.read();
         url.searchParams.set('section', category);
         pageLocation.replace(url);
-        revealTab(category);
+        revealCategory(category);
     }
     function showOverview() {
         if (narrow && !pageLocation.key && history.state?.nolaSettingsSection) {
@@ -303,36 +312,19 @@
         if (category) select(category);
         else overview = true;
     }
-    function revealTab(category: Category) {
+    function revealCategory(category: Category) {
         if (!pageLocation.active() || !narrow) return;
         requestAnimationFrame(() => {
             if (!pageLocation.active() || disposed) return;
             const rail = pageElements.query<HTMLElement>('.settings-sidebar [role="tablist"]');
             const tab = pageElements.element(`settings-tab-${category}`);
-            if (!rail || !tab) return;
-            const railBounds = rail.getBoundingClientRect();
-            const tabBounds = tab.getBoundingClientRect();
-            rail.scrollLeft = visibleTabScrollLeft(rail.scrollLeft, railBounds.left, railBounds.right, tabBounds.left, tabBounds.right);
+            if (rail && tab) revealTab(rail, tab);
         });
     }
     function resize() {
         if (!pageLocation.active() || disposed) return;
         narrow = window.innerWidth <= 760;
-        revealTab(selected);
-    }
-    function navigate(event: KeyboardEvent, category: Category) {
-        if (category === 'connections') return;
-        const navCategories = categories.filter(item => item !== 'connections');
-        const index = navCategories.indexOf(category);
-        if (index < 0) return;
-        let next: number;
-        if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = navCategories.length - 1;
-        else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % navCategories.length;
-        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + navCategories.length - 1) % navCategories.length;
-        else return;
-        event.preventDefault(); select(navCategories[next]);
-        pageElements.element(`settings-tab-${navCategories[next]}`)?.focus();
+        revealCategory(selected);
     }
     onMount(() => {
         narrow = window.innerWidth <= 760;
@@ -378,7 +370,9 @@
 <div class="settings-container">
 {#if narrow && !overview}<div class="mobile-back settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 {#if !hostedInWorkspace || narrow}
-<header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
+<header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div>
+    {#if beside[selected] && !overview}<div class="page-actions">{@render beside[selected]?.()}</div>{/if}
+</header>
 {:else}
 <h1 id="settings-mobile-title" class="sr-only">{t($locale, 'shell.settings')}</h1>
 {/if}
@@ -398,6 +392,13 @@
                 <a href={aliases?.find(alias => alias === '/scheduled-actions') ?? path}><PrototypeIcon name={icon} /><span><strong>{t($locale, labelKey)}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
             {/each}
         </nav>
+        {#if $desktopPluginCatalog.pages.length}
+        <nav class="settings-overview" aria-label={t($locale, 'plugin.pages')}>
+            {#each $desktopPluginCatalog.pages as page (page.id)}
+                <a href={desktopPluginPath(page.id)}><PrototypeIcon name={pluginPageIcon(page.icon)} /><span><strong>{localizedPluginPageTitle(page, $locale)}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
+            {/each}
+        </nav>
+        {/if}
     </div>
     {/if}
     <aside class="settings-sidebar" hidden={showMobileOverview}>
@@ -406,7 +407,8 @@
                 <div class="settings-group" class:pinned-bottom={group.pinnedBottom}>
                     <div class="settings-group-label" aria-hidden="true">{t($locale, group.titleKey)}</div>
                     {#each group.items as category}
-                        <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={category === 'connections' ? undefined : `settings-panel-${category}`} aria-selected={category !== 'connections' && selected === category} tabindex={category === 'connections' ? 0 : (selected === category ? 0 : -1)} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
+                        {@const page = category !== 'connections'}
+                        <button type="button" role={page ? 'tab' : undefined} id={`settings-tab-${category}`} aria-controls={page ? `settings-panel-${category}` : undefined} aria-selected={page ? selected === category : undefined} tabindex={page && selected !== category ? -1 : 0} onclick={() => select(category)} onkeydown={navigateTabs}>
                             <span class="settings-icon" aria-hidden="true"><PrototypeIcon name={categoryIcons[category]} size={15} /></span>
                             <span>{t($locale, `settings.category.${category}`)}</span>
                         </button>
@@ -532,10 +534,12 @@
                                     <code class="hook-matcher">{hook.matcher}</code>
                                     <code class="hook-cmd">{hook.command}</code>
                                 </div>
-                                <button type="button" class="danger-link" disabled={!hooksReady || hooksBusy} onclick={() => void removeUserHook(idx)}>{t($locale, 'settings.hooks.delete')}</button>
+                                <button type="button" class="danger-link" disabled={!hooksReady || hooksBusy} onclick={() => void removeUserHook(hook)}>{t($locale, 'settings.hooks.delete')}</button>
                             </li>
                         {/each}
                     </ul>
+                {:else if hooksUnreadable}
+                    <p role="alert" class="error">{t($locale, 'settings.hooks.unreadable')}</p>
                 {:else}
                     <p class="muted">{t($locale, 'settings.hooks.empty')}</p>
                 {/if}
@@ -568,10 +572,10 @@
         {/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-permissions" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-permissions"} hidden={selected !== 'permissions'}>
-        {#if visited.has('permissions')}<PermissionsAndDataSettings />{/if}
+        {#if visited.has('permissions')}<PermissionsAndDataSettings place={narrow ? placePermissions : undefined} />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-messaging" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-messaging"} hidden={selected !== 'messaging'}>
-        {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
+        {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings place={narrow ? placeMessaging : undefined} /></div>{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}
@@ -626,7 +630,7 @@
     }
     @container settings (min-width: 721px) {
         .settings-layout .settings-sidebar {
-            padding-right: 12px; border-right: 1px solid var(--row-divider);
+            padding-inline-end: 12px; border-inline-end: 1px solid var(--row-divider);
             max-height: calc(100dvh - 100px); overflow-y: auto;
         }
     }

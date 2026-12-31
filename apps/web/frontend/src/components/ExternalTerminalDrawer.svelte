@@ -337,7 +337,7 @@
     .status-pill { font-size: var(--text-micro); font-weight: 550; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
     .status-pill.live { background: color-mix(in srgb, var(--success) 8%, transparent); color: var(--success); }
     .ext-sid { font-size: var(--text-micro); padding: 2px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
-    .ext-terminal-actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+    .ext-terminal-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
     .subtle-btn, .keycap, .icon-close { padding: 4px 10px; font-size: .8125rem; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--content); cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
     .subtle-btn:hover, .keycap:hover, .icon-close:hover { background: var(--composer-pill-hover-bg); }
     .keycap { font-family: var(--font-mono, monospace); font-weight: 600; padding: 4px 8px; min-width: 28px; }

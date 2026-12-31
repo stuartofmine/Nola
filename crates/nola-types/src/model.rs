@@ -28,9 +28,6 @@ pub enum ModelProtocol {
     AntigravityAcp,
 }
 
-/// Alias for `ModelProtocol` used by callers referring to wire protocol contracts.
-pub type WireProtocol = ModelProtocol;
-
 /// Semantic model tier for subagent and expert execution routing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,6 +117,9 @@ pub struct ModelCapabilities {
     pub chat_output_token_field: Option<ChatTokenLimit>,
     #[serde(skip)]
     pub sampling_requires_no_reasoning: bool,
+    /// Tokens to think with at low, medium and high effort, for models that take a number.
+    #[serde(skip)]
+    pub thinking_budgets: Option<[usize; 3]>,
     #[serde(default = "default_true", alias = "tool_calls")]
     pub tool_calls: bool,
     #[serde(default = "default_true", alias = "image_input")]
@@ -151,6 +151,7 @@ impl Default for ModelCapabilities {
         Self {
             chat_output_token_field: None,
             sampling_requires_no_reasoning: false,
+            thinking_budgets: None,
             tool_calls: true,
             image_input: true,
             image_generation: false,
@@ -218,9 +219,9 @@ pub struct GenerationParams {
     pub parallel_tool_calls: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_output_token_field: Option<ChatTokenLimit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "presence_penalty", skip_serializing_if = "Option::is_none")]
     pub presence_penalty: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "frequency_penalty", skip_serializing_if = "Option::is_none")]
     pub frequency_penalty: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
@@ -252,8 +253,34 @@ pub struct GenerationParams {
 }
 
 impl GenerationParams {
-    pub fn apply_seed_override(&mut self, override_seed: SeedOverride) {
-        self.seed = override_seed.resolve(self.seed);
+    pub fn is_unset(&self) -> bool { *self == Self::default() }
+
+    /// The values of one request, completed with what the person set for the model.
+    pub fn for_route(&self, route: &ModelRouteConfig) -> Self {
+        let model = &route.generation;
+        let budget = || {
+            let [low, medium, high] = route.capabilities.thinking_budgets?;
+            match route.reasoning_effort.as_deref()?.trim().to_ascii_lowercase().as_str() {
+                "minimal" | "low" => Some(low),
+                "medium" => Some(medium),
+                "high" | "xhigh" | "max" | "ultra" => Some(high),
+                _ => None,
+            }
+        };
+        Self {
+            tool_choice: self.tool_choice.clone(),
+            parallel_tool_calls: self.parallel_tool_calls,
+            chat_output_token_field: self.chat_output_token_field.or(model.chat_output_token_field),
+            presence_penalty: self.presence_penalty.or(model.presence_penalty),
+            frequency_penalty: self.frequency_penalty.or(model.frequency_penalty),
+            enable_thinking: self.enable_thinking.or(model.enable_thinking),
+            seed: self.seed.or(model.seed),
+            stop: if self.stop.is_empty() { model.stop.clone() } else { self.stop.clone() },
+            top_k: self.top_k.or(model.top_k),
+            repetition_penalty: self.repetition_penalty.or(model.repetition_penalty),
+            thinking_budget: self.thinking_budget.or(model.thinking_budget).or_else(budget),
+            anthropic_cache_ttl_1h: self.anthropic_cache_ttl_1h || model.anthropic_cache_ttl_1h,
+        }
     }
 }
 
@@ -283,6 +310,10 @@ pub struct ModelRouteConfig {
     /// What the person lets this connection receive, if they chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_tier: Option<crate::DataTrustTier>,
+    /// What the person set for this model beyond temperature and top-p.
+    /// A value that a request brings itself takes its place.
+    #[serde(default, skip_serializing_if = "GenerationParams::is_unset")]
+    pub generation: GenerationParams,
 }
 
 impl std::fmt::Debug for ModelRouteConfig {

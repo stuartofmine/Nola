@@ -36,13 +36,12 @@ Memory、DataSource、Automation 为不同业务对象；不能用通用 JSON �
 | [data_source.rs](../../../../crates/nola-modules/src/data_sources.rs) | 数据源记录、快照与读取用例 |
 | [automation_execution.rs](../../../../crates/nola-modules/src/automations_messaging.rs) | 发生实例、定义 revision 与实际执行绑定 |
 
-AutomationDefinition 已有 typed execution_spec（agent/user_task）；MemoryRecord.owner、RecallQuery.binding 与 Store owner 过滤/去重已接线，移动端 profile 搜索复用 Recall。原生 workspace/turn 选择界面与真实并发模型验收不由这些接口自动推定。 逐模块差距与证据边界见[源码核对](../../总体设计/ARCHITECTURE_SOURCE_AUDIT_20261108.md)。
+AutomationDefinition 已有 typed execution_spec（agent/user_task）；长期记忆只由模型的记忆工具和用户编辑写入，没有后台自动提取；召回按 scope 与当前会话过滤（`recall_scoped_memories`），各端共用。原生 workspace/turn 选择界面与真实并发模型验收不由这些接口自动推定。 逐模块差距与证据边界见[源码核对](../../总体设计/ARCHITECTURE_SOURCE_AUDIT_20261108.md)。
 
 ## 相关设计
 
 - [MEMORY_EXECUTION_POLICY_CONTRACT](MEMORY_EXECUTION_POLICY_CONTRACT.md)
-- [MEMORY_SCOPE_V2](MEMORY_SCOPE_V2.md)
-- [MEMORY_RECALL_ARCHITECTURE](MEMORY_RECALL_ARCHITECTURE.md)
+- [长期记忆 v3](../../../design/shared/LONG_TERM_MEMORY_V3.md)
 - [CODE_MEMORY_NATIVE_ARCHITECTURE](CODE_MEMORY_NATIVE_ARCHITECTURE.md)
 - [AUTOMATION_CROSS_PLATFORM_CONTRACT](AUTOMATION_CROSS_PLATFORM_CONTRACT.md)
 - [data-source-centered-architecture](data-source-centered-architecture.md)

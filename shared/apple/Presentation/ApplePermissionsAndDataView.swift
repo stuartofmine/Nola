@@ -261,12 +261,14 @@ struct ApplePermissionsAndDataView: View {
                 Text(words("rules.empty")).font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(policy.savedRules) { rule in
-                let detail = [rule.action == "allow" ? nil : rule.actionTitle, rule.resourcePattern].compactMap { $0 }.filter { !$0.isEmpty }
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(rule.toolPattern).font(.subheadline.monospaced())
-                        if !detail.isEmpty {
-                            Text(detail.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                        Text(rule.toolTitle).font(.subheadline)
+                        if let subject = rule.subject, !subject.isEmpty {
+                            Text(verbatim: subject).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle)
+                        }
+                        if !rule.scope.isEmpty {
+                            Text(verbatim: rule.scope).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                         }
                     }
                     Spacer(minLength: 8)
@@ -288,7 +290,7 @@ struct ApplePermissionsAndDataView: View {
                 HStack(spacing: 10) {
                     Text(prefix).font(.subheadline.monospaced())
                     Spacer(minLength: 8)
-                    Button(words("prefixes.remove"), role: .destructive) { setPrefixes(policy.bashPrefixes.filter { $0 != prefix }) }.platformRowButtonStyle()
+                    Button(words("prefixes.remove"), role: .destructive) { removePrefix(prefix) }.platformRowButtonStyle()
                 }
             }
             HStack(spacing: 8) {
@@ -372,12 +374,14 @@ struct ApplePermissionsAndDataView: View {
             if let row = policy.dataSourceDisclosures.firstIndex(where: { $0.id == id }) { policy.dataSourceDisclosures[row].allowCloudContext = allowed }
         }
     }
-    private func setPrefixes(_ prefixes: [String]) { change(["bash_prefixes": prefixes]) { $0.bashPrefixes = prefixes } }
+    private func removePrefix(_ prefix: String) {
+        change(["bash_prefixes_remove": [prefix]]) { $0.bashPrefixes.removeAll { $0 == prefix } }
+    }
     private func addPrefix() {
         let prefix = newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         newBashPrefix = ""
         guard let known = policy?.bashPrefixes, !prefix.isEmpty, !known.contains(prefix) else { return }
-        setPrefixes(known + [prefix])
+        change(["bash_prefixes_add": [prefix]]) { $0.bashPrefixes.append(prefix) }
     }
     /// One saved rule, or all of them.
     private func revoke(_ id: String?) {

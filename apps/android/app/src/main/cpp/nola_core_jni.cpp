@@ -70,7 +70,6 @@ VERSION(ApplicationAbiVersion, nola_core_application_abi_version)
 VERSION(IntelligenceAbiVersion, nola_core_intelligence_abi_version)
 VERSION(ApplicationProtocolVersion, nola_core_application_service_protocol_version)
 VERSION(MemorySelectionAbiVersion, nola_core_memory_selection_abi_version)
-VERSION(DataSourceAbiVersion, nola_core_data_source_abi_version)
 VERSION(ResourceAccessAbiVersion, nola_core_resource_access_abi_version)
 VERSION(ToolPolicyAbiVersion, nola_core_tool_policy_abi_version)
 VERSION(PromptComposerAbiVersion, nola_core_prompt_composer_abi_version)
@@ -93,19 +92,6 @@ JNI_METHOD(jstring, ApplicationLastOpenError)(JNIEnv* env, jobject) {
     return env->NewStringUTF(error);
 }
 
-JNI_METHOD(jbyteArray, ApplicationAttestEditedResendHostPolicy)(
-    JNIEnv* env, jobject, jlong handle, jbyteArray target, jbyteArray config
-) {
-    if (!handle) return nullptr;
-    Bytes targetBytes(env, target);
-    if (!targetBytes.data()) return nullptr;
-    Bytes configBytes(env, config);
-    if (!configBytes.data()) return nullptr;
-    return consume_json(env, nola_core_application_attest_resend_host_policy(
-        from_handle<NolaCoreApplication>(handle),
-        targetBytes.data(), targetBytes.size(), configBytes.data(), configBytes.size()));
-}
-
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_nola_core_AgentCoreContextNative_nativeContextPrepare(JNIEnv* env, jobject, jbyteArray input) {
     return request(env, input, nola_core_context_prepare);
@@ -125,10 +111,6 @@ JNI_METHOD(jboolean, ApplicationIntelligenceClear)(JNIEnv*, jobject, jlong handl
     if (!handle) return JNI_FALSE;
     auto* application = from_handle<NolaCoreApplication>(handle);
     return nola_core_application_intelligence_clear(application) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNI_METHOD(jlong, ChildPumpStart)(JNIEnv* env, jobject, jlong handle, jbyteArray input) {
-    return handle ? start(env, input, nola_core_child_pump_start, from_handle<NolaCoreApplication>(handle)) : 0;
 }
 
 JNI_METHOD(jlong, MobileMcpRetain)(JNIEnv*, jobject, jlong handle) {
@@ -166,26 +148,6 @@ JNI_METHOD(jbyteArray, ExtractDocument)(
         header.data(), header.size(), body.data(), body.size()));
 }
 
-JNI_METHOD(jbyteArray, DefaultCapabilities)(JNIEnv* env, jobject) {
-    return consume_json(env, nola_core_default_capabilities_json());
-}
-
-JNI_METHOD(jlong, EstimateTokens)(JNIEnv* env, jobject, jbyteArray text) {
-    if (text == nullptr) return 0;
-    const jsize length = env->GetArrayLength(text);
-    std::string buf(static_cast<size_t>(length), '\0');
-    if (length > 0) {
-        env->GetByteArrayRegion(text, 0, length, reinterpret_cast<jbyte*>(buf.data()));
-    }
-    if (env->ExceptionCheck()) return 0;
-    return static_cast<jlong>(nola_v2_estimate_tokens(buf.c_str()));
-}
-
-JNI_METHOD(jlong, EstimateJsonTokens)(JNIEnv* env, jobject, jbyteArray input) {
-    Bytes bytes(env, input);
-    return bytes.data() ? static_cast<jlong>(nola_core_estimate_json_tokens(bytes.data(), bytes.size())) : 0;
-}
-
 JNI_METHOD(jbyteArray, Markdown)(JNIEnv* env, jobject, jbyteArray text, jboolean live) {
     Bytes bytes(env, text);
     return bytes.data() ? consume_json(env, nola_core_markdown(bytes.data(), bytes.size(), live == JNI_TRUE)) : nullptr;
@@ -210,17 +172,12 @@ JNI_METHOD(jlong, RemoteHostStreamStart)(JNIEnv* env, jobject, jbyteArray input)
 }
 
 HANDLE_REQUEST(ApplicationSubmit, NolaCoreApplication, nola_core_application_submit)
-HANDLE_REQUEST(ApplicationExecute, NolaCoreApplication, nola_core_application_execute)
-HANDLE_REQUEST(ApplicationExpertHostOperation, NolaCoreApplication, nola_core_application_expert_host_operation)
 HANDLE_REQUEST(ApplicationIntelligenceIngest, NolaCoreApplication, nola_core_application_intelligence_ingest)
 HANDLE_REQUEST(ApplicationIntelligenceRecall, NolaCoreApplication, nola_core_application_intelligence_recall)
-HANDLE_REQUEST(ChildPumpRespond, NolaCoreChildPump, nola_core_child_pump_respond)
 HANDLE_REQUEST(MobileMcpHost, NolaCoreApplication, nola_core_mobile_mcp_host)
 HANDLE_REQUEST(AgentTurnRespond, NolaCoreAgentTurn, nola_core_agent_turn_respond)
 
 ACTION(ApplicationFree, NolaCoreApplication, nola_core_application_free)
-ACTION(ChildPumpClose, NolaCoreChildPump, nola_core_child_pump_close)
-ACTION(ChildPumpFree, NolaCoreChildPump, nola_core_child_pump_free)
 ACTION(LlmStreamCancel, NolaCoreLlmStream, nola_core_llm_stream_cancel)
 ACTION(LlmStreamFree, NolaCoreLlmStream, nola_core_llm_stream_free)
 ACTION(AgentTurnCancel, NolaCoreAgentTurn, nola_core_agent_turn_cancel)
@@ -229,19 +186,13 @@ ACTION(RemoteHostStreamCancel, NolaCoreRemoteHostStream, nola_core_remote_host_s
 ACTION(RemoteHostStreamFree, NolaCoreRemoteHostStream, nola_core_remote_host_stream_free)
 
 REQUEST(MemorySelect, nola_core_memory_select_json)
-REQUEST(DataSourceResolve, nola_core_data_source_resolve)
 REQUEST(ResourceAccessEvaluate, nola_core_resource_access_evaluate_json)
 REQUEST(ToolPolicy, nola_core_tool_policy_resolve)
 REQUEST(ComposeAgentPrompt, nola_core_compose_agent_prompt_json)
-REQUEST(ParseAgentModelOutput, nola_core_parse_agent_model_output)
-REQUEST(StitchAgentModelContinuation, nola_core_stitch_agent_model_continuation)
 REQUEST(SoftwareUpdate, nola_core_software_update_json)
 REQUEST(ToolMetadata, nola_core_tool_metadata_json)
-REQUEST(ModelCatalogParse, nola_core_model_catalog_parse_json)
-REQUEST(ModelCatalogEnrichProps, nola_core_model_catalog_enrich_props_json)
 REQUEST(ModelCatalogDiscover, nola_core_model_catalog_discover_json)
 REQUEST(ValidateRemoteEndpointUrl, nola_core_validate_remote_endpoint_url_json)
-REQUEST(ContextBudget, nola_core_context_budget_json)
 REQUEST(ClassifyError, nola_core_classify_error_json)
 REQUEST(WebToolExecute, nola_core_web_tool_execute_json)
 REQUEST(RemoteHostRequest, nola_core_remote_host_request_json)
@@ -249,7 +200,6 @@ REQUEST(LanDiscover, nola_core_lan_discover_json)
 REQUEST(AutomationPlan, nola_core_automation_plan_json)
 REQUEST(ApprovalWords, nola_core_approval_words_json)
 
-POLL(ChildPumpPoll, NolaCoreChildPump, nola_core_child_pump_poll)
 POLL(LlmStreamPoll, NolaCoreLlmStream, nola_core_llm_stream_poll)
 POLL(AgentTurnPoll, NolaCoreAgentTurn, nola_core_agent_turn_poll)
 POLL(RemoteHostStreamPoll, NolaCoreRemoteHostStream, nola_core_remote_host_stream_poll)

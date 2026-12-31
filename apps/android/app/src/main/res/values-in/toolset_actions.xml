@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">Edit</string>
+    <string name="toolset_ui_duplicate">Duplikat</string>
+    <string name="toolset_ui_search">Cari alat</string>
+    <string name="toolset_ui_excluded">Alat yang dikecualikan</string>
+    <string name="toolset_ui_sets">Set alat</string>
+    <string name="toolset_ui_default_set">Alat default</string>
+    <string name="toolset_ui_inherit">Gunakan alat default</string>
+    <string name="toolset_ui_unavailable">Set alat tidak tersedia</string>
+    <string name="toolset_ui_strict">Set yang dipilih digabungkan. Pengecualian dan batas hanya-baca lebih diutamakan.</string>
+</resources>

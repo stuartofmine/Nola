@@ -273,14 +273,6 @@ extension L10n {
     public static let chatEmptySubtitle = string("chat.empty.subtitle")
     public static let chatInputPlaceholder = string("chat.input.placeholder")
     public static let chatSend = string("chat.send")
-    // Chat state descriptions
-    public static let chatStateIdle = string("chat.state.idle")
-    public static let chatStateLoadingLocal = string("chat.state.loading_local")
-    public static let chatStateProcessingLocal = string("chat.state.processing_local")
-    public static let chatStateProcessingCloud = string("chat.state.processing_cloud")
-    public static let chatStateStreamingFormat = string("chat.state.streaming_format")
-    public static let chatStateErrorFormat = string("chat.state.error_format")
-    public static let chatStateCompleted = string("chat.state.completed")
     // Alerts / buttons
     public static let modelNoAvailableTitle = string("model.no_available.title")
     

@@ -88,14 +88,13 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
         let suiteName = "com.gaojc.Nola.wf-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let bookmarkStore = MacSecurityScopedBookmarkStore(defaults: defaults)
 
         let workspaceModel = MacWorkspaceModel(
             canonicalRepository: repository,
             localAgentRuntime: agentRuntime,
             remoteHost: remoteHost,
             modelApplication: port,
-            bookmarkStore: bookmarkStore,
+            workspaceFolders: MacWorkspaceFolders(defaults: defaults),
             activityStore: activityStore,
             completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }

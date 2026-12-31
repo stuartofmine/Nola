@@ -102,6 +102,35 @@ function parseCapTicketPayload(ticket: string): { v: number; room_id: string; ro
     return JSON.parse(raw);
 }
 
+const RETIRED_OFFICIAL_RELAYS = new Set([
+    'wss://r1.relay.nola.top/ws',
+    'wss://r1.relay.nola.top:443/ws',
+    'wss://r3.relay.nola.top/ws',
+    'wss://r3.relay.nola.top:443/ws',
+    'wss://r4.relay.nola.top/ws',
+    'wss://r4.relay.nola.top:443/ws',
+]);
+
+function isOfficialRelay(raw: string): boolean {
+    try {
+        const host = new URL(raw.trim()).hostname.toLowerCase();
+        return host === 'relay.nola.top' || host.endsWith('.relay.nola.top');
+    } catch {
+        return false;
+    }
+}
+
+function upgradeRetiredOfficialRelays(relays: string[]): string[] {
+    if (
+        relays.length > 0 &&
+        relays.every(isOfficialRelay) &&
+        relays.some(u => RETIRED_OFFICIAL_RELAYS.has(u.trim().toLowerCase()))
+    ) {
+        return [...DEFAULT_PUBLIC_RELAYS];
+    }
+    return relays;
+}
+
 function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
     const raw = hash.startsWith('#') ? hash.slice(1) : hash;
     if (!raw || raw.length > 8192) return null;
@@ -127,6 +156,7 @@ function parsePairingFromHash(hash: string): PersistedRelayPairing | null {
         const decoded = td.decode(base64UrlDecode(relaysParam));
         relays = decoded.split(',').map(s => s.trim()).filter(Boolean);
         if (!validRelays(relays)) return null;
+        relays = upgradeRetiredOfficialRelays(relays);
     }
     const probeMs = params.has('probe_ms') ? Number(params.get('probe_ms')) : undefined;
     return {

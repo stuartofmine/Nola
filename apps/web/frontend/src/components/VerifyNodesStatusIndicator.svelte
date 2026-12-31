@@ -292,7 +292,7 @@
     .nodes-popover {
         position: absolute;
         top: calc(100% + 8px);
-        right: 0;
+        inset-inline-end: 0;
         z-index: 900;
         width: min(360px, 88vw);
         max-height: min(70dvh, 520px);
@@ -435,8 +435,8 @@
         .nodes-popover {
             position: fixed;
             top: auto;
-            left: 10px;
-            right: 10px;
+            inset-inline-start: 10px;
+            inset-inline-end: 10px;
             bottom: max(10px, env(safe-area-inset-bottom, 0px));
             z-index: 990;
             width: auto;

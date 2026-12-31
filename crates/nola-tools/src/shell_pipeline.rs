@@ -13,7 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
 use nola_types::{
     sha256_hex, CapabilityDomain, ContentVersion, ResourceEffect, ResourceOperation,
     ToolExecutionResult, ToolSchema, ToolSpec, ToolTier, VersionTransition,
@@ -653,27 +652,6 @@ fn read_incremental(buf: &Mutex<Vec<u8>>, cursor: &Mutex<usize>) -> (String, usi
     (text, *cur)
 }
 
-/// Deterministic workspace file fingerprint ignoring volatile build/vcs caches.
-pub fn validation_snapshot(workspace_root: &Path) -> String {
-    let mut entries = Vec::new();
-    let walker = WalkBuilder::new(workspace_root).hidden(false).filter_entry(|e| {
-        !matches!(
-            e.file_name().to_string_lossy().as_ref(),
-            ".git" | "__pycache__" | "target" | "node_modules" | ".venv" | ".mypy_cache" | ".pytest_cache"
-        )
-    }).build();
-    for dent in walker.flatten() {
-        if !dent.file_type().is_some_and(|t| t.is_file()) { continue; }
-        if let Ok(meta) = dent.metadata() {
-            let rel = dent.path().strip_prefix(workspace_root).unwrap_or(dent.path()).display();
-            let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            entries.push(format!("{rel}:{}:{mtime}", meta.len()));
-        }
-    }
-    entries.sort();
-    sha256_hex(entries.join("\n").as_bytes())
-}
-
 pub struct BashTool;
 
 impl ToolHandler for BashTool {
@@ -743,13 +721,12 @@ impl ToolHandler for BashTool {
             })
             .collect();
 
-        let env_spec = if os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
-            let scope = if ctx.session_id.trim().is_empty() { None } else { Some(ctx.session_id.as_str()) };
-            RuntimeEnvironmentSpec::isolated_agent(scope)
+        let (prepared_env, writable) = if os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
+            let scope = Some(ctx.session_id.trim()).filter(|id| !id.is_empty());
+            RuntimeManager::prepare_sandboxed(scope).map_or_else(|_| (None, Vec::new()), |(env, writable)| (Some(env), writable))
         } else {
-            RuntimeEnvironmentSpec::user_environment()
+            (RuntimeManager::prepare(&RuntimeEnvironmentSpec::user_environment()).ok(), Vec::new())
         };
-        let prepared_env = RuntimeManager::prepare(&env_spec).ok();
         let mut cmd = match build_shell_command_with_env_root(
             command,
             &ctx.workspace_root,
@@ -757,7 +734,7 @@ impl ToolHandler for BashTool {
             ctx.sandbox_mode,
             ctx.permission_profile,
             ctx.network_allowed,
-            prepared_env.as_ref().and_then(|e| e.root_dir.as_deref()),
+            &writable,
         ) {
             Ok(c) => c,
             Err(e) => return ToolExecutionResult::err_structured("sandbox_error", e, None),

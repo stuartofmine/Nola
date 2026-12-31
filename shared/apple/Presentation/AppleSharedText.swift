@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 #endif
 
-/// Loaded once per feature from the same nine-language resources as Android and Web.
+/// Loaded once per feature from the same translated resources as Android and Web.
 nonisolated private struct AppleSharedText: Sendable {
     typealias Catalog = [String: [String: String]]
     static let botEditor = load("bot-editor")
@@ -189,6 +189,51 @@ struct AppleHostConnectionNotice: View {
         44
         #endif
     }
+}
+
+/// "now", "5 min. ago", "yesterday", "in 3 hr."; a date once it is a week away. Web and Android follow the same rule.
+nonisolated func appleRelativeTime(_ date: Date, locale: Locale = .current) -> String {
+    let seconds = date.timeIntervalSinceNow, age = abs(seconds)
+    guard age < 7 * 86_400 else { return date.formatted(.dateTime.month(.abbreviated).day().locale(locale)) }
+    let words = RelativeDateTimeFormatter()
+    words.locale = locale
+    words.unitsStyle = .abbreviated
+    words.dateTimeStyle = .named
+    let away: DateComponents
+    if age < 60 { away = DateComponents(second: 0) }
+    else if age < 3600 { away = DateComponents(minute: Int(seconds / 60)) }
+    else if age < 86_400 { away = DateComponents(hour: Int(seconds / 3600)) }
+    else {
+        // "Yesterday" is a day of the calendar, not 24 hours.
+        let today = Calendar.current.startOfDay(for: Date())
+        away = Calendar.current.dateComponents([.day], from: today, to: Calendar.current.startOfDay(for: date))
+    }
+    return words.localizedString(from: away)
+}
+
+/// A relative time that keeps up with the clock while its page stays open.
+struct AppleRelativeTime: View {
+    let date: Date
+    var sentence: (String) -> String = { $0 }
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        TimelineView(.everyMinute) { _ in Text(verbatim: sentence(appleRelativeTime(date, locale: locale))) }
+    }
+}
+
+/// An arrow that points at a closed part and turns down once it is open, whichever way the language reads.
+private struct AppleTurnsDown: ViewModifier {
+    let open: Bool
+    @Environment(\.layoutDirection) private var direction
+
+    func body(content: Content) -> some View {
+        content.rotationEffect(.degrees(open ? (direction == .rightToLeft ? -90 : 90) : 0))
+    }
+}
+
+extension View {
+    func turnsDown(when open: Bool) -> some View { modifier(AppleTurnsDown(open: open)) }
 }
 
 /// Full-row clickable disclosure style shared across macOS and iOS (`AGENTS.md` §4).

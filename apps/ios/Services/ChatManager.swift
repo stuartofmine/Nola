@@ -239,11 +239,9 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var latestResponseMeta: [String: String] = [:]
     @Published public internal(set) var hostPermissionSubmissionError: String?
     @Published public internal(set) var submittingHostPermissionRequestID: String?
-    @Published var unknownEffectRecovery: IOSUnknownEffectRecoveryPresentation?
-    @Published var unknownEffectRecoveryError: String?
-    @Published var unknownEffectRecoveryChecking = false
-    @Published var unknownEffectPendingConversationID: UUID?
-    var frozenUnknownEffectInspection: IOSUnknownEffectRecoveryInspection?
+    /// The turn that this chat shows without having started it.
+    var followedLocalRun: IOSLocalRun?
+    var localRunFollower: Task<Void, Never>?
     @Published public var pendingHostPermissionRequest: HostAgentPermissionRequest?
     private(set) var questionReplyEditor: QuestionReplyEditor?
     @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = [] {
@@ -298,7 +296,6 @@ public final class ChatManager: ObservableObject {
     @Published public var modelFallbackNotice: String? = nil
     /// Why the live reply waits, in the words of Core. Gone as soon as it goes on.
     @Published var modelRetry: String?
-    var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     let container: ServiceContainer
     var submissionCommitted: (@MainActor @Sendable () -> Void)? {
@@ -325,12 +322,8 @@ public final class ChatManager: ObservableObject {
     var knownUnsubmittedConversationID: UUID?
     var selectedExecutionSubscriptions = Set<AnyCancellable>()
     let logger = Logger.shared
-    var roomPreparedModel: IOSPreparedRunModel?
-    var roomExpertEntry: AppleExpertMessageEntry<AgentCoreJSONValue>?
-    var roomCapturedInstructions: [AppleExpertPromptDefinition<AgentCoreJSONValue>]?
-    var roomCanonicalIdentity: IOSCanonicalAgentTurnIdentity?
-    var roomRemotePreparationOnly = false
-    var roomRemoteReplayIdentity: IOSRemoteSubmissionIdentity?
+    /// The turn Core prepared for an edited question, and the turns a paired computer has to replace.
+    var editedTurn: (identity: IOSCanonicalAgentTurnIdentity, replacement: AppleResendReplacement?)?
     var activeGenerationId: UInt64 = 0
     var committedAssistantOwner: IOSCommittedAssistantOwner?
     lazy var committedJournalReader = IOSAssistantJournalReader(store: container.applicationRuntime)
@@ -343,8 +336,6 @@ public final class ChatManager: ObservableObject {
     var remoteSubmissionProviders: [String: WebAgentProvider] = [:]
     let remoteTaskObservation = IOSRemoteTaskObservation()
     let remoteRunObserver = IOSRemoteRunObserver()
-    var remoteResumeTask: Task<Void, Never>?
-    var remoteResumeID: UUID?
     var remoteStreamGeneration: UInt64?
     var remoteRecoveryGeneration: UInt64 = 0
     var pendingRemoteRecovery: UInt64?
@@ -360,7 +351,6 @@ public final class ChatManager: ObservableObject {
     var backgroundGraceTask: Task<Void, Never>?
     var backgroundLifecycleGeneration: UInt64 = 0
     let backgroundTaskLock = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
-    @Published public internal(set) var remoteRunNeedsResume = false
     @Published public internal(set) var remoteRunObservationError: String?
     @Published public internal(set) var remoteSubmissionPending = false
     var agentTraceReducer = AgentTraceReducer()
@@ -383,10 +373,9 @@ public final class ChatManager: ObservableObject {
             remoteRunObserver.cancel(); remoteTaskObservation.cancel()
             agentTaskProjection = AgentCoreTaskProjection()
             webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
-            remoteResumeTask?.cancel(); remoteResumeTask = nil; remoteResumeID = nil
             remoteRecoveryGeneration &+= 1
             observedRemoteRun = nil; permissionConfigurationOwner = .unknown
-            remoteRunNeedsResume = false; remoteSubmissionPending = false
+            remoteSubmissionPending = false
             let selectedConversation = currentConversationId.flatMap { try? container.conversationStore?.getConversation(conversationId: $0) }
             updateCachedHostPinnedSHA256(for: currentConversationId, model: selectedConversation?.selectedModelInfo ?? selectedModelInfo)
             remoteObservationUnresolved = currentConversationId != nil
@@ -538,8 +527,6 @@ public final class ChatManager: ObservableObject {
                     )
                 }
             }
-        } else if head == nil && snapshot.phase == .running {
-            if selectedModelInfo?.isWebBackend == true { remoteRunNeedsResume = true }
         }
     }
 
@@ -594,12 +581,11 @@ public final class ChatManager: ObservableObject {
             session.remoteObservationForeground = false
             session.remoteRunObserver.cancel()
             session.remoteTaskObservation.cancel()
-            session.remoteResumeTask?.cancel()
             session.remoteRecoveryGeneration &+= 1
         }
         await pauseLocalGoalForLifecycle()
         guard generation == backgroundLifecycleGeneration else { return }
-        remoteRunObserver.cancel(); remoteTaskObservation.cancel(); remoteResumeTask?.cancel()
+        remoteRunObserver.cancel(); remoteTaskObservation.cancel()
         remoteRecoveryGeneration &+= 1
         endTrackedBackgroundTask()
     }
@@ -610,8 +596,7 @@ public final class ChatManager: ObservableObject {
         localGoalDriver?.cancel(); localGoalDriver = nil
         localGoalWakeRequested = false
         localGoalRunID = nil
-        remoteRunObserver.cancel(); remoteTaskObservation.cancel()
-        remoteResumeTask?.cancel(); remoteResumeTask = nil
+        remoteRunObserver.cancel(); remoteTaskObservation.cancel(); localRunFollower?.cancel()
         remoteUIWakeTask?.cancel(); remoteUIWakeTask = nil
         remoteLifecycleSubscriptions.removeAll()
         remoteRecoveryGeneration &+= 1
@@ -675,10 +660,9 @@ public final class ChatManager: ObservableObject {
     var selectedExecution: ChatManager? { currentConversationId.flatMap { conversationExecutions[$0] } }
 
     var canBeginNewMessage: Bool {
-        if !isConversationExecution { return unknownEffectPendingConversationID == nil && (selectedExecution?.canBeginNewMessage ?? true) }
+        if !isConversationExecution { return selectedExecution?.canBeginNewMessage ?? true }
         return !messageInFlight && !processingState.blocksInput && activeCoreAgentTurnTask == nil && activeCoreAgentTurnPump == nil
-            && !remoteObservationUnresolved && observedRemoteRun == nil && !unknownEffectRecoveryChecking
-            && (unknownEffectRecovery == nil || unknownEffectRecovery?.phase == .blocked || unknownEffectRecovery?.phase == .rejected)
+            && !remoteObservationUnresolved && observedRemoteRun == nil
     }
 
     func executionForConversation(_ conversationID: UUID, prepareForSubmission: Bool = false) -> ChatManager? {
@@ -732,7 +716,6 @@ public final class ChatManager: ObservableObject {
     func selectConversationExecution() {
         selectedExecutionSubscriptions.removeAll()
         guard let id = currentConversationId else {
-            unknownEffectRecovery = nil; unknownEffectRecoveryError = nil; unknownEffectRecoveryChecking = false; unknownEffectPendingConversationID = nil
             processingState = .idle; currentResponse = ""; thinking = ""; hostToolEvents = []
             pendingHostPermissionRequest = nil; pendingHostPermissionConversationId = nil
             pendingV2UserQuestions = []; v2UiSurfaces = []; v2SessionID = nil; v2CompactionSummary = nil
@@ -743,7 +726,7 @@ public final class ChatManager: ObservableObject {
             currentTokenCount = 0; modelRetry = nil; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
-            remoteRunNeedsResume = false; remoteSubmissionPending = false; remoteRunObservationError = nil
+            remoteSubmissionPending = false; remoteRunObservationError = nil
             activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: selectedModelInfo)
             return
         }
@@ -778,10 +761,6 @@ public final class ChatManager: ObservableObject {
             }.store(in: &selectedExecutionSubscriptions)
         }
 
-        bind(session.$unknownEffectRecovery, to: \.unknownEffectRecovery)
-        bind(session.$unknownEffectRecoveryError, to: \.unknownEffectRecoveryError)
-        bind(session.$unknownEffectRecoveryChecking, to: \.unknownEffectRecoveryChecking)
-        bind(session.$unknownEffectPendingConversationID, to: \.unknownEffectPendingConversationID)
         bindEq(session.$processingState, to: \.processingState)
         bindEq(session.$permissionConfigurationOwner, to: \.permissionConfigurationOwner)
         bind(session.$remotePermissionConfigurations, to: \.remotePermissionConfigurations)
@@ -808,7 +787,6 @@ public final class ChatManager: ObservableObject {
         bindEq(session.$currentTokenCount, to: \.currentTokenCount)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
         bindEq(session.$modelRetry, to: \.modelRetry)
-        bindEq(session.$remoteRunNeedsResume, to: \.remoteRunNeedsResume)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
         bindEq(session.$remoteObservationUnresolved, to: \.remoteObservationUnresolved)
         bindEq(session.$remoteSubmissionPending, to: \.remoteSubmissionPending)
@@ -831,6 +809,16 @@ public final class ChatManager: ObservableObject {
         if !messageInFlight { remoteUIWakeTask?.cancel() }
         guard processingState.blocksInput, !cancellationInFlight else { return }
         cancellationInFlight = true
+        if let run = followedLocalRun, let owner = currentConversationId {
+            // The follower shows the end as soon as Core reports it.
+            let runtime = container.applicationRuntime
+            Task {
+                defer { cancellationInFlight = false }
+                do { try await runtime.stopLocalRun(run, conversationID: owner.uuidString); retireSubmission?() }
+                catch { logger.recovery("stop_run", error: error, owner: owner.uuidString) }
+            }
+            return
+        }
         let hostConversationId = activeHostConversationId
         let webProvider = hostConversationId.flatMap { remoteSubmissionProviders[$0] } ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
         let remoteStore = container.conversationStore as? any ConversationRemoteTurnStore
@@ -839,7 +827,7 @@ public final class ChatManager: ObservableObject {
         var cancelledGeneration = activeGenerationId
 
         func retireObservation() {
-            remoteRunObserver.cancel(); remoteResumeTask?.cancel(); remoteStreamGeneration = nil; activeHostConversationId = nil
+            remoteRunObserver.cancel(); remoteStreamGeneration = nil; activeHostConversationId = nil
             activeGenerationId &+= 1; cancelledGeneration = activeGenerationId
             if let owner = committedAssistantOwner {
                 committedAssistantOwner = IOSCommittedAssistantOwner(conversationID: owner.conversationID, assistantMessageID: owner.assistantMessageID, generation: cancelledGeneration)
@@ -1028,18 +1016,6 @@ public final class ChatManager: ObservableObject {
         } catch {
             logger.log(.error, "ChatManager", "Failed to clear conversation", metadata: ["error": error.localizedDescription])
             throw error
-        }
-    }
-
-    public func getStateDescription() -> String {
-        switch processingState {
-        case .idle: return L10n.chatStateIdle
-        case .loadingLocalModel: return L10n.chatStateLoadingLocal
-        case .processingWithLocal: return L10n.chatStateProcessingLocal
-        case .processingWithCloud: return L10n.chatStateProcessingCloud
-        case .streaming(let progress): return String(format: L10n.chatStateStreamingFormat, Int(progress * 100))
-        case .error(let message): return String(format: L10n.chatStateErrorFormat, message)
-        case .completed: return L10n.chatStateCompleted
         }
     }
 

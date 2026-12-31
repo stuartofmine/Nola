@@ -9,7 +9,8 @@ data class ReadableExpertTemplateChoice(val id: String, val name: String, val bu
 @Serializable
 data class ReadableExpertTemplateCatalog(val revision: Long?, val templates: List<ReadableExpertTemplateChoice>)
 
-/** Names only. The authenticated native factory supplies the installation actor;
- * Core owns catalog parsing, real authorization time and ReadContent policy. */
+/** Names only, from Core. */
 internal fun AndroidApplicationRuntime.readableExpertTemplates(): ReadableExpertTemplateCatalog =
-    expertHostFactory.readableTemplates()
+    com.nola.core.NolaJson.Default.decodeFromJsonElement(executeQuery(buildJsonObject {
+        put("type", "agent_room"); put("command", buildJsonObject { put("type", "readable_templates") })
+    }))

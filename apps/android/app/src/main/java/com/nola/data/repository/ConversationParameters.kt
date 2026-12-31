@@ -46,19 +46,6 @@ internal fun readConversationParameters(stored: String?, model: ModelInfo): Mode
     return readParameterFields(fields, root["clientModelPresentation"]?.jsonObject?.get(key)?.jsonObject)
 }
 
-/** Core's expert defaults can contain sparse overrides (for example an exact effort).
- * Resolve those over the exact admitted profile, rather than discarding the entire
- * override when it lacks unrelated numeric controls. */
-internal fun readExpertConversationParameters(settings: JsonObject, model: ModelInfo, declared: JsonObject): ModelParameters {
-    val key = conversationParameterKey(model)
-    val overrides = (settings["modelOverrides"] as? JsonObject)?.get(key) as? JsonObject ?: JsonObject(emptyMap())
-    val defaults = NolaJson.Wire.encodeToJsonElement(ModelParameters.serializer(), ModelParameters()).jsonObject
-    val fields = JsonObject(defaults + declared + overrides)
-    val presentation=JsonObject(declared.filterKeys { it in setOf("customSystemPrompt","responseStyle","showThinking","enableRetrieval","streamOutput") } +
-        ((settings["clientModelPresentation"] as? JsonObject)?.get(key) as? JsonObject).orEmpty())
-    return checkNotNull(readParameterFields(fields, presentation))
-}
-
 internal fun readHostParameters(stored: String?): ModelParameters? {
     val root = stored?.let { Json.parseToJsonElement(it).jsonObject } ?: return null
     return readParameterFields(root["clientHostParameters"] as? JsonObject ?: return null,
@@ -79,7 +66,8 @@ private fun readParameterFields(fields: JsonObject, options: JsonObject?): Model
             ?.get("value")?.jsonPrimitive?.longOrNull,
         stopSequences = fields["stopSequences"]?.jsonPrimitive?.contentOrNull ?: "",
         reasoningTier = fields["reasoningTier"]?.jsonPrimitive?.contentOrNull,
-        reasoningPreference = fields["reasoningPreference"]?.jsonPrimitive?.contentOrNull,
+        // Core also names a budget by its tokens, for the Mac. Here the budgets have names.
+        reasoningPreference = fields["reasoningPreference"]?.jsonPrimitive?.contentOrNull?.takeIf { it.toLongOrNull() == null },
         maxContextTokens = context, maxCompletionTokens = output), options)
 }
 
@@ -111,6 +99,16 @@ internal fun writeConversationParameters(stored: String?, model: ModelInfo, valu
     options.putAll(parameterPresentation(value))
     clients[key] = JsonObject(options); root["clientModelPresentation"] = JsonObject(clients)
     return JsonObject(root).toString()
+}
+
+/** Only what the editor changed. The chat keeps following its model, or its Bot, in everything else. */
+internal fun changedConversationParameters(model: ModelInfo, value: ModelParameters, shown: ModelParameters?): JsonObject {
+    val key = conversationParameterKey(model)
+    fun changed(next: JsonObject, before: JsonObject?) = JsonObject(next.filter { (field, entry) -> before?.get(field) != entry })
+    return buildJsonObject {
+        putJsonObject("modelOverrides") { put(key, changed(parameterFields(value), shown?.let(::parameterFields))) }
+        putJsonObject("clientModelPresentation") { put(key, changed(parameterPresentation(value), shown?.let(::parameterPresentation))) }
+    }
 }
 
 private fun parameterPresentation(value: ModelParameters): JsonObject = buildJsonObject {

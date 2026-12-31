@@ -3,6 +3,7 @@
     import { api } from '../lib/api';
     import { inferReasoningFromModelId } from '../lib/corePresentationPolicy';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import SearchField from './SearchField.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import { workspaceDialog, workspaceUnloadScope } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -15,7 +16,6 @@
 
     const ownDialog = workspaceDialog();
     const acceptsWorkspaceUnload = workspaceUnloadScope();
-    const uses = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
     const executionFlags = [
         ['toolCalls', 'remote.execution.tool_calls'],
         ['imageInput', 'remote.execution.image_input'],
@@ -50,7 +50,6 @@
     let endpointId = $state(''), endpointName = $state(''), baseURL = $state(''), apiKey = $state('');
     let showApiKey = $state(false), wireProtocol = $state('chat_completions'), modelName = $state(''), displayName = $state('');
     let priority = $state(50), temperature = $state<number | null>(null), topP = $state<number | null>(null), topK = $state<number | null>(null);
-    let capabilities = $state<string[]>(['chat']);
     let executionCapabilities = $state(importExecutionCapabilities());
     let reasoningTouched = $state(false);
     let modelFromList = false;
@@ -142,7 +141,7 @@
     });
 
     const suggestedEndpointName = $derived(validEndpointURL(baseURL) ? new URL(baseURL.trim()).host : '');
-    const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
+    const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, executionCapabilities]);
     const dirty = $derived(opened && draftSnapshot() !== baseline);
     const activePreset = $derived(providerPresets.find(p => p.id !== 'custom' && p.endpoint === baseURL.trim() && p.wire === wireProtocol));
     const needsKey = $derived(!endpointId && !!activePreset?.requires_api_key && !apiKey.trim());
@@ -191,7 +190,6 @@
         if (apiKeyInvalid) return 'credential.invalidToken';
         if (!modelName.trim()) return 'remote.validation_model_id';
         if (duplicateModel) return 'remote.validation_duplicate_model';
-        if (!capabilities.some(v => v !== 'sensitive_data')) return 'remote.validation_capabilities';
         if (priorityInvalid) return 'remote.validation_priority';
         return null;
     });
@@ -206,7 +204,7 @@
         baseURL = endpoint?.baseURL ?? ''; apiKey = ''; showApiKey = false;
         wireProtocol = endpoint?.wireProtocol ?? 'chat_completions';
         modelName = initialModelName; modelFromList = false; displayName = ''; priority = 50;
-        temperature = null; topP = null; topK = null; capabilities = ['chat'];
+        temperature = null; topP = null; topK = null;
         executionCapabilities = importExecutionCapabilities();
         reasoningTouched = false;
         cancelRequests();
@@ -244,7 +242,7 @@
             id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
             order: profiles.filter(p => p.endpoint.id === endpoint.id).length,
-            capabilities: [...capabilities], executionCapabilities: { ...executionCapabilities }, reasoning: null,
+            capabilities: ['chat'], executionCapabilities: { ...executionCapabilities }, reasoning: null,
             parameters: { temperature, topP, topK, maxOutputTokens: 16384, presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' },
         };
         saving = true;
@@ -272,10 +270,10 @@
 
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog data-testid="model-create" use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
+<dialog class="form-dialog" data-testid="model-create" use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
     <form onsubmit={save} aria-busy={saving}>
-        <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
-        <div class="fields" inert={saving}>
+        <header class="dialog-head"><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
+        <div class="fields dialog-body" inert={saving}>
             {#if !endpointId}
                 {#if presetLoadFailed}
                     <div class="preset-error" role="status">
@@ -341,7 +339,7 @@
                 <div class="discovered-box" data-discovery-result>
                     <strong role="status">{t($locale, 'remote.discovery_count', { count: discoveredCatalog.length })}</strong>
                     {#if discoveredCatalog.length > 8}
-                        <input type="search" bind:value={discoverSearch} placeholder={t($locale, 'models.searchPlaceholder')} aria-label={t($locale, 'models.searchPlaceholder')} />
+                        <SearchField bind:value={discoverSearch} label={t($locale, 'models.searchPlaceholder')} />
                     {/if}
                     <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
                         {#each filteredDiscovered as item (item.model_id)}
@@ -358,10 +356,10 @@
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
                     <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
-                    <div class="uses"><span>{t($locale, 'remote.capabilities_hint')}</span>{#each uses as use}<label><input type="checkbox" value={use} bind:group={capabilities} />{t($locale, `remote.capability.${use}`)}</label>{/each}</div>
-                    <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
+                    <h3>{t($locale, 'remote.execution_capabilities_hint')}</h3>
+                    <div class="switch-rows">
                         {#each executionFlags as [key, labelKey]}
-                            <label><input type="checkbox" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
+                            <label><input type="checkbox" role="switch" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
                         {/each}
                     </div>
                     <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
@@ -384,32 +382,21 @@
                 </div>
             </details>
         </div>
+        <div class="dialog-foot">
         {#if submitError}<p class="validation-hint" role="alert">{submitError}</p>
         {:else if visibleError && opened}<p class="validation-hint" role="status">{t($locale, visibleError)}</p>{/if}
         <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
+        </div>
     </form>
 </dialog>
 <style>
-    dialog { overflow: hidden; padding: 0; }
-    dialog form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 36px); }
-    header, .actions, form > .validation-hint { flex: none; padding-inline: 20px; }
-    header {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        padding-block: 7px; border-bottom: 1px solid var(--row-divider);
-    }
-    header h2 { margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 8px 4px; }
     .close { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; margin-inline-end: -8px; border-color: transparent; background: transparent; box-shadow: none; }
     .close:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
-    .actions { padding-block: 12px; border-top: 1px solid var(--row-divider); }
     .actions button { min-height: 34px; }
-    .fields {
-        flex: 1 1 auto; min-height: 0; overflow: auto; display: grid;
-        grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
-        gap: 12px; padding: 16px 20px; scroll-padding-block: 16px; overscroll-behavior: contain;
-    }
+    .fields { grid-auto-rows: max-content; gap: 12px; }
     .endpoint-fields {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
-        padding: 14px; border-radius: var(--panel-radius); background: var(--group-bg);
     }
     .fields label { gap: 6px; font-size: var(--text-panel); }
     .endpoint-label { overflow-wrap: anywhere; }
@@ -432,7 +419,6 @@
     @media (min-width: 520px) {
         .fields label.step-group-label {
             grid-template-columns: minmax(0, 1fr) minmax(0, 54%); align-items: center;
-            background: var(--group-bg); border-radius: var(--field-radius); padding-inline: 14px 6px;
         }
         .fields .step-group-label select {
             border-color: transparent; background-color: transparent; box-shadow: none;
@@ -448,17 +434,12 @@
     .preset-chip[aria-pressed='true'] { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn,var(--on-primary)); font-weight: 600 }
     .preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn,var(--on-primary)) }
     .advanced-fields { display: grid; gap: 12px; padding-top: 10px }
-    .uses { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: var(--text-panel); }
-    .uses span { flex-basis: 100%; color: var(--content); }
-    .uses label { display: flex; align-items: center; gap: 5px }
-    .uses input { width: auto }
+    .advanced-fields h3 { margin: 0; font-size: var(--text-panel); font-weight: 500; }
     .muted { color: var(--muted); overflow-wrap: anywhere }
     @media (pointer: coarse), (max-width: 760px) {
         .fields :is(input:not([type="checkbox"]), select), .fields .step-group-label select, .actions button, .preset-chip { min-height: 44px; }
     }
     @media (max-width: 600px) {
-        header, .actions, .fields, form > .validation-hint { padding-inline: 16px; }
-        .endpoint-fields { padding: 12px; }
         .model-id-row { flex-direction: column; align-items: stretch }
         .model-id-row input { flex: none; width: 100% }
         .model-id-row button { white-space: normal; min-height: 42px }

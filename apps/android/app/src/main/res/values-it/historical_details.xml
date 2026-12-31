@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">Dettagli cronologici</string>
+    <string name="historical_unavailable">Il contenuto precedente non è disponibile o è cambiato. Riapri i dettagli.</string>
+    <string name="historical_limited">Alcuni campi originali non sono stati caricati perché questa vista ha un limite di dimensione.</string>
+    <string name="historical_field_deferred">Campo originale non caricato</string>
+    <string name="historical_reload">Ricarica / Riprova</string>
+</resources>

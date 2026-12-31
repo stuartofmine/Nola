@@ -117,8 +117,6 @@ data class ChatUiState(
     val compactionSourceRequest: Long = 0,
     val compactionSourceStatus: CompactionSourceStatus = CompactionSourceStatus.Idle,
     val conversationId: String? = null,
-    val unknownEffectRecovery: UnknownEffectRecoveryPresentation? = null,
-    val resolvingUnknownEffects: Boolean = false,
     val processingState: ProcessingState = ProcessingState.Idle,
     val hostGoalInProgress: Boolean = false,
     val executionTeardownPending: Boolean = false,
@@ -190,9 +188,6 @@ data class ChatUiState(
     val modelRetry: String? = null,
     val error: String? = null,
     val pendingCommandId: String? = null,
-    val pendingExpertHostAdmission: com.nola.data.local.AndroidPendingExpertAdmission? = null,
-    val expertHostConfirmationStatus: String? = null,
-    val checkingExpertHostAdmission: Boolean = false,
     val userQuestionQueue: List<V2UserQuestionPrompt> = emptyList(),
     val submittingUserQuestionId: String? = null,
     val v2UiSurfaces: List<JsonObject> = emptyList(),
@@ -292,6 +287,11 @@ internal val ChatUiState.queueTargetRunId: String?
         else -> ""
     }
 
+/** Reading a chat from the computer also keeps the composer busy, but there is nothing to stop then. */
+internal val ChatUiState.hasReplyToStop: Boolean
+    get() = processingState.isStreaming ||
+        processingState.isGenerating && (activeResponseId != null || queuedMessages.firstOrNull()?.hostSend == true)
+
 internal fun ChatUiState.beginAssistantTurn(
     responseId: String,
     startedAt: Long,
@@ -323,13 +323,10 @@ internal fun ChatUiState.beginAssistantTurn(
     error = null,
     queueErrorRes = null,
     pendingCommandId = null,
-    pendingExpertHostAdmission = null,
-    expertHostConfirmationStatus = null,
-    checkingExpertHostAdmission = false,
 )
 
-/** Goal rounds can be admitted by Core before the visible chat has an assistant placeholder. */
-internal fun ChatUiState.bindRecoveredAssistant(descriptor: com.nola.core.AndroidCanonicalTurnDescriptor): ChatUiState {
+/** The page may have no row yet for a reply that Core already writes. */
+internal fun ChatUiState.bindFollowedAssistant(descriptor: com.nola.core.AndroidCanonicalTurnDescriptor): ChatUiState {
     require(conversationId == descriptor.conversationId)
     val response = descriptor.assistantMessageId
     val restored = if (activeResponseId == response) this else {

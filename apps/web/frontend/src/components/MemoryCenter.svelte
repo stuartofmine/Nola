@@ -31,6 +31,8 @@
     let disposed = false;
     const actionLocked = $derived(loading || consolidating || removing || promoting || editing);
     const percent = $derived(new Intl.NumberFormat($locale, { style: 'percent', maximumFractionDigits: 0 }));
+    /** Nothing is kept yet. The page then shows how to start, and Core says when that changes. */
+    const unused = $derived(loaded && !records.length && !coreProfileItems.length && !readFailed);
     const visible = $derived(memoryView(records, query, $locale).filter(r => !selectedKind || r.kind === selectedKind));
     function edit(record: MemoryRecord | undefined, opener: HTMLElement) {
         if (actionLocked) return;
@@ -122,11 +124,14 @@
     {#if records.length || consolidating}
         <PageAction icon="sparkle" label={t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')} disabled={actionLocked || !loaded} onclick={() => void runConsolidate()} />
     {/if}
-    <PageAction primary label={t($locale, 'memoryCenter.create')} data-testid="memory-create" disabled={actionLocked || !loaded}
+    {#if !unused}{@render create()}{/if}
+{/snippet}
+{#snippet create()}
+    <PageAction primary labelled={unused} label={t($locale, 'memoryCenter.create')} data-testid="memory-create" disabled={actionLocked || !loaded}
         bind:element={createButton} onclick={() => { if (createButton) edit(undefined, createButton); }} />
 {/snippet}
 <section class="memory-center card" aria-busy={loading || promoting}>
-    {#if showHeading || !records.length}
+    {#if !unused && (showHeading || !records.length)}
         <header class="memory-header">
             {#if showHeading}
                 <div class="memory-heading"><h2>{t($locale, 'memoryCenter.title')}</h2><p>{t($locale, 'memoryCenter.hint')}</p></div>
@@ -173,7 +178,7 @@
             {#if (query.trim() || selectedKind) && records.length > 0}
                 <div class="empty-search"><p role="status">{t($locale, 'memoryCenter.empty')}</p><button type="button" onclick={() => { query = ''; selectedKind = ''; }}>{t($locale, 'memoryCenter.clearSearch')}</button></div>
             {:else if !readFailed && !coreProfileItems.length}
-                <InformationEmpty icon={conceptIcons.memory} title={t($locale, 'memoryCenter.noMemories')} />
+                <InformationEmpty page icon={conceptIcons.memory} title={t($locale, 'memoryCenter.noMemories')} detail={showHeading ? t($locale, 'memoryCenter.hint') : undefined}>{@render create()}</InformationEmpty>
             {/if}
         {/each}
         {#if visible.length > shown}<button type="button" onclick={() => (shown += pageSize)}>{t($locale, 'activity.loadMore')} ({shown} / {visible.length})</button>{/if}

@@ -11,29 +11,15 @@ struct MacHostPermissionCard: View {
     var allowAlways: (() -> Void)? = nil
     let deny: () -> Void
     let isResolving: Bool
-    let provideInstruction: @MainActor (String) async throws -> Void
     var availableHeight: CGFloat? = nil
     var queueCount: Int = 1
     @State private var actionHeight: CGFloat = 48
     @State private var showsDetails = false
-    @State private var showsInstruction = false
     @State private var copiedTarget = false
-    @State private var instructionComposer = MacPermissionInstructionComposer()
-
-    private var requestedFolder: URL? {
-        MacWorkspacePermissionPromptPolicy.requestedFolderURL(
-            toolName: request.toolName,
-            arguments: request.arguments,
-            isAuthorized: { url in
-                MacSecurityScopedBookmarkStore.shared.isAuthorizedWorkspace(url, conversationID: request.sessionID)
-            }
-        )
-    }
-
 
     private var words: AppleApprovalWords {
         AppleApprovalWords(tool: request.toolName, label: MacToolPresentationPolicy.displayTitle(for: request.toolName,
-            arguments: request.arguments, mcpDescriptorData: request.mcpDescriptorData),
+            arguments: request.arguments),
             reason: request.reason, arguments: request.arguments)
     }
 
@@ -69,9 +55,6 @@ struct MacHostPermissionCard: View {
             } else {
                 requestContent
             }
-            if !request.canApprove {
-                Text(String(localized: "host.permission.review_missing", table: "Chat")).foregroundStyle(.primary)
-            }
             VStack(spacing: 8) {
                 permissionActions
             }
@@ -79,7 +62,7 @@ struct MacHostPermissionCard: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionHeight = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.permission.actions")
-            .disabled(isResolving || instructionComposer.isSending)
+            .disabled(isResolving)
         }
         .padding(MacDesignTokens.Spacing.lg)
         .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
@@ -165,25 +148,14 @@ struct MacHostPermissionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            let command = AppleToolDisplayName.reviewedCommand(request.safeReviewText ?? request.arguments, tool: request.toolName)
-            let hasArguments = (request.safeReviewText == nil || request.summary != nil) && !request.arguments.isEmpty
+            let command = AppleToolDisplayName.reviewedCommand(request.arguments, tool: request.toolName)
+            let hasArguments = !request.arguments.isEmpty
             if let command {
                 ApplePermissionCommandReview(command: command, isHighRisk: isHighRisk, copied: $copiedTarget)
             } else if let summary = request.summary {
                 Text(verbatim: summary).font(.body).foregroundStyle(.primary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat.permission.summary")
-            } else if let review = request.safeReviewText {
-                Text(verbatim: review).font(.body.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let folder = requestedFolder {
-                Label(folder.path, systemImage: "folder")
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat.permission.folder.path")
-                Text(String(localized: "Authorize this exact folder. This does not approve file modifications."))
-                    .font(.subheadline).foregroundStyle(.primary)
             } else if let preview = primaryTargetPreview {
                 ApplePermissionTargetPreviewBox(
                     prefix: preview.prefix,
@@ -196,15 +168,6 @@ struct MacHostPermissionCard: View {
                 Text(verbatim: explanation)
                     .font(.body).foregroundStyle(.primary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            if !request.permissionInstructions.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(String(localized: "Guidance recorded. Explicit approval is still required.", table: "Chat"))
-                        .font(.body).foregroundStyle(.primary)
-                    ForEach(Array(request.permissionInstructions.enumerated()), id: \.offset) { _, record in
-                        Text(record.instruction).font(.body).textSelection(.enabled)
-                    }
-                }
             }
             if hasArguments {
                 DisclosureGroup(isExpanded: $showsDetails) {
@@ -227,34 +190,6 @@ struct MacHostPermissionCard: View {
                 .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "chat.permission.details", isPlain: true))
             }
 
-            if request.allowsIntervention {
-                DisclosureGroup(isExpanded: $showsInstruction) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(String(localized: "Guidance does not approve this operation or change its arguments.", table: "Chat"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        TextField(String(localized: "Add guidance", table: "Chat"), text: $instructionComposer.text, axis: .vertical)
-                            .lineLimit(2...5)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("chat.permission.guidance.input")
-                            .disabled(instructionComposer.isSending || isResolving)
-                        if let error = instructionComposer.error ?? instructionComposer.validationError(request: request) {
-                            Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
-                        }
-                        Button(String(localized: "Send guidance", table: "Chat")) {
-                            Task { await instructionComposer.submit(request: request, send: provideInstruction) }
-                        }
-                        .buttonStyle(MacActionButtonStyle())
-                        .accessibilityIdentifier("chat.permission.guidance.send")
-                        .disabled(isResolving || !instructionComposer.canSubmit(request: request))
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    Label(String(localized: "Add guidance", table: "Chat"), systemImage: "text.bubble")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "chat.permission.guidance.open", isPlain: true))
-            }
         }
     }
 
@@ -273,8 +208,9 @@ struct MacHostPermissionCard: View {
         return String(localized: "Always Allow", table: "Permissions")
     }
 
+    /// Commands of this kind for good, and this request for the conversation.
     @ViewBuilder
-    private var unifiedSessionAllowButton: some View {
+    private var longerApprovalButtons: some View {
         if hasSuggestedPrefix, let allowAlways {
             permissionActionPill(
                 title: alwaysAllowTitle,
@@ -284,17 +220,16 @@ struct MacHostPermissionCard: View {
                 action: allowAlways
             )
             .accessibilityIdentifier("chat.permission.allow-always")
-        } else {
-            permissionActionPill(
-                title: String(localized: "Allow in Conversation"),
-                symbol: "checkmark.shield",
-                isPrimary: false,
-                isDestructive: false,
-                action: allowConversation
-            )
-            .accessibilityIdentifier("chat.permission.allow-conversation")
-            .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
         }
+        permissionActionPill(
+            title: String(localized: "Allow in Conversation"),
+            symbol: "checkmark.shield",
+            isPrimary: false,
+            isDestructive: false,
+            action: allowConversation
+        )
+        .accessibilityIdentifier("chat.permission.allow-conversation")
+        .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
     }
 
     @ViewBuilder
@@ -319,9 +254,9 @@ struct MacHostPermissionCard: View {
                     Spacer(minLength: 8)
                     primaryApproveButton
                 }
-                if requestedFolder == nil, request.allowConversation {
+                if request.allowConversation {
                     HStack(spacing: 8) {
-                        unifiedSessionAllowButton
+                        longerApprovalButtons
                     }
                 }
             }
@@ -341,30 +276,20 @@ struct MacHostPermissionCard: View {
 
     @ViewBuilder
     private var primaryApproveButton: some View {
-        if requestedFolder != nil, request.allowConversation {
-            permissionActionPill(
-                title: String(localized: "Allow in Conversation"),
-                symbol: "checkmark.shield.fill",
-                isPrimary: true,
-                isDestructive: false,
-                action: allowConversation
-            )
-        } else {
-            permissionActionPill(
-                title: String(localized: "Allow Once"),
-                symbol: "checkmark",
-                isPrimary: true,
-                isDestructive: false,
-                action: allowOnce
-            )
-            .accessibilityIdentifier("chat.permission.allow-once")
-        }
+        permissionActionPill(
+            title: String(localized: "Allow Once"),
+            symbol: "checkmark",
+            isPrimary: true,
+            isDestructive: false,
+            action: allowOnce
+        )
+        .accessibilityIdentifier("chat.permission.allow-once")
     }
 
     @ViewBuilder
     private var approvalButtons: some View {
-        if requestedFolder == nil, request.allowConversation {
-            unifiedSessionAllowButton
+        if request.allowConversation {
+            longerApprovalButtons
         }
         primaryApproveButton
     }
@@ -382,7 +307,7 @@ struct MacHostPermissionCard: View {
             isPrimary: isPrimary,
             isDestructive: isDestructive,
             action: action
-        ).disabled(!isDestructive && !request.canApprove)
+        )
     }
 }
 

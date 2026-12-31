@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="intelligence_editor_save_failed">تعذّر تأكيد التغييرات. لا تزال مسودتك هنا. قبل المحاولة مجددًا، احتفظ بنسخة من تعديلاتك ثم أغلق هذا العنصر وأعد فتحه لمراجعة أحدث محتوى.</string>
+    <string name="intelligence_profile_load_failed">تعذّر تحميل أحدث البيانات. لم تتغيّر البيانات الموجودة. أعد المحاولة قبل إجراء تغييرات.</string>
+</resources>

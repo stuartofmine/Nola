@@ -269,7 +269,7 @@
     header button { margin-inline-end: -8px; }
     .quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
     form { position: relative; margin-top: 4px; }
-    textarea { width: 100%; min-height: 56px; padding: 8px 44px 8px 12px; border-radius: var(--radius-control); font-size: var(--text-detail); resize: none; field-sizing: content; max-height: 200px; }
+    textarea { width: 100%; min-height: 56px; padding-block: 8px; padding-inline: 12px 44px; border-radius: var(--radius-control); font-size: var(--text-detail); resize: none; field-sizing: content; max-height: 200px; }
     .send {
         position: absolute; inset-inline-end: 7px; bottom: 9px; display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0;
         border-radius: 50%; background: var(--primary-bg); color: var(--on-primary-btn);

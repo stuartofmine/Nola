@@ -134,7 +134,6 @@ final class MacRealModelE2ETests: XCTestCase {
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: appEnv,
-            authorizationResolver: { _ in true },
             activityStore: activityStore,
             completionNotifier: { _, _ in },
             dataSourceRegistry: registry,
@@ -170,14 +169,13 @@ final class MacRealModelE2ETests: XCTestCase {
         let bookmarkSuiteName = "com.gaojc.Nola.real-e2e-bookmarks.\(UUID().uuidString)"
         let bookmarkDefaults = try XCTUnwrap(UserDefaults(suiteName: bookmarkSuiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: bookmarkSuiteName) }
-        let bookmarkStore = MacSecurityScopedBookmarkStore(defaults: bookmarkDefaults)
 
         let workspaceModel = MacWorkspaceModel(
             canonicalRepository: repository,
             localAgentRuntime: agentRuntime,
             remoteHost: remoteHost,
             modelApplication: port,
-            bookmarkStore: bookmarkStore,
+            workspaceFolders: MacWorkspaceFolders(defaults: bookmarkDefaults),
             activityStore: activityStore,
             completionNotifier: { _, _, _ in },
             readinessIssue: { _ in nil }
@@ -300,7 +298,7 @@ final class MacRealModelE2ETests: XCTestCase {
                 }
             }
         }
-        let diagnostics = "msgs=\(workspaceModel.selectedMessages.count) \(repoDiag) kv=\(dbDiag.joined(separator: " | ")) activity=\(workspaceModel.activity.map { "\($0.title):\($0.detail):\($0.state)" }) subFail=\(String(describing: workspaceModel.localSubmissionFailure)) rec=\(String(describing: workspaceModel.localRunRecovery?.title)) recErr=\(String(describing: workspaceModel.localRecoveryError))"
+        let diagnostics = "msgs=\(workspaceModel.selectedMessages.count) \(repoDiag) kv=\(dbDiag.joined(separator: " | ")) activity=\(workspaceModel.activity.map { "\($0.title):\($0.detail):\($0.state)" }) subFail=\(String(describing: workspaceModel.localSubmissionFailure))"
         XCTAssertFalse(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Real model returned an empty reply (\(diagnostics))")
         XCTAssertTrue(replyText.contains(expectedMarker), "Expected real reply to contain \(expectedMarker), got: \(replyText.prefix(200)) (\(diagnostics))")
 
@@ -653,8 +651,7 @@ final class E2ENoOpRemoteHost: MacRemoteAgentRunning {
     func run(
         conversationID: String, submissionID: String, userMessageID: String,
         assistantMessageID: String, prompt: String, contextComponents: [MacCoreContextComponent],
-        modelID: String, modelProviderID: String?, modelIntent: MacRemoteModelIntent?,
-        memoryEnabled: Bool, executionBackend: String, externalSessionID: String?,
+        modelID: String, modelIntent: MacRemoteModelIntent?, memoryEnabled: Bool, executionBackend: String,
         submission: MacRemoteSubmissionControl
     ) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
         AsyncThrowingStream { $0.finish(throwing: Self.unsupported("run")) }

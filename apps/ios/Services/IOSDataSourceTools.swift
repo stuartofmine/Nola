@@ -24,7 +24,8 @@ struct IOSDataSourceTools {
     }
 
     let fetcher: URLFetcherService?
-    let disclosesToCloud: Bool
+    /// The name Core knows the model of this turn by.
+    let model: String?
 
     private func available(owner: String, runtime: IOSApplicationRuntime, includeCustom: Bool = true) throws -> [Tool] {
         guard UUID(uuidString: owner) != nil else { return [] }
@@ -41,8 +42,7 @@ struct IOSDataSourceTools {
     }
 
     private func selectedSources(_ fetcher: URLFetcherService, owner: String, runtime: IOSApplicationRuntime) throws -> [String: String] {
-        let selected = try runtime.resolveDataSources(conversationID: owner, nowMs: Int64(Date().timeIntervalSince1970 * 1_000),
-                                                      disclosesToCloud: disclosesToCloud)
+        let selected = try runtime.resolveDataSources(conversationID: owner, model: model)
         var sources: [String: String] = [:]
         for item in selected where item.enabled && (item.usable || item.shouldRefresh) {
             if let source = fetcher.sources.first(where: { $0.id.uuidString == item.sourceID }) {
@@ -101,7 +101,7 @@ struct IOSDataSourceTools {
                 if let id = query.sourceID, !id.isEmpty {
                     guard sources[id] != nil else { return unavailable }
                     let source = try await fetcher.canonicalQuerySource(id: id, conversationID: owner,
-                        disclosesToCloud: disclosesToCloud, offset: query.offset, limit: query.limit) {
+                        model: model, offset: query.offset, limit: query.limit) {
                             query.matches([$0.title, $0.notes])
                         }
                     used = source
@@ -122,12 +122,10 @@ struct IOSDataSourceTools {
                 guard try available(owner: owner, runtime: runtime, includeCustom: false).contains(tool) else { return unavailable }
             }
             try Task.checkCancellation()
-            if let used, let id = UUID(uuidString: owner) {
-                let current = try runtime.resolveDataSources(conversationID: owner,
-                    nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+            if let used {
+                let current = try runtime.resolveDataSources(conversationID: owner, model: model)
                 guard current.contains(used.selection) else { return unavailable }
-                fetcher?.recordUsage(URLDataSourceUsageRecord(sourceID: used.source.id, sourceTitle: used.source.name,
-                    consumer: "chat", purpose: "conversation_context", conversationID: id, disclosedToCloud: disclosesToCloud))
+                fetcher?.recordUsage(sourceIDs: [used.source.id.uuidString], conversationID: owner, model: model)
             }
             var output: [String: Any]
             if tool == .calendar {

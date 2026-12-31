@@ -220,6 +220,7 @@ public enum WebAgentStreamEvent {
     case v2UiSurface(AgentCoreJSONValue)
     case v2PermissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, preview: String, target: String, suggestedPrefix: String? = nil)
     case v2UserQuestion(requestID: String, question: String, options: [String])
+    case v2PermissionResolved(requestID: String)
     case v2UserQuestionResolved(requestID: String)
     case v2TurnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
     case error(String)
@@ -808,8 +809,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    private static func hostSettingsURL(baseURL: URL, modelsOnly: Bool) -> URL {
-        AppleRemoteHostURL.hostSettingsURL(baseURL: baseURL, useMobilePrefix: false, modelsOnly: modelsOnly)
+    private static func hostSettingsURL(baseURL: URL) -> URL {
+        AppleRemoteHostURL.hostSettingsURL(baseURL: baseURL, useMobilePrefix: false, modelsOnly: false)
     }
 
     public static func fetchHostAgentSettings(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, modelsOnly: Bool = false, expectedHostID: String? = nil) async throws -> HostAgentSettings {
@@ -1902,30 +1903,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return receipt
     }
 
-    func resumeObservedRun(_ run: IOSRunObservation) -> AsyncThrowingStream<WebAgentStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    guard let host = config.expectedHostId, run.client_id == config.clientId,
-                          run.recovery == "resume_required", run.worker.state == "absent",
-                          MobileHostTransportPolicy.allows(config.baseURL) else {
-                        throw IOSApplicationRuntimeError.rejected("Resume requires an exact recoverable paired Host Run")
-                    }
-                    try run.validate(conversation: run.conversation_id, client: config.clientId, previous: nil)
-                    let request = try AppleRemoteHostHTTP.makeRequest(
-                        url: endpoint().url(path: "chat/conversations/\(run.conversation_id)/messages"), method: "POST",
-                        token: config.token, clientName: "nola-ios", timeout: 60, accept: "text/event-stream",
-                        jsonBody: ["conversation_id": run.conversation_id, "expected_run_id": run.run_id, "expected_host_id": host, "client_id": config.clientId],
-                        encryptBody: true, clearAuthorizationHeader: true
-                    )
-                    try await sendStream(request, continuation: continuation)
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     func sameExpertConnection(as other: WebAgentProvider) -> Bool { config == other.config }
 
     func expertRooms(command: AgentCoreJSONValue, expectedEpoch: String?) async throws -> AppleExpertRoomHostResponse<AgentCoreJSONValue> {
@@ -2035,8 +2012,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 throw IOSApplicationRuntimeError.rejected("Previous submission belongs to a different source or parent")
             }
         }
-        payload = try await prepareHostToolPlan(payload, sourceRunID: previous?.submission_id,
-            sourceAssistantMessageID: previous?.assistant_message_id)
+        try Self.checkQueuedCommand(payload)
         struct Query: Encodable { let operation = "prepare"; let identity: IOSRemoteSubmissionIdentity; let request: AgentCoreJSONValue }
         nonisolated struct Prepared: Decodable, Sendable { let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
         let prepared: Prepared = try await pairedReadRequest(Query(identity: identity,
@@ -2084,9 +2060,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private func validateStreamResponse(_ response: HTTPURLResponse, body: Data) throws {
         if response.statusCode == 409 {
-            if let detail = try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token),
-               detail["code"] as? String == IOSStaleQueuedMessage.code {
-                throw IOSStaleQueuedMessage()
+            switch (try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token))?["code"] as? String {
+            case IOSStaleQueuedMessage.code: throw IOSStaleQueuedMessage()
+            case IOSStaleMessageEdit.code: throw IOSStaleMessageEdit()
+            default: break
             }
             throw IOSRunObservationTransportError.http(409)
         }
@@ -2117,10 +2094,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         AppleRemoteHostURL.isLoopbackHost(host.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
     }
 
-    private func hostModelSettings(modelsOnly: Bool = false) async throws -> [String: Any] {
+    private func hostModelSettings() async throws -> [String: Any] {
         guard MobileHostTransportPolicy.allows(config.baseURL) else { throw IOSApplicationRuntimeError.rejected("Host transport is not permitted") }
         let request = try AppleRemoteHostHTTP.makeRequest(
-            url: Self.hostSettingsURL(baseURL: config.baseURL, modelsOnly: modelsOnly),
+            url: Self.hostSettingsURL(baseURL: config.baseURL),
             method: "GET", token: config.token, clientName: "nola-ios", timeout: 15, mobileCryptoHeader: false, clearAuthorizationHeader: true
         )
         let (data, response) = try await sendData(request)
@@ -2141,76 +2118,20 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    func prepareHostToolPlan(_ original: [String: Any], sourceRunID: String? = nil,
-                             sourceAssistantMessageID: String? = nil) async throws -> [String: Any] {
-        if let commandID = original["queued_user_command_id"] as? String {
-            guard !commandID.isEmpty, commandID.utf8.count <= 128,
-                  commandID.trimmingCharacters(in: .whitespacesAndNewlines) == commandID,
-                  !commandID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-                  original["submission_id"] as? String == commandID,
-                  original["user_message_id"] as? String == "ui:\(commandID):user",
-                  original["assistant_message_id"] as? String == "\(commandID):assistant",
-                  (original["execution_backend"] as? String ?? "nola") == "nola",
-                  (original["external_session_id"] as? String ?? "").isEmpty else {
-                throw IOSApplicationRuntimeError.rejected("Invalid queued UI command identity")
-            }
+    /// The computer resolves the model, the tools and the history itself when the message arrives. Only the identity of a
+    /// queued command has to be right before anything is sent.
+    static func checkQueuedCommand(_ payload: [String: Any]) throws {
+        guard let commandID = payload["queued_user_command_id"] as? String else { return }
+        guard !commandID.isEmpty, commandID.utf8.count <= 128,
+              commandID.trimmingCharacters(in: .whitespacesAndNewlines) == commandID,
+              !commandID.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              payload["submission_id"] as? String == commandID,
+              payload["user_message_id"] as? String == "ui:\(commandID):user",
+              payload["assistant_message_id"] as? String == "\(commandID):assistant",
+              (payload["execution_backend"] as? String ?? "nola") == "nola",
+              (payload["external_session_id"] as? String ?? "").isEmpty else {
+            throw IOSApplicationRuntimeError.rejected("Invalid queued UI command identity")
         }
-        guard let host = config.expectedHostId, let sessionID = original["conversationId"] as? String,
-              !sessionID.isEmpty, original["tool_plan_ref"] == nil else {
-            throw IOSApplicationRuntimeError.rejected("Tool plan requires an unbound paired conversation")
-        }
-        guard (sourceRunID == nil) == (sourceAssistantMessageID == nil),
-              original["expected_configuration_revision"] == nil else {
-            throw IOSApplicationRuntimeError.rejected("Submission frontier is already frozen or its source witness is incomplete")
-        }
-        struct FrontierQuery: Encodable {
-            let expected_host_id: String
-            let client_id: String
-            let conversation_id: String
-            let expected_run_id: String?
-            let assistant_message_id: String?
-        }
-        let frontier: AppleSubmissionFrontier = try await pairedReadRequest(FrontierQuery(
-            expected_host_id: host, client_id: config.clientId, conversation_id: sessionID,
-            expected_run_id: sourceRunID, assistant_message_id: sourceAssistantMessageID),
-            path: "chat/conversations/\(sessionID)/configuration")
-        try frontier.validate(host: host, client: config.clientId, conversation: sessionID,
-            observedParent: original["expected_parent_message_id"] as? String)
-        // Only fresh requests enter this path. Bound/unknown submissions replay
-        // their exact durable payload and honor any explicit conversation model override.
-        let frozenSelection: AppleRemoteHostModelCatalog.EffectiveSelection?
-        if (original["execution_backend"] as? String ?? "nola") == "nola" {
-            guard original["model_intent"] == nil else {
-                throw IOSApplicationRuntimeError.rejected("Model intent is already frozen")
-            }
-            let requestedModelID = (original["selectedModelId"] as? String)
-                ?? (original["modelId"] as? String)
-                ?? frontier.selected_model_id
-            frozenSelection = try AppleRemoteHostModelCatalog.freezeEffective(
-                selectedModelID: requestedModelID,
-                settings: await hostModelSettings(modelsOnly: true),
-                expectedHostID: host
-            )
-        } else { frozenSelection = nil }
-        struct Query: Encodable { let expected_host_id: String; let client_id: String; let session_id: String }
-        let plan: IOSRemoteHostToolPlan = try await pairedReadRequest(
-            Query(expected_host_id: host, client_id: config.clientId, session_id: sessionID), path: "agent/tool-plan/prepare")
-        var payload = original
-        payload["expected_configuration_revision"] = frontier.configuration_revision.map { $0 as Any } ?? NSNull()
-        payload["expected_parent_message_id"] = frontier.parent_message_id.map { $0 as Any } ?? NSNull()
-        if let frozenSelection {
-            switch frozenSelection {
-            case .intent(let frozenModel):
-                try AppleRemoteHostModelCatalog.validateUnchanged(frozenModel, settings: await hostModelSettings(modelsOnly: true))
-                // Prompt voice is independent of the model's reasoning tier.
-                payload["model_intent"] = try frozenModel.payload(tier: "balanced")
-            case .localModelID(let localID):
-                payload["selectedModelSource"] = "local"
-                payload["modelId"] = localID
-            }
-        }
-        payload["tool_plan_ref"] = try plan.validatedReference(hostID: host, clientID: config.clientId, sessionID: sessionID)
-        return payload
     }
 
     public func makeHostAgentPayload(input: ModelInput) -> [String: Any] {
@@ -2355,6 +2276,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             case .permissionRequested(let requestID, let tool, let reason, let allowSessionGrant, _, let preview, let target, let suggestedPrefix):
                 return .v2PermissionRequested(requestID: requestID, tool: tool, reason: reason, allowSessionGrant: allowSessionGrant, preview: preview, target: target, suggestedPrefix: suggestedPrefix)
             case .userQuestion(let requestID, let question, let options): return .v2UserQuestion(requestID: requestID, question: question, options: options)
+            case .permissionResolved(let requestID): return .v2PermissionResolved(requestID: requestID)
             case .userQuestionResolved(let requestID): return .v2UserQuestionResolved(requestID: requestID)
             case .turnCompleted(let sessionID, let finalText, let cancelled, let incomplete):
                 return .v2TurnCompleted(sessionID: sessionID, finalText: finalText, cancelled: cancelled, incomplete: incomplete)
@@ -2367,7 +2289,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 return .error("Agent Host protocol violation: malformed Core task projection")
             }
             return .coreTaskUpdated(envelope)
-        case "core_skill_runtime_updated", "core_capabilities_activated", "status_notice", "permission_resolved", "expert_reply":
+        case "core_skill_runtime_updated", "core_capabilities_activated", "status_notice", "expert_reply":
             return nil
         case "core_permission_projection_updated":
             guard let p = object["permission_projection"], JSONSerialization.isValidJSONObject(p),

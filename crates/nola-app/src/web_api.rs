@@ -115,21 +115,6 @@ pub fn effective_conversation_permission_profile(store: &Store, conversation_id:
     nola_types::PermissionProfile::parse_strict(&raw).unwrap_or(nola_types::PermissionProfile::WorkspaceAuto)
 }
 
-/// Persist an "Always allow" (`allow_always`) rule into KV `"permission_rules"`:
-/// - For sandbox escalation (`require_escalated` / sandbox-failure escalation):
-///   - Under `PermissionProfile::Cautious`: strictly refused (never persisted).
-///   - Under `WorkspaceAuto` / `AllowAll`: persists a clean workspace-scoped
-///     `sandbox_escalate:<canonical_workspace>` rule (still subject to sensitive/dangerous guards).
-/// - For non-escalation `bash`/`pty_exec`: persists a safe non-chaining `bash_prefix:<prefix>` rule
-///   when `suggest_command_prefix` returns `Some`, or a short single-line `exact:` rule (<= 240
-///   chars) — never polluting `permission_rules` with multi-line/kilobyte scripts.
-/// - For other tools: persists a narrow single-target resource rule.
-/// - Strictly refuses to persist rules for sensitive paths, protected workspace metadata,
-///   dangerous commands, or wildcard/unscoped targets.
-pub fn persist_always_allow_rule(store: &Store, workspace: &Path, tool_name: &str, args: &Value) {
-    persist_always_allow_rule_with_context(store, workspace, tool_name, args, "", nola_types::PermissionProfile::WorkspaceAuto);
-}
-
 pub fn persist_always_allow_rule_with_context(
     store: &Store,
     workspace: &Path,
@@ -148,7 +133,7 @@ pub fn persist_always_allow_rule_with_context(
         { return; }
         if is_sandbox_escalation {
             if profile == nola_types::PermissionProfile::Cautious { return; }
-            ("bash".to_string(), nola_engine::sandbox_escalate_resource_pattern(workspace))
+            ("bash".to_string(), nola_engine::sandbox_escalate_command_pattern(cmd, workspace))
         } else if let Some(prefix) = nola_engine::policy::suggest_command_prefix(cmd) {
             ("bash".to_string(), format!("bash_prefix:{prefix}"))
         } else if !cmd.contains('\n') && !cmd.contains('\r') && cmd.chars().count() <= 240 {
@@ -502,7 +487,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
         let base = routes.entry(key).or_insert_with(|| selections.budget_route(store, cfg, Some(&row), None));
         let mut route = base.as_ref().map(std::borrow::Cow::Borrowed);
         if let (Some(route), Some(settings)) = (&mut route, settings) {
-            selections.apply_limits(store, route.to_mut(), Some(settings));
+            selections.apply_overrides(store, route.to_mut(), Some(settings));
         }
         with_usage(store, s, header, history, route.as_deref(), auto_compact_percent, Some(head))
     }).collect()
@@ -1419,7 +1404,7 @@ pub fn validate_host_shared_root_candidate(candidate: &str) -> Result<PathBuf, (
     let trimmed = candidate.trim();
     if trimmed.is_empty() { return Err(("invalid_workspace_path", "Workspace path cannot be empty.".into())); }
     let expanded = expand_tilde_path(trimmed);
-    let canon = std::fs::canonicalize(&expanded).map_err(|_| { ("workspace_not_found", format!("Directory does not exist: {trimmed}")) })?;
+    let canon = nola_tools::canonicalize_clean(&expanded).map_err(|_| { ("workspace_not_found", format!("Directory does not exist: {trimmed}")) })?;
     if !canon.is_dir() { return Err(("invalid_workspace_path", format!("Path is not a directory: {}", canon.display()))); }
     if is_sensitive_workspace_dir(&canon) {
         return Err(("sensitive_workspace_path", "Sensitive or internal Nola directories cannot be shared.".into()));
@@ -1870,6 +1855,10 @@ fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Va
     if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
     if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
     if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
+    if let Some(p) = m.presence_penalty { params.insert("presencePenalty".into(), json!(p)); }
+    if let Some(p) = m.frequency_penalty { params.insert("frequencyPenalty".into(), json!(p)); }
+    if let Some(s) = m.seed { params.insert("seed".into(), json!(s)); }
+    if let Some(s) = &m.stop_sequences { params.insert("stopSequences".into(), json!(s)); }
     if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
     if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
     if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
@@ -1896,7 +1885,8 @@ pub(crate) fn project_connection_model_profile(
     let capabilities = vec!["chat".to_string()];
     let exec_caps = json!({
         "toolCalls": caps.tool_calls, "imageInput": caps.image_input, "reasoning": caps.reasoning,
-        "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto"
+        "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": caps.sampling_requires_no_reasoning,
+        "chatOutputTokenField": caps.chat_output_token_field.map_or(json!("auto"), |field| json!(field))
     });
     let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
@@ -2009,7 +1999,7 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         // The catalog entry owns limits and sampling; the saved draft keeps the rest.
         if let Some(m) = cfg.llm.connections.iter().find(|c| c.id == ep_id).and_then(|c| c.models.iter().find(|m| m.id == model_name)) {
             let mut params = p["parameters"].as_object().cloned().unwrap_or_default();
-            for key in ["maxContextLength", "compactThresholdTokens", "maxOutputTokens", "temperature", "topP", "topK"] { params.remove(key); }
+            for (key, ..) in crate::model_control::profiles::OWNED_PARAMETERS { params.remove(key); }
             params.extend(entry_parameters(m));
             p["parameters"] = Value::Object(params);
         }

@@ -4,7 +4,6 @@
 
 import Foundation
 import Darwin
-import CryptoKit
 import Observation
 import UniformTypeIdentifiers
 
@@ -23,37 +22,18 @@ nonisolated enum MacPlanModePolicy {
             source: .init(platform: "macos", title: String(localized: "Plan mode"))
         )
     }
-
-    static var contextComponentPayload: [String: Any] {
-        [
-            "kind": contextComponentKind,
-            "id": contextComponentID,
-            "content": "",
-            "source": [
-                "platform": "macos",
-                "title": String(localized: "Plan mode"),
-            ],
-        ]
-    }
 }
 
+/// What one run needs from this app. Core knows the chat itself: its permissions, folder rules, Skills and MCP servers.
 nonisolated struct MacLocalAgentRunRequest: Sendable {
     let conversationID: String
-    var editedResendOperationID: String? = nil
-    var editedResendModel: AppleFrozenResendModel<MacCanonicalJSONValue>? = nil
     var goalControl: AppleGoalControl?
     var goalWakeID: String?
-    var goalExecutionID: String? {
-        if let goalWakeID { return goalWakeID }
-        guard let goalControl else { return nil }
-        return goalControl.action == .start ? "goal-\(goalControl.operationId)" : goalControl.expectedGoalId
-    }
+    var isGoalRequest: Bool { goalControl != nil || goalWakeID != nil }
     let submissionID: String
     let queuedUserCommandID: String?
     let userMessageID: String
     let assistantMessageID: String
-    let expectedConfigurationRevision: Int64?
-    let expectedParentMessageID: String?
     let prompt: String
     let contextComponents: [MacCoreContextComponent]
     let projectURL: URL
@@ -61,167 +41,69 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     let modelID: String?
     /// Canonical profile identity, never the upstream model name.
     let modelProfileID: String?
-    let modelProfileRevision: Int64?
     let siwcProfile: MacSiwcProfileSelection?
     let localModelEndpoint: MacMLXOpenAIService.Endpoint?
-    let modelProviderID: String?
     let endpoint: String?
     let apiKey: String?
     let contextWindowTokens: Int?
-    let maxModelIterations: Int
-    let modelPurpose: MacRemoteModelCapability?
     let modelTestMode: Bool
-    let modelFallbacks: [MacRemoteModelFallback]
     let reasoningConfiguration: MacReasoningConfiguration?
     let reasoningPreference: String
     let reasoningTier: String?
     let modelParameters: ModelParameters?
     let modelExecutionCapabilities: MacModelExecutionCapabilities?
     let wireProtocol: MacModelWireProtocol?
-    let samplingOverride: Bool
-    let visionInput: Bool
     let executionBackend: String
-    let externalSessionID: String?
-    let inputOrigin: String
-    let memoryEnabled: Bool
-    let permissionMode: ApplePermissionMode
+    /// Nil leaves the decision to the setting that Core keeps.
+    let memoryEnabled: Bool?
+    /// Only for a run outside a saved chat. Otherwise the chat has its own mode in Core.
+    let permissionMode: ApplePermissionMode?
     let isPlanMode: Bool
-    let databaseURLOverride: URL?
     let appEnvironment: MacAppEnvironment
-    let applicationPort: MacApplicationPort?
-    var allowedDirectoryArguments: [String]
-    let authorizedWorkspaceURLs: [URL]
-    var skillDirectoryArguments: [String]
-    let activeSkillDescriptors: [MacBuiltInSkillDescriptor]
-    let activeSkillIDs: [String]
-    let activeExternalSkillDirectories: [URL]
-    let activeMCPServerConfigurationData: Data?
+    let applicationPort: MacApplicationPort
     var submissionTicket: MacRunSubmissionTicket?
     var submissionAccepted: (@MainActor @Sendable () async -> Void)?
-    /// Admission-only material. The canonical checkpoint owns loaded context on resume.
-    var automationAdmission: MacAutomationHostAdmission?
+    var automationLease: MacAutomationExecutionLease?
 
     init(
         conversationID: String, submissionID: String = UUID().uuidString, queuedUserCommandID: String? = nil,
         userMessageID: String = UUID().uuidString, assistantMessageID: String? = nil,
-        expectedConfigurationRevision: Int64? = nil, expectedParentMessageID: String? = nil,
-        prompt: String, contextComponents: [MacCoreContextComponent] = [], projectURL: URL,
-        attachmentURLs: [URL], authorizedWorkspaceURLs: [URL] = [], modelID: String? = nil,
-        modelProfileID: String? = nil, modelProfileRevision: Int64? = nil, siwcProfile: MacSiwcProfileSelection? = nil,
-        localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil, modelProviderID: String? = nil,
-        endpoint: String? = nil, apiKey: String? = nil, contextWindowTokens: Int? = nil,
-        maxModelIterations: Int = 0, modelPurpose: MacRemoteModelCapability? = nil, modelTestMode: Bool = false,
-        modelFallbacks: [MacRemoteModelFallback] = [], reasoningConfiguration: MacReasoningConfiguration? = nil,
+        prompt: String, contextComponents: [MacCoreContextComponent] = [], projectURL: URL, attachmentURLs: [URL] = [],
+        modelID: String? = nil, modelProfileID: String? = nil, siwcProfile: MacSiwcProfileSelection? = nil,
+        localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil, endpoint: String? = nil, apiKey: String? = nil,
+        contextWindowTokens: Int? = nil, modelTestMode: Bool = false, reasoningConfiguration: MacReasoningConfiguration? = nil,
         reasoningPreference: String = "automatic", reasoningTier: String? = nil, modelParameters: ModelParameters? = nil,
         modelExecutionCapabilities: MacModelExecutionCapabilities? = nil, wireProtocol: MacModelWireProtocol? = nil,
-        samplingOverride: Bool = false, executionBackend: String = "nola", externalSessionID: String? = nil,
-        inputOrigin: String = "interactive_user", memoryEnabled: Bool = false,
-        permissionMode: ApplePermissionMode = .workspaceAuto, isPlanMode: Bool = false,
-        databaseURLOverride: URL? = nil, appEnvironment: MacAppEnvironment = .shared,
-        applicationPort: MacApplicationPort? = .shared, submissionTicket: MacRunSubmissionTicket? = nil,
-        submissionAccepted: (@MainActor @Sendable () async -> Void)? = nil
-    ) throws {
-        self.conversationID = conversationID; self.automationAdmission = nil; self.submissionTicket = submissionTicket
-        self.submissionAccepted = submissionAccepted; self.queuedUserCommandID = queuedUserCommandID
-        self.submissionID = submissionID; self.userMessageID = userMessageID
-        self.expectedConfigurationRevision = expectedConfigurationRevision; self.expectedParentMessageID = expectedParentMessageID
-        let canonicalAssistantMessageID = "\(submissionID):assistant"
-        let automationPrefix = "automation-submission-"
-        let automationKey = submissionID.dropFirst(automationPrefix.count)
-        let matchesLegacyAutomationIdentity = inputOrigin == "scheduled_action" && submissionID.hasPrefix(automationPrefix)
-            && automationKey.utf8.count == 64 && automationKey.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-            && conversationID == "automation-\(automationKey)" && assistantMessageID == "automation-assistant-\(automationKey)"
-        let matchesCanonicalAutomationIdentity: Bool = {
-            guard inputOrigin == "scheduled_action",
-                  submissionID.hasPrefix("automation:"),
-                  submissionID.hasSuffix(":submission") else { return false }
-            let occID = submissionID.dropFirst("automation:".count).dropLast(":submission".count)
-            return !occID.isEmpty
-                && conversationID == "automation:\(occID):conversation"
-                && assistantMessageID == "automation:\(occID):assistant"
-        }()
-        let matchesAutomationIdentity = matchesCanonicalAutomationIdentity || matchesLegacyAutomationIdentity
-        if let assistantMessageID, assistantMessageID != canonicalAssistantMessageID, !matchesAutomationIdentity {
-            throw MacLocalAgentContractError.assistantMessageIdentityMismatch(expected: canonicalAssistantMessageID, actual: assistantMessageID)
-        }
-        self.assistantMessageID = assistantMessageID ?? canonicalAssistantMessageID
-        self.prompt = prompt; self.contextComponents = contextComponents; self.projectURL = projectURL
-        self.authorizedWorkspaceURLs = authorizedWorkspaceURLs; self.attachmentURLs = attachmentURLs
-        self.modelID = modelID; self.modelProfileID = modelProfileID; self.modelProfileRevision = modelProfileRevision
-        self.siwcProfile = siwcProfile; self.localModelEndpoint = localModelEndpoint; self.modelProviderID = modelProviderID
-        self.endpoint = endpoint; self.apiKey = apiKey; self.contextWindowTokens = contextWindowTokens
-        self.maxModelIterations = max(0, maxModelIterations); self.modelPurpose = modelPurpose
-        self.modelTestMode = modelTestMode; self.modelFallbacks = modelFallbacks
+        executionBackend: String = "nola", memoryEnabled: Bool? = nil, permissionMode: ApplePermissionMode? = nil,
+        isPlanMode: Bool = false, appEnvironment: MacAppEnvironment = .shared, applicationPort: MacApplicationPort = .shared,
+        submissionTicket: MacRunSubmissionTicket? = nil, submissionAccepted: (@MainActor @Sendable () async -> Void)? = nil
+    ) {
+        self.conversationID = conversationID; self.submissionID = submissionID
+        self.queuedUserCommandID = queuedUserCommandID; self.userMessageID = userMessageID
+        self.assistantMessageID = assistantMessageID ?? "\(submissionID):assistant"
+        self.prompt = prompt; self.contextComponents = contextComponents
+        self.projectURL = projectURL; self.attachmentURLs = attachmentURLs
+        self.modelID = modelID; self.modelProfileID = modelProfileID; self.siwcProfile = siwcProfile
+        self.localModelEndpoint = localModelEndpoint; self.endpoint = endpoint; self.apiKey = apiKey
+        self.contextWindowTokens = contextWindowTokens; self.modelTestMode = modelTestMode
         self.reasoningConfiguration = reasoningConfiguration; self.reasoningPreference = reasoningPreference
         self.reasoningTier = reasoningTier; self.modelParameters = modelParameters
         self.modelExecutionCapabilities = modelExecutionCapabilities; self.wireProtocol = wireProtocol
-        self.samplingOverride = samplingOverride; self.visionInput = true
-        self.executionBackend = executionBackend; self.externalSessionID = externalSessionID
-        self.inputOrigin = inputOrigin; self.memoryEnabled = memoryEnabled; self.permissionMode = permissionMode
-        self.isPlanMode = isPlanMode; self.databaseURLOverride = databaseURLOverride
+        self.executionBackend = executionBackend; self.memoryEnabled = memoryEnabled
+        self.permissionMode = permissionMode; self.isPlanMode = isPlanMode
         self.appEnvironment = appEnvironment; self.applicationPort = applicationPort
-        let skillOverridesRootURL = appEnvironment.configDirectory.appendingPathComponent("built-in-skill-overrides", isDirectory: true)
-        let skillRegistryStore = applicationPort ?? .shared
-        let activeExternalSkillDirectories = modelTestMode ? [] : MacLocalSkillActivationStore.activeSkillDirectories(
-            workspaceURL: projectURL, globalSkillsURL: appEnvironment.skillsDirectory, store: applicationPort)
-        self.activeExternalSkillDirectories = activeExternalSkillDirectories
-        if !modelTestMode { try MacBuiltInSkillRegistry.synchronizeCatalog(overridesRootURL: skillOverridesRootURL, store: skillRegistryStore) }
-        let skills = modelTestMode ? [] : try skillRegistryStore.listSkills()
-        let activeSkills = modelTestMode ? [] : try MacBuiltInSkillRegistry.activeDescriptors(store: skillRegistryStore, skills: skills)
-        self.activeSkillDescriptors = activeSkills
-        self.allowedDirectoryArguments = MacBuiltInSkillRegistry.allowedDirectoryArguments(projectURL: projectURL, activeSkills: activeSkills)
-            + (authorizedWorkspaceURLs + activeExternalSkillDirectories).flatMap { ["--allow-dir", $0.path] }
-        let builtInSkillArguments = MacBuiltInSkillRegistry.skillDirectoryArguments(activeSkills: activeSkills)
-        let installedSkillIDs = skills.filter { $0.gitHubSourceURL != nil && $0.enabled }.map(\.id).sorted()
-        self.activeSkillIDs = activeSkills.map { $0.id.rawValue } + installedSkillIDs
-        let externalSkillArguments = activeExternalSkillDirectories.flatMap { ["--skill-dir", $0.path] }
-            + installedSkillIDs.flatMap { ["--github-skill", $0] }
-        let enabledSkillArguments = builtInSkillArguments == ["--no-skills"] ? externalSkillArguments : builtInSkillArguments + externalSkillArguments
-        self.skillDirectoryArguments = enabledSkillArguments.isEmpty ? ["--no-skills"] : enabledSkillArguments
-        self.activeMCPServerConfigurationData = modelTestMode ? nil : MacLocalMCPActivationStore.activeServerConfigurationData(workspaceURL: projectURL, store: applicationPort)
+        self.submissionTicket = submissionTicket; self.submissionAccepted = submissionAccepted
     }
 }
 
 nonisolated enum MacLocalAgentContractError: LocalizedError, Equatable, Sendable {
-    case assistantMessageIdentityMismatch(expected: String, actual: String)
     case visibleAssistantIdentityMismatch(canonicalID: String, expected: String, actual: String)
 
     var errorDescription: String? {
         switch self {
-        case let .assistantMessageIdentityMismatch(expected, actual):
-            return "Agent Host contract violation: assistant_message_id must be \(expected), received \(actual)."
         case let .visibleAssistantIdentityMismatch(canonicalID, expected, actual):
             return "UI identity contract violation for \(canonicalID): expected \(expected), received \(actual)."
         }
-    }
-}
-
-/// Orders the user-visible stream independently of transport write timing.
-/// Core terminal state is authoritative, but it must be delivered after every
-/// already-produced Part/Trace frame so clients cannot finalize an empty turn.
-nonisolated struct MacAgentHostEventDrainBuffer {
-    private var terminal: MacLocalAgentEvent?
-
-    static func isTerminal(_ event: MacLocalAgentEvent) -> Bool {
-        switch event.kind {
-        case .finished, .failed, .cancelled:
-            return true
-        default:
-            return false
-        }
-    }
-
-    mutating func receive(_ event: MacLocalAgentEvent) -> MacLocalAgentEvent? {
-        guard Self.isTerminal(event) else { return event }
-        if terminal == nil || event.coreTurnTerminal != nil {
-            terminal = event
-        }
-        return nil
-    }
-
-    mutating func finish() -> MacLocalAgentEvent? {
-        defer { terminal = nil }
-        return terminal
     }
 }
 
@@ -437,6 +319,7 @@ nonisolated enum MacV2StreamEvent: Sendable, Equatable {
     case expertReply(expertName: String, content: String)
     case permissionRequested(requestID: String, tool: String, reason: String, argumentsJSON: String)
     case userQuestion(requestID: String, question: String, options: [String])
+    case permissionResolved(requestID: String)
     case userQuestionResolved(requestID: String)
     case turnCompleted(sessionID: String, finalText: String, cancelled: Bool = false, incomplete: Bool = false)
     case turnFailed(message: String)
@@ -467,8 +350,6 @@ nonisolated struct MacLocalAgentEvent: Sendable {
     let permissionRequest: MacRemotePermissionRequest?
     let userInputRequest: MacRemoteUserInputRequest?
     let coreTurnTerminal: MacCoreTurnTerminalEnvelope?
-    let coreTaskUpdate: AgentCoreTaskEventEnvelope?
-    let corePermissionProjection: MacCorePermissionProjectionEnvelope?
     let assistantJournalCursor: MacAssistantJournalCursor?
     let assistantRunTerminalSealDigest: String?
     let contextUsedTokens: Int?
@@ -479,16 +360,12 @@ nonisolated struct MacLocalAgentEvent: Sendable {
     let v2Event: MacV2StreamEvent?
     private(set) var canonicalRunID: String? = nil
     private(set) var remoteSubmissionIntent: MacRemoteSubmissionIntent? = nil
-    private(set) var validatedCoreSessionID: String? = nil
-    private(set) var validatedCoreConversationID: String? = nil
-    private(set) var validatedControlSessionID: String? = nil
 
     init(
         kind: Kind, text: String = "", title: String? = nil, detail: String? = nil, isError: Bool = false,
         terminalReason: String? = nil, eventID: String = UUID().uuidString, toolCallID: String? = nil,
         permissionRequest: MacRemotePermissionRequest? = nil, userInputRequest: MacRemoteUserInputRequest? = nil,
-        coreTurnTerminal: MacCoreTurnTerminalEnvelope? = nil, coreTaskUpdate: AgentCoreTaskEventEnvelope? = nil,
-        corePermissionProjection: MacCorePermissionProjectionEnvelope? = nil,
+        coreTurnTerminal: MacCoreTurnTerminalEnvelope? = nil,
         assistantJournalCursor: MacAssistantJournalCursor? = nil, assistantRunTerminalSealDigest: String? = nil,
         contextUsedTokens: Int? = nil, contextWindowTokens: Int? = nil, contextPromptLimit: Int? = nil,
         artifactURLs: [URL] = [], trace: MacAgentTraceEnvelope? = nil, v2Event: MacV2StreamEvent? = nil
@@ -496,12 +373,14 @@ nonisolated struct MacLocalAgentEvent: Sendable {
         self.kind = kind; self.text = text; self.title = title; self.detail = detail; self.isError = isError
         self.terminalReason = terminalReason; self.eventID = eventID; self.toolCallID = toolCallID
         self.permissionRequest = permissionRequest; self.userInputRequest = userInputRequest
-        self.coreTurnTerminal = coreTurnTerminal; self.coreTaskUpdate = coreTaskUpdate
-        self.corePermissionProjection = corePermissionProjection; self.assistantJournalCursor = assistantJournalCursor
+        self.coreTurnTerminal = coreTurnTerminal; self.assistantJournalCursor = assistantJournalCursor
         self.assistantRunTerminalSealDigest = assistantRunTerminalSealDigest; self.contextUsedTokens = contextUsedTokens
         self.contextWindowTokens = contextWindowTokens; self.contextPromptLimit = contextPromptLimit
         self.artifactURLs = artifactURLs; self.trace = trace; self.v2Event = v2Event
     }
+
+    /// The run itself is over. Its process may still have something to clean up.
+    var isTerminal: Bool { kind == .finished || kind == .failed || kind == .cancelled }
 
     func bindingCanonicalRun(_ runID: String?) -> Self {
         var event = self
@@ -515,44 +394,10 @@ nonisolated struct MacLocalAgentEvent: Sendable {
         return event
     }
 
-    fileprivate func bindingCoreSession(conversationID: String?, coreSessionID: String?) -> Self {
-        var event = self
-        event.validatedCoreConversationID = conversationID
-        event.validatedCoreSessionID = coreSessionID
-        return event
-    }
-
-    fileprivate func bindingControlSession(_ sessionID: String?) -> Self {
-        var event = self
-        event.validatedControlSessionID = sessionID
-        return event
-    }
-
     func addingArtifactURLs(_ urls: [URL]) -> MacLocalAgentEvent {
         var event = self
         event.artifactURLs = Array(NSOrderedSet(array: artifactURLs + urls)).compactMap { $0 as? URL }
         return event
-    }
-}
-
-nonisolated struct MacCorePendingPermissionIdentity: Codable, Sendable, Equatable {
-    let allowConversation: Bool
-    let requestID: String
-    let turnID: String
-    let callID: String
-    let capabilityID: String
-    let resource: String
-    let permissionDomain: String
-    let rationale: String
-
-    enum CodingKeys: String, CodingKey {
-        case allowConversation = "allow_conversation"
-        case resource, rationale
-        case requestID = "request_id"
-        case turnID = "turn_id"
-        case callID = "call_id"
-        case capabilityID = "capability_id"
-        case permissionDomain = "permission_domain"
     }
 }
 
@@ -565,31 +410,6 @@ nonisolated struct MacActivePermissionPolicy: Codable, Sendable, Equatable {
         case runID = "run_id"
         case configurationRevision = "configuration_revision"
         case profile
-    }
-}
-
-nonisolated struct MacCorePermissionProjection: Codable, Sendable, Equatable {
-    let revision: UInt64
-    let pending: [MacCorePendingPermissionIdentity]
-    let activePolicy: MacActivePermissionPolicy?
-
-    enum CodingKeys: String, CodingKey {
-        case revision, pending
-        case activePolicy = "active_policy"
-    }
-}
-
-nonisolated struct MacCorePermissionProjectionEnvelope: Codable, Sendable, Equatable {
-    let sessionID: String
-    let turnID: String?
-    let permissionProjectionRevision: UInt64
-    let permissionProjection: MacCorePermissionProjection
-
-    enum CodingKeys: String, CodingKey {
-        case sessionID = "session_id"
-        case turnID = "turn_id"
-        case permissionProjectionRevision = "permission_projection_revision"
-        case permissionProjection = "permission_projection"
     }
 }
 
@@ -673,12 +493,12 @@ nonisolated struct MacHostSubmissionDecision: Decodable, Equatable, Sendable {
     let assistant_message_id: String
     let code: String?
     let message: String?
-    var reason_code: String? = nil
 
     static func decode(_ line: String, conversationID: String, runID: String,
                        assistantMessageID: String) throws -> Self? {
         let data = Data(line.utf8)
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard line.contains("submission_"),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let kind = object["type"] as? String,
               Kind(rawValue: kind) != nil else { return nil }
         let decision = try JSONDecoder().decode(Self.self, from: data)
@@ -693,24 +513,6 @@ nonisolated struct MacHostSubmissionDecision: Decodable, Equatable, Sendable {
             }
         }
         return decision
-    }
-}
-
-/// A transport has yielded its execution slot at a committed question boundary.
-/// This is neither a terminal result nor a disconnected/failed Run.
-nonisolated struct MacLocalAgentWaitSuspension: Error, Sendable {
-    let conversationID: String
-    let runID: String
-    let waits: [MacRemoteUserInputRequest]
-    let readyToResume: Bool
-
-    static func validated(conversationID: String, runID: String, activeRunID: String?,
-                          openWaits: [MacRemoteUserInputRequest], observedWaitIDs: Set<String>) -> Self? {
-        guard activeRunID == runID else { return nil }
-        let ownedWaits = openWaits.filter { $0.conversationID == conversationID && $0.runID == runID && $0.isOpen }
-        guard !ownedWaits.isEmpty || !observedWaitIDs.isEmpty else { return nil }
-        return Self(conversationID: conversationID, runID: runID, waits: ownedWaits,
-                    readyToResume: ownedWaits.isEmpty)
     }
 }
 
@@ -979,35 +781,16 @@ nonisolated enum MacLocalExecutionBackendCatalog {
 }
 
 protocol MacLocalAgentRuntime: Actor {
-    func prepareColdResume(conversationID: String, expectedRunID: String, assistantMessageID: String, applicationPort: MacApplicationPort, authorization: MacLocalAgentResumeAuthorization, appEnvironment: MacAppEnvironment) async throws
-    func interruptOwnedTransport(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool
-    func deliverCancellation(_ request: MacRunCancellationRequest, databaseURL: URL) async throws
-    func releaseCompletedRunSnapshot(conversationID: String, expectedRunID: String, assistantMessageID: String) throws
-    func canResume(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool
-    func resume(conversationID: String, expectedRunID: String, assistantMessageID: String, revalidate: @escaping @MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization, transportReady: (@MainActor @Sendable () async -> Void)?) -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     func run(_ request: MacLocalAgentRunRequest) -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     func cancel(conversationID: String)
     func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult
     func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool
     func resolvePermission(conversationID: String, request: MacRemotePermissionRequest, allow: Bool, scope: MacPermissionGrantScope) async throws
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws
     func respondUserInput(conversationID: String, requestID: String, answer: String?) async throws
-    func activePermissionRequest(conversationID: String, requestID: String) -> MacRemotePermissionRequest?
     func deleteSession(id: String) async throws
 }
 
-extension MacLocalAgentRuntime {
-    func prepareColdResume(conversationID: String, expectedRunID: String, assistantMessageID: String, applicationPort: MacApplicationPort, authorization: MacLocalAgentResumeAuthorization, appEnvironment: MacAppEnvironment) async throws { throw MacLocalAgentResumeError.snapshotUnavailable }
-    func interruptOwnedTransport(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool { false }
-    func deliverCancellation(_ request: MacRunCancellationRequest, databaseURL: URL) async throws { throw MacApplicationPortError.serviceUnavailable }
-    func releaseCompletedRunSnapshot(conversationID: String, expectedRunID: String, assistantMessageID: String) throws {}
-    func canResume(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool { false }
-    func resume(conversationID: String, expectedRunID: String, assistantMessageID: String, revalidate: @escaping @MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization, transportReady: (@MainActor @Sendable () async -> Void)?) -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacLocalAgentResumeError.snapshotUnavailable) } }
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws { throw MacPermissionInstructionError.unsupported }
-    func respondUserInput(conversationID: String, requestID: String, answer: String?) async throws { throw MacLocalAgentRuntimeError.protocolViolation("Local runtime does not support user input responses.") }
-    func activePermissionRequest(conversationID: String, requestID: String) -> MacRemotePermissionRequest? { nil }
-}
-
+/// Starts Core for a run, passes its events on, and writes the person's decisions back to it.
 actor MacAgentHostRuntime: MacLocalAgentRuntime {
     static let shared = MacAgentHostRuntime()
     private let credentialStore: MacAppleChatConfigurationStore
@@ -1016,342 +799,66 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         self.credentialStore = credentialStore
     }
 
-    private static let frozenGenerationKeys = [
-        "max_output_tokens", "temperature", "top_p", "top_k", "sampling_override", "generation_options",
-        "reasoning_selection", "reasoning_tier", "max_retries", "parallel_tool_calls", "thinking_enabled",
-        "reasoning_summary_supported", "prompt_cache", "prompt_cache_retention",
-    ]
+    /// Everything that belongs to one process. It ends with the process.
+    private nonisolated final class ActiveRun {
+        let runID: String
+        let assistantMessageID: String
+        let port: MacApplicationPort
+        let session: MacLocalAgentProcessSession
+        var input: FileHandle?
+        // A turn may wait for more than one answer, so each request keeps its own place.
+        var pendingPermissions: [String: MacRemotePermissionRequest] = [:]
+        var cancellationRequested = false
+        var cancellationEscalation: Task<Void, Never>?
+        var process: Process { session.process }
 
-    private static func resolveNativeModelRoute(
-        _ route: [String: Any], expectedModelID: String? = nil
-    ) throws -> (profile: MacLocalModelProfile, revision: Int64) {
-        guard route["adapter_contract_revision"] as? Int == 1,
-              let modelID = route["model_id"] as? String,
-              expectedModelID == nil || modelID == expectedModelID,
-              let reference = route["profile_ref"] as? [String: Any],
-              reference["profile_id"] as? String == modelID,
-              let revision = reference["admitted_revision"] as? Int64,
-              let profile = MacLocalModelProfile.resolve(modelID),
-              let adapter = profile.engine?.adapter, route["adapter"] as? String == adapter else {
-            throw MacLocalAgentResumeError.credentialUnavailable
+        init(_ request: MacLocalAgentRunRequest, session: MacLocalAgentProcessSession) {
+            runID = request.submissionID
+            assistantMessageID = request.assistantMessageID
+            port = request.applicationPort
+            self.session = session
+            input = session.input
         }
-        return (profile, revision)
     }
 
-    private static func encodeHostCapabilityManifest(
-        memoryEnabled: Bool, activeSkillIDs: [String], externalSkillPaths: [String], browserEnabled: Bool
-    ) throws -> String {
-        let manifest: [String: Any] = [
-            "schema_version": 1, "memory_enabled": memoryEnabled,
-            "skills_enabled": !activeSkillIDs.isEmpty || !externalSkillPaths.isEmpty,
-            "enabled_skill_ids": activeSkillIDs, "enabled_external_skill_paths": externalSkillPaths,
-            "native_computer_enabled": true, "native_browser_enabled": browserEnabled, "managed_browser_enabled": browserEnabled,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
-        guard let json = String(data: data, encoding: .utf8) else {
-            throw MacLocalAgentRuntimeError.launchFailed(String(localized: "Unable to encode the Host capability manifest."))
-        }
-        return json
-    }
-
-    private static func matchesActiveRunOrGoalOwner(
-        port: MacApplicationPort, request: MacLocalAgentRunRequest, activeRunID: String, activeAssistantMessageID: String?
-    ) throws -> Bool {
-        if activeRunID == request.submissionID && activeAssistantMessageID == request.assistantMessageID { return true }
-        guard let goal = request.goalExecutionID else { return false }
-        return try port.goalExecutionAssistantIdentity(conversationID: request.conversationID, goalID: goal, runID: activeRunID) == activeAssistantMessageID
-    }
-
-    private static func encodeDeviceToolResult(
-        requestID: String, sessionID: String, result: [String: Any], sortedKeys: Bool = false
-    ) throws -> Data {
-        try JSONSerialization.data(
-            withJSONObject: ["type": "device_tool_result", "request_id": requestID, "session_id": sessionID, "result": result],
-            options: sortedKeys ? [.sortedKeys] : []
-        )
-    }
-
-    func prepareColdResume(conversationID: String, expectedRunID: String, assistantMessageID: String,
-                           applicationPort: MacApplicationPort, authorization: MacLocalAgentResumeAuthorization,
-                           appEnvironment: MacAppEnvironment) async throws {
-        guard processes[conversationID] == nil, !startingConversations.contains(conversationID),
-              let active = try applicationPort.activeRunIdentity(conversationID: conversationID),
-              active.runID == expectedRunID, active.assistantMessageID == assistantMessageID,
-              let exact = try applicationPort.loadExactRunInvocation(conversationID: conversationID,
-                expectedRunID: expectedRunID, assistantMessageID: assistantMessageID),
-              let coreSessionID = exact.coreSessionID,
-              let binding = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(exact.hostInvocation)) as? [String: Any],
-              let primary = binding["primary"] as? [String: Any],
-              let generation = binding["generation"] as? [String: Any],
-              let fallbackRoutes = binding["fallbacks"] as? [[String: Any]],
-              let executable = locateExecutable() else { throw MacLocalAgentResumeError.snapshotUnavailable }
-        let descriptor = try MacFrozenLaunchDescriptor.load(exact)
-        try descriptor.validate(authorization)
-        guard let mode = ApplePermissionMode(rawValue: descriptor.permission_mode),
-              fallbackRoutes.count == descriptor.fallback_profile_ids.count else {
-            throw MacLocalAgentResumeError.credentialUnavailable
-        }
-        func resolve(_ route: [String: Any], profileID: String) throws -> (MacRunModelCredential, String) {
-            let (credential, secret) = try credentialStore.resolveColdRunCredential(profileID: profileID)
-            guard route["kind"] as? String == "http",
-                  route["model"] as? String == credential.model,
-                  route["protocol"] as? String == credential.wireProtocol.rawValue,
-                  route["credential_sha256"] as? String == credential.secretDigest,
-                  var components = URLComponents(string: credential.endpoint) else {
-                throw MacLocalAgentResumeError.credentialUnavailable
-            }
-            let query = components.percentEncodedQuery
-            components.query = nil; components.fragment = nil
-            guard components.user == nil, components.password == nil else { throw MacLocalAgentResumeError.credentialUnavailable }
-            if components.path.isEmpty { components.path = "/" }
-            guard components.url?.absoluteString == route["endpoint"] as? String,
-                  query.map(MacRunModelCredential.digest) == route["endpoint_query_sha256"] as? String else {
-                throw MacLocalAgentResumeError.credentialUnavailable
-            }
-            return (credential, secret)
-        }
-        let external = try MacFrozenExternalExecutorIdentity.resolve(primary: primary, modelProfileID: descriptor.model_profile_id, fallbackCount: fallbackRoutes.count)
-        let primaryProfile = descriptor.model_profile_id
-        let siwc: MacSiwcProfileSelection?
-        if primary["protocol"] as? String == MacModelWireProtocol.siwcResponses.rawValue {
-            guard let primaryProfile, let revision = descriptor.model_profile_revision, revision > 0,
-                  primary["siwc_account"] is [String: Any], fallbackRoutes.isEmpty else {
-                throw MacLocalAgentResumeError.credentialUnavailable
-            }
-            siwc = MacSiwcProfileSelection(profileID: primaryProfile, revision: revision)
-            try credentialStore.validateSiwcProfile(siwc!)
-        } else { siwc = nil }
-        let localEndpoint: MacMLXOpenAIService.Endpoint?
-        let first: (MacRunModelCredential, String)?
-        var credentials: [MacRunModelCredential] = []
-        if external != nil || siwc != nil {
-            localEndpoint = nil; first = nil
-        } else if primary["kind"] as? String == "native" {
-            guard let primaryProfile else { throw MacLocalAgentResumeError.credentialUnavailable }
-            let (profile, revision) = try Self.resolveNativeModelRoute(primary, expectedModelID: primaryProfile)
-            let endpoint = try await MacMLXOpenAIService.shared.start(profile, expectedRevision: revision, applicationPort: applicationPort)
-            localEndpoint = endpoint
-            first = (.init(profileID: primaryProfile, endpointID: "", account: "", endpoint: endpoint.baseURL,
-                           model: endpoint.modelID, wireProtocol: .chatCompletions,
-                           secretDigest: MacRunModelCredential.digest(endpoint.apiKey)), endpoint.apiKey)
-        } else {
-            localEndpoint = nil
-            guard let primaryProfile else { throw MacLocalAgentResumeError.credentialUnavailable }
-            let resolved = try resolve(primary, profileID: primaryProfile)
-            first = resolved; credentials.append(resolved.0)
-        }
-        var fallbacks: [[String: Any]] = []
-        for (route, profile) in zip(fallbackRoutes, descriptor.fallback_profile_ids) {
-            let resolved = try resolve(route, profileID: profile)
-            credentials.append(resolved.0)
-            fallbacks.append(["endpoint": resolved.0.endpoint, "model": resolved.0.model, "api_key": resolved.1])
-        }
-        let attachmentObjects = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(descriptor.host_attachments)) as? [[String: Any]] ?? []
-        let attachments = try attachmentObjects.map { value -> URL in
-            guard let path = value["path"] as? String, path.hasPrefix("/") else { throw MacLocalAgentResumeError.invalidFrame }
-            return URL(fileURLWithPath: path)
-        }
-        var request = try MacLocalAgentRunRequest(
-            conversationID: conversationID, submissionID: expectedRunID, assistantMessageID: assistantMessageID, prompt: "",
-            projectURL: authorization.projectURL, attachmentURLs: attachments, authorizedWorkspaceURLs: authorization.authorizedWorkspaceURLs,
-            modelID: external?.model ?? first?.0.model ?? (siwc == nil ? nil : primary["model"] as? String), modelProfileID: primaryProfile,
-            modelProfileRevision: descriptor.model_profile_revision, siwcProfile: siwc, localModelEndpoint: localEndpoint,
-            modelProviderID: external?.provider, endpoint: first?.0.endpoint ?? (siwc == nil ? nil : primary["endpoint"] as? String), apiKey: first?.1,
-            contextWindowTokens: descriptor.context_window_tokens, maxModelIterations: descriptor.max_iterations,
-            wireProtocol: siwc == nil ? first?.0.wireProtocol : .siwcResponses, executionBackend: external?.backend ?? "nola",
-            inputOrigin: descriptor.input_origin, memoryEnabled: descriptor.memory_enabled, permissionMode: mode,
-            databaseURLOverride: applicationPort.databaseURL, appEnvironment: appEnvironment, applicationPort: applicationPort)
-        if descriptor.input_origin == "scheduled_action" {
-            request.allowedDirectoryArguments = ["--allow-dir", request.projectURL.standardizedFileURL.path]
-        }
-        guard request.activeSkillIDs == descriptor.active_skill_ids,
-              request.allowedDirectoryArguments == descriptor.allowed_directory_arguments,
-              request.skillDirectoryArguments == descriptor.skill_directory_arguments else {
-            throw MacLocalAgentResumeError.authorizationChanged
-        }
-        request.allowedDirectoryArguments = descriptor.allowed_directory_arguments
-        request.skillDirectoryArguments = descriptor.skill_directory_arguments
-        let rules = try applicationPort.effectivePermissionRules(conversationID: conversationID, hostID: "mac-local")
-        let currentRules = try AppleJSONCodec.decoder.decode([MacCanonicalJSONValue].self, from: AppleJSONCodec.encoder.encode(rules.rules))
-        try MacFrozenLaunchDescriptor.validatePermissionRules(frozen: descriptor.permission_rules, current: currentRules)
-        var configuration: [String: Any] = [
-            "submission_id": expectedRunID, "assistant_message_id": assistantMessageID,
-            "execution_backend": external?.backend ?? "nola", "permission_profile": mode.rawValue,
-            "llm_fallbacks": fallbacks, "max_iterations": descriptor.max_iterations,
-            "model_capabilities": descriptor.model_capabilities, "vision_input": descriptor.vision_input,
-            "permission_rules": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(descriptor.permission_rules)),
-            "host_attachments": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(descriptor.host_attachments)),
-            "mac_launch": binding["mac_launch"]!, "frozen_output_admission": binding["output_admission"]!,
-        ]
-        if let first { configuration["model_protocol"] = first.0.wireProtocol.rawValue; configuration["api_key"] = first.1 }
-        if let siwc {
-            configuration["model_protocol"] = MacModelWireProtocol.siwcResponses.rawValue
-            configuration["model_profile_id"] = siwc.profileID; configuration["expected_profile_revision"] = siwc.revision
-        }
-        if let external { configuration["execution_model"] = external.model; configuration["execution_model_provider"] = external.provider }
-        if let localEndpoint { configuration["native_model_route"] = try localEndpoint.nativeRoute() }
-        for key in Self.frozenGenerationKeys { configuration[key] = generation[key] }
-        guard generation["prompt_cache_key_sha256"] is NSNull, generation["prompt_cache_key_prefix_sha256"] is NSNull else {
-            throw MacLocalAgentResumeError.snapshotUnavailable
-        }
-        configuration["context_window_tokens"] = descriptor.context_window_tokens
-        guard let outputAdmission = binding["output_admission"] as? [String: Any] else { throw MacLocalAgentResumeError.invalidFrame }
-        if outputAdmission["preference"] as? String == "default" { configuration.removeValue(forKey: "max_output_tokens") }
-        if let first, first.0.wireProtocol != .responses { configuration["chat_output_token_field"] = primary["output_token_field"] }
-        if let mcp = request.activeMCPServerConfigurationData { configuration["mcp_servers"] = try JSONSerialization.jsonObject(with: mcp) }
-        let toolPlan = try MacCoreToolPolicy.localPlan(executableURL: executable, projectURL: request.projectURL, sessionId: coreSessionID)
-        guard let receipt = toolPlan.receiptBase64 else { throw MacLocalAgentResumeError.invalidFrame }
-        var environment = runtimeEnvironment(projectURL: request.projectURL, permissionMode: mode, appEnvironment: appEnvironment)
-        environment["NOLA_CORE_TOOL_POLICY_RECEIPT"] = receipt
-        environment["NOLA_CORE_TOOL_POLICY_DIGEST"] = toolPlan.output.policyDigest
-        environment["NOLA_CORE_TOOL_MANIFEST_DIGEST"] = toolPlan.output.manifestDigest
-        environment["NOLA_MAC_NATIVE_COMPUTER_BRIDGE"] = "1"
-        environment["NOLA_LONG_TERM_MEMORY_ENABLED"] = descriptor.memory_enabled ? "1" : "0"
-        environment["NOLA_DB_PATH"] = applicationPort.databaseURL.path
-        environment["NOLA_HOST_CAPABILITY_MANIFEST"] = try Self.encodeHostCapabilityManifest(
-            memoryEnabled: descriptor.memory_enabled, activeSkillIDs: descriptor.active_skill_ids,
-            externalSkillPaths: request.activeExternalSkillDirectories.map(\.path), browserEnabled: true)
-        guard let stillActive = try applicationPort.activeRunIdentity(conversationID: conversationID),
-              stillActive.runID == expectedRunID, stillActive.assistantMessageID == assistantMessageID else {
-            throw MacLocalAgentResumeError.snapshotUnavailable
-        }
-        ownedLaunches[conversationID] = MacLocalAgentOwnedLaunchSnapshot(
-            request: request, executableURL: executable, arguments: arguments(for: request, localEndpoint: localEndpoint),
-            environment: environment, initialRequestData: try JSONSerialization.data(withJSONObject: configuration, options: [.sortedKeys]),
-            toolPlan: toolPlan, credentialSelection: .init(credentials: credentials, recoverable: true,
-                nativeEndpoint: localEndpoint, applicationPort: localEndpoint == nil ? nil : applicationPort, siwcProfile: siwc))
-    }
-
-    private var processes: [String: Process] = [:]
-    private var ownedLaunches: [String: MacLocalAgentOwnedLaunchSnapshot] = [:]
-    private var startingConversations: Set<String> = []
-    private var processSessions: [String: MacLocalAgentProcessSession] = [:]
-    private var controlInputs: [String: FileHandle] = [:]
     private struct GoalControlWaiter {
         let owner: String
         let operation: String
         let continuation: AsyncThrowingStream<Void, Error>.Continuation
     }
+    private struct GuidanceWaiter {
+        let owner: String
+        let runID: String
+        let continuation: AsyncThrowingStream<CoreSlashCommandResult, Error>.Continuation
+    }
+    private struct GuidanceReceipt: Decodable {
+        let type: String
+        let request_id: String
+        let conversation_id: String
+        let run_id: String
+        let result: CoreSlashCommandResult
+    }
+
+    private var runs: [String: ActiveRun] = [:]
+    private var startingConversations: Set<String> = []
+    private var cancelledWhileStarting: Set<String> = []
     private var goalControlWaiters: [String: GoalControlWaiter] = [:]
-    private var toolPlans: [String: MacCoreToolPlanReceipt] = [:]
-    private var projectURLs: [String: URL] = [:]
-    private var executableURLs: [String: URL] = [:]
-    // A turn may have more than one suspended tool call. Conversation-only
-    // storage lets a later challenge overwrite an earlier one, leaving the
-    // visible permission card impossible to resolve. Request identity is part
-    // of the Core contract and must remain the second key.
-    private var pendingPermissionRequests: [String: [String: MacRemotePermissionRequest]] = [:]
-    private var admittedCoreSessions: [String: (runID: String, sessionID: String, controlSessionID: String)] = [:]
-    private var cancellationRequestedConversationIDs: Set<String> = []
-    private var cancellationEscalationTasks: [String: Task<Void, Never>] = [:]
-    private var pendingStartupCancellationConversationIDs: Set<String> = []
-    private static let controlWriteQueue = DispatchQueue(
-        label: "ai.nola.macos.agent-control-writer",
-        qos: .userInitiated
-    )
-    private var continuations: [
-        String: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation
-    ] = [:]
+    private var guidanceWaiters: [String: GuidanceWaiter] = [:]
+    private static let controlWriteQueue = DispatchQueue(label: "ai.nola.macos.agent-control-writer", qos: .userInitiated)
 
     func run(_ request: MacLocalAgentRunRequest) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    try await self.start(request, continuation: continuation)
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
-        }
-    }
-
-    func interruptOwnedTransport(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool {
-        guard processes[conversationID] != nil, let launch = ownedLaunches[conversationID],
-              launch.request.submissionID == expectedRunID,
-              launch.request.assistantMessageID == assistantMessageID else { return false }
-        cancel(conversationID: conversationID)
-        return true
-    }
-
-    func deliverCancellation(_ request: MacRunCancellationRequest, databaseURL: URL) async throws {
-        guard !startingConversations.contains(request.conversationID) else {
-            throw MacLocalAgentRuntimeError.alreadyRunning
-        }
-        if processes[request.conversationID] != nil {
-            guard let launch = ownedLaunches[request.conversationID],
-                  launch.request.submissionID == request.expectedRunID,
-                  launch.request.assistantMessageID == request.assistantMessageID else {
-                throw MacRunCancellationContractError.identityMismatch
-            }
-            cancel(conversationID: request.conversationID)
-            return
-        }
-        guard let executable = locateExecutable() else {
-            throw MacLocalAgentRuntimeError.executableUnavailable
-        }
-        startingConversations.insert(request.conversationID)
-        defer {
-            startingConversations.remove(request.conversationID)
-            pendingStartupCancellationConversationIDs.remove(request.conversationID)
-        }
-        try await MacCancellationDeliveryProcess.run(executable: executable,
-            databaseURL: databaseURL, request: request)
-    }
-
-    func canResume(conversationID: String, expectedRunID: String, assistantMessageID: String) -> Bool {
-        guard processes[conversationID] == nil, !startingConversations.contains(conversationID),
-              let snapshot = ownedLaunches[conversationID] else { return false }
-        return snapshot.request.submissionID == expectedRunID
-            && snapshot.request.assistantMessageID == assistantMessageID
-            && !snapshot.request.modelTestMode
-    }
-
-    /// Read-only process ownership for diagnostics and transport fault testing.
-    func ownedProcessIdentifier(conversationID: String, expectedRunID: String) -> Int32? {
-        guard ownedLaunches[conversationID]?.request.submissionID == expectedRunID,
-              let process = processes[conversationID], process.isRunning else { return nil }
-        return process.processIdentifier
-    }
-
-    func releaseCompletedRunSnapshot(conversationID: String, expectedRunID: String, assistantMessageID: String) throws {
-        guard let snapshot = ownedLaunches[conversationID],
-              snapshot.request.submissionID == expectedRunID,
-              snapshot.request.assistantMessageID == assistantMessageID else { return }
-        guard let port = snapshot.request.applicationPort else {
-            throw MacApplicationPortError.serviceUnavailable
-        }
-        guard let terminal = try port.canonicalRunTerminal(conversationID: conversationID, runID: expectedRunID),
-              terminal.conversationID == conversationID, terminal.runID == expectedRunID,
-              terminal.assistantMessageID == assistantMessageID else { return }
-        // No suspension between the exact canonical read and owner-matched
-        // retirement. A stale completion cannot clear a newer launch.
-        ownedLaunches.removeValue(forKey: conversationID)
-    }
-
-    func resume(
-        conversationID: String, expectedRunID: String, assistantMessageID: String,
-        revalidate: @escaping @MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization,
-        transportReady: (@MainActor @Sendable () async -> Void)? = nil
-    ) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                do {
-                    guard self.canResume(conversationID: conversationID, expectedRunID: expectedRunID,
-                                         assistantMessageID: assistantMessageID),
-                          let snapshot = self.ownedLaunches[conversationID] else {
-                        throw MacLocalAgentResumeError.snapshotUnavailable
-                    }
-                    try await self.start(snapshot.request, continuation: continuation,
-                        resumeSnapshot: snapshot, revalidate: revalidate, transportReady: transportReady)
-                } catch { continuation.finish(throwing: error) }
+                do { try await self.start(request, continuation: continuation) }
+                catch { continuation.finish(throwing: error) }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+            continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private func liveRun(_ conversationID: String) -> ActiveRun? {
+        guard let run = runs[conversationID], run.process.isRunning else { return nil }
+        return run
     }
 
     private static func signalProcessGroup(pid: Int32, signal: Int32) {
@@ -1363,93 +870,79 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     }
 
     func cancel(conversationID: String) {
-        guard let process = processes[conversationID] else {
-            if startingConversations.contains(conversationID) {
-                pendingStartupCancellationConversationIDs.insert(conversationID)
-            }
+        guard let run = runs[conversationID] else {
+            if startingConversations.contains(conversationID) { cancelledWhileStarting.insert(conversationID) }
             return
         }
-        pendingStartupCancellationConversationIDs.remove(conversationID)
-        if process.isRunning,
-           cancellationRequestedConversationIDs.insert(conversationID).inserted {
-            if let input = controlInputs.removeValue(forKey: conversationID) {
-                let framedCancel: Data? = (try? JSONSerialization.data(
-                    withJSONObject: ["type": "cancel", "conversation_id": conversationID],
-                    options: [.sortedKeys]
-                )).map { var d = $0; d.append(0x0A); return d }
-                Self.controlWriteQueue.async {
-                    if let framedCancel { try? input.write(contentsOf: framedCancel) }
-                    try? input.close()
-                }
+        guard run.process.isRunning, !run.cancellationRequested else { return }
+        run.cancellationRequested = true
+        if let input = run.input {
+            run.input = nil
+            let frame = try? Self.controlFrame(["type": "cancel", "conversation_id": conversationID])
+            Self.controlWriteQueue.async {
+                if let frame { try? input.write(contentsOf: frame) }
+                try? input.close()
             }
-            Self.signalProcessGroup(pid: process.processIdentifier, signal: SIGINT)
-            process.interrupt()
-            cancellationEscalationTasks[conversationID]?.cancel()
-            cancellationEscalationTasks[conversationID] = Task {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard !Task.isCancelled, self.processes[conversationID] === process, process.isRunning else { return }
-                let escalatedPID = process.processIdentifier
-                Self.signalProcessGroup(pid: escalatedPID, signal: SIGKILL)
-                if escalatedPID > 0 { _ = Darwin.kill(escalatedPID, SIGKILL) }
-            }
+        }
+        Self.signalProcessGroup(pid: run.process.processIdentifier, signal: SIGINT)
+        run.process.interrupt()
+        // Core also learns it directly. A run whose process has to be killed then still ends as stopped, not as failed.
+        if let stop = try? MacRunCancellationRequest(conversationID: conversationID, expectedRunID: run.runID,
+            assistantMessageID: run.assistantMessageID, cancellationID: UUID().uuidString,
+            requestedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)) {
+            let port = run.port
+            Task.detached(priority: .userInitiated) { _ = try? port.requestRunCancellation(stop) }
+        }
+        run.cancellationEscalation = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled, self.runs[conversationID] === run, run.process.isRunning else { return }
+            let pid = run.process.processIdentifier
+            Self.signalProcessGroup(pid: pid, signal: SIGKILL)
+            if pid > 0 { _ = Darwin.kill(pid, SIGKILL) }
         }
     }
 
-
-    private func recoverTaskGuidance(conversationID: String) async throws {
-        guard let launch = ownedLaunches[conversationID],
-              let admitted = admittedCoreSessions[conversationID],
-              let port = launch.request.applicationPort,
-              try launchOwnsRun(launch, conversationID: conversationID, runID: admitted.runID) else {
-            throw AppleTaskGuidanceOutbox.Failure.invalidOwner
-        }
+    private func recoverTaskGuidance(conversationID: String, run: ActiveRun) async throws {
+        let (port, runID) = (run.port, run.runID)
         try await AppleTaskGuidanceOutbox.shared.recover(
             hostId: "local-store:" + port.databaseURL.standardizedFileURL.path,
             conversationId: conversationID,
-            parentRunId: admitted.runID
+            parentRunId: runID
         ) { path, payload in
-            try port.taskGuidanceTransport(path: path, payload: payload,
-                conversationID: conversationID, parentRunID: admitted.runID,
-                coreSessionID: admitted.sessionID)
+            try port.taskGuidanceTransport(path: path, payload: payload, conversationID: conversationID, parentRunID: runID)
         }
     }
 
-
-    private struct GuidanceWaiter {
-        let owner: String
-        let runID: String
-        let continuation: AsyncThrowingStream<CoreSlashCommandResult, Error>.Continuation
-    }
-    private var guidanceWaiters: [String: GuidanceWaiter] = [:]
-
-    private struct GuidanceReceipt: Decodable {
-        let type: String
-        let request_id: String
-        let conversation_id: String
-        let run_id: String
-        let result: CoreSlashCommandResult
-    }
-
-    private func consumeGuidanceReceipt(_ line: String, conversationID: String, process: Process) -> Bool {
-        guard line.contains("slash_command_result"),
-              let receipt = try? JSONDecoder().decode(GuidanceReceipt.self, from: Data(line.utf8)),
-              receipt.type == "slash_command_result" else { return false }
-        if processes[conversationID] === process,
-           let waiter = guidanceWaiters[receipt.request_id], waiter.owner == conversationID,
-           receipt.conversation_id == conversationID, receipt.run_id == waiter.runID,
-           receipt.result.command == "/guide" {
-            waiter.continuation.yield(receipt.result)
-            waiter.continuation.finish()
+    /// Answers to `sendGuidance` and `sendGoalControl` share the output with the events.
+    private func consumeControlReply(_ line: String, conversationID: String) -> Bool {
+        if line.contains("slash_command_result"),
+           let receipt = try? JSONDecoder().decode(GuidanceReceipt.self, from: Data(line.utf8)),
+           receipt.type == "slash_command_result" {
+            if let waiter = guidanceWaiters[receipt.request_id], waiter.owner == conversationID,
+               receipt.conversation_id == conversationID, receipt.run_id == waiter.runID, receipt.result.command == "/guide" {
+                waiter.continuation.yield(receipt.result)
+                waiter.continuation.finish()
+            }
+            return true
+        }
+        guard line.contains("goal_control_result"),
+              let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              frame["type"] as? String == "goal_control_result" else { return false }
+        if let id = frame["request_id"] as? String, let waiter = goalControlWaiters[id], waiter.owner == conversationID {
+            if frame["ok"] as? Bool == true, frame["session_id"] as? String == waiter.owner,
+               frame["operationId"] as? String == waiter.operation {
+                waiter.continuation.finish()
+            } else {
+                waiter.continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
+            }
         }
         return true
     }
 
     func sendGuidance(conversationID: String, runID: String, input: String) async throws -> CoreSlashCommandResult {
-        guard let launch = ownedLaunches[conversationID],
-              let admitted = admittedCoreSessions[conversationID], admitted.runID == runID,
-              try launchOwnsRun(launch, conversationID: conversationID, runID: runID),
-              processes[conversationID]?.isRunning == true,
-              let pipe = controlInputs[conversationID] else { throw ComposerCommand.GuidanceUnavailable() }
+        guard let run = liveRun(conversationID), run.runID == runID, let pipe = run.input else {
+            throw ComposerCommand.GuidanceUnavailable()
+        }
         let requestID = UUID().uuidString
         let (stream, continuation) = AsyncThrowingStream<CoreSlashCommandResult, Error>.makeStream()
         guidanceWaiters[requestID] = .init(owner: conversationID, runID: runID, continuation: continuation)
@@ -1461,7 +954,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             deadline.cancel()
             guidanceWaiters.removeValue(forKey: requestID)
         }
-        try await writeControlFrame(["type": "slash_command_execute", "conversation_id": conversationID,
+        try await Self.write(["type": "slash_command_execute", "conversation_id": conversationID,
             "run_id": runID, "request_id": requestID, "input": input, "locale": ComposerCommand.locale], to: pipe)
         for try await result in stream { return result }
         throw ComposerCommand.GuidanceUnavailable()
@@ -1469,8 +962,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool {
         try control.validate()
-        guard let process = processes[conversationID], process.isRunning,
-              let input = controlInputs[conversationID] else { return false }
+        guard let input = liveRun(conversationID)?.input else { return false }
         let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(control))
         let requestID = UUID().uuidString
         let (responses, continuation) = AsyncThrowingStream<Void, Error>.makeStream()
@@ -1483,21 +975,25 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             deadline.cancel()
             goalControlWaiters.removeValue(forKey: requestID)
         }
-        try await writeControlFrame(["type": "goal_control", "session_id": conversationID,
+        try await Self.write(["type": "goal_control", "session_id": conversationID,
             "request_id": requestID, "payload": value], to: input)
         for try await _ in responses { }
         try Task.checkCancellation()
         return true
     }
 
-
-    private func writeControlFrame(_ payload: [String: Any], to input: FileHandle) async throws {
+    private static func controlFrame(_ payload: [String: Any]) throws -> Data {
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
-        try await Self.writeControlDataOffActor(data, to: input)
+        return data
     }
 
-    private static func writeControlDataOffActor(_ data: Data, to input: FileHandle) async throws {
+    private static func write(_ payload: [String: Any], to input: FileHandle) async throws {
+        try await write(controlFrame(payload), to: input)
+    }
+
+    /// A full pipe blocks the writer, so this never happens on the actor.
+    private static func write(_ data: Data, to input: FileHandle) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             controlWriteQueue.async {
                 do {
@@ -1510,175 +1006,49 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
     }
 
-    private func isAdmittedPermissionSession(
-        _ request: MacRemotePermissionRequest,
-        conversationID: String
-    ) -> Bool {
-        guard let admittedControl = admittedControlSessionID(conversationID: conversationID) else {
-            return false
+    func respondUserInput(conversationID: String, requestID: String, answer: String?) async throws {
+        guard let input = liveRun(conversationID)?.input else {
+            throw NSError(domain: "NolaMac.AgentHost.UserInput", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: String(localized: "The agent input channel is no longer active.")])
         }
-        if request.sessionID == admittedControl {
-            return true
-        }
-        return request.isDelegatedSubagentRequest
-            && pendingPermissionRequests[conversationID]?[request.id] == request
-    }
-
-    func activePermissionRequest(
-        conversationID: String,
-        requestID: String
-    ) -> MacRemotePermissionRequest? {
-        guard let process = processes[conversationID], process.isRunning,
-              controlInputs[conversationID] != nil,
-              let request = pendingPermissionRequests[conversationID]?[requestID] else {
-            return nil
-        }
-        if request.nonce.hasPrefix("v2-") {
-            return request.sessionID == conversationID ? request : nil
-        }
-        guard toolPlans[conversationID] != nil,
-              isAdmittedPermissionSession(request, conversationID: conversationID) else {
-            return nil
-        }
-        return request
-    }
-
-    func respondUserInput(
-        conversationID: String,
-        requestID: String,
-        answer: String?
-    ) async throws {
-        guard let process = processes[conversationID], process.isRunning,
-              let input = controlInputs[conversationID] else {
-            throw NSError(
-                domain: "NolaMac.AgentHost.UserInput",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The agent input channel is no longer active.")
-                ]
-            )
-        }
-        var payload: [String: Any] = [
-            "type": "user_input_response",
-            "request_id": requestID,
-        ]
-        if let answer {
-            payload["answer"] = answer
-        } else {
-            payload["cancelled"] = true
-        }
-        try await writeControlFrame(payload, to: input)
-    }
-
-    func resolvePermission(
-        conversationID: String,
-        request: MacRemotePermissionRequest,
-        allow: Bool,
-        scope: MacPermissionGrantScope = .once
-    ) async throws {
-        try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.decision(allow: allow, scope: scope))
-    }
-
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws {
-        try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.instructionDecision(instruction))
+        var payload: [String: Any] = ["type": "user_input_response", "request_id": requestID]
+        if let answer { payload["answer"] = answer } else { payload["cancelled"] = true }
+        try await Self.write(payload, to: input)
     }
 
     private static func permissionError(_ code: Int, _ message: String) -> NSError {
         NSError(domain: "NolaMac.AgentHost.Permission", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func removePendingPermissionRequest(conversationID: String, requestID: String) {
-        pendingPermissionRequests[conversationID]?.removeValue(forKey: requestID)
-        if pendingPermissionRequests[conversationID]?.isEmpty == true {
-            pendingPermissionRequests.removeValue(forKey: conversationID)
-        }
-    }
-
-    private func sendPermissionDecision(conversationID: String, request: MacRemotePermissionRequest, decision: MacRemotePermissionDecision) async throws {
-        let isV2 = request.nonce.hasPrefix("v2-")
-        let sessionMatches = isV2 ? (request.sessionID == conversationID) : isAdmittedPermissionSession(request, conversationID: conversationID)
-        guard sessionMatches else {
+    func resolvePermission(conversationID: String, request: MacRemotePermissionRequest, allow: Bool,
+                           scope: MacPermissionGrantScope = .once) async throws {
+        guard request.sessionID == conversationID else {
             throw Self.permissionError(1, String(localized: "The permission request belongs to a different conversation."))
         }
-        guard let pendingRequest = pendingPermissionRequests[conversationID]?[request.id],
-              pendingRequest == request else {
-            throw Self.permissionError(5, String(localized: "The permission request is no longer pending."))
-        }
-        if isV2 {
-            guard let process = processes[conversationID], process.isRunning,
-                  let input = controlInputs[conversationID] else {
-                throw Self.permissionError(2, String(localized: "The agent permission input channel is no longer active."))
-            }
-            var v2Payload: [String: Any] = ["type": "permission_response", "request_id": request.id]
-            switch decision.resolution {
-            case .authorization(let allow, let scope):
-                v2Payload["allow"] = allow
-                if !allow {
-                    v2Payload["decision"] = "deny"
-                    v2Payload["scope"] = "once"
-                } else {
-                    let mapping: (String, String) = switch scope {
-                    case .once: ("allow_once", "once")
-                    case .conversation: ("allow_session", "session")
-                    case .always: ("allow_always", "always")
-                    }
-                    v2Payload["decision"] = mapping.0
-                    v2Payload["scope"] = mapping.1
-                }
-            case .provideInstruction:
-                throw MacPermissionInstructionError.unsupported
-            }
-            try await writeControlFrame(v2Payload, to: input)
-            removePendingPermissionRequest(conversationID: conversationID, requestID: request.id)
-            return
-        }
-        guard let input = controlInputs[conversationID],
-              let toolPlan = toolPlans[conversationID],
-              let projectURL = projectURLs[conversationID],
-              let executableURL = executableURLs[conversationID] else {
+        guard let run = liveRun(conversationID), let input = run.input else {
             throw Self.permissionError(2, String(localized: "The agent permission input channel is no longer active."))
         }
-        let policySessionID = request.isDelegatedSubagentRequest
-            ? (admittedControlSessionID(conversationID: conversationID) ?? request.sessionID)
-            : request.sessionID
-        guard toolPlan.matchesPermissionChallenge(
-            toolId: request.toolName, hostId: request.hostID, clientId: request.clientID,
-            sessionId: policySessionID, policyDigest: request.policyDigest,
-            manifestDigest: request.manifestDigest, mcpDescriptorData: request.mcpDescriptorData
-        ) else {
-            throw Self.permissionError(3, String(localized: "The permission request does not match the active tool plan."))
+        guard run.pendingPermissions[request.id] == request else {
+            throw Self.permissionError(5, String(localized: "The permission request is no longer pending."))
         }
-        let freshPlan = try MacCoreToolPolicy.localPlan(executableURL: executableURL, projectURL: projectURL, sessionId: conversationID)
-        guard freshPlan.sourceManifestId == toolPlan.sourceManifestId,
-              freshPlan.matchesPermissionChallenge(
-                toolId: request.toolName, hostId: request.hostID, clientId: request.clientID,
-                sessionId: policySessionID, policyDigest: freshPlan.output.policyDigest,
-                manifestDigest: freshPlan.output.manifestDigest, mcpDescriptorData: request.mcpDescriptorData
-              ) else {
-            if case .authorization = decision.resolution { cancel(conversationID: conversationID) }
-            throw Self.permissionError(4, String(localized: "The local agent tool manifest changed. Please retry the request."))
+        let (decision, grant): (String, String) = switch scope {
+        case _ where !allow: ("deny", "once")
+        case .once: ("allow_once", "once")
+        case .conversation: ("allow_session", "session")
+        case .always: ("allow_always", "always")
         }
-        if request.mcpDescriptorData != nil {
-            guard let launch = ownedLaunches[conversationID],
-                  let captured = launch.request.activeMCPServerConfigurationData,
-                  captured == MacLocalMCPActivationStore.activeServerConfigurationData(
-                    workspaceURL: projectURL, store: launch.request.applicationPort) else {
-                throw MacCoreToolPolicyError.stalePlan
-            }
-        }
-        try await writeControlFrame(decision.payload, to: input)
-        removePendingPermissionRequest(conversationID: conversationID, requestID: request.id)
+        try await Self.write(["type": "permission_response", "request_id": request.id, "allow": allow,
+            "decision": decision, "scope": grant], to: input)
+        run.pendingPermissions.removeValue(forKey: request.id)
     }
 
     func deleteSession(id: String) async throws {
-        guard processes[id] == nil, startingConversations.insert(id).inserted else {
+        guard runs[id] == nil, startingConversations.insert(id).inserted else {
             throw MacLocalAgentRuntimeError.alreadyRunning
         }
         defer { startingConversations.remove(id) }
         do {
-            _ = try await runCapture(arguments: ["session", "delete", id, "--json"],
-                                     ownedLaunch: ownedLaunches[id])
+            _ = try await runCapture(arguments: ["session", "delete", id, "--json"])
         } catch {
             // Conversations created remotely, via Apple chat, or restored from backup may
             // have no local CLI session row; treat "not found" as idempotently deleted.
@@ -1686,20 +1056,17 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 throw error
             }
         }
-        ownedLaunches.removeValue(forKey: id)
     }
 
     private func start(
         _ request: MacLocalAgentRunRequest,
-        continuation: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation,
-        resumeSnapshot: MacLocalAgentOwnedLaunchSnapshot? = nil,
-        revalidate: (@MainActor @Sendable () async throws -> MacLocalAgentResumeAuthorization)? = nil,
-        transportReady: (@MainActor @Sendable () async -> Void)? = nil
+        continuation: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation
     ) async throws {
+        let conversationID = request.conversationID
         let runStartedAt = ContinuousClock.now
-        let ticket = resumeSnapshot == nil ? request.submissionTicket : nil
+        let ticket = request.submissionTicket
         if let ticket {
-            guard ticket.identity.conversationID == request.conversationID,
+            guard ticket.identity.conversationID == conversationID,
                   ticket.identity.submissionID == request.submissionID else {
                 throw MacRunSubmissionTicket.SubmissionError.identityMismatch
             }
@@ -1707,58 +1074,38 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         try ticket?.checkPreparation()
         func milliseconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> String {
             let components = start.duration(to: end).components
-            return String(
-                components.seconds * 1_000
-                    + components.attoseconds / 1_000_000_000_000_000
-            )
+            return String(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
         }
-        var didRecoverTaskGuidance = false
-        var didLogFirstProtocolEvent = false
-        var didLogFirstAssistantDelta = false
-        guard processes[request.conversationID] == nil,
-              startingConversations.insert(request.conversationID).inserted else {
+        guard runs[conversationID] == nil, startingConversations.insert(conversationID).inserted else {
             throw MacLocalAgentRuntimeError.alreadyRunning
         }
         defer {
-            startingConversations.remove(request.conversationID)
-            pendingStartupCancellationConversationIDs.remove(request.conversationID)
+            startingConversations.remove(conversationID)
+            cancelledWhileStarting.remove(conversationID)
         }
-        guard let executableURL = resumeSnapshot?.executableURL ?? locateExecutable() else {
+        guard let executableURL = locateExecutable() else {
             throw MacLocalAgentRuntimeError.executableUnavailable
         }
-        let executableReadyAt = ContinuousClock.now
         let tracksDeliverables = !Self.isUnsafeDeliverableRoot(request.projectURL)
         let initialDeliverables = tracksDeliverables ? Self.deliverableSnapshot(at: request.projectURL) : [:]
         let deliverablesReadyAt = ContinuousClock.now
-        let toolPlan = try resumeSnapshot?.toolPlan ?? MacCoreToolPolicy.localPlan(
-            executableURL: executableURL,
-            projectURL: request.projectURL,
-            sessionId: request.conversationID
-        )
-        let toolPlanReadyAt = ContinuousClock.now
-        let chromeConfigurationURL = request.appEnvironment.supportRoot
-            .appendingPathComponent("Chrome", isDirectory: true)
-            .appendingPathComponent("native_browser_host.json")
-        let chromePort = MacChromeMessagingConfiguration.runtimePort()
-        let chromeConfiguration: MacChromeMessagingConfiguration?
-        if resumeSnapshot == nil {
-            do {
-                chromeConfiguration = try MacChromeMessagingService.shared.ensureStarted(
-                    configuration: .loadOrCreate(fileURL: chromeConfigurationURL, port: chromePort))
-            } catch {
-                // Browser transport is an optional capability, not chat
-                // admission. Its own tool call must report unavailability.
-                chromeConfiguration = nil
-                Logger.shared.log("Browser bridge unavailable; continuing conversation",
-                    level: .warn, category: "MacChromeBridge",
-                    metadata: ["error": error.localizedDescription])
-            }
-        } else { chromeConfiguration = nil }
+        let chromeConfiguration = startBrowserBridge(for: request)
         let chromeReadyAt = ContinuousClock.now
-        guard let receipt = toolPlan.receiptBase64 else {
-            throw MacLocalAgentRuntimeError.launchFailed(
-                String(localized: "Unable to encode the Core tool policy receipt.")
-            )
+
+        // Resolve the running local instance once for both wire surfaces. An
+        // unavailable local model must fail, not silently become a cloud route.
+        let localEndpoint = try resolvedLocalEndpoint(for: request)
+        let initialRequestData = try self.initialRequestData(for: request, localEndpoint: localEndpoint)
+        let requestReadyAt = ContinuousClock.now
+
+        var environment = runtimeEnvironment(projectURL: request.projectURL, appEnvironment: request.appEnvironment)
+        environment["NOLA_DB_PATH"] = request.applicationPort.databaseURL.path
+        environment["NOLA_MODELS_ROOT"] = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("models", isDirectory: true).path
+        if let chromeConfiguration {
+            chromeConfiguration.apply(to: &environment)
+        } else {
+            for key in ["NOLA_NATIVE_BROWSER_SERVER_URL", "NOLA_NATIVE_BROWSER_TOKEN"] { environment.removeValue(forKey: key) }
         }
 
         let process = Process()
@@ -1767,140 +1114,36 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         let inputPipe = Pipe()
         process.executableURL = executableURL
         process.currentDirectoryURL = request.projectURL
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-        process.standardInput = inputPipe
-        if resumeSnapshot == nil { try MacBuiltInSkillRegistry.installTrustedRouter(
-            configurationDirectory: request.appEnvironment.configDirectory,
-            activeSkills: request.activeSkillDescriptors
-        ) }
-        let skillRouterReadyAt = ContinuousClock.now
-        // Resolve the running local instance once for both wire surfaces. An
-        // unavailable local model must fail, not silently become a cloud route.
-        let localEndpoint = try resumeSnapshot == nil ? resolvedLocalEndpoint(for: request) : nil
-        let credentialSelection = try resumeSnapshot?.credentialSelection
-            ?? MacLocalAgentCredentialGate.capture(request, localEndpoint: localEndpoint,
-                store: credentialStore)
-        process.arguments = resumeSnapshot?.arguments ?? arguments(for: request, localEndpoint: localEndpoint)
-        let initialRequestData: Data
-        if let resumeSnapshot {
-            initialRequestData = try MacLocalAgentOwnedLaunchSnapshot.resumeRequestData(
-                original: resumeSnapshot.initialRequestData, conversationID: request.conversationID,
-                runID: request.submissionID, assistantMessageID: request.assistantMessageID)
-        } else {
-            initialRequestData = try self.initialRequestData(for: request, localEndpoint: localEndpoint)
-        }
-        let requestReadyAt = ContinuousClock.now
-
-        var environment = resumeSnapshot?.environment ?? runtimeEnvironment(
-            projectURL: request.projectURL,
-            permissionMode: request.isPlanMode ? .cautious : request.permissionMode,
-            appEnvironment: request.appEnvironment
-        )
-        if request.expectedConfigurationRevision != nil {
-            // The revisioned conversation already owns this policy in Core.
-            // Never turn an environment snapshot into a fresh CLI override.
-            environment.removeValue(forKey: "NOLA_PERMISSION_PROFILE")
-        }
-        if let chromeConfiguration {
-            chromeConfiguration.apply(to: &environment)
-            MacPlaywrightRuntimeService.shared.apply(to: &environment, broker: chromeConfiguration)
-        } else if resumeSnapshot == nil {
-            for key in ["NOLA_NATIVE_BROWSER_SERVER_URL", "NOLA_NATIVE_BROWSER_TOKEN",
-                        "NOLA_NATIVE_BROWSER_LOCAL_USER_ID", "NOLA_NATIVE_BROWSER_HOST_ID",
-                        "NOLA_PLAYWRIGHT_RPC_URL", "NOLA_PLAYWRIGHT_RPC_TOKEN"] {
-                environment.removeValue(forKey: key)
-            }
-            environment["NOLA_PLAYWRIGHT_AVAILABLE"] = "0"
-        }
-        let browserRuntimeReadyAt = ContinuousClock.now
-        if resumeSnapshot == nil {
-            environment["NOLA_CORE_TOOL_POLICY_RECEIPT"] = receipt
-            environment["NOLA_CORE_TOOL_POLICY_DIGEST"] = toolPlan.output.policyDigest
-            environment["NOLA_CORE_TOOL_MANIFEST_DIGEST"] = toolPlan.output.manifestDigest
-            environment["NOLA_LONG_TERM_MEMORY_ENABLED"] = request.memoryEnabled ? "1" : "0"
-            environment["NOLA_MAC_NATIVE_COMPUTER_BRIDGE"] = "1"
-            // Deterministic mock tests use short deadlines. Real-provider
-            // acceptance must exercise production timing, including cold prefill.
-            if MacProcessRuntimePolicy.isRunningTests,
-               ProcessInfo.processInfo.environment["NOLA_REAL_LLM_E2E"] != "1" {
-                environment["NOLA_DEVICE_TOOL_TIMEOUT_SECONDS"] = "5"
-                environment["NOLA_LLM_HTTP_TIMEOUT_SEC"] = "15"
-                environment["NOLA_LLM_STREAM_IDLE_TIMEOUT_SEC"] = "5"
-                environment["NOLA_LLM_STREAM_FIRST_EVENT_TIMEOUT_SEC"] = "5"
-                environment["NOLA_LLM_STREAM_TAIL_IDLE_TIMEOUT_SEC"] = "5"
-            }
-            environment["NOLA_MODELS_ROOT"] = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("models", isDirectory: true).path
-            environment["NOLA_HOST_CAPABILITY_MANIFEST"] = try Self.encodeHostCapabilityManifest(
-                memoryEnabled: request.memoryEnabled, activeSkillIDs: request.activeSkillIDs,
-                externalSkillPaths: request.activeExternalSkillDirectories.map(\.path), browserEnabled: chromeConfiguration != nil)
-            if let databaseURLOverride = request.databaseURLOverride {
-                environment["NOLA_DB_PATH"] = databaseURLOverride.path
-            }
-        }
+        process.arguments = arguments(for: request, localEndpoint: localEndpoint)
         process.environment = environment
-
-        if let resumeSnapshot, let revalidate {
-            try resumeSnapshot.validate(try await revalidate())
-            guard let port = request.applicationPort,
-                  let exact = try port.loadExactRunInvocation(conversationID: request.conversationID,
-                    expectedRunID: request.submissionID, assistantMessageID: request.assistantMessageID) else {
-                throw MacLocalAgentResumeError.snapshotUnavailable
-            }
-            let descriptor = try MacFrozenLaunchDescriptor.load(exact)
-            let rules = try port.effectivePermissionRules(conversationID: request.conversationID, hostID: "mac-local")
-            let currentRules = try JSONDecoder().decode([MacCanonicalJSONValue].self, from: JSONEncoder().encode(rules.rules))
-            try MacFrozenLaunchDescriptor.validatePermissionRules(frozen: descriptor.permission_rules, current: currentRules)
-        }
         try Task.checkCancellation()
 
         let processSession = MacLocalAgentProcessSession(process: process, inputPipe: inputPipe,
             outputPipe: outputPipe, errorPipe: errorPipe)
         do {
-            try MacLocalAgentCredentialGate.launch(selection: credentialSelection,
-                isResume: resumeSnapshot != nil, store: credentialStore) {
-                try processSession.launch(ticket: ticket)
-            }
+            // Last thing before the launch: the key and the local model may have changed since the message was sent.
+            try MacLocalAgentCredentialGate.check(request, localEndpoint: localEndpoint, store: credentialStore)
+            try processSession.launch(ticket: ticket)
         } catch {
             throw MacLocalAgentRuntimeError.launchFailed(error.localizedDescription)
         }
         // Register the owned launch before any post-launch throwing operation
         // or actor suspension. A failed initial write must remain cancellable
         // and must pass through the same cleanup as a later transport failure.
-        processSessions[request.conversationID] = processSession
-        processes[request.conversationID] = process
-        if resumeSnapshot == nil {
-            // A retained recovery snapshot must not retain the completed UI
-            // submission generation or its callback/Workspace ownership.
-            var retainedRequest = request
-            retainedRequest.submissionTicket = nil
-            retainedRequest.submissionAccepted = nil
-            ownedLaunches[request.conversationID] = MacLocalAgentOwnedLaunchSnapshot(
-                request: retainedRequest, executableURL: executableURL, arguments: process.arguments ?? [],
-                environment: environment, initialRequestData: initialRequestData, toolPlan: toolPlan,
-                credentialSelection: credentialSelection)
-        }
-        continuations[request.conversationID] = continuation
-        controlInputs[request.conversationID] = inputPipe.fileHandleForWriting
-        toolPlans[request.conversationID] = toolPlan
-        projectURLs[request.conversationID] = request.projectURL
-        executableURLs[request.conversationID] = executableURL
+        let run = ActiveRun(request, session: processSession)
+        runs[conversationID] = run
         let outputHandle = processSession.output
         let errorHandle = processSession.error
         let stderrTask = Task.detached {
             var retainedLines: [String] = []
             var retainedBytes = 0
             do {
-                for try await line in Self.lineStream(
-                    from: errorHandle,
-                    processID: process.processIdentifier
-                ) {
+                for try await line in Self.lineStream(from: errorHandle) {
                     Logger.shared.log(
                         line,
                         level: .debug,
                         category: "MacAgentHostProcess",
-                        metadata: ["conversation": String(request.conversationID.prefix(12))]
+                        metadata: ["conversation": String(conversationID.prefix(12))]
                     )
                     let lineBytes = line.utf8.count + 1
                     if retainedBytes + lineBytes <= 64 * 1_024 {
@@ -1913,432 +1156,174 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var currentNativeEndpoint = credentialSelection.nativeEndpoint
-        var observedGoalRuns = Set<String>()
-        var currentRunID = request.submissionID
-        var currentAssistantMessageID = request.assistantMessageID
         var receivedTerminalEvent = false
-        var observedUserInputWaitIDs = Set<String>()
-        var submissionAdmitted = resumeSnapshot != nil
-        var admittedCoreSessionID: String?
-        var transportGate = MacAgentHostTransportGate(
-            runID: request.submissionID,
-            assistantMessageID: request.assistantMessageID
-        )
+        var submissionAdmitted = false
+        var didLogFirstEvent = false
+        var transportGate = MacAgentHostTransportGate(runID: run.runID, assistantMessageID: run.assistantMessageID)
         var undecodedOutput: [String] = []
         // Start the independent pipe reader before writing the request. A Host
         // may emit output while consuming a large stdin frame; waiting until
         // after write would let both pipe buffers fill and deadlock each other.
-        let outputLines = Self.lineStream(from: outputHandle, processID: process.processIdentifier)
+        let outputLines = Self.lineStream(from: outputHandle)
         do {
             try processSession.writeInitialRequest(initialRequestData)
-            if pendingStartupCancellationConversationIDs.remove(request.conversationID) != nil {
-                cancel(conversationID: request.conversationID)
-            }
+            if cancelledWhileStarting.remove(conversationID) != nil { cancel(conversationID: conversationID) }
             let processReadyAt = ContinuousClock.now
-            if resumeSnapshot != nil { await transportReady?() }
             for try await line in outputLines {
                 guard !Task.isCancelled else { break }
-                if consumeGuidanceReceipt(line, conversationID: request.conversationID, process: process) { continue }
-                if !goalControlWaiters.isEmpty, line.contains("goal_control_result"),
-                   let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                   frame["type"] as? String == "goal_control_result",
-                   let id = frame["request_id"] as? String, let waiter = goalControlWaiters[id],
-                   waiter.owner == request.conversationID {
-                    if frame["ok"] as? Bool == true, frame["session_id"] as? String == waiter.owner,
-                       frame["operationId"] as? String == waiter.operation {
-                        waiter.continuation.finish()
-                    } else {
-                        waiter.continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
-                    }
-                    continue
-                }
-                if request.goalExecutionID == nil, let decision = try MacHostSubmissionDecision.decode(line,
-                    conversationID: request.conversationID, runID: request.submissionID,
-                    assistantMessageID: request.assistantMessageID) {
-                    if resumeSnapshot != nil {
-                        if decision.type == .admitted {
-                            continue
-                        }
-                        throw MacLocalAgentRuntimeError.protocolViolation("A resume cannot decide a new submission.")
-                    }
+                if consumeControlReply(line, conversationID: conversationID) { continue }
+                if let decision = try MacHostSubmissionDecision.decode(line, conversationID: conversationID,
+                    runID: run.runID, assistantMessageID: run.assistantMessageID) {
                     switch decision.type {
                     case .admitted:
-                        if !submissionAdmitted {
-                            guard ticket?.markAccepted() != false else {
-                                throw MacLocalAgentRuntimeError.protocolViolation("Host admitted a closed submission.")
-                            }
-                            submissionAdmitted = true
-                            await request.submissionAccepted?()
+                        guard !submissionAdmitted else { continue }
+                        guard ticket?.markAccepted() != false else {
+                            throw MacLocalAgentRuntimeError.protocolViolation("Host admitted a closed submission.")
+                        }
+                        submissionAdmitted = true
+                        await request.submissionAccepted?()
+                        do { try await recoverTaskGuidance(conversationID: conversationID, run: run) }
+                        catch {
+                            continuation.yield(MacLocalAgentEvent(kind: .status,
+                                title: String(localized: "Task guidance", table: "Chat"),
+                                detail: error.localizedDescription, isError: true).bindingCanonicalRun(run.runID))
                         }
                     case .rejected:
                         guard !submissionAdmitted, ticket?.rejectBeforeAdmission() != false else {
                             throw MacLocalAgentRuntimeError.protocolViolation("Host rejected an already admitted submission.")
                         }
-                        throw MacLocalAgentRuntimeError.submissionRejected(
-                            code: decision.code!, message: AppleMainExpertDispatchRejection(rawValue: decision.reason_code ?? "")?.localizedDescription ?? decision.message!)
+                        throw MacLocalAgentRuntimeError.submissionRejected(code: decision.code!, message: decision.message!)
                     }
                     continue
                 }
-                if let bridgeRequest = Self.decodeComputerBridgeRequest(line),
-                   bridgeRequest.sessionID == request.conversationID {
-                    let response: Data
-                    if bridgeRequest.toolName == "__nola_capture_expert_templates" {
-                        do {
-                            guard let port = request.applicationPort,
-                                  let active = try port.activeRunIdentity(conversationID: request.conversationID),
-                                  let original = bridgeRequest.arguments["request"],
-                                  try Self.matchesActiveRunOrGoalOwner(port: port, request: request, activeRunID: active.runID, activeAssistantMessageID: active.assistantMessageID) else {
-                                throw MacLocalAgentResumeError.invalidFrame
-                            }
-                            let data = try JSONSerialization.data(withJSONObject: original)
-                            guard data.count <= 2 * 1024 * 1024 else { throw MacLocalAgentResumeError.invalidFrame }
-                            let originalRequest = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self, from: data)
-                            let context = try await MainActor.run {
-                                try MacExpertInstructionProducer.captureMainRequest(originalRequest, conversationID: request.conversationID, runID: active.runID, using: port)
-                            }
-                            let encodedResponse = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID,
-                                result: ["authorized": true, "capture_context": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(context))])
-                            guard encodedResponse.count <= 2 * 1024 * 1024 else { throw MacLocalAgentResumeError.invalidFrame }
-                            response = encodedResponse
-                        } catch {
-                            response = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID,
-                                result: ["authorized": false, "error": error.localizedDescription])
-                        }
-                    } else if bridgeRequest.toolName == "__nola_resolve_goal_model_channel" {
-                        do {
-                            guard let goalID = request.goalExecutionID,
-                                  bridgeRequest.arguments["goal_id"] as? String == goalID,
-                                  let proposed = bridgeRequest.arguments["native_model_route"] as? [String: Any],
-                                  let port = request.applicationPort,
-                                  let frozen = try JSONSerialization.jsonObject(with: port.preparedGoalNativeRoute(conversationID: request.conversationID, goalID: goalID)) as? [String: Any],
-                                  NSDictionary(dictionary: frozen).isEqual(to: proposed) else {
-                                throw MacLocalAgentResumeError.credentialUnavailable
-                            }
-                            let (profile, revision) = try Self.resolveNativeModelRoute(proposed)
-                            let endpoint = try await MacMLXOpenAIService.shared.start(profile, expectedRevision: revision, applicationPort: port)
-                            try MacMLXOpenAIService.shared.validate(endpoint, applicationPort: port)
-                            guard NSDictionary(dictionary: try endpoint.nativeRoute()).isEqual(to: proposed) else {
-                                throw MacLocalAgentResumeError.credentialUnavailable
-                            }
-                            currentNativeEndpoint = endpoint
-                            response = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID,
-                                result: ["authorized": true, "native_model_route": proposed, "endpoint": endpoint.baseURL, "model": endpoint.modelID, "api_key": endpoint.apiKey])
-                        } catch {
-                            response = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID, result: ["authorized": false])
-                        }
-                    } else if bridgeRequest.toolName == "__nola_validate_native_model_channel" {
-                        let authorized: Bool
-                        do {
-                            guard let endpoint = currentNativeEndpoint,
-                                  let port = request.applicationPort,
-                                  let active = try port.activeRunIdentity(conversationID: request.conversationID),
-                                  try Self.matchesActiveRunOrGoalOwner(port: port, request: request, activeRunID: active.runID, activeAssistantMessageID: active.assistantMessageID) else {
-                                throw MacLocalAgentResumeError.credentialUnavailable
-                            }
-                            try Self.validateNativeModelChannel(bridgeRequest.arguments, endpoint: endpoint, applicationPort: port)
-                            authorized = true
-                        } catch { authorized = false }
-                        response = try Self.encodeDeviceToolResult(requestID: bridgeRequest.id, sessionID: request.conversationID, result: ["authorized": authorized], sortedKeys: true)
-                    } else if bridgeRequest.toolName == MacAgentOrchestrationService.toolName {
-                        response = await MacAgentOrchestrationService.responseData(
-                            requestID: bridgeRequest.id,
-                            arguments: bridgeRequest.arguments,
-                            workspaceURL: request.projectURL,
-                            conversationID: request.conversationID,
-                            appEnvironment: request.appEnvironment
-                        )
-                    } else if bridgeRequest.toolName == "conversation_recall" {
-                        response = MacConversationRecallBridge.responseData(
-                            requestID: bridgeRequest.id,
-                            conversationID: bridgeRequest.sessionID,
-                            arguments: bridgeRequest.arguments,
-                            store: request.applicationPort
-                        )
-                    } else if MacProductivityToolService.supports(bridgeRequest.toolName) {
-                        response = await MacProductivityToolService.responseData(
-                            requestID: bridgeRequest.id,
-                            toolName: bridgeRequest.toolName,
-                            arguments: bridgeRequest.arguments
-                        )
-                    } else {
-                        response = await MacComputerUseService.responseData(
-                            requestID: bridgeRequest.id,
-                            toolName: bridgeRequest.toolName,
-                            arguments: bridgeRequest.arguments
-                        )
-                    }
-                    var responseFrame = response
-                    responseFrame.append(0x0A)
-                    if let writer = self.controlInputs[request.conversationID] {
-                        let frameToSend = responseFrame
-                        try await withCheckedThrowingContinuation { (writeCont: CheckedContinuation<Void, Error>) in
-                            Self.controlWriteQueue.async {
-                                do {
-                                    try writer.write(contentsOf: frameToSend)
-                                    writeCont.resume()
-                                } catch {
-                                    writeCont.resume(throwing: error)
-                                }
-                            }
-                        }
-                    }
+                if let bridgeRequest = Self.decodeComputerBridgeRequest(line), bridgeRequest.sessionID == conversationID {
+                    var response = await MacComputerUseService.responseData(requestID: bridgeRequest.id,
+                        toolName: bridgeRequest.toolName, arguments: bridgeRequest.arguments)
+                    response.append(0x0A)
+                    if let input = run.input { try await Self.write(response, to: input) }
                     continue
                 }
-                if let goalID = request.goalExecutionID,
-                   let runID = Self.goalEventRunID(line: line),
-                   runID != currentRunID {
-                    guard observedGoalRuns.insert(runID).inserted,
-                          let port = request.applicationPort,
-                          let assistant = try port.goalExecutionAssistantIdentity(conversationID: request.conversationID,
-                              goalID: goalID, runID: runID) else {
-                        throw MacLocalAgentRuntimeError.protocolViolation("Goal event has no exact Core execution owner.")
-                    }
-                    currentRunID = runID
-                    currentAssistantMessageID = assistant
-                    admittedCoreSessionID = nil
-                    didRecoverTaskGuidance = false
-                    transportGate = MacAgentHostTransportGate(runID: currentRunID,
-                        assistantMessageID: currentAssistantMessageID)
-                }
-                if Self.requiresRunIdentityWitness(line: line), admittedCoreSessionID == nil {
-                    guard let port = request.applicationPort,
-                          let exact = try port.loadExactRunInvocation(
-                            conversationID: request.conversationID,
-                            expectedRunID: currentRunID,
-                            assistantMessageID: currentAssistantMessageID
-                          ), let coreSessionID = exact.coreSessionID else {
-                        throw MacLocalAgentRuntimeError.protocolViolation(
-                            "The Agent Host emitted Core events before an owned Run checkpoint was available."
-                        )
-                    }
-                    admittedCoreSessionID = coreSessionID
-                    if !submissionAdmitted {
-                        guard ticket?.markAccepted() != false else {
-                            throw MacLocalAgentRuntimeError.protocolViolation("Owned Run evidence arrived for a closed submission.")
-                        }
-                        submissionAdmitted = true
-                        await request.submissionAccepted?()
-                    }
-                    admittedCoreSessions[request.conversationID] = (
-                        runID: currentRunID, sessionID: coreSessionID,
-                        controlSessionID: exact.conversationID
-                    )
-                }
-                if var event = Self.decode(line: line, conversationID: request.conversationID,
-                                           coreSessionID: admittedCoreSessionID,
-                                           controlSessionID: admittedControlSessionID(conversationID: request.conversationID)) {
-                    if let eventRunID = event.canonicalRunID, eventRunID != currentRunID {
-                        throw MacLocalAgentRuntimeError.protocolViolation(
-                            "The Agent Host event belongs to a different canonical Run."
-                        )
-                    }
-                    if let wait = event.userInputRequest {
-                        if event.v2Event == nil {
-                            guard wait.runID == currentRunID,
-                                  wait.conversationID == request.conversationID,
-                                  wait.sessionID == admittedCoreSessionID else {
-                                throw MacLocalAgentRuntimeError.protocolViolation("The user question belongs to a different canonical Run.")
-                            }
-                        }
-                        observedUserInputWaitIDs.insert(wait.id)
-                    }
-                    if try transportGate.accept(event) == .duplicate {
-                        continue
-                    }
-                    if !didRecoverTaskGuidance, admittedCoreSessions[request.conversationID] != nil {
-                        didRecoverTaskGuidance = true
-                        do { try await recoverTaskGuidance(conversationID: request.conversationID) }
-                        catch {
-                            continuation.yield(MacLocalAgentEvent(kind: .status, text: "",
-                                title: String(localized: "Task guidance", table: "Chat"),
-                                detail: error.localizedDescription, isError: true)
-                                .bindingCanonicalRun(currentRunID))
-                        }
-                    }
-                    // Unscoped diagnostics/control frames are owned by this
-                    // exact transport; never make UI infer the current Run.
-                    event = event.bindingCanonicalRun(currentRunID)
-                    if !didLogFirstProtocolEvent {
-                        didLogFirstProtocolEvent = true
-                        Logger.shared.log(
-                            "Agent Host first protocol event",
-                            level: .info,
-                            category: "MacAgentHost",
-                            metadata: [
-                                "conversation": String(request.conversationID.prefix(12)),
-                                "backend": request.executionBackend,
-                                "event": String(describing: event.kind),
-                                "latency_ms": milliseconds(from: runStartedAt, to: .now),
-                                "locate_ms": milliseconds(from: runStartedAt, to: executableReadyAt),
-                                "deliverables_ms": milliseconds(from: executableReadyAt, to: deliverablesReadyAt),
-                                "tool_policy_ms": milliseconds(from: deliverablesReadyAt, to: toolPlanReadyAt),
-                                "chrome_ms": milliseconds(from: toolPlanReadyAt, to: chromeReadyAt),
-                                "skill_router_ms": milliseconds(from: chromeReadyAt, to: skillRouterReadyAt),
-                                "request_encode_ms": milliseconds(from: skillRouterReadyAt, to: requestReadyAt),
-                                "browser_runtime_ms": milliseconds(from: requestReadyAt, to: browserRuntimeReadyAt),
-                                "process_launch_ms": milliseconds(from: browserRuntimeReadyAt, to: processReadyAt),
-                                "process_to_event_ms": milliseconds(from: processReadyAt, to: .now),
-                            ]
-                        )
-                    }
-                    if event.assistantJournalCursor != nil, !didLogFirstAssistantDelta {
-                        didLogFirstAssistantDelta = true
-                        Logger.shared.log(
-                            "Agent Host first committed assistant publication",
-                            level: .info,
-                            category: "MacAgentHost",
-                            metadata: [
-                                "conversation": String(request.conversationID.prefix(12)),
-                                "backend": request.executionBackend,
-                                "latency_ms": milliseconds(from: runStartedAt, to: .now),
-                            ]
-                        )
-                    }
-                    if event.kind == .permissionRequested,
-                       let permissionRequest = event.permissionRequest {
-                        pendingPermissionRequests[request.conversationID, default: [:]][permissionRequest.id]
-                            = permissionRequest
-                    }
-                    Self.persistCompactionCheckpointIfNeeded(
-                        event,
-                        store: request.applicationPort
-                    )
-                    if MacAgentHostEventDrainBuffer.isTerminal(event) {
-                        receivedTerminalEvent = true
-                        if tracksDeliverables {
-                            let changedDeliverables = Self.changedDeliverables(
-                                at: request.projectURL,
-                                comparedWith: initialDeliverables
-                            )
-                            event = event.addingArtifactURLs(changedDeliverables)
-                        }
-                        // The semantic Run is complete, but the Runtime
-                        // Supervisor owns process cleanup and the session lock.
-                        // Keep draining until normal EOF; presentation must not
-                        // kill the Host process from a terminal UI event.
-                        continuation.yield(event)
-                        continue
-                    }
-                    continuation.yield(event)
-                } else {
+                guard var event = Self.decode(line: line, conversationID: conversationID) else {
                     let diagnostic = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !diagnostic.isEmpty {
                         undecodedOutput.append(String(diagnostic.prefix(2_000)))
                         if undecodedOutput.count > 8 { undecodedOutput.removeFirst() }
                     }
+                    continue
                 }
+                if let eventRunID = event.canonicalRunID, eventRunID != run.runID {
+                    throw MacLocalAgentRuntimeError.protocolViolation(
+                        "The Agent Host event belongs to a different canonical Run."
+                    )
+                }
+                if try transportGate.accept(event) == .duplicate { continue }
+                // Unscoped diagnostics/control frames are owned by this
+                // exact transport; never make UI infer the current Run.
+                event = event.bindingCanonicalRun(run.runID)
+                if !didLogFirstEvent {
+                    didLogFirstEvent = true
+                    Logger.shared.log(
+                        "Agent Host first protocol event",
+                        level: .info,
+                        category: "MacAgentHost",
+                        metadata: [
+                            "conversation": String(conversationID.prefix(12)),
+                            "backend": request.executionBackend,
+                            "event": String(describing: event.kind),
+                            "latency_ms": milliseconds(from: runStartedAt, to: .now),
+                            "deliverables_ms": milliseconds(from: runStartedAt, to: deliverablesReadyAt),
+                            "chrome_ms": milliseconds(from: deliverablesReadyAt, to: chromeReadyAt),
+                            "request_encode_ms": milliseconds(from: chromeReadyAt, to: requestReadyAt),
+                            "process_launch_ms": milliseconds(from: requestReadyAt, to: processReadyAt),
+                            "process_to_event_ms": milliseconds(from: processReadyAt, to: .now),
+                        ]
+                    )
+                }
+                if event.kind == .permissionRequested, let permission = event.permissionRequest {
+                    run.pendingPermissions[permission.id] = permission
+                }
+                if event.isTerminal {
+                    // The semantic Run is complete, but the Runtime Supervisor owns
+                    // process cleanup and the session lock. Keep draining until normal
+                    // EOF; presentation must not kill the Host from a terminal UI event.
+                    receivedTerminalEvent = true
+                    if tracksDeliverables {
+                        event = event.addingArtifactURLs(
+                            Self.changedDeliverables(at: request.projectURL, comparedWith: initialDeliverables))
+                    }
+                }
+                continuation.yield(event)
             }
         } catch {
             await processSession.shutdownAndDrain()
             stderrTask.cancel()
             _ = await stderrTask.value
-            releaseRunRegistration(
-                conversationID: request.conversationID,
-                process: process
-            )
+            release(run, conversationID: conversationID)
             throw error
         }
 
         let termination = await processSession.waitForExit()
-        let terminationStatus = termination.status
-        let cancellationWasRequested = cancellationRequestedConversationIDs.remove(
-            request.conversationID
-        ) != nil
+        let cancellationWasRequested = run.cancellationRequested
         stderrTask.cancel()
         let stderr = await stderrTask.value
-        let processDiagnostic = [stderr, undecodedOutput.joined(separator: "\n")]
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        releaseRunRegistration(
-            conversationID: request.conversationID,
-            process: process
-        )
+        release(run, conversationID: conversationID)
 
-        if request.goalExecutionID != nil {
-            // This process can finish between rounds or after queueing a
-            // control. Its exit is not a Goal/Run terminal fact; callers read
-            // the Core ledger and projection. A later-round transport failure
-            // must not be hidden by an earlier round's terminal event.
-            guard terminationStatus == 0 else {
-                throw MacLocalAgentRuntimeError.processFailed(terminationStatus, processDiagnostic)
-            }
-            continuation.finish()
-            return
-        }
-        if !receivedTerminalEvent, cancellationWasRequested {
-            throw CancellationError()
-        } else if !receivedTerminalEvent, terminationStatus == 0 {
-            if let port = request.applicationPort {
-                // Re-read durable facts after EOF. A user can answer while the
-                // old process is exiting: the Run remains recoverable even if
-                // its last open wait has already been resolved in SQLite.
-                let openWaits = try port.openUserInputWaits(conversationID: request.conversationID)
-                let activeRun = try port.activeRunIdentity(conversationID: request.conversationID)
-                if activeRun?.assistantMessageID == request.assistantMessageID,
-                   let suspension = MacLocalAgentWaitSuspension.validated(
-                    conversationID: request.conversationID, runID: request.submissionID,
-                    activeRunID: activeRun?.runID, openWaits: openWaits,
-                    observedWaitIDs: observedUserInputWaitIDs
-                   ) {
-                    throw suspension
-                }
-            }
-            throw MacLocalAgentRuntimeError.launchFailed(
-                String(localized: "The agent host exited without a terminal event.")
-            )
-        } else if !receivedTerminalEvent, termination.signaled {
-            throw MacLocalAgentRuntimeError.processFailed(
-                terminationStatus,
-                String(
-                    format: String(localized: "The local agent was terminated by macOS (signal %d). Rebuild the Mac app so its embedded Agent Host is signed correctly."),
-                    terminationStatus
+        if !receivedTerminalEvent {
+            if cancellationWasRequested { throw CancellationError() }
+            if termination.signaled {
+                throw MacLocalAgentRuntimeError.processFailed(
+                    termination.status,
+                    String(
+                        format: String(localized: "The local agent was terminated by macOS (signal %d). Rebuild the Mac app so its embedded Agent Host is signed correctly."),
+                        termination.status
+                    )
                 )
-            )
-        } else if !receivedTerminalEvent {
-            throw MacLocalAgentRuntimeError.processFailed(terminationStatus, processDiagnostic)
+            }
+            guard termination.status == 0 else {
+                let diagnostic = [stderr, undecodedOutput.joined(separator: "\n")]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                throw MacLocalAgentRuntimeError.processFailed(termination.status, diagnostic)
+            }
+            // A Goal may have nothing to do right now. Its state is in Core.
+            guard request.isGoalRequest else {
+                throw MacLocalAgentRuntimeError.launchFailed(
+                    String(localized: "The agent host exited without a terminal event.")
+                )
+            }
         }
         continuation.finish()
     }
 
-    private func releaseRunRegistration(
-        conversationID: String,
-        process: Process
-    ) {
-        guard processes[conversationID] === process else { return }
-        if let session = processSessions[conversationID], session.process === process {
-            session.releaseResources()
-            processSessions.removeValue(forKey: conversationID)
+    /// Browser transport is an optional capability, not chat admission.
+    /// Its own tool call must report unavailability.
+    private func startBrowserBridge(for request: MacLocalAgentRunRequest) -> MacChromeMessagingConfiguration? {
+        let configurationURL = request.appEnvironment.supportRoot
+            .appendingPathComponent("Chrome", isDirectory: true)
+            .appendingPathComponent("native_browser_host.json")
+        do {
+            return try MacChromeMessagingService.shared.ensureStarted(
+                configuration: .loadOrCreate(fileURL: configurationURL, port: MacChromeMessagingConfiguration.runtimePort()))
+        } catch {
+            Logger.shared.log("Browser bridge unavailable; continuing conversation",
+                level: .warn, category: "MacChromeBridge",
+                metadata: ["error": error.localizedDescription])
+            return nil
         }
-        processes.removeValue(forKey: conversationID)
-        controlInputs.removeValue(forKey: conversationID)
+    }
+
+    private func release(_ run: ActiveRun, conversationID: String) {
+        run.session.releaseResources()
+        run.cancellationEscalation?.cancel()
+        guard runs[conversationID] === run else { return }
+        runs.removeValue(forKey: conversationID)
         for waiter in guidanceWaiters.values where waiter.owner == conversationID {
             waiter.continuation.finish(throwing: ComposerCommand.GuidanceUnavailable())
         }
         for waiter in goalControlWaiters.values where waiter.owner == conversationID {
             waiter.continuation.finish(throwing: AppleGoalControlOutbox.Failure.invalidResponse)
         }
-        toolPlans.removeValue(forKey: conversationID)
-        projectURLs.removeValue(forKey: conversationID)
-        executableURLs.removeValue(forKey: conversationID)
-        pendingPermissionRequests.removeValue(forKey: conversationID)
-        admittedCoreSessions.removeValue(forKey: conversationID)
-        cancellationRequestedConversationIDs.remove(conversationID)
-        cancellationEscalationTasks.removeValue(forKey: conversationID)?.cancel()
-        continuations.removeValue(forKey: conversationID)
-    }
-
-    private func launchOwnsRun(_ launch: MacLocalAgentOwnedLaunchSnapshot, conversationID: String, runID: String) throws -> Bool {
-        if launch.request.submissionID == runID { return true }
-        guard let goal = launch.request.goalExecutionID, let port = launch.request.applicationPort else { return false }
-        return try port.goalExecutionAssistantIdentity(conversationID: conversationID, goalID: goal, runID: runID) != nil
-    }
-
-    private func admittedControlSessionID(conversationID: String) -> String? {
-        guard let admitted = admittedCoreSessions[conversationID], let launch = ownedLaunches[conversationID],
-              (try? launchOwnsRun(launch, conversationID: conversationID, runID: admitted.runID)) == true else { return nil }
-        return admitted.controlSessionID
     }
 
     private static let deliverableExtensions: Set<String> = [
@@ -2406,374 +1391,162 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     }
 
     private func resolvedLocalEndpoint(for request: MacLocalAgentRunRequest) throws -> MacMLXOpenAIService.Endpoint? {
-        guard MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend) else { return nil }
-        if request.wireProtocol == .siwcResponses { return nil }
+        guard MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend),
+              request.wireProtocol != .siwcResponses else { return nil }
         return try MacLocalModelEndpointSelection.resolve(modelID: request.modelID, captured: request.localModelEndpoint) {
             try MacMLXOpenAIService.shared.endpoint(for: $0)
         }
     }
 
-    func arguments(
-        for request: MacLocalAgentRunRequest,
-        localEndpoint: MacMLXOpenAIService.Endpoint?
-    ) -> [String] {
-        var arguments = [
-            "run",
-            "--json",
-            "--host-request-stdin",
-            "--session",
-            request.conversationID,
-            "--project",
-            request.projectURL.path,
-        ]
-        arguments.append(contentsOf: request.allowedDirectoryArguments)
-        arguments.append(contentsOf: request.skillDirectoryArguments)
-        // Persisted sessions inherit their policy from Core. Only standalone
-        // requests without a committed configuration supply an initial value.
-        if request.executionBackend == "nola", request.wireProtocol != .siwcResponses,
-           let endpoint = localEndpoint?.baseURL ?? request.endpoint, !endpoint.isEmpty {
-            arguments.append(contentsOf: ["--endpoint", endpoint])
+    private func arguments(for request: MacLocalAgentRunRequest, localEndpoint: MacMLXOpenAIService.Endpoint?) -> [String] {
+        var arguments = ["run", "--json", "--host-request-stdin", "--session", request.conversationID,
+                         "--project", request.projectURL.path]
+        if request.modelTestMode { arguments.append("--no-skills") }
+        guard request.wireProtocol != .siwcResponses else { return arguments }
+        if request.executionBackend == "nola", let endpoint = localEndpoint?.baseURL ?? request.endpoint, !endpoint.isEmpty {
+            arguments += ["--endpoint", endpoint]
         }
-        // Local endpoint credentials are serialized by initialRequestData into
-        // stdin as well; argv is visible to process inspection and diagnostics.
-        if request.wireProtocol != .siwcResponses, let modelID = localEndpoint?.modelID ?? request.modelID, !modelID.isEmpty {
-            arguments.append(contentsOf: ["--model", modelID])
+        // Keys go through stdin only; argv is visible to process inspection and diagnostics.
+        if let modelID = localEndpoint?.modelID ?? request.modelID, !modelID.isEmpty {
+            arguments += ["--model", modelID]
         }
         return arguments
     }
 
-    func initialRequestData(for request: MacLocalAgentRunRequest) throws -> Data {
-        try initialRequestData(for: request, localEndpoint: resolvedLocalEndpoint(for: request))
+    private static func attachment(_ url: URL) -> [String: Any]? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let normalized = url.standardizedFileURL
+        guard normalized.isFileURL,
+              let values = try? normalized.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]),
+              values.isRegularFile == true else { return nil }
+        let contentType = values.contentType ?? UTType(filenameExtension: normalized.pathExtension) ?? .data
+        return [
+            "path": normalized.path,
+            "name": normalized.lastPathComponent,
+            "mime_type": contentType.preferredMIMEType ?? "application/octet-stream",
+            "byte_count": values.fileSize ?? 0,
+        ]
     }
 
-    func initialRequestData(
-        for request: MacLocalAgentRunRequest,
-        localEndpoint: MacMLXOpenAIService.Endpoint?
-    ) throws -> Data {
-        let usesNolaModel = MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend)
-        let remoteCapabilities = usesNolaModel && localEndpoint == nil ? request.modelExecutionCapabilities : nil
-        guard let applicationPort = request.applicationPort else {
-            throw MacApplicationPortError.serviceUnavailable
-        }
-        let outputLimit = request.modelParameters?.maxOutputTokens
-            ?? request.reasoningConfiguration?.outputLimit ?? ModelParameters().maxOutputTokens
-        let requestedSelection: MacCanonicalJSONValue
-        if !usesNolaModel || request.reasoningTier != nil {
-            // Explicit agent tier intent is resolved by Application and does
-            // not submit a second provider selection alongside it.
-            requestedSelection = .null
+    /// The reasoning choice in the form that this model takes. Core decides it.
+    private func reasoningSelection(for request: MacLocalAgentRunRequest, outputLimit: Int, supportsReasoning: Bool) throws -> Any? {
+        let requested: MacCanonicalJSONValue
+        if request.reasoningTier != nil {
+            requested = .null
         } else {
             let selection = request.reasoningConfiguration?.selection(request.reasoningPreference)
             guard request.reasoningPreference == "automatic" || selection != nil else {
                 throw MacApplicationPortError.rejected("The reasoning preference has no declared transport selection.")
             }
-            requestedSelection = try selection.map { try MacCanonicalJSONValue(foundationValue: $0) } ?? .null
+            requested = try selection.map { try MacCanonicalJSONValue(foundationValue: $0) } ?? .null
         }
-        let canonicalSelection: MacCanonicalJSONValue = try usesNolaModel ? applicationPort.resolveReasoning(
+        let resolved = try request.applicationPort.resolveReasoning(
             declaration: request.reasoningConfiguration,
             wireProtocol: request.wireProtocol ?? .chatCompletions,
             outputLimit: outputLimit,
-            supportsReasoning: remoteCapabilities?.reasoning ?? false,
-            requested: requestedSelection,
+            supportsReasoning: supportsReasoning,
+            requested: requested,
             tier: request.reasoningTier
-        ) : .null
-        let reasoningSelection: [String: Any]?
-        if canonicalSelection == .null {
-            reasoningSelection = nil
-        } else {
-            guard let object = try JSONSerialization.jsonObject(
-                with: JSONEncoder().encode(canonicalSelection)
-            ) as? [String: Any] else {
-                throw MacApplicationPortError.invalidResponse
-            }
-            reasoningSelection = object
-        }
-        if let remoteCapabilities {
-            if request.samplingOverride && !remoteCapabilities.samplingParameters {
-                throw NSError(domain: "NolaMac.LocalAgentRequest", code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "The selected model does not support sampling parameters."])
-            }
-            if request.samplingOverride && remoteCapabilities.samplingRequiresNoReasoning
-                && reasoningSelection?["value"] as? String != "none" {
-                throw NSError(domain: "NolaMac.LocalAgentRequest", code: 4,
-                    userInfo: [NSLocalizedDescriptionKey: "This model accepts sampling parameters only with explicit reasoning effort none."])
-            }
-        }
-        // Resolve conditional sampling against the canonical selection, not
-        // the pre-resolution UI hint. Defaults are still frozen request values.
-        let declaredSamplingAllowed = remoteCapabilities?.samplingParameters == true
-            && (remoteCapabilities?.samplingRequiresNoReasoning != true
-                || (reasoningSelection?["kind"] as? String == "effort"
-                    && reasoningSelection?["value"] as? String == "none"))
-        let effectiveSamplingOverride = request.samplingOverride
-            || localEndpoint != nil || declaredSamplingAllowed
+        )
+        return resolved == .null ? nil : try JSONSerialization.jsonObject(with: JSONEncoder().encode(resolved))
+    }
+
+    private func initialRequestData(for request: MacLocalAgentRunRequest, localEndpoint: MacMLXOpenAIService.Endpoint?) throws -> Data {
+        let usesNolaModel = MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend)
+        let remoteCapabilities = usesNolaModel && localEndpoint == nil ? request.modelExecutionCapabilities : nil
         // Mac's canonical run command loads history itself. Share the same
         // captured-current-turn rule as iOS without injecting duplicate history.
         let turnInput = ConversationTurnInput(currentUserText: request.prompt, historySource: .coreManaged)
-        var contextComponents = try MacRemoteContextPayload.encode(request.contextComponents)
-        if request.automationAdmission == nil && request.editedResendOperationID == nil { contextComponents.append([
-            "kind": "platform_data",
-            "id": "nola-mac-active-workspace",
-            "content": "Default working directory: \(request.projectURL.standardizedFileURL.path). This is an execution location, not necessarily the user's task target. When the task identifies a specific directory, resolve and request that directory directly; do not enumerate its parent or unrelated sibling directories merely to rediscover the supplied target. For a directory outside the allowed roots, submit workspace_access with the exact absolute target directory, then retry the intended operation with an explicit root/cwd after approval. An empty session directory or a boundary denial is not evidence about the target repository. Folder selection is in the chat's Working Environment menu; do not invent settings paths or ask the user to copy the repository into the sandbox.",
-            "source": [
-                "platform": "macos",
-                "title": "Active workspace",
-            ],
-        ]) }
-        if request.isPlanMode && request.automationAdmission == nil && request.editedResendOperationID == nil {
-            let alreadyPresent = contextComponents.contains { ($0["id"] as? String) == MacPlanModePolicy.contextComponentID }
-            if !alreadyPresent {
-                contextComponents.append(MacPlanModePolicy.contextComponentPayload)
-            }
-        }
-        let effectivePermissionMode: ApplePermissionMode = request.isPlanMode ? .cautious : request.permissionMode
         var payload: [String: Any] = [
             "prompt": turnInput.input,
             "plan_mode": request.isPlanMode,
             "submission_id": request.submissionID,
             "user_message_id": request.userMessageID,
             "assistant_message_id": request.assistantMessageID,
-            "expected_configuration_revision": request.expectedConfigurationRevision as Any? ?? NSNull(),
-            "expected_parent_message_id": request.expectedParentMessageID as Any? ?? NSNull(),
-            "context_components": contextComponents,
+            "context_components": try MacRemoteContextPayload.encode(request.contextComponents),
+            "expert_mentions": try MacRemoteContextPayload.mentions(request.contextComponents),
+            "selected_experts": try MacRemoteContextPayload.selectedExperts(request.contextComponents),
             "execution_backend": request.executionBackend,
-            "model_test_mode": request.modelTestMode,
-            "input_origin": request.inputOrigin,
-            "vision_input": request.visionInput && (remoteCapabilities?.imageInput ?? true),
-            "max_iterations": request.maxModelIterations,
-            "attachments": request.attachmentURLs.compactMap { url -> [String: Any]? in
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let normalized = url.standardizedFileURL
-                guard normalized.isFileURL else { return nil }
-                let values = try? normalized.resourceValues(forKeys: [
-                    .isRegularFileKey,
-                    .fileSizeKey,
-                    .contentTypeKey,
-                ])
-                guard values?.isRegularFile == true else { return nil }
-                let contentType = values?.contentType
-                    ?? UTType(filenameExtension: normalized.pathExtension)
-                    ?? .data
-                return [
-                    "path": normalized.path,
-                    "name": normalized.lastPathComponent,
-                    "mime_type": contentType.preferredMIMEType ?? "application/octet-stream",
-                    "byte_count": values?.fileSize ?? 0,
-                ]
-            },
+            "vision_input": remoteCapabilities?.imageInput ?? true,
+            "attachments": request.attachmentURLs.compactMap(Self.attachment),
+            "locale": ComposerCommand.locale,
         ]
-        if request.expectedConfigurationRevision == nil {
-            payload["permission_profile"] = effectivePermissionMode.rawValue
-        }
-        payload["expert_mentions"] = try MacRemoteContextPayload.mentions(request.contextComponents)
-        payload["locale"] = ComposerCommand.locale
-        payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(request.contextComponents)
-        if let epoch = try MacRemoteContextPayload.selectionEpoch(request.contextComponents) { payload["expected_source_store_epoch"] = epoch }
-        if usesNolaModel { payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local())) }
-        if let reasoningTier = request.reasoningTier {
-            payload["reasoning_tier"] = reasoningTier
-        }
+        if let mode = request.permissionMode { payload["permission_profile"] = mode.rawValue }
+        if let enabled = request.memoryEnabled { payload["memory_enabled"] = enabled }
+        if let commandID = request.queuedUserCommandID { payload["queued_user_command_id"] = commandID }
         if let control = request.goalControl {
             payload["goal_control"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(control))
         }
         if let goalID = request.goalWakeID { payload["goal_wake_id"] = goalID }
-
-        if let localEndpoint {
-            payload["native_model_route"] = try localEndpoint.nativeRoute()
-        }
-        if let remoteCapabilities {
-            payload["chat_output_token_field"] = remoteCapabilities.chatOutputTokenField?.rawValue ?? "auto"
-            payload["model_capabilities"] = [
-                "native_tool_calls": remoteCapabilities.toolCalls,
-                "stream_tool_calls": remoteCapabilities.toolCalls,
-                "vision_input": remoteCapabilities.imageInput,
-                "reasoning": remoteCapabilities.reasoning,
-                // The Host decodes public reasoning output independently of
-                // whether this model supports requesting reasoning generation.
-                "stream_reasoning": true,
-                "reasoning_continuity": request.wireProtocol?.usesResponsesTransport == true && remoteCapabilities.reasoning,
-            ]
-            if let summarySupported = remoteCapabilities.reasoningSummarySupported {
-                payload["reasoning_summary_supported"] = summarySupported
-            }
-        }
-        if let selection = reasoningSelection {
-            payload["reasoning_selection"] = selection
-            payload["max_output_tokens"] = outputLimit
-        }
-        if usesNolaModel, let parameters = request.modelParameters {
-            payload["max_output_tokens"] = parameters.maxOutputTokens
-            payload["temperature"] = parameters.temperature
-            payload["top_p"] = parameters.topP
-            if let topK = parameters.topK { payload["top_k"] = topK }
-            // A local runtime keeps startup defaults for its lifetime. Always
-            // send the already-resolved request values, even when they happen
-            // to equal the UI defaults; its startup defaults may differ.
-            payload["sampling_override"] = effectiveSamplingOverride
-            var options: [String: Any] = [:]
-            if parameters.presencePenalty != 0 { options["presence_penalty"] = parameters.presencePenalty }
-            if parameters.frequencyPenalty != 0 { options["frequency_penalty"] = parameters.frequencyPenalty }
-            if let seed = parameters.seed { options["seed"] = seed }
-            let stop = parameters.stopSequences.components(separatedBy: .newlines).filter { !$0.isEmpty }
-            if !stop.isEmpty { options["stop"] = stop }
-            if let topK = parameters.topK { options["top_k"] = topK }
-            if let penalty = parameters.repetitionPenalty { options["repetition_penalty"] = penalty }
-            payload["generation_options"] = options
-        }
-        // Only the endpoint's explicit wire contract chooses the route. Legacy
-        // reasoning metadata must not silently switch a Chat endpoint to Responses.
-        if usesNolaModel {
-            payload["model_protocol"] = (request.wireProtocol ?? .chatCompletions).rawValue
-            if let profileID = request.modelProfileID, !profileID.isEmpty {
-                payload["model_profile_id"] = profileID
-                if profileID.hasPrefix("conn:") {
-                    let parts = profileID.split(separator: ":", maxSplits: 2)
-                    if parts.count >= 2, !parts[1].isEmpty {
-                        payload["connection_id"] = String(parts[1])
-                    }
-                }
-            }
-            if request.wireProtocol == .siwcResponses {
-                guard let selected = request.siwcProfile, selected.profileID == request.modelProfileID,
-                      selected.revision > 0, request.apiKey?.isEmpty != false, request.modelFallbacks.isEmpty else {
-                    throw MacLocalAgentResumeError.credentialUnavailable
-                }
-                payload["model_profile_id"] = selected.profileID
-                payload["expected_profile_revision"] = selected.revision
-            }
-        }
-        if let modelPurpose = request.modelPurpose {
-            payload["model_purpose"] = modelPurpose.rawValue
-        }
-        // A selected reasoning contract belongs to this concrete route. Do not
-        // send its parameters to an unqualified fallback model.
-        if request.executionBackend == "nola", !request.modelFallbacks.isEmpty,
-           request.wireProtocol != .responses, request.wireProtocol != .siwcResponses,
-           request.reasoningConfiguration?.control == nil || request.reasoningConfiguration?.control == .automatic {
-            payload["llm_fallbacks"] = request.modelFallbacks.map { fallback in
-                var value: [String: Any] = [
-                    "endpoint": fallback.endpoint,
-                    "model": fallback.model,
-                ]
-                if !fallback.apiKey.isEmpty { value["api_key"] = fallback.apiKey }
-                return value
-            }
-        }
-        if request.executionBackend != "nola" {
-            if let modelID = request.modelID, !modelID.isEmpty {
-                payload["execution_model"] = modelID
-                if let provider = request.modelProviderID, !provider.isEmpty {
-                    payload["execution_model_provider"] = provider
-                }
-            }
-            let effort = request.reasoningPreference.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !effort.isEmpty, effort != "automatic" {
-                payload["reasoning_effort"] = effort
-            }
-        }
-        if let externalSessionID = request.externalSessionID, !externalSessionID.isEmpty {
-            payload["external_session_id"] = externalSessionID
-        }
-        if usesNolaModel, let apiKey = (localEndpoint?.apiKey ?? request.apiKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !apiKey.isEmpty {
-            payload["api_key"] = apiKey
+        if let lease = request.automationLease {
+            payload["automation_execution_lease"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(lease))
         }
         if let contextWindowTokens = request.contextWindowTokens
             ?? request.modelParameters?.maxContextLength
             ?? localEndpoint?.contextWindowTokens {
             payload["context_window_tokens"] = contextWindowTokens
         }
-        if let mcpData = request.activeMCPServerConfigurationData {
-            payload["mcp_servers"] = try JSONSerialization.jsonObject(with: mcpData)
+        if usesNolaModel {
+            try addModel(to: &payload, request: request, localEndpoint: localEndpoint, capabilities: remoteCapabilities)
+        } else {
+            if let modelID = request.modelID, !modelID.isEmpty { payload["execution_model"] = modelID }
+            let effort = request.reasoningPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !effort.isEmpty, effort != "automatic" { payload["reasoning_effort"] = effort }
         }
-        let rules = try applicationPort.effectivePermissionRules(
-            conversationID: request.conversationID,
-            hostID: "mac-local"
-        )
-        let rulesData = try JSONEncoder().encode(rules.rules)
-        payload["permission_rules"] = try JSONSerialization.jsonObject(with: rulesData)
-        if let operation = request.editedResendOperationID, let frozen = request.editedResendModel {
-            guard request.submissionID == operation, request.contextComponents.allSatisfy({ $0.kind == "main_expert_selection" }),
-                  request.attachmentURLs.isEmpty, request.externalSessionID == nil,
-                  request.permissionMode != .allowAll,
-                  case .object(let generation) = frozen.generation,
-                  case .object(let primary) = frozen.primary else { throw MacEditedResendError.sourceUnavailable }
-            payload["edited_resend_operation_id"] = operation
-            payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local()))
-            for key in Self.frozenGenerationKeys {
-                if let value = generation[key] { payload[key] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(value), options: [.fragmentsAllowed]) }
-                else { payload.removeValue(forKey: key) }
-            }
-            payload["frozen_output_admission"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(frozen.output_admission))
-            if case .object(let admission) = frozen.output_admission {
-                if admission["preference"] == .string("default") { payload.removeValue(forKey: "max_output_tokens") }
-                if let window = admission["configured_context_window"], window != .null {
-                    payload["context_window_tokens"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(window), options: [.fragmentsAllowed])
-                }
-            }
+        return try Self.controlFrame(payload)
+    }
 
-            if let field = primary["output_token_field"] {
-                // A frozen route's physical output field is not the Chat-only
-                // preference enum. The Host reconstructs the exact Responses
-                // or SIWC route from the frozen binding after request parsing.
-                switch field {
-                case .string("max_tokens"), .string("max_completion_tokens"):
-                    payload["chat_output_token_field"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(field), options: [.fragmentsAllowed])
-                case .string("max_output_tokens"), .string("omitted"):
-                    payload["chat_output_token_field"] = "auto"
-                default: throw MacEditedResendError.unsupportedModel
-                }
-            }
-            // All routes were resolved against current private credentials. The
-            // Host still compares its actual binding with durable Prepared.
-            payload["llm_fallbacks"] = request.modelFallbacks.map { ["endpoint": $0.endpoint, "model": $0.model, "api_key": $0.apiKey] }
+    private func addModel(to payload: inout [String: Any], request: MacLocalAgentRunRequest,
+                          localEndpoint: MacMLXOpenAIService.Endpoint?, capabilities: MacModelExecutionCapabilities?) throws {
+        // Only the endpoint's explicit wire contract chooses the route. Legacy
+        // reasoning metadata must not silently switch a Chat endpoint to Responses.
+        payload["model_protocol"] = (request.wireProtocol ?? .chatCompletions).rawValue
+        if let profileID = request.modelProfileID, !profileID.isEmpty {
+            payload["model_profile_id"] = profileID
+            let parts = profileID.split(separator: ":", maxSplits: 2)
+            if parts.first == "conn", parts.count >= 2 { payload["connection_id"] = String(parts[1]) }
         }
-        if !request.modelTestMode {
-            // This closed, non-secret descriptor is committed inside the same
-            // immutable Host invocation as the Run, not a separate UI archive.
-            let profileID: String? = request.executionBackend == "nola"
-                ? (localEndpoint?.modelID ?? request.modelProfileID) : nil
-            let fallbackCount: Int = (payload["llm_fallbacks"] as? [[String: Any]])?.count ?? 0
-            let fallbackProfileIDs: [String] = request.modelFallbacks.prefix(fallbackCount).map(\.profileID)
-            let authorizedPaths: [String] = request.authorizedWorkspaceURLs.map {
-                $0.standardizedFileURL.resolvingSymlinksInPath().path
-            }
-            var descriptor: [String: Any] = [:]
-            descriptor["version"] = 1
-            descriptor["input_origin"] = request.inputOrigin
-            descriptor["project_path"] = request.projectURL.standardizedFileURL.resolvingSymlinksInPath().path
-            descriptor["authorized_workspace_paths"] = authorizedPaths
-            descriptor["allowed_directory_arguments"] = request.allowedDirectoryArguments
-            descriptor["skill_directory_arguments"] = request.skillDirectoryArguments
-            descriptor["active_skill_ids"] = request.activeSkillIDs
-            descriptor["model_profile_id"] = profileID.map { $0 as Any } ?? NSNull()
-            descriptor["model_profile_revision"] = (request.modelProfileRevision ?? request.siwcProfile?.revision).map { $0 as Any } ?? NSNull()
-            descriptor["fallback_profile_ids"] = fallbackProfileIDs
-            descriptor["permission_mode"] = effectivePermissionMode.rawValue
-            descriptor["memory_enabled"] = request.memoryEnabled
-            descriptor["context_window_tokens"] = payload["context_window_tokens"] ?? NSNull()
-            descriptor["max_iterations"] = request.maxModelIterations
-            descriptor["model_capabilities"] = payload["model_capabilities"] ?? [String: Bool]()
-            descriptor["vision_input"] = payload["vision_input"] ?? false
-            descriptor["permission_rules"] = payload["permission_rules"] ?? []
-            descriptor["host_attachments"] = payload["attachments"] ?? []
-            payload["mac_launch"] = descriptor
+        if let apiKey = (localEndpoint?.apiKey ?? request.apiKey)?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty {
+            payload["api_key"] = apiKey
         }
-        if let commandID = request.queuedUserCommandID { payload["queued_user_command_id"] = commandID }
-        if let admission = request.automationAdmission {
-            guard request.inputOrigin == "scheduled_action", request.contextComponents.isEmpty,
-                  request.attachmentURLs.isEmpty, request.prompt == admission.spec.prompt else {
-                throw MacLocalAgentResumeError.invalidFrame
-            }
-            payload["automation_execution_lease"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(admission.lease))
-            payload["automation_execution_spec"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(admission.spec))
-            payload["automation_artifacts"] = try JSONSerialization.jsonObject(with: admission.artifacts)
+        if let capabilities {
+            payload["model_capabilities"] = [
+                "native_tool_calls": capabilities.toolCalls,
+                "vision_input": capabilities.imageInput,
+                "reasoning": capabilities.reasoning,
+                "sampling_parameters": capabilities.samplingParameters,
+                // The Host decodes public reasoning output independently of
+                // whether this model supports requesting reasoning generation.
+                "stream_reasoning": true,
+            ]
         }
-        var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-        data.append(0x0A)
-        return data
+        let outputLimit = request.modelParameters?.maxOutputTokens
+            ?? request.reasoningConfiguration?.outputLimit ?? ModelParameters().maxOutputTokens
+        if let tier = request.reasoningTier { payload["reasoning_tier"] = tier }
+        if let selection = try reasoningSelection(for: request, outputLimit: outputLimit,
+                                                  supportsReasoning: capabilities?.reasoning ?? false) {
+            payload["reasoning_selection"] = selection
+            payload["max_output_tokens"] = outputLimit
+        }
+        guard let parameters = request.modelParameters else { return }
+        payload["max_output_tokens"] = parameters.maxOutputTokens
+        // A local runtime keeps startup defaults for its lifetime. Always send the
+        // resolved values, even when they happen to equal the UI defaults.
+        payload["temperature"] = parameters.temperature
+        payload["top_p"] = parameters.topP
+        var options: [String: Any] = [:]
+        if parameters.presencePenalty != 0 { options["presence_penalty"] = parameters.presencePenalty }
+        if parameters.frequencyPenalty != 0 { options["frequency_penalty"] = parameters.frequencyPenalty }
+        if let seed = parameters.seed { options["seed"] = seed }
+        let stop = parameters.stopSequences.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        if !stop.isEmpty { options["stop"] = stop }
+        if let topK = parameters.topK {
+            payload["top_k"] = topK
+            options["top_k"] = topK
+        }
+        if let penalty = parameters.repetitionPenalty { options["repetition_penalty"] = penalty }
+        payload["generation_options"] = options
     }
 
     private final class CaptureTerminationGate: @unchecked Sendable {
@@ -2901,41 +1674,28 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return output
     }
 
-    func runCapture(arguments: [String], input: Data? = nil,
-                    ownedLaunch: MacLocalAgentOwnedLaunchSnapshot? = nil) async throws -> Data {
-        guard let executableURL = ownedLaunch?.executableURL ?? locateExecutable() else {
+    func runCapture(arguments: [String], input: Data? = nil) async throws -> Data {
+        guard let executableURL = locateExecutable() else {
             throw MacLocalAgentRuntimeError.executableUnavailable
         }
-        let projectURL = ownedLaunch?.request.projectURL ?? MacAppEnvironment.shared.scratchWorkspaceURL
-        let environment = ownedLaunch?.environment ?? runtimeEnvironment(projectURL: projectURL)
+        let projectURL = MacAppEnvironment.shared.scratchWorkspaceURL
         return try await Self.executeCapture(
             executableURL: executableURL,
             currentDirectoryURL: projectURL,
             arguments: arguments,
-            environment: environment,
+            environment: runtimeEnvironment(projectURL: projectURL),
             input: input
         )
     }
 
-    private func runtimeEnvironment(
-        projectURL: URL,
-        permissionMode: ApplePermissionMode = .workspaceAuto,
-        appEnvironment: MacAppEnvironment = .shared
-    ) -> [String: String] {
+    private func runtimeEnvironment(projectURL: URL, appEnvironment: MacAppEnvironment = .shared) -> [String: String] {
         var environment = appEnvironment.processEnvironment(projectURL: projectURL)
         for (key, value) in appEnvironment.launchAgentEnvironment(projectURL: projectURL) {
             environment[key] = value
         }
-        // The native Mac app owns its permission UX. Make that identity an
-        // explicit Host contract instead of relying on the embedded binary's
-        // filename or on inherited shell/IDE environment. Core's recommended
-        // profile lets reversible work run without interruption and asks only
-        // for the concrete irreversible invocation.
-        environment["NOLA_CLIENT_SURFACE"] = "mac"
-        environment["NOLA_DESKTOP_HOST"] = "1"
-        environment["NOLA_PERMISSION_PROFILE"] = permissionMode.rawValue
+        // Core keeps the permissions of a chat. What this app was started with never replaces them.
+        environment.removeValue(forKey: "NOLA_PERMISSION_PROFILE")
         environment["NO_COLOR"] = "1"
-        MacDebugLoggingConfiguration.apply(to: &environment)
         return environment
     }
 
@@ -2943,21 +1703,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         MacAgentHostExecutableLocator.resolve()
     }
 
-    static func decode(line: String, conversationID: String = "local",
-                       coreSessionID: String? = nil,
-                       controlSessionID: String? = nil) -> MacLocalAgentEvent? {
-        var event = decodeUnbound(line: line, conversationID: conversationID,
-                                  coreSessionID: coreSessionID,
-                                  controlSessionID: controlSessionID)
-        if let coreSessionID, event?.isError == false || event?.coreTurnTerminal != nil {
-            event = event?.bindingCoreSession(conversationID: conversationID, coreSessionID: coreSessionID)
+    /// Events that this version does not know give nil, so a newer Core never breaks a reply.
+    static func decode(line: String, conversationID: String = "local") -> MacLocalAgentEvent? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+            let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : MacLocalAgentEvent(kind: .status, text: text)
         }
-        if let controlSessionID, event?.isError == false {
-            event = event?.bindingControlSession(controlSessionID)
-        }
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let runID = object["canonical_run_id"] as? String,
+        let event = decode(object: object, conversationID: conversationID)
+        guard let runID = object["canonical_run_id"] as? String,
               !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return event }
         if let boundRunID = event?.canonicalRunID, boundRunID != runID {
             return protocolFailure("Conflicting canonical Run identities in Host event.",
@@ -2966,39 +1719,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return event?.bindingCanonicalRun(runID)
     }
 
+    // Keep large typed envelope temporaries in separate, non-inlined frames.
+    // The monolithic decoder exceeded cooperative executor thread stacks.
     @inline(never)
-    private static func decodeUnbound(line: String, conversationID: String, coreSessionID: String?,
-                                      controlSessionID: String?) -> MacLocalAgentEvent? {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return MacLocalAgentEvent(kind: .status, text: text, title: nil, detail: nil, isError: false)
-        }
-
-        let nestedEvent = object["event"] as? [String: Any]
-        let type = optionalString(in: nestedEvent ?? object, keys: ["type"])
-            ?? optionalString(in: object, keys: ["type"])
-            ?? "unknown"
-        if let v2Event = decodeV2LocalEvent(object: nestedEvent ?? object, type: type, conversationID: conversationID) {
+    private static func decode(object: [String: Any], conversationID: String) -> MacLocalAgentEvent? {
+        let type = object["type"] as? String ?? "unknown"
+        if let v2Event = decodeV2LocalEvent(object: object, type: type, conversationID: conversationID) {
             return v2Event
         }
-        if requiresCoreSessionWitness(type: type),
-           coreSessionID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-            return protocolFailure(
-                "The Agent Host Core event has no exact Run checkpoint identity witness.",
-                conversationID: conversationID, eventID: type
-            )
-        }
-        if requiresControlSessionWitness(type: type),
-           controlSessionID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-            return protocolFailure(
-                "The Agent Host control event has no authenticated session identity witness.",
-                conversationID: conversationID, eventID: type
-            )
-        }
-        // Keep large typed envelope temporaries in separate, non-inlined frames.
-        // The monolithic decoder exceeded cooperative executor thread stacks.
         switch type {
         case "assistant_run_terminal_committed_v1":
             guard object["session_id"] as? String == conversationID,
@@ -3010,31 +1738,23 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                   digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
                 return protocolFailure("Invalid assistant Run terminal notification.", conversationID: conversationID, eventID: nil)
             }
-            return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
-                assistantRunTerminalSealDigest: digest).bindingCanonicalRun(runID)
+            return MacLocalAgentEvent(kind: .status, assistantRunTerminalSealDigest: digest).bindingCanonicalRun(runID)
         case "assistant_journal_committed_v1":
-            guard let notification = try? JSONDecoder().decode(MacAssistantJournalNotification.self, from: data),
+            guard let notification = try? JSONDecoder().decode(MacAssistantJournalNotification.self,
+                      from: JSONSerialization.data(withJSONObject: object)),
                   !notification.source_host_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   notification.session_id == conversationID,
                   notification.through.identity.conversation_id == conversationID else {
                 return protocolFailure("Invalid assistant journal notification.", conversationID: conversationID, eventID: nil)
             }
-            return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
-                assistantJournalCursor: notification.through).bindingCanonicalRun(notification.through.identity.run_id)
+            return MacLocalAgentEvent(kind: .status, assistantJournalCursor: notification.through)
+                .bindingCanonicalRun(notification.through.identity.run_id)
         case "turn_completed", "turn_failed", "turn_cancelled":
-            return decodeCoreTurnTerminal(object: object, conversationID: conversationID, coreSessionID: coreSessionID, type: type)
-        case "core_task_updated":
-            return decodeCoreTask(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
-        case "core_permission_projection_updated":
-            return decodeCorePermissionProjection(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
-        case "permission_request":
-            return decodePermissionRequest(object: object, conversationID: conversationID, coreSessionID: controlSessionID)
-        case "user_input_wait_changed":
-            return decodeUserInputRequest(object: object, conversationID: conversationID, coreSessionID: coreSessionID)
+            return decodeCoreTurnTerminal(object: object, conversationID: conversationID, type: type)
         case "context_usage":
             return decodeContextUsage(object: object, conversationID: conversationID)
         default:
-            return decodeTraceEvent(object: object, conversationID: conversationID, type: type)
+            return decodeTraceEvent(object: object, conversationID: conversationID)
         }
     }
 
@@ -3077,13 +1797,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             let argsJSON = jsonString(arguments) ?? ""
             let request = MacRemotePermissionRequest(
                 id: requestID, allowConversation: allowSessionGrant,
-                protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
                 nonce: "v2-\(requestID)", hostID: hostID, clientID: clientID,
                 sessionID: conversationID, toolName: tool, arguments: argsJSON,
                 callID: requestID, reason: reason, message: reason.isEmpty ? "Allow \(tool)?" : reason,
-                expiresAt: nil, suggestedPrefix: suggestedPrefix, targetPreview: target
+                suggestedPrefix: suggestedPrefix, targetPreview: target
             )
             return MacLocalAgentEvent(kind: .permissionRequested, text: reason, title: tool, detail: reason, toolCallID: requestID, permissionRequest: request, v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON))
+        case .permissionResolved(let id):
+            return MacLocalAgentEvent(kind: .status, v2Event: .permissionResolved(requestID: id))
         case .userQuestionResolved(let id):
             return MacLocalAgentEvent(kind: .status, text: "", v2Event: .userQuestionResolved(requestID: id))
         case .userQuestion(let requestID, let questionText, let rawOptions):
@@ -3120,45 +1841,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
     }
 
-    private static func requiresCoreSessionWitness(type: String) -> Bool {
-        switch type {
-        case "core_task_updated", "core_permission_projection_updated",
-             "turn_completed", "turn_failed", "turn_cancelled", "user_input_wait_changed":
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func requiresControlSessionWitness(type: String) -> Bool {
-        type == "permission_request"
-    }
-
-    static func goalEventRunID(line: String) -> String? {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return object["canonical_run_id"] as? String ?? MacAgentTraceEnvelope.decode(object["trace"])?.runID
-    }
-
-    private static func requiresRunIdentityWitness(line: String) -> Bool {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        let nested = object["event"] as? [String: Any]
-        let type = optionalString(in: nested ?? object, keys: ["type"])
-            ?? optionalString(in: object, keys: ["type"]) ?? "unknown"
-        if (type == "turn_completed" || type == "turn_failed" || type == "turn_cancelled" || type == "error")
-            && object["protocol_version"] == nil {
-            return false
-        }
-        return requiresCoreSessionWitness(type: type) || requiresControlSessionWitness(type: type)
-    }
-
     @inline(never)
-    private static func decodeCoreTurnTerminal(object: [String: Any], conversationID: String, coreSessionID: String?, type: String) -> MacLocalAgentEvent? {
-        let nestedEvent = object["event"] as? [String: Any]
-        let sessionID = optionalString(in: object, keys: ["session_id"])
-        let turnID = optionalString(in: nestedEvent ?? object, keys: ["turn_id"])
-            ?? optionalString(in: object, keys: ["turn_id"])
+    private static func decodeCoreTurnTerminal(object: [String: Any], conversationID: String, type: String) -> MacLocalAgentEvent? {
         func unsignedInteger(_ value: Any?) -> UInt64? {
             guard let value = value as? NSNumber,
                   CFGetTypeID(value) != CFBooleanGetTypeID(),
@@ -3167,25 +1851,22 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                   value.doubleValue < 18_446_744_073_709_551_616 else { return nil }
             return value.uint64Value
         }
-        let rawCursor = (object["cursor"] as? [String: Any])?["sequence"] ?? object["cursor"]
         let status: MacCoreTurnTerminalEnvelope.Status = switch type {
         case "turn_failed": .failed
         case "turn_cancelled": .cancelled
         default: .completed
         }
-        guard let coreSessionID, sessionID == coreSessionID,
-              nestedEvent?["session_id"] == nil || nestedEvent?["session_id"] as? String == coreSessionID,
-              object["turn_id"] == nil || object["turn_id"] as? String == turnID,
-              let turnID, let cursor = unsignedInteger(rawCursor),
+        guard object["session_id"] as? String == conversationID,
+              let turnID = optionalString(in: object, keys: ["turn_id"]),
+              let cursor = unsignedInteger(object["cursor"]),
               let revision = unsignedInteger(object["revision"]),
               let terminal = MacCoreTurnTerminalEnvelope.validated(
-            sessionID: coreSessionID,
+            sessionID: conversationID,
             turnID: turnID,
             cursor: cursor,
             revision: revision,
             status: status,
-            reason: optionalString(in: nestedEvent ?? object, keys: ["reason", "error"])
-                ?? optionalString(in: object, keys: ["reason", "error"])
+            reason: optionalString(in: object, keys: ["reason", "error"])
               ) else {
             return protocolFailure(
                 "The Agent Host emitted an invalid Core Turn terminal event.",
@@ -3200,87 +1881,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             terminalReason: terminal.reason,
             eventID: "core-turn:\(cursor):\(turnID)",
             coreTurnTerminal: terminal
-        )
-    }
-
-    @inline(never)
-    private static func decodeCoreTask(object: [String: Any], conversationID: String, coreSessionID: String?, data: Data) -> MacLocalAgentEvent? {
-        guard let update = try? AppleJSONCodec.decoder.decode(AgentCoreTaskEventEnvelope.self, from: data),
-              update.sessionId == coreSessionID, update.task.ownerSessionId == coreSessionID else {
-            return protocolFailure("The Agent Host emitted an invalid Core Task update.", conversationID: conversationID, eventID: optionalString(in: object, keys: ["task_id"]))
-        }
-        return MacLocalAgentEvent(kind: .status, title: update.task.currentStep, eventID: "core-task:\(update.taskProjectionRevision):\(update.task.id)", coreTaskUpdate: update)
-    }
-
-    @inline(never)
-    private static func decodeCorePermissionProjection(object: [String: Any], conversationID: String, coreSessionID: String?, data: Data) -> MacLocalAgentEvent? {
-        let revEventID = optionalString(in: object, keys: ["permission_projection_revision"])
-        let update: MacCorePermissionProjectionEnvelope
-        do { update = try AppleJSONCodec.decoder.decode(MacCorePermissionProjectionEnvelope.self, from: data) }
-        catch { return protocolFailure("The Agent Host emitted an invalid Core permission projection: \(error)", conversationID: conversationID, eventID: revEventID) }
-        guard update.sessionID == coreSessionID, update.permissionProjection.revision == update.permissionProjectionRevision else {
-            return protocolFailure("The Agent Host emitted a Core permission projection with mismatched identity or revision.", conversationID: conversationID, eventID: revEventID)
-        }
-        return MacLocalAgentEvent(kind: .status, eventID: "core-permission:\(update.permissionProjectionRevision)", corePermissionProjection: update)
-    }
-
-    @inline(never)
-    private static func decodePermissionRequest(object: [String: Any], conversationID: String, coreSessionID: String?) -> MacLocalAgentEvent? {
-        guard let instructions = MacPermissionInstruction.decode(object["permission_instructions"]) else {
-            return protocolFailure("Invalid permission instruction metadata.", conversationID: conversationID, eventID: nil)
-        }
-        let trace = MacAgentTraceEnvelope.decode(object["trace"])
-        if let trace, trace.conversationID != conversationID {
-            return protocolFailure("The Agent Host permission request belongs to a different conversation.", conversationID: conversationID, eventID: trace.eventID)
-        }
-        let taskID = optionalString(in: object, keys: ["task_id"])
-        let subagentName = optionalString(in: object, keys: ["subagent_name", "agent_name"])
-        let isDelegatedChildSession = (taskID != nil || subagentName != nil) && coreSessionID != nil
-        guard let requestID = optionalString(in: object, keys: ["request_id", "id"]),
-              let allowConversation = object["allow_conversation"] as? Bool,
-              let protocolVersion = (object["protocol_version"] as? NSNumber)?.intValue,
-              protocolVersion == MacRemotePermissionRequest.supportedProtocolVersion,
-              let nonce = optionalString(in: object, keys: ["nonce"]),
-              let hostID = optionalString(in: object, keys: ["host_id"]),
-              let clientID = optionalString(in: object, keys: ["client_id"]),
-              let sessionID = optionalString(in: object, keys: ["session_id"]),
-              (sessionID == coreSessionID || isDelegatedChildSession),
-              let toolName = optionalString(in: object, keys: ["tool_name"]) else {
-            return protocolFailure("The Agent Host emitted an incomplete permission request envelope.", conversationID: conversationID, eventID: trace?.eventID)
-        }
-        let reason = optionalString(in: object, keys: ["reason"]) ?? String(localized: "This operation needs your approval.")
-        let request = MacRemotePermissionRequest(
-            id: requestID, allowConversation: allowConversation, protocolVersion: protocolVersion, nonce: nonce,
-            hostID: hostID, clientID: clientID, sessionID: sessionID, toolName: toolName,
-            arguments: jsonString(object["args"] ?? object["arguments"]) ?? "", permissionInstructions: instructions,
-            supportsIntervention: object["supports_intervention"] as? Bool,
-            callID: optionalString(in: object, keys: ["call_id"]) ?? trace?.payload.callID,
-            reason: reason, message: optionalString(in: object, keys: ["message"]) ?? String(localized: "Allow this operation?"),
-            expiresAt: (object["expires_at"] as? NSNumber)?.int64Value,
-            policyDigest: optionalString(in: object, keys: ["policy_digest"]),
-            manifestDigest: optionalString(in: object, keys: ["manifest_digest"]),
-            manifestValidUntilMs: (object["manifest_valid_until_ms"] as? NSNumber)?.int64Value,
-            toolCatalogEvidence: MacRemotePermissionToolEvidence.decode(object["tool_catalog_evidence"], toolName: toolName),
-            mcpDescriptorData: (object["mcp_descriptor"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) },
-            taskID: taskID, subagentName: subagentName, suggestedPrefix: optionalString(in: object, keys: ["suggested_prefix"]),
-            targetPreview: optionalString(in: object, keys: ["target_preview"])
-        )
-        return MacLocalAgentEvent(
-            kind: .permissionRequested, text: "", title: toolName, detail: reason, isError: false,
-            eventID: trace?.eventID ?? "permission:\(requestID)", toolCallID: request.callID ?? requestID,
-            permissionRequest: request, trace: trace
-        )
-    }
-
-    @inline(never)
-    private static func decodeUserInputRequest(object: [String: Any], conversationID: String, coreSessionID: String?) -> MacLocalAgentEvent? {
-        guard let record = object["record"] as? [String: Any], let request = MacRemoteUserInputRequest(object: record),
-              request.conversationID == conversationID, request.sessionID == coreSessionID else {
-            return protocolFailure("The Agent Host emitted an invalid user input request.", conversationID: conversationID, eventID: optionalString(in: object, keys: ["request_id"]))
-        }
-        return MacLocalAgentEvent(
-            kind: .userInputRequested, text: "", title: request.header, detail: request.question, isError: false,
-            eventID: "user-input:\(request.id):\(request.revision)", toolCallID: request.id, userInputRequest: request
         )
     }
 
@@ -3305,33 +1905,16 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     }
 
     @inline(never)
-    private static func decodeTraceEvent(object: [String: Any], conversationID: String, type: String) -> MacLocalAgentEvent? {
-        if type == "error", let code = (object["reason_code"] ?? object["code"]) as? String,
-           let rejection = AppleMainExpertDispatchRejection(rawValue: code) {
-            return protocolFailure(rejection.localizedDescription, conversationID: conversationID, eventID: optionalString(in: object, keys: ["event_id", "eventId", "id"]))
-        }
-        guard let trace = MacAgentTraceEnvelope.decode(object["trace"]) else {
-            let keys = object.keys.sorted().joined(separator: ",")
-            let diagnostic = type == "error" ? String((object["detail"] as? String ?? "").prefix(2000)) : ""
-            return protocolFailure(
-                "The Agent Host emitted an event without the required trace envelope. type=\(type) keys=\(keys)" + (diagnostic.isEmpty ? "" : " detail=\(diagnostic)"),
-                conversationID: conversationID, eventID: optionalString(in: object, keys: ["event_id", "eventId", "id"])
-            )
-        }
+    private static func decodeTraceEvent(object: [String: Any], conversationID: String) -> MacLocalAgentEvent? {
+        guard let trace = MacAgentTraceEnvelope.decode(object["trace"]) else { return nil }
         guard trace.conversationID == conversationID else {
             return protocolFailure("The Agent Host event belongs to a different conversation.", conversationID: conversationID, eventID: trace.eventID)
         }
-        let kind: MacLocalAgentEvent.Kind
-        switch trace.kind {
-        case "tool.started": kind = .toolStarted
-        case "tool.completed": kind = .toolFinished
-        case "plan.updated": kind = .planUpdated
-        case "tool.progress", "tool.permission.requested", "tool.permission.resolved",
-             "run.completed", "run.failed", "run.cancelled", "run.started", "phase.changed",
-             "prompt.composed", "usage.snapshot", "memory.used", "validation.updated", "subagent.updated", "context.compacted":
-            kind = .status
-        default:
-            return protocolFailure("The Agent Host emitted an unsupported trace event: \(trace.kind).", conversationID: conversationID, eventID: trace.eventID)
+        let kind: MacLocalAgentEvent.Kind = switch trace.kind {
+        case "tool.started": .toolStarted
+        case "tool.completed": .toolFinished
+        case "plan.updated": .planUpdated
+        default: .status
         }
         let artifactURLs = Array(NSOrderedSet(array: MacAgentArtifactPayload.decode(object))).compactMap { $0 as? URL }
         return MacLocalAgentEvent(
@@ -3346,93 +1929,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         )
     }
 
-    @discardableResult
-    static func persistCompactionCheckpointIfNeeded(
-        _ event: MacLocalAgentEvent,
-        store: MacApplicationPort?
-    ) -> MacCanonicalContextAggregate? {
-        guard let trace = event.trace,
-              trace.kind == "context.compacted",
-              let summary = trace.payload.summary,
-              let store else {
-            return nil
-        }
-        let normalizedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedSummary.isEmpty else { return nil }
-        let digest = SHA256.hash(data: Data(normalizedSummary.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        let checkpoint = MacCanonicalContextCheckpoint(
-            id: trace.eventID,
-            conversationID: trace.conversationID,
-            runID: trace.runID,
-            modelProfileID: "default",
-            policyVersion: "agent-core-v1",
-            coveredThroughMessageID: nil,
-            coveredThroughSequence: nil,
-            summaryPartID: nil,
-            retainedTailStartMessageID: nil,
-            tokenUsage: MacCanonicalContextTokenUsage(
-                estimated: Int64(max(1, normalizedSummary.utf8.count / 4)),
-                measured: nil,
-                window: 0,
-                promptLimit: 0
-            ),
-            payloadDigest: digest,
-            createdAtMs: Int64(((AppleJSONCodec.parseISO8601Date(trace.emittedAt) ?? .now).timeIntervalSince1970 * 1_000).rounded())
-        )
-        let component = MacCanonicalContextComponent(
-            id: "\(trace.eventID):summary",
-            checkpointID: trace.eventID,
-            kind: "conversation_summary",
-            sourceID: nil,
-            sourceURI: nil,
-            title: nil,
-            mimeType: "text/plain",
-            authorization: "not_required",
-            observedAtMs: checkpoint.createdAtMs,
-            maximumAgeMinutes: nil,
-            freshness: "fresh",
-            contentReference: MacCanonicalContextContentReference(
-                type: "inline_preview",
-                text: normalizedSummary,
-                truncated: false,
-                artifactID: nil,
-                blobID: nil
-            ),
-            contentDigest: digest,
-            estimatedTokens: checkpoint.tokenUsage.estimated,
-            provenance: MacCanonicalContextProvenance(
-                providerID: "agent-core",
-                collectionMethod: "compaction",
-                sourceRevision: nil,
-                disclosedToModel: true
-            )
-        )
-        return try? store.commitContextCheckpoint(
-            MacCanonicalContextCommit(checkpoint: checkpoint, components: [component])
-        )
-    }
-
-    /// Internal transport attestation, never exposed in the model's tool catalog.
-    /// The process still must present its exact captured channel, and the
-    /// supervisor and canonical profile are rechecked before every physical call.
-    static func validateNativeModelChannel(_ arguments: [String: Any],
-                                          endpoint: MacMLXOpenAIService.Endpoint,
-                                          applicationPort: MacApplicationPort) throws {
-        guard let route = arguments["native_model_route"] as? [String: Any],
-              NSDictionary(dictionary: route).isEqual(to: try endpoint.nativeRoute()),
-              arguments["endpoint"] as? String == endpoint.baseURL,
-              arguments["model"] as? String == endpoint.modelID,
-              arguments["credential_sha256"] as? String == MacRunModelCredential.digest(endpoint.apiKey) else {
-            throw MacLocalAgentResumeError.credentialUnavailable
-        }
-        try MacMLXOpenAIService.shared.validate(endpoint, applicationPort: applicationPort)
-    }
-
     private static func decodeComputerBridgeRequest(_ line: String) -> MacComputerBridgeRequest? {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard line.contains("device_tool_request"),
+              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               object["type"] as? String == "device_tool_request",
               let id = object["request_id"] as? String,
               let sessionID = object["session_id"] as? String,
@@ -3448,10 +1947,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     /// `FileHandle.AsyncBytes.lines` can stop delivering after an initial burst
     /// from a long-lived child process. Native tool requests share stdout with
     /// ordinary Agent Host events, so frame the single stream explicitly.
-    private static func lineStream(
-        from handle: FileHandle,
-        processID _: Int32
-    ) -> AsyncThrowingStream<String, Error> {
+    private static func lineStream(from handle: FileHandle) -> AsyncThrowingStream<String, Error> {
         // Each stream owns a duplicate descriptor and an event-driven reader.
         // Detached polling readers can accumulate across many sequential Host
         // runs and delay protocol delivery under a full XCTest bundle.

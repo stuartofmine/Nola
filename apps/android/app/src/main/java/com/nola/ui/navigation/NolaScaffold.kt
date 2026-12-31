@@ -336,8 +336,9 @@ private fun NolaNavigationHost(
                 emptyText = stringResource(R.string.activity_run_empty),
                 failureText = stringResource(R.string.activity_run_failed),
                 transcriptTag = "activity.run.transcript",
-                load = { before -> ReadOnlyHistoryWindow(activityViewModel.readConversationWindow(id, before)) },
+                load = { before -> activityViewModel.readConversationWindow(id, before) },
                 onClose = { automationHistoryId = null },
+                onStop = { run -> activityViewModel.stopRun(id, run) },
             )
         }
     }

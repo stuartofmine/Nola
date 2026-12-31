@@ -155,7 +155,7 @@ class ConversationRepositoryImpl @Inject constructor(
     private suspend fun resolveHeader(header: CanonicalConversation): Conversation {
         val settings = header.settings()
         val model = resolveModel(settings.modelSelectionID, settings.executionHostBinding)
-        val selected = sourceOverrides.resolve(header.id, System.currentTimeMillis(), model?.source != ModelInfo.ModelSource.Local)
+        val selected = sourceOverrides.resolve(header.id)
             .filter { it.enabled }.map { "data_source:${it.sourceId}" }
         return header.toDomain(model, settings).copy(dataSourceIds = applicationRuntime.systemSources(header.id).allowed.toList() + selected)
     }
@@ -248,10 +248,7 @@ class ConversationRepositoryImpl @Inject constructor(
             if (stored.configurationRevision != expectedRevision || stored.settings().modelSelectionID.let { it != null && it != conversationModelIdentity(model) }) {
                 throw ConcurrentModificationException("Conversation model changed while editing parameters")
             }
-            if (expectedBaseline != null && readConversationParameters(stored.settingsJson, model) != expectedBaseline) {
-                throw ConcurrentModificationException("Conversation parameters changed while editing; reload and retry")
-            }
-            val patch = JsonObject(json.parseToJsonElement(writeConversationParameters(stored.settingsJson, model, value)).jsonObject.filterKeys { it == "modelOverrides" || it == "clientModelPresentation" })
+            val patch = changedConversationParameters(model, value, expectedBaseline)
             applicationRuntime.patchConversationConfiguration(id, expectedRevision, patch.toString()).requireCommitted()
             requireNotNull(getConversation(id))
         }

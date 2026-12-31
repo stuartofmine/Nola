@@ -414,22 +414,6 @@ pub fn build_mdns_announcement_packet(info: &LanHostAnnouncement) -> Vec<u8> {
     packet
 }
 
-/// Build a standard mDNS PTR query packet for `_nola._tcp.local.`.
-pub fn build_mdns_nola_query_packet() -> Vec<u8> {
-    let mut packet = Vec::with_capacity(48);
-    // Header: ID=0, Flags=0 (query), QD=1, AN=0, NS=0, AR=0
-    packet.extend_from_slice(&0u16.to_be_bytes());
-    packet.extend_from_slice(&0u16.to_be_bytes());
-    packet.extend_from_slice(&1u16.to_be_bytes());
-    packet.extend_from_slice(&0u16.to_be_bytes());
-    packet.extend_from_slice(&0u16.to_be_bytes());
-    packet.extend_from_slice(&0u16.to_be_bytes());
-    encode_dns_name(&mut packet, MDNS_SERVICE_TYPE);
-    packet.extend_from_slice(&DNS_TYPE_PTR.to_be_bytes());
-    packet.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
-    packet
-}
-
 /// Return `true` if `packet` is an mDNS query asking for `_nola._tcp.local.`
 /// (or DNS-SD service enumeration `_services._dns-sd._udp.local.`).
 pub fn mdns_query_matches_nola(packet: &[u8]) -> bool {
@@ -643,11 +627,6 @@ impl LanDiscoveryAdvertiser {
         }
     }
 
-    /// Return the bound UDP discovery address if the UDP responder started.
-    pub fn udp_local_addr(&self) -> Option<SocketAddr> {
-        self.udp_addr
-    }
-
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Send a tiny loopback wakeup datagram so the UDP listener exits immediately.
@@ -666,20 +645,6 @@ impl Drop for LanDiscoveryAdvertiser {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-/// Start only the UDP JSON discovery responder on a specific port (pass `0` for an ephemeral port).
-pub fn start_udp_responder_on_port(
-    port: u16,
-    announcement: LanHostAnnouncement,
-) -> io::Result<LanDiscoveryAdvertiser> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let (addr, handle) = spawn_udp_responder_socket(port, announcement, Arc::clone(&stop))?;
-    Ok(LanDiscoveryAdvertiser {
-        stop,
-        udp_addr: Some(addr),
-        handles: vec![handle],
-    })
 }
 
 /// Discover Nola hosts on the local network via UDP JSON discovery (`NOLA_DISCOVER_V1`).

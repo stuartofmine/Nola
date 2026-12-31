@@ -150,7 +150,6 @@ extension ChatManager {
     }
 
     public func getCurrentModel() -> ModelInfo? {
-        if let roomPreparedModel { return roomPreparedModel.displayModel }
         if let currentConversationId { return conversation(for: currentConversationId)?.selectedModelInfo }
         return selectedModelInfo ?? ModelSelectionManager.getLastSelectedModel()
     }
