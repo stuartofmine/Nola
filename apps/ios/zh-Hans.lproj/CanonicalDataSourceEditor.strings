@@ -12,7 +12,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "邮箱 (Gmail / IMAP)";
-"editor.hint.imap" = "只读连接 IMAP（支持 Gmail 应用专用密码、Outlook、iCloud、QQ、163）。密码仅加密存入本地 Vault，验证码（OTP）与重置密码链接在进入 AI 前自动拦截脱敏。";
+"editor.hint.imap" = "只读连接 IMAP（支持 Gmail 应用专用密码、iCloud、QQ、163）。密码仅加密存入本地 Vault，验证码（OTP）与重置密码链接在进入 AI 前自动拦截脱敏。";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "快捷预设";
 "editor.imap.username" = "邮箱账号";

@@ -895,7 +895,7 @@ impl ProviderWireAdapter for GeminiAdapter {
         })?;
 
         if !saw_any_chunk {
-            return Err(LlmError::Wire("gemini SSE stream ended empty".into()));
+            return Err(LlmError::Wire("gemini SSE stream ended prematurely (empty)".into()));
         }
         acc.require_terminal("gemini SSE stream ended prematurely without finishReason")?;
         if !allows_tool_calls(acc.stop_reason) {

@@ -176,7 +176,7 @@ nonisolated extension AppleCanonicalDataSourceKind {
         case .rss: String(localized: "mac.data_sources.form.rss_hint", defaultValue: "Fetches RSS/Atom XML items with full-text RAG indexing.")
         case .sqlite, .database: String(localized: "mac.data_sources.form.sqlite_hint", defaultValue: "Opens local .db/.sqlite read-only to index table schemas and sample rows.")
         case .git: String(localized: "mac.data_sources.form.git_hint", defaultValue: "Indexes repository documents and recent Git commit history for RAG.")
-        case .imap: String(localized: "mac.data_sources.form.imap_hint", defaultValue: "Read-only IMAP (Gmail App Password, Outlook, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.")
+        case .imap: String(localized: "mac.data_sources.form.imap_hint", defaultValue: "Read-only IMAP (Gmail App Password, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.")
         case .platform, .mcp, .custom: ""
         }
     }

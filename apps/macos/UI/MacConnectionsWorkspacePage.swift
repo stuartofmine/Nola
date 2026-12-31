@@ -1640,16 +1640,18 @@ struct MacConnectionsWorkspacePage: View {
                     }
                     Spacer(minLength: 8)
                     if official {
-                        if linked, let portalURL {
-                            Button {
-                                NSWorkspace.shared.open(portalURL)
-                            } label: {
-                                Label(relayLabel("connections.share.account.manage"), systemImage: "arrow.up.right.square")
-                                    .font(.system(size: 13, weight: .medium))
+                        if linked {
+                            if let portalURL {
+                                Button {
+                                    NSWorkspace.shared.open(portalURL)
+                                } label: {
+                                    Label(relayLabel("connections.share.account.manage"), systemImage: "arrow.up.right.square")
+                                        .font(.system(size: 13, weight: .medium))
+                                }
+                                .buttonStyle(MacActionButtonStyle())
+                                .controlSize(.small)
+                                .accessibilityIdentifier("connections.account.manage")
                             }
-                            .buttonStyle(MacActionButtonStyle())
-                            .controlSize(.small)
-                            .accessibilityIdentifier("connections.account.manage")
                         } else {
                             Button {
                                 Task { await sharing.linkAccount(accountSession) }

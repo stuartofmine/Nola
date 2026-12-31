@@ -155,28 +155,47 @@ nonisolated struct MacManagedNolaServerInfo: Equatable, Sendable {
     let hostID, accessToken: String
     let credentialsURL: URL
     let tailcatIngressActive: Bool
+    let bindHost: String?
 
-    init(origin: URL, clientAPI: URL, hostID: String, accessToken: String, credentialsURL: URL, tailcatIngressActive: Bool = false) {
+    init(origin: URL, clientAPI: URL, hostID: String, accessToken: String, credentialsURL: URL, tailcatIngressActive: Bool = false, bindHost: String? = nil) {
         self.origin = origin; self.clientAPI = clientAPI; self.hostID = hostID
         self.accessToken = accessToken; self.credentialsURL = credentialsURL; self.tailcatIngressActive = tailcatIngressActive
+        self.bindHost = bindHost
+    }
+
+    /// Resolve live LAN origin whenever bound to a wildcard interface so DHCP/Wi-Fi changes take effect immediately.
+    var liveOrigin: URL {
+        guard bindHost == "0.0.0.0" || bindHost == "::",
+              let resolved = MacHostAdvertisedAddress.origin(
+                  origin,
+                  addresses: MacHostAdvertisedAddress.localAddresses(),
+                  localHostName: SCDynamicStoreCopyLocalHostName(nil) as String?
+              ) else { return origin }
+        return resolved
     }
 
     var localClient: AppleRemoteHostEndpoint {
-        AppleRemoteHostEndpoint(baseURL: origin, token: accessToken, clientName: "nola-macos", useMobilePrefix: true)
+        // Control-plane calls from the Mac app itself should always hit loopback so Wi-Fi/DHCP changes never sever them.
+        var comps = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+        comps?.host = "127.0.0.1"
+        let loopback = comps?.url ?? origin
+        return AppleRemoteHostEndpoint(baseURL: loopback, token: accessToken, clientName: "nola-macos", useMobilePrefix: true)
     }
 
     /// The browser on this Mac can still use a local URL. Never export it as another device's host.
     var canConnectDirectly: Bool {
-        let host = origin.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) ?? ""
+        let host = liveOrigin.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) ?? ""
         return !host.isEmpty && !AppleRemoteHostURL.isLoopbackHost(host)
             && !["0.0.0.0", "::", "0:0:0:0:0:0:0:0"].contains(host)
     }
 
     var connectionSetupText: String? {
         guard canConnectDirectly else { return nil }
+        let currentOrigin = liveOrigin
+        let currentClientAPI = currentOrigin.appendingPathComponent("api/mobile", isDirectory: false)
         let payload: [String: Any] = [
             "type": "nola.server.connection", "protocol_version": 1,
-            "origin": origin.absoluteString, "client_api": clientAPI.absoluteString,
+            "origin": currentOrigin.absoluteString, "client_api": currentClientAPI.absoluteString,
             "host_id": hostID, "access_token": accessToken,
         ]
         guard JSONSerialization.isValidJSONObject(payload),
@@ -398,7 +417,8 @@ final class MacManagedNolaServer {
             state = .ready(MacManagedNolaServerInfo(
                 origin: advertisedOrigin, clientAPI: advertisedOrigin.appendingPathComponent("api/mobile", isDirectory: false),
                 hostID: handshake.hostID, accessToken: handshake.accessToken,
-                credentialsURL: URL(fileURLWithPath: handshake.credentialsPath), tailcatIngressActive: tailcatConfig.enabled
+                credentialsURL: URL(fileURLWithPath: handshake.credentialsPath), tailcatIngressActive: tailcatConfig.enabled,
+                bindHost: handshake.bindHost ?? bindAddress
             ))
             Logger.shared.log(.info, "MacNolaServer", "Server ready {origin=\(advertisedOrigin.absoluteString), bind=\(bindAddress):\(port), tailcat=\(tailcatConfig.enabled)}")
         } catch {

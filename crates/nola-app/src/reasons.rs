@@ -67,6 +67,53 @@ pub(crate) fn admission_conflict(error: &nola_store::StoreError, locale: TuiLoca
     }
 }
 
+/// What the index of a source holds and what it leaves out.
+pub(crate) fn index_report(metadata: &serde_json::Value, locale: TuiLocale) -> Option<String> {
+    use nola_modules::data_sources::{MAX_INDEX_FILES, MAX_INDEX_FILE_BYTES};
+    let files = metadata["indexed_files"].as_u64().filter(|_| metadata["indexed_at_ms"].is_i64())?;
+    let mut told = vec![locale.fmt([
+        "Documents indexed: {n}.", "已收录 {n} 个文档。", "已收錄 {n} 份文件。", "登録済みの文書：{n} 件。", "색인한 문서: {n}개.", "Indexierte Dokumente: {n}.",
+        "Documentos indexados: {n}.", "Documents indexés : {n}.", "Проиндексировано документов: {n}.", "Documentos indexados: {n}.",
+        "المستندات المفهرسة: {n}.", "Documenti indicizzati: {n}.", "इंडेक्स किए गए दस्तावेज़: {n}।", "Dokumen terindeks: {n}.",
+    ], &[("{n}", &files.to_string())])];
+    let (most, size) = (MAX_INDEX_FILES.to_string(), (MAX_INDEX_FILE_BYTES >> 20).to_string());
+    for (key, text) in [
+        ("more_files", [
+            "Only the first {most} files are indexed.", "只收录前 {most} 个文件。", "只收錄前 {most} 個檔案。", "登録されるのは最初の {most} ファイルだけです。", "처음 {most}개 파일만 색인합니다.",
+            "Nur die ersten {most} Dateien werden indexiert.", "Solo se indexan los primeros {most} archivos.", "Seuls les {most} premiers fichiers sont indexés.",
+            "Индексируются только первые {most} файлов.", "Somente os primeiros {most} arquivos são indexados.", "تتم فهرسة أول {most} ملف فقط.",
+            "Vengono indicizzati solo i primi {most} file.", "केवल पहली {most} फ़ाइलें इंडेक्स होती हैं।", "Hanya {most} berkas pertama yang diindeks.",
+        ]),
+        ("too_large", [
+            "Left out because they are larger than {size} MB: {n}.", "超过 {size} MB 未收录：{n} 个。", "超過 {size} MB 未收錄：{n} 個。", "{size} MB を超えるため対象外：{n} 件。", "{size}MB를 넘어 제외됨: {n}개.",
+            "Ausgelassen, weil größer als {size} MB: {n}.", "Omitidos por superar {size} MB: {n}.", "Exclus car ils dépassent {size} Mo : {n}.",
+            "Пропущено из-за размера больше {size} МБ: {n}.", "Deixados de fora por passar de {size} MB: {n}.", "مستبعدة لأنها أكبر من {size} م.ب: {n}.",
+            "Esclusi perché superano {size} MB: {n}.", "{size} MB से बड़ी होने के कारण छोड़ी गईं: {n}।", "Dilewati karena lebih dari {size} MB: {n}.",
+        ]),
+        ("cut", [
+            "Too long, indexed only in part: {n}.", "内容过长，只收录了一部分：{n} 个。", "內容過長，只收錄一部分：{n} 個。", "長すぎるため一部だけ登録：{n} 件。", "너무 길어 일부만 색인함: {n}개.",
+            "Zu lang, nur teilweise indexiert: {n}.", "Demasiado largos, indexados solo en parte: {n}.", "Trop longs, indexés en partie seulement : {n}.",
+            "Слишком длинные, проиндексированы частично: {n}.", "Longos demais, indexados só em parte: {n}.", "طويلة جدًا، فُهرس جزء منها فقط: {n}.",
+            "Troppo lunghi, indicizzati solo in parte: {n}.", "बहुत लंबे, केवल कुछ हिस्सा इंडेक्स हुआ: {n}।", "Terlalu panjang, hanya terindeks sebagian: {n}.",
+        ]),
+        ("unreadable", [
+            "Without readable text: {n}.", "读不出文字：{n} 个。", "讀不出文字：{n} 個。", "文字を読み取れないもの：{n} 件。", "텍스트를 읽을 수 없음: {n}개.",
+            "Ohne lesbaren Text: {n}.", "Sin texto legible: {n}.", "Sans texte lisible : {n}.", "Без читаемого текста: {n}.", "Sem texto legível: {n}.",
+            "بلا نص قابل للقراءة: {n}.", "Senza testo leggibile: {n}.", "बिना पढ़ने योग्य टेक्स्ट के: {n}।", "Tanpa teks yang terbaca: {n}.",
+        ]),
+        ("left_out", [
+            "Left out because the index is full: {n}.", "索引已满，未收录：{n} 个。", "索引已滿，未收錄：{n} 個。", "索引がいっぱいのため対象外：{n} 件。", "색인이 가득 차 제외됨: {n}개.",
+            "Ausgelassen, weil der Index voll ist: {n}.", "Omitidos porque el índice está lleno: {n}.", "Exclus car l’index est plein : {n}.",
+            "Пропущено, потому что индекс заполнен: {n}.", "Deixados de fora porque o índice está cheio: {n}.", "مستبعدة لأن الفهرس ممتلئ: {n}.",
+            "Esclusi perché l’indice è pieno: {n}.", "इंडेक्स भर जाने के कारण छोड़े गए: {n}।", "Dilewati karena indeks penuh: {n}.",
+        ]),
+    ] {
+        let Some(n) = metadata["index_limits"][key].as_u64() else { continue };
+        told.push(locale.fmt(text, &[("{n}", &n.to_string()), ("{most}", &most), ("{size}", &size)]));
+    }
+    Some(told.join(if told[0].ends_with('。') { "" } else { " " }))
+}
+
 pub(crate) fn submission_conflict(locale: TuiLocale) -> String {
     locale.pick([
         "The message no longer matches this conversation. Reopen the conversation and check the message before sending.",
@@ -119,6 +166,37 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Indica un obiettivo di revisione di massimo 8192 byte e seleziona solo i file consentiti.",
         "समीक्षा का लक्ष्य 8192 बाइट तक रखें और केवल अनुमत फ़ाइलें चुनें।",
         "Masukkan tujuan peninjauan hingga 8192 byte dan pilih hanya berkas yang diizinkan.",
+    ]),
+    (nola_modules::imap_source::WRONG_PASSWORD, [
+        "The mail server refused the sign-in. Check the address and the app password.",
+        "邮箱服务器拒绝了登录，请检查邮箱地址和应用专用密码。", "信箱伺服器拒絕登入，請檢查信箱地址和應用程式密碼。",
+        "メールサーバーにログインを拒否されました。アドレスとアプリパスワードを確認してください。",
+        "메일 서버가 로그인을 거부했습니다. 주소와 앱 비밀번호를 확인하세요.",
+        "Der Mailserver hat die Anmeldung abgelehnt. Prüfe Adresse und App-Passwort.",
+        "El servidor de correo rechazó el inicio de sesión. Revisa la dirección y la contraseña de aplicación.",
+        "Le serveur de messagerie a refusé la connexion. Vérifiez l’adresse et le mot de passe d’application.",
+        "Почтовый сервер отклонил вход. Проверьте адрес и пароль приложения.",
+        "O servidor de e-mail recusou o login. Confira o endereço e a senha de app.",
+        "رفض خادم البريد تسجيل الدخول. تحقّق من العنوان وكلمة مرور التطبيق.",
+        "Il server di posta ha rifiutato l’accesso. Controlla l’indirizzo e la password per l’app.",
+        "मेल सर्वर ने साइन-इन अस्वीकार कर दिया। पता और ऐप पासवर्ड जाँचें।",
+        "Server email menolak login. Periksa alamat dan kata sandi aplikasi.",
+    ]),
+    (nola_modules::imap_source::MICROSOFT_REFUSES_PASSWORDS, [
+        "Microsoft no longer accepts passwords for reading mail over IMAP, not even app passwords. This mailbox cannot be connected.",
+        "微软已不再接受用密码通过 IMAP 读取邮件，应用专用密码也不行，因此无法连接这个邮箱。",
+        "微軟已不再接受以密碼透過 IMAP 讀取郵件，應用程式密碼也不行，因此無法連接這個信箱。",
+        "Microsoft は IMAP でのパスワードによるメール読み取りを、アプリパスワードも含めて受け付けていません。このメールボックスには接続できません。",
+        "Microsoft는 더 이상 IMAP에서 비밀번호로 메일을 읽는 것을 허용하지 않으며, 앱 비밀번호도 사용할 수 없습니다. 이 메일함은 연결할 수 없습니다.",
+        "Microsoft akzeptiert für IMAP keine Passwörter mehr, auch keine App-Passwörter. Dieses Postfach kann nicht verbunden werden.",
+        "Microsoft ya no acepta contraseñas para leer correo por IMAP, ni siquiera las de aplicación. Este buzón no se puede conectar.",
+        "Microsoft n’accepte plus les mots de passe pour lire le courrier en IMAP, même ceux d’application. Cette boîte ne peut pas être connectée.",
+        "Microsoft больше не принимает пароли для чтения почты по IMAP, даже пароли приложений. Подключить этот ящик нельзя.",
+        "A Microsoft não aceita mais senhas para ler e-mails por IMAP, nem mesmo senhas de app. Não é possível conectar esta caixa de correio.",
+        "لم تعد Microsoft تقبل كلمات المرور لقراءة البريد عبر IMAP، ولا حتى كلمات مرور التطبيقات. لا يمكن ربط صندوق البريد هذا.",
+        "Microsoft non accetta più password per leggere la posta via IMAP, nemmeno quelle per le app. Questa casella non può essere collegata.",
+        "Microsoft अब IMAP से मेल पढ़ने के लिए पासवर्ड स्वीकार नहीं करता, ऐप पासवर्ड भी नहीं। यह मेलबॉक्स कनेक्ट नहीं हो सकता।",
+        "Microsoft tidak lagi menerima kata sandi untuk membaca email lewat IMAP, termasuk kata sandi aplikasi. Kotak surat ini tidak dapat dihubungkan.",
     ]),
     (crate::conversation_resources::UNAVAILABLE, [
         crate::conversation_resources::UNAVAILABLE,

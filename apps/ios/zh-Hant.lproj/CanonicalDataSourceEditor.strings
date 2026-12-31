@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "電子郵件 (Gmail / IMAP)";
-"editor.hint.imap" = "唯讀連線 IMAP（支援 Gmail 應用程式密碼、Outlook、iCloud、QQ、163）。密碼僅加密存於本機 Vault，驗證碼（OTP）與重設密碼連結會在進入 AI 前自動攔截去識別化。";
+"editor.hint.imap" = "唯讀連線 IMAP（支援 Gmail 應用程式密碼、iCloud、QQ、163）。密碼僅加密存於本機 Vault，驗證碼（OTP）與重設密碼連結會在進入 AI 前自動攔截去識別化。";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "快速預設";
 "editor.imap.username" = "電子郵件帳號";

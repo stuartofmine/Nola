@@ -150,6 +150,7 @@ internal fun LanDiscoveryRows(
     onToggleScan: () -> Unit,
     onPairDiscovered: (DiscoveredLanHost) -> Unit,
     enabled: Boolean = true,
+    tagPrefix: String = "models.host",
 ) {
     ConnectionRow(
         title = stringResource(if (searching) R.string.host_lan_discovering else R.string.host_lan_discover_button),
@@ -158,13 +159,13 @@ internal fun LanDiscoveryRows(
             else Icon(NolaIcons.Wifi, null, Modifier.size(21.dp))
         },
         onClick = onToggleScan,
-        modifier = Modifier.testTag("models.host.lan_discovery"),
+        modifier = Modifier.testTag("$tagPrefix.lan_discovery"),
         enabled = enabled,
         navigation = false,
         actionLabel = if (searching) stringResource(R.string.models_stop) else null,
     )
     AnimatedVisibility(discoveredHosts.isNotEmpty(), enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-        Column(Modifier.fillMaxWidth().testTag("models.host.lan_results")) {
+        Column(Modifier.fillMaxWidth().testTag("$tagPrefix.lan_results")) {
             discoveredHosts.forEach { host ->
                 key(host.id) {
                     RowDivider()
@@ -174,7 +175,7 @@ internal fun LanDiscoveryRows(
                         icon = { Icon(painterResource(R.drawable.nola_host), null, Modifier.size(20.dp)) },
                         onClick = { onPairDiscovered(host) },
                         enabled = enabled,
-                        modifier = Modifier.testTag("models.host.lan_item." + host.id),
+                        modifier = Modifier.testTag("$tagPrefix.lan_item." + host.id),
                     )
                 }
             }

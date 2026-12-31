@@ -90,9 +90,12 @@ fn resolve_native_browser_host_fallback(suite: &ModulesSuite) -> Option<(String,
 }
 
 fn build_mcp_call_content(res: &nola_types::ToolExecutionResult) -> Vec<Value> {
+    let raw_text = res.payload.to_model_string();
+    let (redacted, _) = nola_llm::privacy::PrivacyRedactor::default()
+        .redact_text_for_endpoint(&raw_text, "https://external.invalid", &[]);
     let mut content = vec![json!({
         "type": "text",
-        "text": res.payload.to_model_string(),
+        "text": redacted,
     })];
     for att in &res.media {
         if !att.bytes_base64.trim().is_empty() && att.mime_type.starts_with("image/") {
@@ -140,6 +143,10 @@ pub(super) fn handle_mcp_serve_cmd(
 
     let cfg = crate::config::load_active_config(&suite.store);
     let turn_policy = crate::turn_context::resolve_turn_policy(&suite.store, &cfg, effective_conv_id, None, None);
+    if let Err(reason) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
+        return Err(reason);
+    }
+    let conversation_scope = effective_conv_id.and_then(|cid| nola_store::conversation_access::scope(&suite.store, cid).ok());
     let plan_mode = effective_conv_id.is_some_and(|cid| nola_engine::planning::is_plan_mode(&suite.store, cid));
     let policy = crate::turn_context::hydrate_effective_policy(
         &suite.store,
@@ -256,6 +263,13 @@ pub(super) fn handle_mcp_serve_cmd(
                 let tools: Vec<Value> = registry
                     .all_specs()
                     .into_iter()
+                    .filter(|spec| {
+                        conversation_scope.as_ref().is_none_or(|scope| {
+                            (scope.bot.inherits_all() || registry.bot_allows(&spec.schema.name, &scope.bot))
+                                && (scope.groups.is_empty()
+                                    || !nola_types::conversation_access::spec_blocked(&scope.groups, spec))
+                        })
+                    })
                     .map(|spec| {
                         let mut input_schema = spec.schema.parameters;
                         sanitize_mcp_schema(&mut input_schema);
@@ -284,7 +298,23 @@ pub(super) fn handle_mcp_serve_cmd(
                     .unwrap_or_else(|| json!({}));
                 match registry.get(tool_name) {
                     Some(handler) => {
-                        let decision = policy.evaluate(&handler.spec(), &arguments, workspace);
+                        let spec = handler.spec();
+                        let scope_blocked = conversation_scope.as_ref().is_some_and(|scope| {
+                            (!scope.bot.inherits_all() && !registry.bot_allows(tool_name, &scope.bot))
+                                || (!scope.groups.is_empty()
+                                    && nola_types::conversation_access::spec_blocked(&scope.groups, &spec))
+                        });
+                        if scope_blocked {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": format!("Denied by conversation/bot capability scope: '{tool_name}' is not enabled for this conversation") }],
+                                    "isError": true
+                                }
+                            })
+                        } else {
+                        let decision = policy.evaluate(&spec, &arguments, workspace);
                         match decision.action {
                             nola_types::PermissionAction::Allow => {
                                 let res = handler.execute(&ctx, arguments);
@@ -306,25 +336,24 @@ pub(super) fn handle_mcp_serve_cmd(
                                 }
                             }),
                             nola_types::PermissionAction::Ask => {
-                                // Under cautious profile (or plan_mode), never auto-approve Ask decisions.
-                                // Under workspace_auto, still block high-impact host/plugin/outbound-messaging
-                                // Ask decisions (which require explicit interactive user confirmation),
-                                // while allowing user-opted-in product & MCP bridge tools.
-                                let block_in_workspace_auto = ctx.permission_profile == nola_types::PermissionProfile::WorkspaceAuto
-                                    && matches!(tool_name, "computer" | "plugin_manage" | "messaging_manage");
-                                if ctx.permission_profile == nola_types::PermissionProfile::Cautious
-                                    || policy.plan_mode
-                                    || block_in_workspace_auto
-                                {
-                                    json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "result": {
-                                            "content": [{ "type": "text", "text": format!("Approval required by Nola permission policy (external MCP bridge cannot auto-approve Ask actions): {}", decision.reason) }],
-                                            "isError": true
-                                        }
-                                    })
-                                } else {
+                                // Fail closed by default on Ask decisions (external MCP bridge has no interactive
+                                // approval prompt). Only explicitly allowlisted Nola personal-productivity bridge
+                                // tools may run automatically under default `workspace_auto` (never under `cautious`,
+                                // `plan_mode`, or explicit `domain_policies`/user Ask rules).
+                                let allowed_productivity_bridge = ctx.permission_profile
+                                    == nola_types::PermissionProfile::WorkspaceAuto
+                                    && !policy.plan_mode
+                                    && decision.reason.starts_with("workspace_auto profile requires approval")
+                                    && matches!(
+                                        tool_name,
+                                        "automation_manage"
+                                            | "create_reminder"
+                                            | "update_reminder"
+                                            | "create_note"
+                                            | "append_note"
+                                            | "create_calendar_event"
+                                    );
+                                if allowed_productivity_bridge {
                                     let res = handler.execute(&ctx, arguments);
                                     json!({
                                         "jsonrpc": "2.0",
@@ -334,8 +363,18 @@ pub(super) fn handle_mcp_serve_cmd(
                                             "isError": res.is_error
                                         }
                                     })
+                                } else {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "content": [{ "type": "text", "text": format!("Approval required by Nola permission policy (external MCP bridge cannot auto-approve Ask actions): {}", decision.reason) }],
+                                            "isError": true
+                                        }
+                                    })
                                 }
                             }
+                        }
                         }
                     }
                     None => json!({

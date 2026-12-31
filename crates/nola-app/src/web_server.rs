@@ -251,7 +251,7 @@ struct WebServerState {
     tailcat_leases: Arc<TailcatLeaseManager>,
     relay_bridge: Arc<crate::relay::desktop_bridge::DesktopRelayBridge>,
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
+    lan_host: Option<crate::lan_discovery::LanHostAnnouncement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,6 +447,9 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
 
     if let Some(ref helper_path) = tailcat_helper {
         let _ = verified_tailcat_command(helper_path, tailcat_helper_sha256.as_deref())?;
+        // Tailcat helper proxies remote peers over 127.0.0.1, so ingress isolation MUST stay enabled
+        // whenever a helper is configured (prevents remote peers from inheriting local_trust or hitting /api/relay/* admin routes).
+        tailcat_ingress = true;
     } else if tailcat_helper_sha256.is_some() {
         return Err("--tailcat-helper-sha256 requires --tailcat-helper".into());
     }
@@ -594,23 +597,12 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     // Start messaging channel worker if enabled in persisted KV settings.
     let _ = reconcile_messaging_worker(&messaging_worker, &store, &suite.workspace_root);
 
-    let (self_lan_host, lan_advertiser) = if !loopback {
-        let advertised_ip = if is_wildcard_bind_host(&host) {
-            crate::lan_discovery::select_best_lan_ipv4()
-        } else {
-            host.parse::<std::net::Ipv4Addr>().ok().filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
-                .or_else(crate::lan_discovery::select_best_lan_ipv4)
-        };
-        if let Some(ip) = advertised_ip {
-            let announcement = crate::lan_discovery::LanHostAnnouncement {
-                host_id: host_id.clone(), name: crate::lan_discovery::local_host_display_name(), ip, port: bound_port,
-                version: env!("CARGO_PKG_VERSION").to_string(), tailcat: tailcat.ingress,
-            };
-            let self_host = announcement.to_discovered_host();
-            let advertiser = crate::lan_discovery::LanDiscoveryAdvertiser::start(announcement);
-            (Some(self_host), Some(advertiser))
-        } else { (None, None) }
-    } else { (None, None) };
+    let lan_host = (!loopback).then(|| crate::lan_discovery::LanHostAnnouncement {
+        host_id: host_id.clone(), name: crate::lan_discovery::local_host_display_name(), port: bound_port,
+        bound: host.parse::<std::net::Ipv4Addr>().ok().filter(|ip| !ip.is_unspecified() && !ip.is_loopback()),
+        version: env!("CARGO_PKG_VERSION").to_string(), tailcat: tailcat.ingress,
+    });
+    let lan_advertiser = lan_host.clone().map(crate::lan_discovery::LanDiscoveryAdvertiser::start);
 
     let (reconciled_runs, reconciled_tasks) = crate::daemon::reconcile_orphaned_runs_on_startup(&store);
     if reconciled_runs > 0 || reconciled_tasks > 0 {
@@ -666,7 +658,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let _ = relay_bridge.reconcile();
 
     let state = Arc::new(WebServerState {
-        worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, self_lan_host.as_ref().map(|h|h.host.clone()), shutdown_flag.clone(), &store),
+        worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, lan_host.clone(), shutdown_flag.clone(), &store),
         store,
         suite,
         ui_dir,
@@ -690,7 +682,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         tailcat_leases: Arc::clone(&tailcat_leases),
         relay_bridge: Arc::clone(&relay_bridge),
         messaging_worker: Arc::clone(&messaging_worker),
-        self_lan_host,
+        lan_host,
     });
     queue_runner::take_over(&state);
     let request_limiter = RequestLimiter::default_limits();
@@ -949,7 +941,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
     };
     let save_source = |request, operation| {
-        reply_pair(request, save_data_source(&suite, &body, operation).unwrap_or_else(|error| (500, json!({"error": error}))));
+        let locale = reader_locale(&request);
+        reply_pair(request, save_data_source(&suite, &body, operation, locale).unwrap_or_else(|error| (500, json!({"error": error}))));
     };
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
@@ -1104,7 +1097,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/lan/hosts") => {
             let hosts = crate::lan_discovery::merge_discovered_hosts(
                 crate::lan_discovery::discover_lan_hosts(350),
-                state.self_lan_host.clone(),
+                state.lan_host.as_ref().and_then(|host| host.to_discovered_host()),
             );
             reply(req, 200, &json!({"ok": true, "hosts": hosts}));
         }
@@ -4033,20 +4026,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if format == "data_source" {
                     let ds_id = action.str_or(&["url"], "").trim();
                     if !ds_id.is_empty() {
-                        let ds_kind = store.get_module_record::<Value>(nola_modules::data_sources::KIND_DATA_SOURCE, ds_id)
-                            .ok().flatten()
-                            .and_then(|r| r["kind"].as_str().map(|s| s.to_ascii_lowercase()))
-                            .unwrap_or_default();
-                        let is_remote_ds = matches!(ds_kind.as_str(), "http" | "rss" | "imap" | "url");
-                        if is_remote_ds && !network_allowed {
-                            effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh skipped: network access is disabled for this automation.]"));
-                        } else {
-                            let _ = nola_modules::source_access::set_conversation_override(&store, &conv_id, ds_id, &json!("enabled"));
-                            match nola_modules::data_sources::index_data_source(&store, ds_id) {
-                                Ok(chunks) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]")),
-                                Err(e) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh note: {e}]")),
-                            }
-                        }
+                        effective_prompt.push_str(&nola_modules::data_sources::refresh_for_automation(&store, &conv_id, ds_id, network_allowed));
                     }
                 }
                 match resolve_model_route(&cfg) {
@@ -4229,7 +4209,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(items) => items,
                 Err(_) => return reply(req, 500, &json!({"error":"storage_error"})),
             };
-            let items = raw_items.iter().filter(|r| r["deleted_at_ms"].is_null()).map(normalize_data_source_record).collect::<Vec<_>>();
+            let locale = reader_locale(&req);
+            let items = raw_items.iter().filter(|r| r["deleted_at_ms"].is_null()).map(|raw| {
+                let mut item = normalize_data_source_record(raw);
+                item["indexReport"] = json!(crate::reasons::index_report(&raw["metadata"], locale));
+                item
+            }).collect::<Vec<_>>();
             reply(req, 200, &json!({"data_sources":items}));
         }
         (Method::Post, "/api/data-sources") => save_source(req, SourceWrite::Create),
@@ -4241,13 +4226,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let Ok(expected) = parse_query_str(query, "expected_revision").as_deref().map(str::parse::<u64>).transpose() else {
                 return reply(req, 400, &json!({"error": "invalid_argument"}));
             };
-            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id))
+            let locale = reader_locale(&req);
+            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id), locale)
                 .unwrap_or_else(|error| (500, json!({"error": error}))));
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {
             let id = strip_id(p, "/api/data-sources/", "/index");
             match nola_modules::data_sources::index_source_revision(&store, &id, body["expected_revision"].as_u64()) {
-                Ok(chunks) => reply(req, 200, &json!({"ok": true, "sourceId": id, "indexedChunks": chunks})),
+                Ok(chunks) => {
+                    let record = suite.get_record::<Value>("data_source", &id).ok().flatten().unwrap_or_default();
+                    let report = crate::reasons::index_report(&record["metadata"], reader_locale(&req)).unwrap_or_default();
+                    let message = format!("{}: {report}", record.str_non_empty(&["name", "title"]).unwrap_or(&id));
+                    reply(req, 200, &json!({"ok": true, "sourceId": id, "indexedChunks": chunks, "message": message}))
+                }
                 Err(e) => reply(req, if e == "revision_conflict" { 409 } else { 400 }, &json!({"ok": false, "sourceId": id, "error": e})),
             }
         }

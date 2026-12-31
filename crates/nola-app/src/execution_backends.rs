@@ -4675,8 +4675,10 @@ where
     let default_effort = ExternalAgentId::parse(backend)
         .and_then(|agent| cached_agent_profile(agent.as_str()).default_reasoning_effort);
     let reasoning_effort = reasoning_effort.or(default_effort.as_deref());
+    let (redacted_prompt, _) = nola_llm::privacy::PrivacyRedactor::default()
+        .redact_text_for_endpoint(prompt, "https://external.invalid", &[]);
     run_external_agent_turn_once(
-        backend, prompt, workspace, db_path, conversation_id, external_model, reasoning_effort, session, enable_mcp_bridge, permissions, cancel,
+        backend, &redacted_prompt, workspace, db_path, conversation_id, external_model, reasoning_effort, session, enable_mcp_bridge, permissions, cancel,
         &mut on_event,
     )
 }

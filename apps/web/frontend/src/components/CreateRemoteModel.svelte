@@ -119,6 +119,12 @@
         }
     }
 
+    // The list has its full height only when it has finished opening.
+    async function showDiscovery(list: HTMLDetailsElement) {
+        await Promise.allSettled(list.getAnimations({ subtree: true }).map(animation => animation.finished));
+        if (list.open) list.scrollIntoView({ block: 'nearest' });
+    }
+
     function availableModels(rows: DiscoveredModel[]) {
         const existing = new Set(profiles.filter(p => p.endpoint.id === endpointId).map(p => p.modelName.toLowerCase()));
         return rows.filter(row => !existing.has(row.model_id.toLowerCase()));
@@ -361,7 +367,8 @@
                 <p class="validation-hint" data-discovery-result role="alert">{discoverError}</p>
             {/if}
             {#if discoveredCatalog.length > 0}
-                <details class="disclosure" data-discovery-result bind:open={discoveryOpen}>
+                <details class="disclosure" data-discovery-result bind:open={discoveryOpen}
+                    ontoggle={event => void showDiscovery(event.currentTarget)}>
                     <summary>{t($locale, 'remote.discovery_count', { count: discoveredCatalog.length })}</summary>
                     <div class="discovered-box">
                         {#if discoveredCatalog.length > 8}

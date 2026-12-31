@@ -118,6 +118,16 @@ pub struct DocChunkRecord {
     pub updated_at_ms: i64,
 }
 
+/// What the index holds of one document. `stamp` changes with the document, and `note`
+/// says why a part of it is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceDocument {
+    pub path: String,
+    pub stamp: String,
+    pub chunks: i64,
+    pub note: Option<String>,
+}
+
 /// Ranked document chunk hit returned by `Store::search_doc_chunks`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocChunkHit {
@@ -732,7 +742,22 @@ fn query_prefix_pairs(
 fn delete_source_chunks_tx(tx: &rusqlite::Transaction<'_>, source_id: &str) -> Result<usize, StoreError> {
     let deleted = tx.execute("DELETE FROM doc_chunks WHERE source_id = ?1", params![source_id])?;
     tx.execute("DELETE FROM doc_chunks_fts WHERE source_id = ?1", params![source_id])?;
+    tx.execute("DELETE FROM doc_files WHERE source_id = ?1", params![source_id])?;
     Ok(deleted)
+}
+
+fn delete_source_paths_tx(tx: &rusqlite::Transaction<'_>, source_id: &str, paths: &[&str]) -> Result<(), StoreError> {
+    let paths = serde_json::to_string(paths)?;
+    // One scan of the text index for all of them, and none when the index has nothing of them yet.
+    if tx.execute("DELETE FROM doc_files WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))", params![source_id, paths])? == 0 {
+        return Ok(());
+    }
+    tx.execute(
+        "DELETE FROM doc_chunks_fts WHERE id IN (SELECT id FROM doc_chunks WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2)))",
+        params![source_id, paths],
+    )?;
+    tx.execute("DELETE FROM doc_chunks WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))", params![source_id, paths])?;
+    Ok(())
 }
 
 pub(crate) fn conversation_deleted_in(
@@ -908,7 +933,7 @@ fn insert_event_with_watermark_tx(
         .execute(params![scope, next_seq, kind, payload_json, ts])?;
     if let Some(text) = searchable_text.filter(|t| !t.is_empty()) {
         tx.prepare_cached("INSERT INTO events_fts (scope_id, seq, kind, text) VALUES (?1, ?2, ?3, ?4)")?
-            .execute(params![scope, next_seq, kind, text])?;
+            .execute(params![scope, next_seq, kind, with_cjk_pairs(text)])?;
     }
     // Per-scope pruning: NEVER evicts events belonging to any other scope!
     let cutoff_seq = next_seq.saturating_sub(cap);
@@ -1194,7 +1219,7 @@ impl StoreTx<'_> {
         )?.execute(params![item.id, item.namespace, item.title, item.content, tags_json, item.created_at_ms, item.updated_at_ms])?;
         tx.prepare_cached("DELETE FROM memory_fts WHERE id = ?1")?.execute(params![item.id])?;
         tx.prepare_cached("INSERT INTO memory_fts (id, namespace, title, content, tags) VALUES (?1, ?2, ?3, ?4, ?5)")?
-            .execute(params![item.id, item.namespace, item.title, item.content, tags_text])?;
+            .execute(params![item.id, item.namespace, with_cjk_pairs(&item.title), with_cjk_pairs(&item.content), with_cjk_pairs(&tags_text)])?;
         let vec = compute_local_semantic_embedding(&format!("{} {} {}", item.title, item.content, tags_text));
         upsert_memory_embedding_conn(tx, &item.id, "local-trigram-128", &vec, item.updated_at_ms)?;
         Ok(true)
@@ -1283,19 +1308,33 @@ impl StoreTx<'_> {
         upsert_module_record_conn(self.tx, kind, id, record)
     }
 
-    pub fn replace_source_chunks(&self, source_id: &str, chunks: &[DocChunkRecord]) -> Result<usize, StoreError> {
-        delete_source_chunks_tx(self.tx, source_id)?;
+    /// Put these documents in the place of what the index held under the same paths.
+    pub fn put_source_documents(&self, source_id: &str, documents: &[(SourceDocument, Vec<DocChunkRecord>)]) -> Result<(), StoreError> {
+        delete_source_paths_tx(self.tx, source_id, &documents.iter().map(|(document, _)| document.path.as_str()).collect::<Vec<_>>())?;
+        let mut insert_file = self.tx.prepare_cached("INSERT INTO doc_files (source_id, path, stamp, chunks, note) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         let mut insert_chunk = self.tx.prepare_cached(
             "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut insert_fts = self.tx.prepare_cached(
             "INSERT INTO doc_chunks_fts (id, source_id, path, content) VALUES (?1, ?2, ?3, ?4)",
         )?;
-        for c in chunks {
-            insert_chunk.execute(params![c.id, source_id, c.path, c.chunk_index, c.content, c.sha256, c.updated_at_ms])?;
-            insert_fts.execute(params![c.id, source_id, c.path, c.content])?;
+        for (document, chunks) in documents {
+            insert_file.execute(params![source_id, document.path, document.stamp, document.chunks, document.note])?;
+            for c in chunks {
+                insert_chunk.execute(params![c.id, source_id, c.path, c.chunk_index, c.content, c.sha256, c.updated_at_ms])?;
+                insert_fts.execute(params![c.id, source_id, with_cjk_pairs(&c.path), with_cjk_pairs(&c.content)])?;
+            }
         }
-        Ok(chunks.len())
+        Ok(())
+    }
+
+    pub fn source_document_count(&self, source_id: &str) -> Result<usize, StoreError> {
+        Ok(self.tx.query_row("SELECT COUNT(*) FROM doc_files WHERE source_id = ?1", params![source_id], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    pub fn delete_source_documents(&self, source_id: &str, paths: &[&str]) -> Result<(), StoreError> {
+        if paths.is_empty() { return Ok(()); }
+        delete_source_paths_tx(self.tx, source_id, paths)
     }
 
     pub fn delete_source_chunks(&self, id: &str) -> Result<usize, StoreError> { delete_source_chunks_tx(self.tx, id) }
@@ -1490,6 +1529,10 @@ impl Store {
             );
             conn.execute_batch(&schema_batch)?;
         }
+        // Derived data that older 2.x databases do not have yet. Older binaries ignore it.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS doc_files (source_id TEXT NOT NULL, path TEXT NOT NULL, stamp TEXT NOT NULL, chunks INTEGER NOT NULL, note TEXT, PRIMARY KEY (source_id, path)) WITHOUT ROWID;",
+        )?;
         changes::install(&conn)?;
 
         let read_pool_path = if journal_mode.eq_ignore_ascii_case("wal") {
@@ -1924,31 +1967,54 @@ impl Store {
         self.with_write_tx(|tx| tx.append_event(scope, kind, payload, max_events_per_scope))
     }
 
-    /// Full-text search across conversation transcript events (`events_fts`) with BM25 ranking,
-    /// capped token expression depth, and CJK / non-ASCII `LIKE` fallback.
+    /// Full-text search across conversation transcript events (`events_fts`) with BM25 ranking.
+    /// Chinese, Japanese and Korean words are looked for as they are written, and by their
+    /// parts only when no chat has them.
     pub fn search_events_fts(&self, scope_id: Option<&str>, query: &str, limit: usize) -> Result<Vec<StoredEvent>, StoreError> {
         let trimmed = sanitize_search_query(query);
         if trimmed.is_empty() { return Ok(Vec::new()); }
-        let lim = limit.max(1) as i64;
-        self.with_read_conn(|conn| run_fts_with_like_fallback(
-            conn, &trimmed, false,
-            |c, fts_query| query_events(
-                c,
-                "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
-                 FROM events_fts f JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
-                 WHERE events_fts MATCH ?1 AND (?2 IS NULL OR e.scope = ?2)
-                 ORDER BY bm25(events_fts) ASC, e.created_at_ms DESC, e.seq DESC LIMIT ?3",
-                params![fts_query, scope_id, lim],
-            ),
-            |c, like_pat| query_events(
-                c,
-                "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
-                 FROM events_fts f JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
-                 WHERE (?1 IS NULL OR e.scope = ?1) AND f.text LIKE ?2 ESCAPE '\\'
-                 ORDER BY e.created_at_ms DESC, e.seq DESC LIMIT ?3",
-                params![scope_id, like_pat, lim],
-            ),
-        ))
+        let limit = limit.max(1);
+        self.with_read_conn(|conn| {
+            let ranked = |phrases: bool| match build_fts5_or_query(&trimmed, phrases) {
+                Some(fts_query) => query_events(
+                    conn,
+                    "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
+                     FROM events_fts f JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
+                     WHERE events_fts MATCH ?1 AND (?2 IS NULL OR e.scope = ?2)
+                     ORDER BY bm25(events_fts) ASC, e.created_at_ms DESC, e.seq DESC LIMIT ?3",
+                    params![fts_query, scope_id, limit as i64],
+                ),
+                None => Ok(Vec::new()),
+            };
+            let mut out = ranked(true)?;
+            // Messages from before the index knew such words are found by reading them.
+            if !trimmed.is_ascii() && out.len() < limit {
+                let read = if scope_id.is_some() {
+                    query_events(
+                        conn,
+                        "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
+                         FROM events e
+                         WHERE e.scope = ?1 AND e.payload_json LIKE ?2 ESCAPE '\\'
+                         ORDER BY e.created_at_ms DESC, e.seq DESC LIMIT ?3",
+                        params![scope_id, escape_like_pattern(&trimmed), limit as i64],
+                    )?
+                } else {
+                    query_events(
+                        conn,
+                        "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
+                         FROM events_fts f JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
+                         WHERE f.text LIKE ?1 ESCAPE '\\'
+                         ORDER BY e.created_at_ms DESC, e.seq DESC LIMIT ?2",
+                        params![escape_like_pattern(&trimmed), limit as i64],
+                    )?
+                };
+                let known: HashSet<_> = out.iter().map(|e| (e.scope.clone(), e.seq)).collect();
+                out.extend(read.into_iter().filter(|e| !known.contains(&(e.scope.clone(), e.seq))));
+                out.truncate(limit);
+            }
+            if out.is_empty() && trimmed.contains(is_cjk_char) { out = ranked(false)?; }
+            Ok(out)
+        })
     }
 
     /// Read an ordered slice of transcript events starting at `from_seq` (inclusive).
@@ -2542,6 +2608,17 @@ impl Store {
 
     // --- Data Source Document Chunks FTS5 (RAG) ---
 
+    /// What the index of a source holds, or `None` when an older Nola wrote it and left no such list.
+    pub fn source_documents(&self, source_id: &str) -> Result<Option<Vec<SourceDocument>>, StoreError> {
+        self.with_read_conn(|conn| {
+            let listed = query_vec(conn, "SELECT path, stamp, chunks, note FROM doc_files WHERE source_id = ?1", params![source_id], |r| {
+                Ok(SourceDocument { path: r.get(0)?, stamp: r.get(1)?, chunks: r.get(2)?, note: r.get(3)? })
+            })?;
+            let held: i64 = conn.query_row("SELECT COUNT(*) FROM doc_chunks WHERE source_id = ?1", params![source_id], |r| r.get(0))?;
+            Ok((listed.iter().map(|document| document.chunks).sum::<i64>() == held).then_some(listed))
+        })
+    }
+
     pub fn search_doc_chunks(&self, source_ids: Option<&[String]>, query: &str, limit: usize) -> Result<Vec<DocChunkHit>, StoreError> {
         if source_ids.is_some_and(|ids| ids.is_empty()) { return Ok(Vec::new()); }
         let trimmed = sanitize_search_query(query);
@@ -2589,7 +2666,7 @@ impl Store {
             let mut ins_fts = tx.prepare_cached("INSERT INTO code_symbols_fts (id, workspace_root, rel_path, name, qualified_name, signature) VALUES (?1,?2,?3,?4,?5,?6)")?;
             for s in symbols {
                 ins_sym.execute(params![s.id, file.workspace_root, file.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature])?;
-                ins_fts.execute(params![s.id, file.workspace_root, file.rel_path, s.name, s.qualified_name, s.signature])?;
+                ins_fts.execute(params![s.id, file.workspace_root, with_cjk_pairs(&file.rel_path), with_cjk_pairs(&s.name), with_cjk_pairs(&s.qualified_name), with_cjk_pairs(&s.signature)])?;
             }
             drop((ins_sym, ins_fts));
             let mut ins_edge = tx.prepare_cached("INSERT INTO code_edges (workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind) VALUES (?1,?2,?3,?4,?5,?6)")?;
@@ -2716,7 +2793,7 @@ fn run_fts_with_like_fallback<T>(
     run_fts: impl FnOnce(&Connection, String) -> Result<Vec<T>, StoreError>,
     run_like: impl FnOnce(&Connection, String) -> Result<Vec<T>, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut out = match build_fts5_or_query(trimmed) {
+    let mut out = match build_fts5_or_query(trimmed, false) {
         Some(fts_query) => run_fts(conn, fts_query)?,
         None => Vec::new(),
     };
@@ -2724,6 +2801,36 @@ fn run_fts_with_like_fallback<T>(
         out = run_like(conn, escape_like_pattern(trimmed))?;
     }
     Ok(out)
+}
+
+/// `unicode61` splits at spaces and punctuation, so a Chinese or Japanese clause is one
+/// word to it. The index gets every pair of neighbouring characters besides the text:
+/// "报销制度" also as "报销 销制 制度", and its last character alone for short questions.
+fn with_cjk_pairs(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(is_cjk_char) { return text.into(); }
+    let mut out = format!("{text}\n");
+    // "VPN账号" is one word as well, so what stands next to such writing is repeated too.
+    for word in text.split(is_fts_separator).filter(|word| word.contains(is_cjk_char)) {
+        for (cjk, run) in word_runs(word) {
+            if cjk {
+                let chars: Vec<char> = run.chars().collect();
+                for pair in chars.windows(2) { out.extend(pair); out.push(' '); }
+                out.extend(chars.last());
+            } else { out.push_str(run); }
+            out.push('\n');
+        }
+    }
+    out.into()
+}
+
+/// Chinese, Japanese and Korean writing (`true`) apart from the rest of a word.
+fn word_runs(word: &str) -> Vec<(bool, &str)> {
+    let (mut runs, mut start, mut cjk) = (Vec::new(), 0, word.starts_with(is_cjk_char));
+    for (at, c) in word.char_indices() {
+        if is_cjk_char(c) != cjk { runs.push((cjk, &word[start..at])); (start, cjk) = (at, !cjk); }
+    }
+    runs.push((cjk, &word[start..]));
+    runs
 }
 
 fn is_fts_separator(c: char) -> bool {
@@ -2736,14 +2843,21 @@ fn is_fts_separator(c: char) -> bool {
         )
 }
 
-fn build_fts5_or_query(trimmed: &str) -> Option<String> {
-    // Bound tokens to 24 to prevent SQLite FTS5 expression-depth errors on long prompts.
-    let tokens: Vec<String> = trimmed
-        .split(is_fts_separator)
-        .filter(|t| !t.is_empty())
-        .take(24)
-        .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
-        .collect();
+fn build_fts5_or_query(trimmed: &str, phrases: bool) -> Option<String> {
+    let quoted = |word: &str| format!("\"{}\"", word.replace('"', "\"\""));
+    let mut tokens = Vec::new();
+    for (cjk, run) in trimmed.split(is_fts_separator).filter(|word| !word.is_empty()).flat_map(word_runs) {
+        let chars: Vec<char> = run.chars().collect();
+        let pairs = || chars.windows(2).map(|pair| pair.iter().collect::<String>());
+        match chars.len() {
+            _ if !cjk => tokens.push(quoted(run)),
+            1 => tokens.push(quoted(run) + "*"),
+            _ if phrases => tokens.push(quoted(&pairs().collect::<Vec<_>>().join(" "))),
+            _ => tokens.extend(pairs().map(|pair| quoted(&pair))),
+        }
+    }
+    // A long prompt would exceed the depth that FTS5 allows for an expression.
+    tokens.truncate(48);
     (!tokens.is_empty()).then(|| tokens.join(" OR "))
 }
 
@@ -2811,7 +2925,7 @@ fn extract_searchable_event_text(payload: &Value) -> String {
 }
 
 fn is_cjk_char(c: char) -> bool {
-    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF)
+    matches!(c as u32, 0x3005..=0x3007 | 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
 }
 
 fn escape_sql_like(raw: &str) -> String {
@@ -2857,12 +2971,12 @@ pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
 
     let flush_ascii = |buf: &mut String, seen: &mut HashSet<String>, out: &mut Vec<String>| {
         if buf.is_empty() { return; }
-        let lower = buf.to_ascii_lowercase();
+        let lower = buf.to_lowercase();
         buf.clear();
-        if lower.len() >= 2 && !ASCII_STOP.contains(&lower.as_str()) && seen.insert(lower.clone()) { out.push(lower.clone()); }
+        if lower.chars().count() >= 2 && !ASCII_STOP.contains(&lower.as_str()) && seen.insert(lower.clone()) { out.push(lower.clone()); }
         if lower.contains('_') || lower.contains('-') {
             for part in lower.split(|c| c == '_' || c == '-') {
-                if part.len() >= 2 && !ASCII_STOP.contains(&part) && seen.insert(part.to_string()) { out.push(part.to_string()); }
+                if part.chars().count() >= 2 && !ASCII_STOP.contains(&part) && seen.insert(part.to_string()) { out.push(part.to_string()); }
             }
         }
     };
@@ -2883,7 +2997,7 @@ pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
         if is_cjk_char(ch) {
             flush_ascii(&mut cur_ascii, &mut ascii_seen, &mut ascii_out);
             cur_cjk.push(ch);
-        } else if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+        } else if ch.is_alphanumeric() || ch == '_' || ch == '-' {
             flush_cjk(&mut cur_cjk, &mut cjk_seen, &mut cjk_out);
             cur_ascii.push(ch);
         } else {

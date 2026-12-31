@@ -4491,15 +4491,18 @@ impl ToolHandler for LocalModelManageTool {
                     Ok(u) if matches!(u.scheme(), "http" | "https") => u,
                     _ => return err_tool("invalid_endpoint", "endpoint must be a valid http(s) URL"),
                 };
+                let mut builder = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(5))
+                    .redirect(reqwest::redirect::Policy::none());
                 if !is_loopback_parsed_url(&parsed) {
                     if !ctx.network_allowed { return err_tool("network_denied", "non-loopback endpoint probe blocked by network policy"); }
-                    if let Err(e) = nola_tools::web::resolve_and_validate_public_url(&raw_url) { return err_tool("ssrf_blocked", e); }
+                    let (_validated, host, addrs) = match nola_tools::web::resolve_and_validate_public_url(&raw_url) {
+                        Ok(v) => v,
+                        Err(e) => return err_tool("ssrf_blocked", e),
+                    };
+                    builder = builder.resolve_to_addrs(&host, &addrs);
                 }
-                let res = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(5))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .and_then(|c| c.get(parsed).send());
+                let res = builder.build().and_then(|c| c.get(parsed).send());
                 match res {
                     Ok(resp) if resp.status().is_success() => {
                         let mut buf = Vec::new();

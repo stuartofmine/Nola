@@ -177,13 +177,18 @@ class OpenAiProvider @Inject constructor(
         if (config == null) return@flow
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
         var thinkingOpen = false
+        var emitted = false
         generateEventStream(input).collect { event ->
             when (event) {
+                is LlmStreamEvent.StreamReset -> {
+                    if (emitted) throw java.io.IOException("Stream reset after partial output")
+                }
                 is LlmStreamEvent.ReasoningDelta -> if (enableThinking && event.text.isNotEmpty()) {
                     if (!thinkingOpen) {
                         emit("<think>")
                         thinkingOpen = true
                     }
+                    emitted = true
                     emit(event.text)
                 }
                 is LlmStreamEvent.TextDelta -> {
@@ -191,6 +196,7 @@ class OpenAiProvider @Inject constructor(
                         emit("</think>\n")
                         thinkingOpen = false
                     }
+                    if (event.text.isNotEmpty()) emitted = true
                     emit(event.text)
                 }
                 else -> Unit

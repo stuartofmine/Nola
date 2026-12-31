@@ -48,6 +48,8 @@ internal class WorkerInvitation(
     val code: String,
     val fingerprint: String,
     val deadline: Long,
+    val localOnly: Boolean = false,
+    val workerCommand: String = "nola worker --pair $address --model-source ${target.modelSource}",
 ) {
     val id: String get() = access.id
 }
@@ -59,6 +61,8 @@ internal class WorkerIssue(
     val tls: Listener,
     val code: String,
     @SerialName("expires_at_sec") val expiresAtSec: Long? = null,
+    @SerialName("local_only") val localOnly: Boolean? = null,
+    @SerialName("worker_command") val workerCommand: String? = null,
 ) {
     @Serializable
     class Record(
@@ -90,8 +94,12 @@ internal class WorkerIssue(
             check(octets.size == 4 && octets.all { it.matches(Regex("[0-9]{1,3}")) && it.toInt() in 0..255 })
             "$ip:" + tls.port
         }
+        val isLocalOnly = (localOnly == true) || address.startsWith("127.") || address.startsWith("[::1]:") ||
+            address.startsWith("0.0.0.0:") || address.startsWith("[::]:")
+        val command = workerCommand?.takeIf { it.isNotBlank() }
+            ?: "nola worker --pair $address --model-source ${target.modelSource}"
         val pending = WorkerAccess(record.id, record.name, record.os, record.source, bound = false)
         check(pending.valid() && deadline > System.currentTimeMillis())
-        return WorkerInvitation(pending, target, address, code, tls.fingerprint, deadline)
+        return WorkerInvitation(pending, target, address, code, tls.fingerprint, deadline, isLocalOnly, command)
     }
 }

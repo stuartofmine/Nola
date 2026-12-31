@@ -330,7 +330,7 @@ fn spawn(
     let interactive = job.as_ref().is_some_and(questions::interactive);
     let local = job.as_ref().is_none_or(|j| j["model_source"] == "worker");
     let req = Request {
-        pin: cfg.pin.clone(),
+        pin: cfg.pin.as_ref().map(identity::Pin::now),
         job,
         repo: repo.into(),
         home: home.into(),

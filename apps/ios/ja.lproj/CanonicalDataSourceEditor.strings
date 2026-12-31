@@ -12,7 +12,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "メール (Gmail / IMAP)";
-"editor.hint.imap" = "読み取り専用 IMAP（Gmail アプリパスワード、Outlook、iCloud、QQ、163 対応）。パスワードは暗号化 Vault に保存され、認証コード（OTP）やパスワード再設定リンクは AI 送信前に自動マスクされます。";
+"editor.hint.imap" = "読み取り専用 IMAP（Gmail アプリパスワード、iCloud、QQ、163 対応）。パスワードは暗号化 Vault に保存され、認証コード（OTP）やパスワード再設定リンクは AI 送信前に自動マスクされます。";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "クイックプリセット";
 "editor.imap.username" = "メールアドレス";

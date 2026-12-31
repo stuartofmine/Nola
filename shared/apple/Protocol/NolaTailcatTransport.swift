@@ -892,7 +892,9 @@ internal final class NolaRelayURLProtocol: URLProtocol, @unchecked Sendable {
             return (stopped ? nil : client, loading?.originalRequest?.url?.port)
         }
         if let error {
-            if let url = request.url, let port, (error as? URLError)?.code != .cancelled {
+            // Only invalidate the local loopback proxy endpoint when the local proxy socket itself is unreachable;
+            // transient upstream timeouts/drops are handled by Core's RelayPeerSession without churning the loopback port.
+            if let url = request.url, let port, (error as? URLError)?.code == .cannotConnectToHost {
                 NolaRelayClientTransport.invalidate(logicalOrigin: url, failedPort: port)
             }
             activeClient?.urlProtocol(self, didFailWithError: error)

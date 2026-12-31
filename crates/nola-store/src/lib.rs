@@ -12,7 +12,7 @@ pub use db::{
     AgentSession,
     bilingual_jaccard, compute_local_semantic_embedding, extract_bilingual_terms, CodeEdgeRow,
     CodeFileRow, CodeIndexStats, CodeSymbolRow, DocChunkHit, DocChunkRecord, EventPage,
-    HistoryBoundary, TranscriptIndex, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,
+    HistoryBoundary, TranscriptIndex, SourceDocument, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,
     CONVERSATIONS_PROJECTION_SCOPE, DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID,
     NOLA_SQLITE_USER_VERSION,
 };

@@ -19,7 +19,7 @@ struct Identity {
 
 pub(super) struct Listener {
     bind: SocketAddr,
-    advertised: Option<String>,
+    lan_host: Option<crate::lan_discovery::LanHostAnnouncement>,
     active: Mutex<Option<Value>>,
     pub(super) invite: Arc<Mutex<Option<Invite>>>,
     shutdown: Arc<AtomicBool>,
@@ -28,13 +28,13 @@ pub(super) struct Listener {
 impl Listener {
     pub(super) fn new(
         bind: SocketAddr,
-        advertised: Option<String>,
+        lan_host: Option<crate::lan_discovery::LanHostAnnouncement>,
         shutdown: Arc<AtomicBool>,
         store: &Store,
     ) -> Self {
         let this = Self {
             bind,
-            advertised,
+            lan_host,
             active: Mutex::new(None),
             invite: Default::default(),
             shutdown,
@@ -54,8 +54,14 @@ impl Listener {
             .active
             .lock()
             .map_err(|_| "Worker listener unavailable")?;
+        // An invitation carries the address of the moment, not the one of the start.
+        let with_address = |info: &Value| {
+            let mut info = info.clone();
+            info["host"] = json!(self.lan_host.as_ref().and_then(|host| host.ip()).map(|ip| ip.to_string()));
+            info
+        };
         if let Some(v) = active.as_ref() {
-            return Ok(v.clone());
+            return Ok(with_address(v));
         }
         let vault = crate::config::open_vault_for_store(store)?;
         let mut identity: Identity = match vault
@@ -106,7 +112,7 @@ impl Listener {
             &B64.decode(&identity.cert)
                 .map_err(|_| "Invalid host certificate")?,
         );
-        let info = json!({"port":port,"host":self.advertised,"certificate":identity.cert,"fingerprint":fingerprint});
+        let info = json!({"port":port,"certificate":identity.cert,"fingerprint":fingerprint});
         let shutdown = self.shutdown.clone();
         let invite = self.invite.clone();
         let store = store.clone();
@@ -182,7 +188,8 @@ impl Listener {
                 }
             })
             .map_err(|_| "Worker listener unavailable")?;
-        *active = Some(info.clone());
-        Ok(info)
+        let current = with_address(&info);
+        *active = Some(info);
+        Ok(current)
     }
 }

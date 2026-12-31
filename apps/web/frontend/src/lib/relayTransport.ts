@@ -32,6 +32,12 @@ export const DEFAULT_PUBLIC_RELAYS = [
 const SESSION_STORAGE_KEY = 'nola.relay.session.v1';
 const CONNECT_TIMEOUT_MS = 3000;
 const DEFAULT_FAILBACK_PROBE_MS = 5 * 60 * 1000;
+// The same limits as Core's relay client (nola-app/relay/nats_ws.rs).
+const PING_EVERY_MS = 20_000;
+const ANSWER_WITHIN_MS = 10_000;
+const SLOWEST_BYTES_PER_MS = 16;
+const HOST_ANSWER_MS = 2500;
+const MAX_REPEATED_PACKET_BYTES = 256 * 1024;
 
 export const relaySnapshotEvent = 'nola:relay-snapshot';
 export const relayStatusEvent = 'nola:relay-status';
@@ -64,6 +70,9 @@ export interface RelayTransportStatus {
 // Link failures are recoverable by reconnecting. Protocol, permission and
 // content errors must reach the caller without changing the Host indicator.
 export class RelayUnavailableError extends Error {}
+class RelayInterruptedError extends RelayUnavailableError {
+    constructor() { super('Relay connection interrupted'); }
+}
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -216,6 +225,7 @@ interface PendingRequest {
     totalChunks?: number;
     chunkStatus?: number;
     chunkHeaders?: Record<string, string>;
+    sent?: { packet: Uint8Array; at: number; repeats: number };
 }
 
 class WebRelayClient {
@@ -260,16 +270,26 @@ class WebRelayClient {
     private outboundChain: Promise<void> = Promise.resolve();
     private probeTimer?: ReturnType<typeof setInterval>;
     private pingTimer?: ReturnType<typeof setInterval>;
+    private heardAt = 0;
+    private pingAt = 0;
+    private waitingSince = 0;
+    private answerWithin = ANSWER_WITHIN_MS;
+    private unheardBytes = 0;
+    private hostAnswered?: () => void;
 
     constructor(pairing: PersistedRelayPairing) {
         this.pairing = pairing;
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', this.onVisibilityChange);
+            window.addEventListener('online', this.onVisibilityChange);
         }
     }
 
     private onVisibilityChange = () => {
         if (!this.disposed && !document.hidden) {
+            // A connection rarely survives a locked phone, and the person looks at the page now.
+            this.answerWithin = 4000;
+            if (this.connected && !this.waitingSince) this.ping();
             void this.ensureConnected().then(() => this.sendMobileHello()).catch(() => {});
         }
     };
@@ -344,22 +364,42 @@ class WebRelayClient {
             const url = this.pairing.relays[idx];
             try {
                 await this.connectSingle(idx, url, authToken);
+                if (this.pairing.relays.length > 1 && !await this.findHost()) throw new Error(`The computer did not answer on ${url}`);
                 if (this.disposed) throw new Error('Relay client disconnected');
                 this.activeRelayIndex = idx;
                 this.connected = true;
                 this.lastError = null;
                 this.emitStatus();
                 this.startTimers();
-                void this.sendMobileHello().catch(() => {});
+                if (this.pairing.relays.length === 1) void this.sendMobileHello().catch(() => {});
                 return;
             } catch (err) {
                 lastErr = err instanceof Error ? err.message : String(err);
                 this.lastError = lastErr;
+                const unused = this.ws;
+                this.ws = undefined;
+                try { unused?.close(); } catch { /* already closed */ }
             }
         }
         this.connected = false;
         this.emitStatus();
         throw new RelayUnavailableError(lastErr);
+    }
+
+    // A relay can be up while the computer is only on another one.
+    private async findHost(): Promise<boolean> {
+        const answered = new Promise<boolean>(resolve => {
+            this.hostAnswered = () => resolve(true);
+            setTimeout(() => resolve(false), HOST_ANSWER_MS);
+        });
+        try {
+            await this.sealAndSend(this.ws!, `nola.r.${this.pairing.roomId}.cmd`, this.hello());
+            return await answered;
+        } finally { this.hostAnswered = undefined; }
+    }
+
+    private hello(activeConversationId?: string) {
+        return { kind: 'mobile.hello', last_seq: this.txSeq, active_conversation_id: activeConversationId ?? null };
     }
 
     private connectSingle(idx: number, wsUrl: string, authToken: string): Promise<void> {
@@ -385,6 +425,7 @@ class WebRelayClient {
                 this.cancelHandshake = undefined;
                 this.ws = ws;
                 this.natsBuf = localBuf;
+                this.heard();
                 ws.onmessage = ev => { void this.onWsMessage(ev.data); };
                 ws.onclose = () => { this.onWsClosed(ws); };
                 ws.onerror = () => { this.onWsClosed(ws); };
@@ -440,16 +481,44 @@ class WebRelayClient {
     private startTimers() {
         clearInterval(this.pingTimer);
         clearInterval(this.probeTimer);
-        this.pingTimer = setInterval(() => {
-            if (this.connected && this.ws?.readyState === WebSocket.OPEN) {
-                this.sendRaw('PING\r\n');
-            }
-        }, 25_000);
+        this.pingTimer = setInterval(() => this.checkAlive(), 1000);
         const probeMs = this.pairing.probeMs ?? DEFAULT_FAILBACK_PROBE_MS;
         this.probeTimer = setInterval(() => {
             if (this.disposed || !this.connected || this.activeRelayIndex === 0 || this.pending.size > 0) return;
             void this.probeHigherPriority();
         }, probeMs);
+    }
+
+    private heard() {
+        this.heardAt = Date.now();
+        this.pingAt = this.heardAt + PING_EVERY_MS;
+        this.waitingSince = this.unheardBytes = 0;
+        this.answerWithin = ANSWER_WITHIN_MS;
+    }
+
+    private ping() {
+        this.sendRaw('PING\r\n');
+        this.waitingSince ||= Date.now();
+    }
+
+    // A browser reports a connection that went away without a word only after many minutes.
+    private checkAlive() {
+        const ws = this.ws;
+        if (!this.connected || ws?.readyState !== WebSocket.OPEN) return;
+        const now = Date.now();
+        if (this.waitingSince && now - this.waitingSince > this.answerWithin + this.unheardBytes / SLOWEST_BYTES_PER_MS) {
+            this.onWsClosed(ws);
+            try { ws.close(); } catch { /* already gone */ }
+            return;
+        }
+        if (!this.waitingSince && now >= this.pingAt) this.ping();
+        // A relay drops what nobody receives, such as a request sent while the computer was
+        // reconnecting. The sequence number makes the computer carry the same packet out once.
+        for (const { sent, chunks, controller } of this.pending.values()) {
+            if (!sent || chunks || controller || sent.repeats >= 4 || now - sent.at < 5000 * 2 ** sent.repeats) continue;
+            sent.repeats++;
+            ws.send(sent.packet as BufferSource);
+        }
     }
 
     private async probeHigherPriority() {
@@ -494,6 +563,20 @@ class WebRelayClient {
     }
 
     private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    private reconnectDelayMs = 250;
+
+    private scheduleReconnect() {
+        if (this.disposed || this.connected || this.reconnectTimer !== undefined) return;
+        const delay = this.reconnectDelayMs;
+        this.reconnectDelayMs = Math.min(15_000, Math.round(delay * 2));
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = undefined;
+            if (this.disposed || this.connected) return;
+            void this.ensureConnected()
+                .then(() => { this.reconnectDelayMs = 250; })
+                .catch(() => { this.scheduleReconnect(); });
+        }, delay);
+    }
 
     private onWsClosed(ws: WebSocket) {
         if (this.ws !== ws) return;
@@ -501,15 +584,9 @@ class WebRelayClient {
         this.connected = false;
         this.emitStatus();
         for (const id of [...this.pending.keys()]) {
-            this.finishRequest(id, new RelayUnavailableError('Relay connection interrupted'));
+            this.finishRequest(id, new RelayInterruptedError());
         }
-        if (!this.disposed) {
-            clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = setTimeout(() => {
-                this.reconnectTimer = undefined;
-                if (!this.disposed) void this.ensureConnected().catch(() => {});
-            }, 250);
-        }
+        this.scheduleReconnect();
     }
 
     private sendRaw(cmd: string) {
@@ -536,7 +613,7 @@ class WebRelayClient {
         const cancelled = () => payload.kind === 'http.request' && !this.pending.has(String(payload.req_id));
         if (cancelled()) return;
         if (this.disposed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
-            throw new RelayUnavailableError('Relay connection interrupted');
+            throw new RelayInterruptedError();
         }
         if (!this.sessionKey) throw new Error('Relay session key not ready');
         this.txSeq += 1;
@@ -561,21 +638,22 @@ class WebRelayClient {
         // Never send an abandoned call or move it to a replacement socket.
         if (cancelled()) return;
         if (this.disposed || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
-            throw new RelayUnavailableError('Relay connection interrupted');
+            throw new RelayInterruptedError();
         }
         socket.send(packet);
+        this.unheardBytes += packet.byteLength;
+        const entry = this.pending.get(String(payload.req_id));
+        if (entry && packet.byteLength <= MAX_REPEATED_PACKET_BYTES) entry.sent = { packet, at: Date.now(), repeats: 0 };
+        // Someone waits for what this brings, so do not leave a silent relay for the usual time.
+        this.pingAt = Math.min(this.pingAt, this.heardAt + 5000);
     }
 
     async sendMobileHello(activeConversationId?: string): Promise<void> {
-        const subject = `nola.r.${this.pairing.roomId}.cmd`;
-        await this.publishEncrypted(subject, {
-            kind: 'mobile.hello',
-            last_seq: this.txSeq,
-            active_conversation_id: activeConversationId ?? null,
-        });
+        await this.publishEncrypted(`nola.r.${this.pairing.roomId}.cmd`, this.hello(activeConversationId));
     }
 
     private async onWsMessage(raw: unknown) {
+        this.heard();
         const chunk = raw instanceof ArrayBuffer ? new Uint8Array(raw) : te.encode(String(raw));
         this.natsBuf = this.natsBuf.byteLength === 0 ? chunk : concatBytes(this.natsBuf, chunk);
         while (true) {
@@ -647,6 +725,7 @@ class WebRelayClient {
 
         const kind = String(msg.kind ?? '');
         if (kind === 'state.snapshot') {
+            this.hostAnswered?.();
             if (typeof window !== 'undefined') {
                 window.dispatchEvent(new CustomEvent(relaySnapshotEvent, { detail: msg }));
             }
@@ -717,6 +796,16 @@ class WebRelayClient {
     }
 
     async apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
+        try { return await this.exchange(path, options); }
+        catch (error) {
+            // A read that a dropped connection cut off is asked once more on the next one.
+            // Anything else may have been carried out already.
+            if (this.disposed || !(error instanceof RelayInterruptedError) || (options.method ?? 'GET').toUpperCase() !== 'GET') throw error;
+            return this.exchange(path, options);
+        }
+    }
+
+    private async exchange(path: string, options: RequestInit): Promise<Response> {
         const method = (options.method ?? 'GET').toUpperCase();
         const headers: Record<string, string> = {};
         if (options.headers) {
@@ -799,6 +888,7 @@ class WebRelayClient {
         clearInterval(this.probeTimer);
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', this.onVisibilityChange);
+            window.removeEventListener('online', this.onVisibilityChange);
         }
         try { socket?.close(); } catch { /* ignore */ }
         this.ws = undefined;

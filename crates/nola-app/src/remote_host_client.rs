@@ -403,7 +403,7 @@ fn run_sse_worker(
         req_builder = req_builder.headers(headers);
 
         match nola_llm::open_cancellable_response(
-            req_builder, &cancel, Duration::from_secs(60), Duration::from_secs(300),
+            req_builder, &cancel, Duration::from_secs(60), Duration::from_secs(45),
         ) {
             Ok((code, mut response)) => {
                 let status = code.as_u16();
@@ -430,6 +430,10 @@ fn run_sse_worker(
                     match reader.next_event() {
                         Ok(Some(frame)) => {
                             attempt = 0;
+                            if frame.event.as_deref() == Some("keepalive") && frame.data.is_empty() {
+                                if !send(json!({"kind": "keepalive"})) { return; }
+                                continue;
+                            }
                             let id = reader.take_event_id();
                             if let Some(value) = &id { last_event_id = Some(value.clone()); }
                             let done = frame.data == "[DONE]";

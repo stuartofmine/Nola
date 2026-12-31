@@ -203,7 +203,11 @@ struct LocalHostModelCaller {
 }
 
 impl ModelCaller for LocalHostModelCaller {
-    fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { false }
+    fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
+        route
+            .data_tier
+            .is_some_and(|tier| tier != nola_types::DataTrustTier::LocalTrusted)
+    }
 
     fn call(
         &self, route: &ModelRouteConfig, req: &StructuredModelRequest,
@@ -219,6 +223,15 @@ impl ModelCaller for LocalHostModelCaller {
         let is_cancelled = || self.bridge.cancel.load(Ordering::Acquire)
             || call_params.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
         if is_cancelled() { return Err(LlmError::Cancelled); }
+
+        let mut active_route = route.clone();
+        let mut checked_req = req.clone();
+        if let Some(before) = &call_params.before_send {
+            before(&mut active_route, &mut checked_req)?;
+        }
+        let sanitized_req = nola_llm::privacy::PrivacyRedactor::request_for_route(&active_route, &checked_req);
+        let req = &sanitized_req;
+        let route = &active_route;
 
         let (req_id, rx) = self.bridge.register();
         let system_prompt = req.frozen_system_prefix.iter()

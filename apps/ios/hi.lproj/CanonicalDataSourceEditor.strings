@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "ईमेल (Gmail / IMAP)";
-"editor.hint.imap" = "केवल-पठनीय IMAP (Gmail App Password, Outlook, iCloud, QQ, 163)। पासवर्ड एन्क्रिप्टेड स्थानीय Vault में रहते हैं; AI तक पहुँचने से पहले OTP कोड और पासवर्ड-रीसेट लिंक अपने आप छिपा दिए जाते हैं।";
+"editor.hint.imap" = "केवल-पठनीय IMAP (Gmail App Password, iCloud, QQ, 163)। पासवर्ड एन्क्रिप्टेड स्थानीय Vault में रहते हैं; AI तक पहुँचने से पहले OTP कोड और पासवर्ड-रीसेट लिंक अपने आप छिपा दिए जाते हैं।";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "त्वरित प्रीसेट्स";
 "editor.imap.username" = "ईमेल पता";

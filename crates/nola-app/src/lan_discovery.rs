@@ -52,23 +52,38 @@ pub struct DiscoveredLanHost {
 pub struct LanHostAnnouncement {
     pub host_id: String,
     pub name: String,
-    pub ip: Ipv4Addr,
+    /// The address that the host is bound to. A wildcard follows the network of the moment.
+    pub bound: Option<Ipv4Addr>,
     pub port: u16,
     pub version: String,
     pub tailcat: bool,
 }
 
 impl LanHostAnnouncement {
-    pub fn origin(&self) -> String {
-        format!("http://{}:{}", self.ip, self.port)
+    /// The address that others can use now. `None` while there is no network.
+    pub fn ip(&self) -> Option<Ipv4Addr> { self.bound.or_else(select_best_lan_ipv4) }
+
+    /// The address for one asking device. A computer can be on several networks at once.
+    fn ip_for(&self, peer: SocketAddr) -> Option<Ipv4Addr> {
+        let towards = || {
+            let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+            sock.connect(peer).ok()?;
+            match sock.local_addr().ok()?.ip() {
+                IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+                _ => None,
+            }
+        };
+        self.bound.or_else(towards).or_else(select_best_lan_ipv4)
     }
 
-    pub fn to_discovered_host(&self) -> DiscoveredLanHost {
+    pub fn to_discovered_host(&self) -> Option<DiscoveredLanHost> { Some(self.discovered_at(self.ip()?)) }
+
+    fn discovered_at(&self, ip: Ipv4Addr) -> DiscoveredLanHost {
         DiscoveredLanHost {
             host_id: self.host_id.clone(),
             name: self.name.clone(),
-            origin: self.origin(),
-            host: self.ip.to_string(),
+            origin: format!("http://{ip}:{}", self.port),
+            host: ip.to_string(),
             port: self.port,
             version: self.version.clone(),
             tailcat: self.tailcat,
@@ -335,7 +350,7 @@ fn push_dns_rr(
 
 /// Build an RFC 6762 / RFC 6763 mDNS DNS-SD response packet advertising `_nola._tcp.local.`
 /// with PTR, SRV, TXT, and A records. Never includes `access_token` or any secret.
-pub fn build_mdns_announcement_packet(info: &LanHostAnnouncement) -> Vec<u8> {
+pub fn build_mdns_announcement_packet(info: &LanHostAnnouncement, ip: Ipv4Addr) -> Vec<u8> {
     let instance_label = sanitize_dns_label(&info.name, &info.host_id);
     let instance_fqdn = format!("{instance_label}.{MDNS_SERVICE_TYPE}");
     let host_label = sanitize_mdns_hostname(&info.name, "nola-host");
@@ -408,7 +423,7 @@ pub fn build_mdns_announcement_packet(info: &LanHostAnnouncement) -> Vec<u8> {
         DNS_TYPE_A,
         DNS_CLASS_IN_CACHE_FLUSH,
         MDNS_TTL_SECS,
-        &info.ip.octets(),
+        &ip.octets(),
     );
 
     packet
@@ -507,46 +522,52 @@ fn bind_reusable_udp_socket(port: u16, _reuse_port: bool) -> io::Result<UdpSocke
     UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
 }
 
-fn bind_mdns_socket() -> io::Result<UdpSocket> {
-    let sock = bind_reusable_udp_socket(MDNS_PORT, true)?;
-    sock.join_multicast_v4(&MDNS_MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED)?;
-    sock.set_read_timeout(Some(Duration::from_millis(150)))?;
-    Ok(sock)
-}
-
 fn spawn_mdns_responder(
     announcement: LanHostAnnouncement,
     stop: Arc<AtomicBool>,
 ) -> Option<JoinHandle<()>> {
-    let sock = bind_mdns_socket().ok()?;
-    let response_packet = build_mdns_announcement_packet(&announcement);
+    /// The group belongs to a network interface, so another network has to be joined again.
+    const NETWORK_CHECK: Duration = Duration::from_secs(5);
+    let sock = bind_reusable_udp_socket(MDNS_PORT, true).ok()?;
+    sock.set_read_timeout(Some(Duration::from_millis(150))).ok()?;
     let multicast_dest = SocketAddr::from((MDNS_MULTICAST_ADDR, MDNS_PORT));
-    let _ = sock.send_to(&response_packet, multicast_dest);
 
     std::thread::Builder::new()
         .name("nola-mdns-responder".into())
         .spawn(move || {
             let mut buf = [0u8; 2048];
+            let (mut joined, mut checked) = (None, None::<Instant>);
+            let announce = |ip| { let _ = sock.send_to(&build_mdns_announcement_packet(&announcement, ip), multicast_dest); };
             while !stop.load(Ordering::Acquire) {
-                match sock.recv_from(&mut buf) {
-                    Ok((n, _peer)) => {
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        if mdns_query_matches_nola(&buf[..n]) {
-                            let _ = sock.send_to(&response_packet, multicast_dest);
+                if checked.is_none_or(|at| at.elapsed() >= NETWORK_CHECK) {
+                    checked = Some(Instant::now());
+                    let now = announcement.ip();
+                    if now != joined {
+                        if let Some(old) = joined.take() { let _ = sock.leave_multicast_v4(&MDNS_MULTICAST_ADDR, &old); }
+                        if let Some(ip) = now.filter(|ip| sock.join_multicast_v4(&MDNS_MULTICAST_ADDR, ip).is_ok()) {
+                            joined = Some(ip);
+                            announce(ip);
                         }
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) => {}
-                    Err(_) => break,
+                }
+                match sock.recv_from(&mut buf) {
+                    Ok((n, _peer)) if mdns_query_matches_nola(&buf[..n]) => {
+                        if let Some(ip) = announcement.ip() { announce(ip); }
+                    }
+                    Ok(_) => {}
+                    Err(e) => wait_after(&e),
                 }
             }
         })
         .ok()
+}
+
+/// Windows reports an answer that nobody received as an error of the next read, and a
+/// network that goes away is one too. Neither ends the search service.
+fn wait_after(error: &io::Error) {
+    if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn spawn_udp_responder_socket(
@@ -561,8 +582,6 @@ fn spawn_udp_responder_socket(
     };
     sock.set_read_timeout(Some(Duration::from_millis(100)))?;
     let local_addr = sock.local_addr()?;
-    let payload = serde_json::to_vec(&announcement.to_discovered_host())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let handle = std::thread::Builder::new()
         .name("nola-udp-discovery".into())
@@ -571,22 +590,12 @@ fn spawn_udp_responder_socket(
             while !stop.load(Ordering::Acquire) {
                 match sock.recv_from(&mut buf) {
                     Ok((n, peer)) => {
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
                         let msg = &buf[..n];
-                        if msg == UDP_DISCOVERY_PROBE
-                            || msg.strip_suffix(b"\n") == Some(UDP_DISCOVERY_PROBE)
-                        {
-                            let _ = sock.send_to(&payload, peer);
-                        }
+                        if msg != UDP_DISCOVERY_PROBE && msg.strip_suffix(b"\n") != Some(UDP_DISCOVERY_PROBE) { continue; }
+                        let Some(ip) = announcement.ip_for(peer) else { continue };
+                        if let Ok(payload) = serde_json::to_vec(&announcement.discovered_at(ip)) { let _ = sock.send_to(&payload, peer); }
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) => {}
-                    Err(_) => break,
+                    Err(e) => wait_after(&e),
                 }
             }
         })?;

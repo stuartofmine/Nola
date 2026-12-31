@@ -1212,38 +1212,7 @@ fn execute_automation_turn(
                 .map(str::trim)
                 .unwrap_or("");
             if !ds_id.is_empty() {
-                let ds_kind = suite
-                    .store
-                    .get_module_record::<Value>(crate::data_sources::KIND_DATA_SOURCE, ds_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|r| r["kind"].as_str().map(|s| s.to_ascii_lowercase()))
-                    .unwrap_or_default();
-                let is_remote_ds = matches!(ds_kind.as_str(), "http" | "rss" | "imap" | "url");
-                if is_remote_ds && !network_allowed {
-                    effective_prompt.push_str(&format!(
-                        "\n\n[DataSource '{ds_id}' refresh skipped: network access is disabled for this automation.]"
-                    ));
-                } else {
-                    let _ = crate::source_access::set_conversation_override(
-                        &suite.store,
-                        &auto_session_id,
-                        ds_id,
-                        &serde_json::json!("enabled"),
-                    );
-                    match crate::data_sources::index_data_source(&suite.store, ds_id) {
-                        Ok(chunks) => {
-                            effective_prompt.push_str(&format!(
-                                "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
-                            ));
-                        }
-                        Err(e) => {
-                            effective_prompt.push_str(&format!(
-                                "\n\n[DataSource '{ds_id}' refresh note: {e}]"
-                            ));
-                        }
-                    }
-                }
+                effective_prompt.push_str(&crate::data_sources::refresh_for_automation(&suite.store, &auto_session_id, ds_id, network_allowed));
             }
         }
         let registry = suite.tool_registry();

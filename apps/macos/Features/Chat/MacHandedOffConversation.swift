@@ -267,6 +267,7 @@ private struct MacHandedOffComposerHost: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var composing: Bool
+    @State private var focusRequest = 0
 
     private var copy: AppleContinuityText { .init(locale) }
     private var canSend: Bool {
@@ -301,6 +302,7 @@ private struct MacHandedOffComposerHost: View {
                     text: $session.draft,
                     conversationID: rowID,
                     focused: $composing,
+                    focusRequest: focusRequest,
                     onPasteAttachments: { false },
                     onDropAttachments: { _ in false },
                     onSubmit: { if canSend { session.send(locale: locale) } },
@@ -311,9 +313,10 @@ private struct MacHandedOffComposerHost: View {
                     isDarkOverride: colorScheme == .dark
                 )
                 .focused($composing)
-                .frame(minHeight: 28)
-                if let run = session.snapshot?.activeRunID {
-                    Button { session.mutate(stopping: true) { try await $0.stop(run) } } label: {
+                .frame(minHeight: 30, maxHeight: 140, alignment: .bottom)
+                .fixedSize(horizontal: false, vertical: true)
+                if session.busy {
+                    Button { session.stopActiveRun() } label: {
                         Image(systemName: "stop.fill")
                     }.disabled(session.changing).help("Stop").accessibilityLabel("Stop")
                 }
@@ -331,7 +334,7 @@ private struct MacHandedOffComposerHost: View {
             .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14))
         }
         .padding([.horizontal, .bottom], 16)
-        .onAppear { composing = true }
+        .onAppear { composing = true; focusRequest &+= 1 }
     }
 }
 

@@ -157,7 +157,7 @@ fn worth_retrying(error: &str) -> Option<bool> {
         return Some(true);
     }
     (has(&["connection reset", "connection closed", "connection error", "connection refused", "connection lost", "network error", "network is unreachable",
-        "stream disconnected", "stream closed", "error sending request", "socket hang up", "fetch failed", "econnreset", "etimedout", "overloaded",
+        "stream disconnected", "stream closed", "stream ended prematurely", "error decoding response body", "error sending request", "socket hang up", "fetch failed", "econnreset", "etimedout", "overloaded",
         "could not connect to model provider", "temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout", "internal server error", "request timed out", "dns error"])
         || has_code(&["502", "503", "504", "529"])).then_some(false)
 }

@@ -610,7 +610,10 @@ fn send_heartbeat(
             "lockfile_hashes": [],
         }))
         .send()
-        .map_err(|_| messages::request())?;
+        .map_err(|_| {
+            if let Some(pin) = &cfg.pin { identity::find_host(pin); }
+            messages::request()
+        })?;
     let status = resp.status();
     let val: Value = resp.json().unwrap_or_else(|_| json!({}));
     if !status.is_success() {
@@ -641,7 +644,8 @@ fn spawn_heartbeats(
     std::thread::spawn(move || {
         let ready = |busy| {
             if let Some(path) = &cfg.health {
-                let health = json!({"at":nola_types::now_ms(),"busy":busy});
+                let health = json!({"at":nola_types::now_ms(),"busy":busy,
+                    "host":cfg.pin.as_ref().map(|pin| format!("https://{}", pin.now().address))});
                 let _ = nola_store::atomic_write_restricted(path, health.to_string().as_bytes());
             }
         };

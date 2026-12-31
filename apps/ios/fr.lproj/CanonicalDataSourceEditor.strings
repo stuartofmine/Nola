@@ -12,7 +12,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "E-mail (Gmail / IMAP)";
-"editor.hint.imap" = "IMAP en lecture seule (mot de passe d'application Gmail, Outlook, iCloud, QQ, 163). Les mots de passe restent dans le coffre local chiffré ; les codes OTP et liens de réinitialisation sont masqués automatiquement avant l'IA.";
+"editor.hint.imap" = "IMAP en lecture seule (mot de passe d'application Gmail, iCloud, QQ, 163). Les mots de passe restent dans le coffre local chiffré ; les codes OTP et liens de réinitialisation sont masqués automatiquement avant l'IA.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "Préréglages rapides";
 "editor.imap.username" = "Adresse e-mail";

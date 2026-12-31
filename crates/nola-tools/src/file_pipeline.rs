@@ -562,7 +562,8 @@ impl ReadFileTool {
         }
         let (_, bytes) = bounded_read_to_result(&path, "io_error")?;
         let digest = sha256_hex(&bytes);
-        let decoded = crate::binary_docs::decode_document_text(&bytes);
+        let decoded = crate::binary_docs::decode_document_text(&bytes)
+            .or_else(|| crate::binary_docs::decode_older_text(&path.to_string_lossy(), &bytes).map(std::borrow::Cow::Owned));
         if decoded.is_none() && looks_binary(&bytes) {
             return Err(ToolExecutionResult::err_structured(
                 "binary_file",

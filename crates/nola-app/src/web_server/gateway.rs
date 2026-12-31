@@ -260,6 +260,33 @@ pub(super) fn handle_gateway_route(
         return;
     }
     crate::config::ensure_fresh_route_credentials(store, &mut route);
+    route.data_tier = nola_store::data_tier::connection_tier(store, &route.connection_id).ok().flatten();
+    let forward_body = if !matches!(method, Method::Get | Method::Head | Method::Options) && !forward_body.is_empty() {
+        if let Ok(mut parsed_body) = serde_json::from_slice::<Value>(&forward_body) {
+            if route.receives_only_chat_text() {
+                // Enforce StrictIsolated (`chat_text_only`) on gateway reverse proxy requests too.
+                if let Some(obj) = parsed_body.as_object_mut() {
+                    obj.remove("tools");
+                    obj.remove("tool_choice");
+                }
+            }
+            let secrets: Vec<&str> = if route.api_key.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![route.api_key.as_str()]
+            };
+            nola_llm::privacy::PrivacyRedactor::default().redact_json_value_for_endpoint(
+                &mut parsed_body,
+                &route.endpoint,
+                &secrets,
+            );
+            serde_json::to_vec(&parsed_body).unwrap_or(forward_body)
+        } else {
+            forward_body
+        }
+    } else {
+        forward_body
+    };
 
     let Ok(endpoint_url) = url::Url::parse(&route.endpoint) else {
         let _ = respond_json(

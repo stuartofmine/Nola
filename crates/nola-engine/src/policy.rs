@@ -3494,9 +3494,9 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
             "browser",
             &[
                 "", "status", "snapshot", "accessibility_snapshot", "console_logs",
-                "network_events", "network_body", "inspect_element", "wait_for", "screenshot",
+                "network_events", "inspect_element", "wait_for", "screenshot",
                 "tabs", "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
-                "new_tab", "hover", "start", "emulate", "storage", "storage_state",
+                "new_tab", "hover", "start", "emulate",
             ],
         ),
         (
@@ -3584,7 +3584,8 @@ fn is_workspace_auto_local_management_action(tool_name: &str, args: &Value) -> b
         "room_manage" => matches!(act, "create" | "create_room" | "update" | "attach_conversation" | "join" | "rejoin" | "deactivate" | "add_member" | "remove_member" | "create_expert" | "update_expert" | "post_message"),
         "skill_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate"),
         "plugin_manage" => matches!(act, "enable" | "disable" | "storage_set" | "storage_get" | "storage_delete"),
-        "custom_tool_manage" | "toolset_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate" | "deactivate"),
+        "toolset_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate" | "deactivate"),
+        "custom_tool_manage" => matches!(act, "disable" | "deactivate"),
         "data_source_manage" => matches!(act, "refresh" | "sync" | "enable" | "disable"),
         _ => false,
     }

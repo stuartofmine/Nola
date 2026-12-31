@@ -4,8 +4,8 @@
 //! and loopback `ws://` for local E2E, with strict `NOLA_RELAYS` full-replacement validation.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -19,6 +19,12 @@ pub const DEFAULT_PUBLIC_RELAYS: [&str; 4] = [
     "wss://r3.relay.nola.top:8443/ws",
     "wss://r4.relay.nola.top:8443/ws",
 ];
+
+const PING_EVERY: Duration = Duration::from_secs(20);
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// An answer waits behind what is still being sent, so a slow uplink gets more time.
+const SLOWEST_BYTES_PER_SEC: u64 = 16 * 1024;
+const LOOK_AT_NETWORK_EVERY: Duration = Duration::from_secs(3);
 
 const MAX_WS_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
@@ -142,13 +148,13 @@ enum WsTransport {
 }
 
 impl WsTransport {
-    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+    fn tcp(&self) -> &TcpStream {
         match self {
-            Self::Plain(s) => s.set_read_timeout(dur),
+            Self::Plain(s) => s,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            Self::NativeTls(s) => s.get_ref().set_read_timeout(dur),
+            Self::NativeTls(s) => s.get_ref(),
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            Self::Rustls(s) => s.get_ref().set_read_timeout(dur),
+            Self::Rustls(s) => s.get_ref(),
         }
     }
 }
@@ -204,6 +210,42 @@ pub struct NatsWsClient {
     ws_fragments: Option<Vec<u8>>,
     nats_buf: Vec<u8>,
     next_sid: u64,
+    path: Option<(SocketAddr, IpAddr)>,
+    looked_at: Instant,
+    looked_wall: std::time::SystemTime,
+    heard_at: Instant,
+    ping_at: Instant,
+    /// What was sent since the relay was last heard, and since when a ping waits for its answer.
+    unheard_bytes: u64,
+    waiting_since: Option<Instant>,
+}
+
+/// Why a connection that reports no error is given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone { NetworkChanged, Silent }
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self { Self::NetworkChanged => "the network of this device changed", Self::Silent => "the relay stopped answering" })
+    }
+}
+
+/// The address this device would use now to reach `peer`. Sends nothing.
+/// Returns `Ok(Some(ip))` when routed, `Ok(None)` when route was explicitly lost (`ENETUNREACH`/`EHOSTUNREACH`/`ENETDOWN`),
+/// and `Err(())` for unrelated local socket errors.
+fn address_towards(peer: SocketAddr) -> Result<Option<IpAddr>, ()> {
+    let any: IpAddr = if peer.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let probe = UdpSocket::bind((any, 0)).map_err(|_| ())?;
+    match probe.connect(peer) {
+        Ok(()) => Ok(probe.local_addr().ok().map(|a| a.ip())),
+        Err(e) => {
+            let lost = matches!(
+                e.raw_os_error(),
+                Some(50 | 51 | 65 | 100 | 101 | 113) // ENETDOWN / ENETUNREACH / EHOSTUNREACH across macOS/iOS & Linux
+            );
+            if lost { Ok(None) } else { Err(()) }
+        }
+    }
 }
 
 impl NatsWsClient {
@@ -354,8 +396,16 @@ impl NatsWsClient {
             return Err("ws Sec-WebSocket-Accept mismatch".into());
         }
 
+        let (path, now) = (stream.tcp().peer_addr().and_then(|peer| Ok((peer, stream.tcp().local_addr()?.ip()))).ok(), Instant::now());
         let mut client = Self {
             stream,
+            path,
+            looked_at: now,
+            looked_wall: std::time::SystemTime::now(),
+            heard_at: now,
+            ping_at: now + PING_EVERY,
+            unheard_bytes: 0,
+            waiting_since: None,
             ws_frame: Vec::with_capacity(4096),
             ws_fragments: None,
             nats_buf: Vec::with_capacity(4096),
@@ -392,7 +442,7 @@ impl NatsWsClient {
     }
 
     pub fn set_read_timeout(&self, dur: Option<Duration>) {
-        let _ = self.stream.set_read_timeout(dur);
+        let _ = self.stream.tcp().set_read_timeout(dur);
     }
 
     pub fn subscribe(&mut self, subject: &str) -> Result<u64, String> {
@@ -408,11 +458,50 @@ impl NatsWsClient {
         let _ = write!(&mut frame, "PUB {subject} {}\r\n", payload.len());
         frame.extend_from_slice(payload);
         frame.extend_from_slice(b"\r\n");
-        self.send_ws_frame(0x2, &frame)
+        self.send_ws_frame(0x2, &frame)?;
+        // Someone waits for what this brings, so do not leave a silent relay for the usual time.
+        self.ping_at = self.ping_at.min(self.heard_at + Duration::from_secs(5));
+        Ok(())
     }
 
-    pub fn send_ping(&mut self) -> Result<(), String> {
-        self.send_ws_frame(0x2, b"PING\r\n")
+    fn ping(&mut self) -> Result<(), String> {
+        self.send_ws_frame(0x2, b"PING\r\n")?;
+        self.waiting_since = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Call between polls. TCP itself needs about 15 minutes to notice that the other side
+    /// is out of reach, for example after this device slept or joined another network.
+    pub fn check_alive(&mut self) -> Result<(), Gone> {
+        let mono_elapsed = self.looked_at.elapsed();
+        let wall_now = std::time::SystemTime::now();
+        let wall_jump = wall_now
+            .duration_since(self.looked_wall)
+            .ok()
+            .and_then(|w| w.checked_sub(mono_elapsed))
+            .is_some_and(|gap| gap >= Duration::from_secs(5));
+        if wall_jump {
+            // OS sleep/Doze paused `Instant`; probe immediately instead of waiting up to 30s.
+            self.looked_at = Instant::now();
+            self.looked_wall = wall_now;
+            self.ping_at = self.looked_at;
+        }
+        if wall_jump || mono_elapsed >= LOOK_AT_NETWORK_EVERY {
+            self.looked_at = Instant::now();
+            self.looked_wall = wall_now;
+            if let Some((peer, ours)) = self.path {
+                match address_towards(peer) {
+                    Ok(None) => return Err(Gone::NetworkChanged),
+                    Ok(Some(now)) if now != ours => return Err(Gone::NetworkChanged),
+                    _ => {}
+                }
+            }
+        }
+        match self.waiting_since {
+            Some(since) if since.elapsed() > ANSWER_WITHIN + Duration::from_secs(self.unheard_bytes / SLOWEST_BYTES_PER_SEC) => Err(Gone::Silent),
+            None if Instant::now() >= self.ping_at => self.ping().map_err(|_| Gone::Silent),
+            _ => Ok(()),
+        }
     }
 
     fn wait_for_nats_info(&mut self) -> Result<(), String> {
@@ -515,6 +604,7 @@ impl NatsWsClient {
         for (i, &b) in payload.iter().enumerate() {
             frame.push(b ^ mask[i % 4]);
         }
+        self.unheard_bytes += frame.len() as u64;
         self.stream
             .write_all(&frame)
             .and_then(|_| self.stream.flush())
@@ -530,7 +620,12 @@ impl NatsWsClient {
         }
         let remaining = end - self.ws_frame.len();
         let mut field = (&mut self.stream).take(remaining as u64);
-        match field.read_to_end(&mut self.ws_frame) {
+        let read = field.read_to_end(&mut self.ws_frame);
+        if self.ws_frame.len() > end - remaining {
+            let now = Instant::now();
+            (self.heard_at, self.ping_at, self.unheard_bytes, self.waiting_since) = (now, now + PING_EVERY, 0, None);
+        }
+        match read {
             Ok(n) if n == remaining => Ok(true),
             Ok(_) => Err("ws_closed".into()),
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {

@@ -1509,27 +1509,31 @@ fun WebHostConfigSheet(
     onStopLanDiscovery: (() -> Unit)? = null,
 ) {
     // A pasted URL can be a complete relay invitation. Keep credentials out of saved instance state.
-    var url by remember { mutableStateOf(currentUrl) }
+    val initialDirectUrl = currentUrl.takeUnless(::isRelayLogicalOrigin).orEmpty()
+    var url by remember { mutableStateOf(initialDirectUrl) }
     var token by remember { mutableStateOf("") }
-    var certificateSha256 by remember { mutableStateOf(currentCertificateSha256) }
+    var certificateSha256 by remember { mutableStateOf(if (initialDirectUrl.isNotEmpty()) currentCertificateSha256 else "") }
     var invitation by remember { mutableStateOf<MobileInvitation.Ready?>(null) }
     var readingPhoto by remember { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var connectionGeneration by remember { mutableIntStateOf(0) }
     var inlineError by remember { mutableStateOf<String?>(null) }
-    var importedSetupOrigin by remember { mutableStateOf(initialImportedHostId?.let { currentUrl }) }
+    var importedSetupOrigin by remember { mutableStateOf(initialImportedHostId?.let { initialDirectUrl }) }
     var importedSetupHostId by remember { mutableStateOf(initialImportedHostId) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val isRelayLink = invitation != null
     val editing = !readingPhoto && !isConnecting
-    val showCertificate = !isRelayLink && (certificateSha256.isNotBlank() || Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true))
-    val dirty = url != currentUrl || token.isNotBlank() || certificateSha256 != currentCertificateSha256
-    val canUseSavedToken = currentToken.isNotBlank() && sameWebHostDestination(currentUrl, url)
-    val hasExistingConnection = currentUrl.isNotBlank() && currentToken.isNotBlank()
+    val showCertificate = !isRelayLink && !isRelayLogicalOrigin(url) && (certificateSha256.isNotBlank() || Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true))
+    val dirty = url != initialDirectUrl || token.isNotBlank() || certificateSha256 != (if (initialDirectUrl.isNotEmpty()) currentCertificateSha256 else "")
+    val canUseSavedToken = initialDirectUrl.isNotEmpty() && currentToken.isNotBlank() && sameWebHostDestination(initialDirectUrl, url)
     val showManual = !isRelayLink
     val mobileStrings = rememberConnectionStrings("share.mobile")
+
+    LifecycleResumeEffect(onStopLanDiscovery) {
+        onPauseOrDispose { onStopLanDiscovery?.invoke() }
+    }
 
     GuardedEditorSheet(busy = isConnecting, dirty = dirty, onDismiss = onDismiss) { requestDismiss ->
         val focus = LocalFocusManager.current
@@ -1688,6 +1692,7 @@ fun WebHostConfigSheet(
                                     tokenFocus.requestFocus()
                                 },
                                 enabled = editing,
+                                tagPrefix = "models.host.sheet",
                             )
                         }
                         Column(

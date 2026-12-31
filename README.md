@@ -373,6 +373,14 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ---
 
+## Contributing
+
+Because Nola spans a shared Rust core alongside CLI, Web, Windows, macOS, iOS, and Android clients, thoroughly reviewing, cross-platform testing, and maintaining external Pull Requests requires more bandwidth than we can dedicate right now. To keep full focus on product engineering and multi-platform reliability, **Nola is open source, but does not currently accept external code contributions (Pull Requests)**—only commits from the author are merged at this stage.
+
+Bug reports, feature requests, and real-world feedback via GitHub Issues are always welcome, and you are free to fork and customize the project under the [AGPL-3.0-only license](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
+---
+
 ## Documentation & Compatibility
 
 - [User Guide (English)](docs/guide/README.en.md) · [使用指南（简体中文）](docs/guide/README.md)

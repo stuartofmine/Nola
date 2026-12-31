@@ -19,6 +19,10 @@ mod worker_assignment;
 mod worker_dialogue;
 #[path = "real_runtime_e2e/worker_lease.rs"]
 mod worker_lease;
+#[path = "real_runtime_e2e/relay_outages.rs"]
+mod relay_outages;
+#[path = "real_runtime_e2e/data_sources.rs"]
+mod data_sources;
 #[path = "real_runtime_e2e/tool_activity.rs"]
 mod tool_activity;
 #[path = "real_runtime_e2e/dispatch.rs"]
@@ -2129,186 +2133,6 @@ fn real_expanded_data_sources_sqlite_git_and_automations_e2e() {
     .expect("parse custom_cron automation");
     assert_eq!(custom_auto.schedule, "15 */2 * * 1-5");
     assert!(nola_modules::scheduler::valid_cron_expression(&custom_auto.schedule));
-}
-
-/// Real-scenario E2E verifying the Muse-style IMAP/Gmail Email DataSource connector:
-/// - Connects over a real TCP socket to an IMAP4rev1 server (`LOGIN` -> `EXAMINE` -> `FETCH BODY.PEEK` -> `LOGOUT`).
-/// - Stores credentials strictly in encrypted Vault (`data_source_secret:<id>`).
-/// - Indexes normal email content into FTS5 RAG (`MuseImapConnector77` searchable).
-/// - Hard-blocks OTP verification codes (`849201`) and password-reset links (`supersecret999`)
-///   so zero sensitive auth secrets enter FTS5 or LLM context.
-#[test]
-fn real_imap_email_connector_and_muse_otp_security_filter_e2e() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-
-    let presets = nola_modules::imap_source::builtin_connector_presets();
-    let presets_arr = presets.as_array().expect("presets array");
-    assert!(
-        presets_arr
-            .iter()
-            .any(|p| p["id"] == "gmail_imap" && p["host"] == "imap.gmail.com:993"),
-        "builtin connector presets must include Gmail IMAP preset"
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock IMAP server");
-    let port = listener.local_addr().unwrap().port();
-
-    // Serve 2 sequential connections (1: probe, 2: index)
-    let server_handle = std::thread::spawn(move || {
-        let emails: [(&str, &str); 3] = [
-            (
-                "From: alice@example.com\r\nTo: me@gmail.com\r\nSubject: Q4 Nola Roadmap\r\nDate: Thu, 10 Dec 2026 10:00:00 +0800\r\nMessage-ID: <m1@example.com>\r\n",
-                "Hi team, we will launch MuseImapConnector77 next week with full local RAG.",
-            ),
-            (
-                "From: noreply@accounts.google.com\r\nTo: me@gmail.com\r\nSubject: Your Gmail verification code\r\nDate: Thu, 10 Dec 2026 10:05:00 +0800\r\nMessage-ID: <m2@google.com>\r\n",
-                "Your one-time verification code is 849201. Do not share this code with anyone.",
-            ),
-            (
-                "From: security@example.com\r\nTo: me@gmail.com\r\nSubject: Reset your password\r\nDate: Thu, 10 Dec 2026 10:10:00 +0800\r\nMessage-ID: <m3@example.com>\r\n",
-                "Click https://example.com/reset-password?token=supersecret999 to reset your password.",
-            ),
-        ];
-
-        for _ in 0..2 {
-            let Ok((stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut writer = stream.try_clone().unwrap();
-            let mut reader = BufReader::new(stream);
-            let _ = writer.write_all(b"* OK Nola Real-Socket IMAP4rev1 Test Server Ready\r\n");
-            let _ = writer.flush();
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let trimmed = line.trim();
-                let mut parts = trimmed.splitn(2, ' ');
-                let tag = parts.next().unwrap_or("A000");
-                let rest = parts.next().unwrap_or("");
-                let upper = rest.to_ascii_uppercase();
-                if upper.starts_with("LOGIN ") {
-                    if rest.contains("me@gmail.com") && rest.contains("app-pass-xyz") {
-                        let _ = write!(writer, "{tag} OK LOGIN completed\r\n");
-                    } else {
-                        let _ = write!(writer, "{tag} NO invalid credentials\r\n");
-                    }
-                } else if upper.starts_with("EXAMINE ") {
-                    let _ = write!(writer, "* 3 EXISTS\r\n{tag} OK [READ-ONLY] EXAMINE completed\r\n");
-                } else if upper.starts_with("FETCH ") {
-                    let seq: usize = rest
-                        .split_whitespace()
-                        .nth(1)
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(1);
-                    if let Some((hdr, body)) = emails.get(seq.saturating_sub(1)) {
-                        if upper.contains("HEADER.FIELDS") {
-                            let _ = write!(
-                                writer,
-                                "* {seq} FETCH (BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {{{}}}\r\n{hdr})\r\n{tag} OK FETCH completed\r\n",
-                                hdr.len()
-                            );
-                        } else {
-                            let _ = write!(
-                                writer,
-                                "* {seq} FETCH (BODY[TEXT]<0> {{{}}}\r\n{body})\r\n{tag} OK FETCH completed\r\n",
-                                body.len()
-                            );
-                        }
-                    } else {
-                        let _ = write!(writer, "{tag} NO message not found\r\n");
-                    }
-                } else if upper.starts_with("LOGOUT") {
-                    let _ = write!(writer, "* BYE logging out\r\n{tag} OK LOGOUT completed\r\n");
-                    let _ = writer.flush();
-                    break;
-                } else {
-                    let _ = write!(writer, "{tag} OK\r\n");
-                }
-                let _ = writer.flush();
-                line.clear();
-            }
-        }
-    });
-
-    std::env::set_var("NOLA_ALLOW_TEST_IMAP_LOOPBACK", "1");
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let db_path = tmp.path().join("nola-imap.db");
-    let vault_path = tmp.path().join("vault.json");
-    let store = nola_store::Store::open(&db_path).expect("open store");
-    nola_app::config::bind_store_vault_path(&store, &vault_path).expect("bind vault");
-
-    let vault = nola_store::Vault::open(vault_path).expect("open vault");
-    vault
-        .set_secret(
-            &nola_modules::data_sources::data_source_vault_key("ds-gmail-1"),
-            "app-pass-xyz",
-        )
-        .expect("store imap app password in vault");
-
-    let rec = serde_json::json!({
-        "id": "ds-gmail-1",
-        "name": "My Gmail",
-        "kind": "imap",
-        "location": format!("imap+test://127.0.0.1:{port}/INBOX"),
-        "metadata": {
-            "username": "me@gmail.com",
-            "mailbox": "INBOX",
-            "hasSecret": true
-        },
-        "usage_count": 0,
-        "updated_at_ms": 1
-    });
-
-    // 1. Real IMAP probe
-    let probe = nola_modules::data_sources::test_data_source_connection_with_secret(
-        &rec,
-        Some("app-pass-xyz"),
-    );
-    assert_eq!(probe["ok"], serde_json::json!(true), "IMAP probe failed: {probe}");
-    assert_eq!(probe["messageCount"], serde_json::json!(3));
-
-    // 2. Real IMAP index + Muse-style OTP / password-reset hard security filter
-    store
-        .put_module_record(
-            nola_modules::data_sources::KIND_DATA_SOURCE,
-            "ds-gmail-1",
-            &rec,
-        )
-        .expect("save gmail ds");
-    let chunks = nola_modules::data_sources::index_data_source(&store, "ds-gmail-1")
-        .expect("index gmail ds");
-    assert!(chunks >= 3, "expected at least 3 indexed email chunks, got {chunks}");
-
-    // Normal project email MUST be searchable
-    let normal_hits = store
-        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "MuseImapConnector77", 5)
-        .expect("search normal email");
-    assert!(!normal_hits.is_empty(), "normal email content must be indexed and searchable");
-
-    // OTP code & password-reset token MUST be completely blocked
-    let otp_hits = store
-        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "849201", 5)
-        .expect("search otp");
-    assert!(otp_hits.is_empty(), "OTP verification code MUST NEVER enter FTS5 index");
-
-    let reset_hits = store
-        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "supersecret999", 5)
-        .expect("search reset token");
-    assert!(reset_hits.is_empty(), "password reset token MUST NEVER enter FTS5 index");
-
-    // Verify metadata recorded 2 redacted security emails
-    let saved_rec: serde_json::Value = store
-        .get_module_record(nola_modules::data_sources::KIND_DATA_SOURCE, "ds-gmail-1")
-        .expect("get saved gmail ds")
-        .expect("gmail ds exists");
-    assert_eq!(
-        saved_rec["metadata"]["redacted_security_emails"],
-        serde_json::json!(2)
-    );
-
-    let _ = server_handle.join();
-    std::env::remove_var("NOLA_ALLOW_TEST_IMAP_LOOPBACK");
 }
 
 /// Real-scenario E2E verifying Long-Term Memory v3:
@@ -4652,6 +4476,8 @@ fn real_server_handshake_and_model_profile_tombstone_resurrection_e2e() {
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_DATA_HOME", home_dir.join(".local/share"))
+        // The server ends with the program that started it, which it knows by this pipe.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -4684,7 +4510,13 @@ fn real_server_handshake_and_model_profile_tombstone_resurrection_e2e() {
         .get(format!("{client_api}/agent/settings"))
         .bearer_auth(token)
         .send()
-        .expect("GET /api/mobile/agent/settings on live nola server");
+        .unwrap_or_else(|error| {
+            let ended = child.try_wait();
+            let _ = child.kill();
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said);
+            panic!("GET /api/mobile/agent/settings on live nola server: {error:?}; server {ended:?} said: {said}")
+        });
     assert_eq!(probe.status().as_u16(), 200);
 
     let _ = child.kill();
@@ -5873,7 +5705,7 @@ fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, 
         .args(["web", "--host", "127.0.0.1", "--port", &port.to_string()])
         .current_dir(ws).env("NOLA_DB_PATH", db).env("NOLA_PROJECT_ROOT", ws)
         .env("NOLA_VAULT_PATH", home.join("vault.json"))
-        .env("HOME", home).env("NOLA_CLI_PROJECT_ROOT", ws)
+        .env("HOME", home).env("NOLA_CLI_PROJECT_ROOT", ws).env("NOLA_ALLOW_TEST_IMAP_LOOPBACK", "1")
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -7123,7 +6955,7 @@ fn real_conversation_resources_http_e2e() {
     assert!(post("project%3Adesign", "shared", "text/plain", b"design").status().is_success());
     // These two different pairs share a physical v2 key. Neither a write
     // nor a read from the shorter owner may access the longer owner's bytes.
-    assert_eq!(post(owner, "design:shared", "text/plain", b"wrong").status().as_u16(), 400);
+    assert_eq!(post(owner, "design:shared", "text/plain", b"wrong").status().as_u16(), 409);
     assert_eq!(get(owner, "design%3Ashared").status().as_u16(), 404);
     assert_eq!(get("project%3Adesign", "shared").text().unwrap(), "design");
     assert_eq!(get("Project", "shared").text().unwrap(), "different case");
@@ -15004,7 +14836,7 @@ fn real_round2_audit_regressions_e2e() {
     let capture_port = capture_listener.local_addr().unwrap().port();
     let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let captured_clone = std::sync::Arc::clone(&captured_req);
-    let capture_thread = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let _ = capture_listener.set_nonblocking(false);
         if let Ok((mut stream, _)) = capture_listener.accept() {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
@@ -15105,7 +14937,8 @@ fn real_round2_audit_regressions_e2e() {
     );
 
     // 7c. Cross-origin /api/model-endpoints/discover must NOT leak saved custom headers from `origin-conn`
-    let _ = http
+    // nor anything else: Core refuses before it calls the other address.
+    let refused = http
         .post(format!("{base_url}/api/model-endpoints/discover"))
         .header("Origin", &base_url)
         .json(&json!({
@@ -15114,12 +14947,14 @@ fn real_round2_audit_regressions_e2e() {
             "protocol": "openai_chat"
         }))
         .send()
-        .expect("POST /api/model-endpoints/discover");
-    let _ = capture_thread.join();
+        .expect("POST /api/model-endpoints/discover")
+        .text()
+        .unwrap();
+    assert!(refused.contains("invalid_credential_binding"), "{refused}");
     let raw_req = captured_req.lock().unwrap().to_ascii_lowercase();
     assert!(
-        !raw_req.contains("x-secret-origin-leak") && !raw_req.contains("should-not-leak"),
-        "cross-origin discover leaked saved connection custom headers! req={raw_req}"
+        raw_req.is_empty(),
+        "the other address must not be called at all: {raw_req}"
     );
 
     // 7d. POST /api/native-browser/command returns 503 when no native browser host is connected

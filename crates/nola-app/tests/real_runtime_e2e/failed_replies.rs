@@ -84,3 +84,60 @@ fn real_failed_replies_tell_the_reason_and_passing_ones_are_tried_again() {
     assert_eq!(kind(&events, "status_notice").len(), 2, "{events:#?}");
     assert!(events.iter().any(|e| e.to_string().contains("here it is")), "{events:#?}");
 }
+
+#[test]
+fn a_reply_that_breaks_off_is_asked_for_again_and_never_gets_shorter_e2e() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let models = format!("http://{}/v1", server.server_addr());
+    std::thread::spawn(move || {
+        let mut asked = std::collections::HashMap::new();
+        for mut request in server.incoming_requests() {
+            let mut body = String::new();
+            let _ = request.as_reader().read_to_string(&mut body);
+            let case = ["recovers", "stays broken"].into_iter().find(|case| body.contains(case)).unwrap_or("");
+            let count = asked.entry(case).or_insert(0);
+            *count += 1;
+            // Without a finish and a [DONE], the connection was cut.
+            let (text, whole) = match (case, *count) {
+                ("recovers", 1) | ("stays broken", 1) => ("The first half of it", false),
+                ("recovers", 2) | ("stays broken", _) => ("The first", false),
+                _ => ("The first half of it and the rest.", true),
+            };
+            let mut answer: String = text.split_inclusive(' ').map(|word| format!("data: {}\n\n", json!({"id": "x", "choices": [{"index": 0, "delta": {"content": word}}]}))).collect();
+            if whole { answer += "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"; }
+            let _ = request.respond(tiny_http::Response::from_string(answer).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+        }
+    });
+    let (_web, http, base) = isolated_conversation_web(&home, &home.join("nola.db"), &repo);
+    let post = |path: &str, body: Value| {
+        let res = http.post(format!("{base}{path}")).header("Origin", &base).timeout(Duration::from_secs(60)).json(&body).send().unwrap();
+        assert!(res.status().is_success(), "{path}");
+        res.text().unwrap()
+    };
+    post("/api/models/config", json!({"connection_id": "m", "endpoint": models, "protocol": "chat_completions", "model": "scripted", "api_key": "x"}));
+    for (case, versions, saved) in [
+        ("recovers", &["The first half of it", "The first half of it and the rest."][..], "The first half of it and the rest."),
+        ("stays broken", &["The first half of it"], "The first half of it"),
+    ] {
+        let made: Value = serde_json::from_str(&post("/api/chat/conversations", json!({"title": case, "workspace_root": repo}))).unwrap();
+        let id = made["id"].as_str().or_else(|| made["conversation"]["id"].as_str()).unwrap().to_owned();
+        let events: Vec<Value> = post(&format!("/api/chat/conversations/{id}/messages"), json!({"content": case, "expert_dispatch": "main_agent"}))
+            .lines().filter_map(|line| serde_json::from_str(line.strip_prefix("data: ")?).ok()).collect();
+        let mut seen = vec![String::new()];
+        for event in &events {
+            match event["type"].as_str() {
+                Some("stream_reset") => seen.push(String::new()),
+                Some("text_delta") => seen.last_mut().unwrap().push_str(event["text"].as_str().or_else(|| event["delta"].as_str()).unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, versions, "{case}: {events:#?}");
+        assert_eq!(events.iter().any(|e| e["type"] == "error"), case == "stays broken", "{events:#?}");
+        let rows = http.get(format!("{base}/api/chat/conversations/{id}/messages")).send().unwrap().text().unwrap();
+        assert!(rows.contains(&format!("\"{saved}\"")), "{case}: {rows}");
+    }
+}

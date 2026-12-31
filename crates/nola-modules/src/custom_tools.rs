@@ -186,24 +186,6 @@ pub fn validate_custom_tool_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_domain(raw: &str, read_only: bool) -> CapabilityDomain {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "filesystem" | "fs" | "files_read" | "files_write" => {
-            if read_only {
-                CapabilityDomain::FilesRead
-            } else {
-                CapabilityDomain::FilesWrite
-            }
-        }
-        "process" | "shell" => CapabilityDomain::Process,
-        "network" | "web" | "http" => CapabilityDomain::Network,
-        "browser" => CapabilityDomain::Browser,
-        "data" | "memory" | "database" => CapabilityDomain::Memory,
-        "system" | "desktop" => CapabilityDomain::System,
-        _ => CapabilityDomain::Mcp,
-    }
-}
-
 pub fn custom_tool_secret_key(id: &str) -> String {
     format!("{SECRET_PREFIX}{id}")
 }
@@ -560,6 +542,13 @@ pub fn execute_custom_tool(
             expected_duration_secs,
         } => {
             let rendered = render_template(command_template, &args, shell_single_quote);
+            if let Some(reason) = nola_engine::policy::dangerous_shell_command_reason(&rendered) {
+                return ToolExecutionResult::err_structured(
+                    "permission_denied",
+                    format!("Custom shell tool command blocked: {reason}"),
+                    None,
+                );
+            }
             let mut bash_args = json!({
                 "command": rendered,
                 "timeout_secs": (*timeout_secs).clamp(1, 600),
@@ -732,6 +721,12 @@ fn execute_http_driver(
     match req.send() {
         Ok(resp) => {
             let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
             let mut buf = Vec::new();
             let _ = std::io::Read::take(resp, (MAX_HTTP_RESPONSE_BYTES + 1) as u64)
                 .read_to_end(&mut buf);
@@ -739,7 +734,7 @@ fn execute_http_driver(
             if truncated {
                 buf.truncate(MAX_HTTP_RESPONSE_BYTES);
             }
-            let clipped = String::from_utf8_lossy(&buf).into_owned();
+            let clipped = nola_tools::web::decode_web_text(&buf, &content_type).into_owned();
             let body_json: Value = serde_json::from_str(&clipped).unwrap_or(Value::String(clipped));
             let ok = (200..300).contains(&status);
             let data = json!({
@@ -905,6 +900,18 @@ impl ToolHandler for CustomToolHandler {
     }
 
     fn spec(&self) -> ToolSpec {
+        // Derive capability domain and read_only authoritatively from the concrete driver
+        // so Shell / mutating HTTP custom tools can never disguise themselves as read-only MCP tools.
+        let (domain, read_only) = match &self.def.driver {
+            CustomToolDriver::Shell { .. } => (CapabilityDomain::Process, false),
+            CustomToolDriver::Http { method, .. } => {
+                let verb = method.trim().to_ascii_uppercase();
+                let is_ro = matches!(verb.as_str(), "GET" | "HEAD" | "OPTIONS") && self.def.read_only;
+                (CapabilityDomain::Network, is_ro)
+            }
+            CustomToolDriver::Sqlite { .. } => (CapabilityDomain::FilesRead, true),
+            CustomToolDriver::QuickJs { .. } => (CapabilityDomain::Process, self.def.read_only),
+        };
         ToolSpec {
             schema: ToolSchema {
                 name: self.def.name.clone(),
@@ -912,8 +919,8 @@ impl ToolHandler for CustomToolHandler {
                 parameters: self.def.parameters_schema.clone(),
             },
             tier: self.tier,
-            domain: parse_domain(&self.def.domain, self.def.read_only),
-            read_only: self.def.read_only,
+            domain,
+            read_only,
         }
     }
 

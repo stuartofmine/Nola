@@ -118,7 +118,14 @@ impl<'a> SseReader<'a> {
                 event_name = None;
                 continue;
             }
-            if line.starts_with(':') { continue; }
+            if line.starts_with(':') {
+                // Report keepalive comments on host SSE streams so callers can distinguish
+                // healthy long-running tool turns from silent TCP blackholes.
+                if self.host_fields && !has_data && event_name.is_none() {
+                    return Ok(Some(SseEvent { event: Some("keepalive".to_owned()), data: String::new() }));
+                }
+                continue;
+            }
             let (field, rest) = line.split_once(':').unwrap_or((line, ""));
             let value = rest.strip_prefix(' ').unwrap_or(rest);
             match field {

@@ -413,8 +413,7 @@ private fun WorkerCode(pending: WorkerInvitation) {
             Icon(NolaIcons.Copy, contentDescription = workerCopy("workerHost"), modifier = Modifier.size(18.dp))
         }
     }
-    val addrLower = pending.address.lowercase()
-    if (addrLower.contains("127.0.0.1") || addrLower.contains("localhost") || addrLower.contains("[::1]")) {
+    if (pending.localOnly) {
         Text(com.nola.ui.components.rememberConnectionStrings("share.worker")("localOnly"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -438,13 +437,13 @@ private fun WorkerCode(pending: WorkerInvitation) {
     }
     PairingHint(workerCopy("tokenScopeNote"))
     if (pending.target.os == "linux") {
-        val linuxCmd = "nola worker --pair " + pending.address + " --model-source " + pending.target.modelSource
+        val linuxCmd = pending.workerCommand
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SelectionContainer(Modifier.weight(1f)) {
                 Text(linuxCmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
             IconButton(onClick = { clipboard.setText(AnnotatedString(linuxCmd)) }) {
-                Icon(NolaIcons.Copy, contentDescription = "Copy command", modifier = Modifier.size(18.dp))
+                Icon(NolaIcons.Copy, contentDescription = androidx.compose.ui.res.stringResource(com.nola.R.string.chat_message_action_copy), modifier = Modifier.size(18.dp))
             }
         }
     } else {

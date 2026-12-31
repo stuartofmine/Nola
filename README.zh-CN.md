@@ -373,6 +373,14 @@ node --test apps/web/tests/real_browser_e2e.mjs
 
 ---
 
+## 贡献说明
+
+Nola 覆盖 Rust 核心以及 CLI、Web、Windows、macOS、iOS 与 Android 多端实现，对外部 Pull Request 进行代码评审、跨平台实测与长期维护需要投入大量额外精力。为确保核心研发与多端稳定性打磨的投入，当前项目实行**「开放源码、暂不接受外部代码提交」**策略，现阶段仅合并作者本人的代码变更。
+
+非常欢迎通过 GitHub Issues 反馈 Bug、提出功能建议或分享使用场景，也欢迎在遵守 [AGPL-3.0 协议](LICENSE) 的前提下自由 Fork 与定制。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+---
+
 ## 文档导航与兼容基线
 
 - [使用指南（简体中文）](docs/guide/README.md) · [User Guide (English)](docs/guide/README.en.md)

@@ -170,6 +170,7 @@
         {#if modelPicker}
             <div class="phone-model">{@render modelPicker()}</div>
         {/if}
+        <h1 class="sr-only" dir="auto">{displayTitle}</h1>
         <div class="content-tab-strip" bind:this={tabStrip} role="tablist" aria-label={t($locale, 'shell.workspace')}>
             <div class="content-tab-pill" class:active={isConversationSelected}>
                 <button

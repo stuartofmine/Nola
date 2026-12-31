@@ -94,6 +94,7 @@ impl ToolHandler for WebSearchTool {
 
         let client = match reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) Nola/2.0")
             .build()
         {

@@ -200,8 +200,8 @@ pub struct CallParams {
     pub fallbacks: Vec<ModelRouteConfig>,
     /// Cancellation checked during connection setup, HTTP reads and retry waits.
     pub cancel: Option<Arc<AtomicBool>>,
-    /// Discard provisional tool fragments before a retry or fallback, or clear
-    /// repetitive reasoning before its one permitted resample.
+    /// A new attempt replaces everything this call sent so far. Without it, an
+    /// answer that broke off after its first words is not asked for again.
     pub on_stream_reset: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Optional hook invoked immediately before a retry backoff sleep or fallback switch.
     pub on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
@@ -282,44 +282,98 @@ fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
-/// The stream ended early or carried an event that cannot be read. Only an
-/// attempt without published output can be transparently replayed.
+/// The stream ended early or carried an event that cannot be read.
 fn is_broken_stream(err: &LlmError) -> bool {
-    matches!(err, LlmError::Json(_)) || matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely"))
+    matches!(err, LlmError::Json(_))
+        || matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely") || msg.contains("SSE stream ended empty"))
 }
 
-/// A reset can discard provisional tool arguments. It cannot restore the
-/// user's first answer if the replacement stream fails or is cancelled.
-#[derive(Default)]
-struct StreamProgress {
-    committed: bool,
-    reasoning: bool,
-    pending_tool: bool,
+/// What the reader has of this answer, across retries and fallback routes. An attempt
+/// that takes over stays hidden until it has as much to show, so a retry that also
+/// breaks off or is stopped never costs the reader what is already there.
+struct Output<'a> {
+    params: &'a CallParams,
+    emit: &'a mut dyn FnMut(ModelStreamDelta),
+    /// Bytes of text, reasoning, and tool-call args that this attempt brought.
+    text: usize,
+    reasoning: usize,
+    tool_bytes: usize,
+    hosted_tool: bool,
+    /// Whether the reader has anything that a new attempt would have to replace.
+    shown: bool,
+    hidden: Option<Hidden>,
 }
 
-impl StreamProgress {
-    fn observe(&mut self, delta: &ModelStreamDelta) {
-        match delta {
-            ModelStreamDelta::Text(t) => self.committed |= !t.is_empty(),
-            ModelStreamDelta::Reasoning(r) => self.reasoning |= !r.is_empty(),
-            ModelStreamDelta::ToolCallStart { .. } | ModelStreamDelta::ToolCallArgsDelta { .. } => {
-                self.pending_tool = true;
-            }
-            ModelStreamDelta::HostedToolStarted { .. } => self.committed = true,
+struct Hidden {
+    until_text: usize,
+    until_reasoning: usize,
+    until_tool_bytes: usize,
+    deltas: Vec<ModelStreamDelta>,
+}
+
+impl<'a> Output<'a> {
+    fn new(params: &'a CallParams, emit: &'a mut dyn FnMut(ModelStreamDelta)) -> Self {
+        Self { params, emit, text: 0, reasoning: 0, tool_bytes: 0, hosted_tool: false, shown: false, hidden: None }
+    }
+
+    fn push(&mut self, delta: ModelStreamDelta) {
+        let is_reasoning = matches!(delta, ModelStreamDelta::Reasoning(_));
+        let is_tool_delta = matches!(delta, ModelStreamDelta::ToolCallStart { .. } | ModelStreamDelta::ToolCallArgsDelta { .. });
+        match &delta {
+            ModelStreamDelta::Text(t) | ModelStreamDelta::Reasoning(t) if t.is_empty() => return,
+            ModelStreamDelta::Text(t) => self.text += t.len(),
+            ModelStreamDelta::Reasoning(r) => self.reasoning += r.len(),
+            ModelStreamDelta::HostedToolStarted { .. } => self.hosted_tool = true,
+            ModelStreamDelta::ToolCallStart { name, .. } => self.tool_bytes += name.len().max(1),
+            ModelStreamDelta::ToolCallArgsDelta { delta, .. } => self.tool_bytes += delta.len(),
+        }
+        let Some(hidden) = &mut self.hidden else {
+            self.shown = true;
+            return (self.emit)(delta);
+        };
+        match (hidden.deltas.last_mut(), delta) {
+            (Some(ModelStreamDelta::Text(all)), ModelStreamDelta::Text(more))
+            | (Some(ModelStreamDelta::Reasoning(all)), ModelStreamDelta::Reasoning(more)) => all.push_str(&more),
+            (_, delta) => hidden.deltas.push(delta),
+        }
+        // Never reveal prematurely on tool-call deltas (wait for full turn or matched progress),
+        // and never wipe substantial visible reasoning with a single byte of text.
+        let enough_total = self.text + self.reasoning >= hidden.until_text + hidden.until_reasoning;
+        let ready = if is_tool_delta {
+            false
+        } else if is_reasoning {
+            self.text >= hidden.until_text && self.reasoning >= hidden.until_reasoning
+        } else {
+            self.text >= hidden.until_text && (hidden.until_text > 0 || enough_total)
+        };
+        if ready && self.tool_bytes >= hidden.until_tool_bytes {
+            self.reveal();
         }
     }
 
-    fn can_restart(&self, params: &CallParams) -> bool {
-        !self.committed && !self.reasoning && (!self.pending_tool || params.on_stream_reset.is_some())
+    /// The attempt that took over replaces what the reader has.
+    fn reveal(&mut self) {
+        let Some(hidden) = self.hidden.take() else { return };
+        if let Some(reset) = &self.params.on_stream_reset { reset(); }
+        for delta in hidden.deltas { (self.emit)(delta); }
     }
 
-    fn reset(&mut self, params: &CallParams) {
-        if self.pending_tool || self.reasoning {
-            if let Some(reset) = &params.on_stream_reset {
-                reset();
-            }
-        }
-        *self = Self::default();
+    /// A tool that ran at the provider would run again, and a caller that cannot
+    /// take text back must not get a second answer behind the first.
+    fn can_restart(&self) -> bool {
+        !self.hosted_tool && (!self.shown || self.params.on_stream_reset.is_some())
+    }
+
+    /// `keep`: leave what is shown until the next attempt has as much. Otherwise its
+    /// first sign of life replaces it.
+    fn restart(&mut self, keep: bool) {
+        let (until_text, until_reasoning, until_tool_bytes) = match self.hidden.take() {
+            _ if !keep => (0, 0, 0),
+            Some(hidden) => (hidden.until_text, hidden.until_reasoning, hidden.until_tool_bytes),
+            None => (self.text, self.reasoning, self.tool_bytes),
+        };
+        self.hidden = self.shown.then(|| Hidden { until_text, until_reasoning, until_tool_bytes, deltas: Vec::new() });
+        (self.text, self.reasoning, self.tool_bytes) = (0, 0, 0);
     }
 }
 
@@ -722,22 +776,24 @@ impl LlmClient {
         }
 
         let mut last_err: Option<LlmError> = None;
+        let mut output = Output::new(call_params, on_delta);
         for (route_idx, candidate) in routes.iter().enumerate() {
             check_cancelled(cancel)?;
-            let mut progress = StreamProgress::default();
             match self.complete_single_route(
                 RouteAccess::Shared(candidate),
                 req,
                 call_params,
                 stream,
-                &mut progress,
-                on_delta,
+                &mut output,
             ) {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    output.reveal();
+                    return Ok(resp);
+                }
                 Err(err) => {
                     let has_more_routes = route_idx + 1 < routes.len();
-                    if has_more_routes && progress.can_restart(call_params) && should_try_fallback(&err) {
-                        progress.reset(call_params);
+                    if has_more_routes && output.can_restart() && should_try_fallback(&err) {
+                        output.restart(true);
                         if let Some(retry_cb) = &call_params.on_retry {
                             let next_route = routes[route_idx + 1];
                             let status = match &err {
@@ -776,10 +832,8 @@ impl LlmClient {
             route.api_key.zeroize();
             return Err(LlmError::Wire("Ephemeral credentials require a single HTTP attempt".into()));
         }
-        let result = self.complete_single_route(
-            RouteAccess::Once(route), req, &CallParams::default(), false,
-            &mut StreamProgress::default(), &mut |_| {},
-        );
+        let params = CallParams::default();
+        let result = self.complete_single_route(RouteAccess::Once(route), req, &params, false, &mut Output::new(&params, &mut |_| {}));
         route.api_key.zeroize();
         result
     }
@@ -790,8 +844,7 @@ impl LlmClient {
         req: &StructuredModelRequest,
         call_params: &CallParams,
         stream: bool,
-        progress: &mut StreamProgress,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
+        output: &mut Output<'_>,
     ) -> Result<NormalizedModelResponse, LlmError> {
         let cancel = call_params.cancel.as_ref();
         check_cancelled(cancel)?;
@@ -812,10 +865,7 @@ impl LlmClient {
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
-            let mut tracked_delta = |delta: ModelStreamDelta| {
-                progress.observe(&delta);
-                on_delta(delta);
-            };
+            let mut tracked_delta = |delta: ModelStreamDelta| output.push(delta);
             let mut active_route = access.get().clone();
             let mut checked;
             let req = if let Some(check) = &call_params.before_send {
@@ -901,7 +951,9 @@ impl LlmClient {
             }
             inject_opencode_routing_headers(&built.url, route, &mut built.headers);
             access.wipe_once();
-            let route = access.get();
+            // Keep `route` bound to `&active_route` so `before_send` mutations remain intact; wipe only the secret key.
+            active_route.api_key.zeroize();
+            let route = &active_route;
             self.write_audit_snapshot(&built.url, &built.body);
 
             let http = if is_loopback_url(&built.url) {
@@ -977,7 +1029,8 @@ impl LlmClient {
                             match parsed.inspect(confirm_limit) {
                                 Ok(parsed) => return Ok(parsed),
                                 Err(LlmError::RepetitiveReasoning)
-                                    if !progress.committed
+                                    if output.text == 0
+                                        && output.can_restart()
                                         && call_params.on_stream_reset.is_some()
                                         && has_tools
                                         && attempt == 0
@@ -985,22 +1038,22 @@ impl LlmClient {
                                         && self.max_retries > 0 =>
                                 {
                                     did_repetitive_resample = true;
-                                    progress.reset(call_params);
+                                    output.restart(false);
                                     sleep_interruptible(Duration::from_millis(500), cancel)?;
                                     continue;
                                 }
                                 Err(err)
-                                    if progress.can_restart(call_params)
+                                    if output.can_restart()
                                         && attempt < self.max_retries
                                         && match &err {
                                             LlmError::Io(io_err) => {
                                                 if is_io_cancelled(io_err) {
                                                     false
                                                 } else if is_io_timeout(io_err) {
-                                                    attempt_started.elapsed()
-                                                        < LONG_TIMEOUT_NO_RETRY_THRESHOLD
-                                                        && timeout_retries_used
-                                                            < self.max_timeout_retries
+                                                    timeout_retries_used < self.max_timeout_retries
+                                                        && (output.shown
+                                                            || attempt_started.elapsed()
+                                                                < LONG_TIMEOUT_NO_RETRY_THRESHOLD)
                                                 } else {
                                                     true
                                                 }
@@ -1021,7 +1074,7 @@ impl LlmClient {
                                     };
                                     let delay_ms = asked.unwrap_or_else(|| retry_backoff_ms(attempt));
                                     last_err = Some(err);
-                                    progress.reset(call_params);
+                                    output.restart(true);
                                     self.notify_and_sleep_retry(call_params, route, attempt, status, delay_ms)?;
                                     continue;
                                 }

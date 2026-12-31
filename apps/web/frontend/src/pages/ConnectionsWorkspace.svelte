@@ -85,11 +85,6 @@
     ] as const;
     let pendingAccountNonce = $state('');
     let pendingPortalOrigin = $state('');
-    const accountLinked = $derived(!!status?.account?.linked);
-    const accountLabel = $derived((status?.account?.account_label ?? '').trim());
-    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
-    const accountPortalUrl = $derived(status?.account?.portal_url || '');
-    const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
 
     function formatTrafficBytes(bytes: number): string {
         const value = Math.max(0, Number(bytes) || 0);
@@ -199,6 +194,11 @@
     let customRelays = $state('');
     let custom = $state(false);
     let now = $state(Date.now());
+    const accountLinked = $derived(!!status?.account?.linked);
+    const accountLabel = $derived((status?.account?.account_label ?? '').trim());
+    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
+    const accountPortalUrl = $derived(status?.account?.portal_url || '');
+    const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
     const devices = $derived(status?.paired_devices ?? []);
     const usedNames = $derived(new Set([
         ...(pairings ?? []).map(p => p.node_id),
@@ -619,11 +619,13 @@
                     {/if}
                 </div>
                 {#if usingOfficialRelays}
-                    {#if accountLinked && accountPortalUrl}
-                        <a class="button compact-btn" href={accountPortalUrl} target="_blank" rel="noopener noreferrer"
-                            data-testid="manage-relay-account">
-                            {t($locale, 'settings.connections.share.account.manage')}
-                        </a>
+                    {#if accountLinked}
+                        {#if accountPortalUrl}
+                            <a class="button compact-btn" href={accountPortalUrl} target="_blank" rel="noopener noreferrer"
+                                data-testid="manage-relay-account">
+                                {t($locale, 'settings.connections.share.account.manage')}
+                            </a>
+                        {/if}
                     {:else if canLinkLocal}
                         <button type="button" class="compact-btn" disabled={!!busy} onclick={linkAccount}
                             data-testid="link-relay-account">

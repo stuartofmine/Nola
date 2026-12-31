@@ -711,13 +711,6 @@ pub(crate) fn confirm_account_link(
                 map.remove(n).is_some_and(|entry| {
                     entry.room_id == identity.room_id && entry.expires_sec > now_sec
                 })
-            } else if let Some(key) = map
-                .iter()
-                .find(|(_, entry)| entry.room_id == identity.room_id && entry.expires_sec > now_sec)
-                .map(|(k, _)| k.clone())
-            {
-                map.remove(&key);
-                true
             } else {
                 false
             };

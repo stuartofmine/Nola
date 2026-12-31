@@ -936,7 +936,7 @@ struct WebHostConfigurationView: View {
     @State private var showLanDiscovery = false
     @State private var showingPairingMethods = false
     @State private var savedHostURLBeforeAdd: String?
-    @State private var manualExpanded = true
+    @State private var manualExpanded = false
     @State private var hostURL: String
     @State private var hasEditedHostURL = false
     @State private var accessToken: String
@@ -1007,7 +1007,7 @@ struct WebHostConfigurationView: View {
         self.onDraftChanged = onDraftChanged
         self.onVerificationChanged = onVerificationChanged
         _hostURL = State(initialValue: existingModel?.baseURL ?? "")
-        _manualExpanded = State(initialValue: true)
+        _manualExpanded = State(initialValue: existingModel?.baseURL?.isEmpty != false && IOSPairedHostRoster.loadProfiles().isEmpty)
         _accessToken = State(initialValue: "")
     }
 
@@ -1310,6 +1310,7 @@ struct WebHostConfigurationView: View {
         if let setup = AppleHostConnectionSetup.decode(text) {
             focusConnectionField(nil)
             showingPairingMethods = false
+            savedHostURLBeforeAdd = nil
             importedSetup = setup
             manualExpanded = true
             hasEditedHostURL = true
@@ -1382,7 +1383,7 @@ struct WebHostConfigurationView: View {
         return url
     }
 
-    private var showsConnectionAction: Bool { manualExpanded || savedRelay != nil }
+    private var showsConnectionAction: Bool { manualExpanded || savedRelay != nil || hasEditedHostURL }
 
     @ViewBuilder
     private func peerMethodHeader(
@@ -1489,6 +1490,7 @@ struct WebHostConfigurationView: View {
             withAnimation(DesignTokens.revealAnimation) {
                 if showingPairingMethods {
                     showingPairingMethods = false
+                    manualExpanded = false
                     if let saved = savedHostURLBeforeAdd {
                         hostURL = saved
                         savedHostURLBeforeAdd = nil

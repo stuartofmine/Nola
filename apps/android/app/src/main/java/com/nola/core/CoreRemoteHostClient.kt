@@ -135,6 +135,10 @@ object CoreRemoteHostClient {
                         }
                         continue
                     }
+                    "keepalive" -> {
+                        lastActivityAtMs = System.nanoTime() / 1_000_000L
+                        continue
+                    }
                     "eof" -> break
                     "connected" -> {
                         lastActivityAtMs = System.nanoTime() / 1_000_000L
