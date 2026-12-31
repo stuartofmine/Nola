@@ -5552,7 +5552,7 @@ test('Real Chrome E2E for explicit connection invitations, receipts and sign-out
         assert.equal((await relay()).paired_devices.length, 0);
 
         await cdp.evalJson("localStorage.setItem('nola.web.locale','de');true");
-        await cdp.navigate(baseUrl + '/connections?section=sharing&target=worker');
+        await cdp.navigate(baseUrl + '/connections?section=workerPairing');
         await ready("document.querySelector('[data-testid=create-worker]:enabled')");
         // Connections is a primary workspace section, including after resizing.
         const back = '.workspace-topbar .back-to-chat-btn';
@@ -6170,7 +6170,7 @@ test('Real Chrome E2E for worker checks, offline recovery, and hidden-tab pollin
         const network = offline => cdp.send('Network.emulateNetworkConditions', {
             offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
         });
-        const pair = ".verify-header-actions a[href='/connections?section=sharing&target=worker']";
+        const pair = ".verify-header-actions a[href='/connections?section=workerPairing']";
         await ready("document.querySelector('.host-state') && document.querySelector('.verify-workbench .hint')?.offsetHeight && document.querySelector(" + JSON.stringify(pair) + ")");
         await appearance('light');
         const loaded = await state();
@@ -7708,7 +7708,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                     dialogInBounds: dr.left >= 0 && dr.top >= 0 && dr.right <= window.innerWidth + 1 && dr.bottom <= window.innerHeight + 1,
                     closeInDialog: cr.right <= dr.right + 1 && cr.left >= tr.right - 1,
                     pillNoOverlap: !pr || (pr.left >= tr.right - 1 && pr.right <= cr.left + 1),
-                    pillLabel: pillBtn ? pillBtn.textContent.trim() : null,
+                    pillLabel: pillBtn ? pillBtn.getAttribute('aria-label') : null,
                     imgInDialog: !ir || (ir.left >= dr.left - 1 && ir.right <= dr.right + 1 && ir.top >= dr.top - 1 && ir.bottom <= dr.bottom + 1),
                     imgNatural: img ? { w: img.naturalWidth, h: img.naturalHeight } : null,
                     pixelCrisp: img ? img.classList.contains('pixel-crisp') : false,

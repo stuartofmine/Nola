@@ -45,7 +45,7 @@
     }
 
     const noop = () => {};
-    const readOnlySurface = async () => ({ status: 'rejected' as const, error: t($locale, 'settings.connections.automationReadOnly') });
+    const readOnlySurface = async () => ({ status: 'rejected' as const, message: t($locale, 'settings.connections.automationReadOnly') });
     const noopAsync = async () => {};
 
     function clearPoll() {

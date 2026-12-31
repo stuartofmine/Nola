@@ -85,11 +85,6 @@
     ] as const;
     let pendingAccountNonce = $state('');
     let pendingPortalOrigin = $state('');
-    const accountLinked = $derived(!!status?.account?.linked);
-    const accountLabel = $derived((status?.account?.account_label ?? '').trim());
-    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
-    const accountPortalUrl = $derived(status?.account?.portal_url || '');
-    const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
 
     function formatTrafficBytes(bytes: number): string {
         const value = Math.max(0, Number(bytes) || 0);
@@ -199,6 +194,11 @@
     let customRelays = $state('');
     let custom = $state(false);
     let now = $state(Date.now());
+    const accountLinked = $derived(!!status?.account?.linked);
+    const accountLabel = $derived((status?.account?.account_label ?? '').trim());
+    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
+    const accountPortalUrl = $derived(status?.account?.portal_url || '');
+    const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
     const devices = $derived(status?.paired_devices ?? []);
     const usedNames = $derived(new Set([
         ...(pairings ?? []).map(p => p.node_id),
