@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "البريد الإلكتروني (Gmail / IMAP)";
-"editor.hint.imap" = "اتصال IMAP للقراءة فقط (كلمة مرور تطبيق Gmail وOutlook وiCloud وQQ و163). تبقى كلمات المرور في Vault المحلي المشفّر، وتُطمس رموز OTP وروابط إعادة تعيين كلمة المرور تلقائياً قبل وصولها إلى الذكاء الاصطناعي.";
+"editor.hint.imap" = "اتصال IMAP للقراءة فقط (كلمة مرور تطبيق Gmail وiCloud وQQ و163). تبقى كلمات المرور في Vault المحلي المشفّر، وتُطمس رموز OTP وروابط إعادة تعيين كلمة المرور تلقائياً قبل وصولها إلى الذكاء الاصطناعي.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "إعدادات مسبقة سريعة";
 "editor.imap.username" = "عنوان البريد الإلكتروني";

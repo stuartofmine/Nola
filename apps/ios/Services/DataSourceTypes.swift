@@ -268,7 +268,7 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
         case .git:
             return NSLocalizedString("editor.hint.git", tableName: "CanonicalDataSourceEditor", value: "Indexes repository documents and recent Git commit history for RAG.", comment: "Git repository source hint")
         case .imap:
-            return NSLocalizedString("editor.hint.imap", tableName: "CanonicalDataSourceEditor", value: "Read-only IMAP (Gmail App Password, Outlook, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.", comment: "IMAP source hint")
+            return NSLocalizedString("editor.hint.imap", tableName: "CanonicalDataSourceEditor", value: "Read-only IMAP (Gmail App Password, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.", comment: "IMAP source hint")
         case .calendarFeed:
             return NSLocalizedString("data_source.kind.calendar_feed.example", value: "iCalendar、ICS 订阅", comment: "Calendar feed examples")
         case .file:

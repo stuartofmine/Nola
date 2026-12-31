@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "Email (Gmail / IMAP)";
-"editor.hint.imap" = "IMAP hanya baca (Kata Sandi Aplikasi Gmail, Outlook, iCloud, QQ, 163). Kata sandi tetap tersimpan di Vault lokal terenkripsi; kode OTP dan tautan pengaturan ulang kata sandi otomatis disensor sebelum mencapai AI.";
+"editor.hint.imap" = "IMAP hanya baca (Kata Sandi Aplikasi Gmail, iCloud, QQ, 163). Kata sandi tetap tersimpan di Vault lokal terenkripsi; kode OTP dan tautan pengaturan ulang kata sandi otomatis disensor sebelum mencapai AI.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "Preset cepat";
 "editor.imap.username" = "Alamat email";

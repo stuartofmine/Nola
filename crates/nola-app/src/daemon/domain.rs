@@ -203,7 +203,7 @@ pub(crate) fn mutate_source(
         if let Err(e) = finalize(&mut rec) { return Ok(Err(e)); }
         if !create && (rec["kind"] != before.0 || rec["configuration"] != before.1) {
             if let Some(meta) = rec["metadata"].as_object_mut() {
-                for k in ["indexed_files", "indexed_chunks", "indexed_at_ms", "index_version", "total_messages", "redacted_security_emails"] { meta.remove(k); }
+                for k in ["indexed_files", "indexed_chunks", "indexed_at_ms", "index_version", "mail_index_format", "total_messages", "redacted_security_emails"] { meta.remove(k); }
             }
             tx.delete_source_chunks(&id)?;
         }

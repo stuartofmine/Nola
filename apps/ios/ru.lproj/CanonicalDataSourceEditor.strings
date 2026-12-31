@@ -12,7 +12,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "Почта (Gmail / IMAP)";
-"editor.hint.imap" = "Только чтение IMAP (пароль приложения Gmail, Outlook, iCloud, QQ, 163). Пароль хранится в зашифрованном локальном Vault; коды OTP и ссылки сброса пароля автоматически скрываются до передачи ИИ.";
+"editor.hint.imap" = "Только чтение IMAP (пароль приложения Gmail, iCloud, QQ, 163). Пароль хранится в зашифрованном локальном Vault; коды OTP и ссылки сброса пароля автоматически скрываются до передачи ИИ.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "Быстрые пресеты";
 "editor.imap.username" = "Адрес электронной почты";

@@ -47,7 +47,7 @@ flowchart LR
 | `rss` | RSS 2.0 / Atom 订阅源 | SSRF 安全拉取并解析 `<item>` / `<entry>` 条目数与最新标题 | 提取最多 100 篇标题、发布时间、链接与正文摘要入库 | 同 HTTP SSRF 防护 |
 | `sqlite` | 本地 `.db` / `.sqlite` 数据库 | `SQLITE_OPEN_READ_ONLY` 只读打开，探测非系统表/视图清单 | 提取最多 50 张表 `CREATE TABLE` schema + 每表最多 50 行采样数据入库 | 强制 `is_sensitive_local_path` 拦截 Vault 与系统库 |
 | `git` | 本地 Git 代码/文档仓库 | 校验 `.git`，探测当前分支与最近 5 条提交 | 索引仓库文档 + 合成 `git-history.md`（最近 50 条提交历史） | 跳过 `.git` 内部文件与敏感路径 |
-| `imap` | **Gmail / Outlook / iCloud / QQ / 163 / 自定义 IMAP 邮箱** | OS 原生 TLS（`native-tls`）连接，执行只读 `LOGIN` + `EXAMINE`（**不修改已读标记**），返回 `messageCount` | 通过 `BODY.PEEK` 拉取最近 50 封（上限 200 封），RFC 2047 解码 + **Muse 风格安全过滤**后入库 | 凭证仅加密存入本地 Vault；强制硬拦截 OTP 验证码、密码重置链接与登录 Magic Link |
+| `imap` | **Gmail / iCloud / QQ / 163 / 自定义 IMAP 邮箱** | OS 原生 TLS（`native-tls`）连接，执行只读 `LOGIN` + `EXAMINE`（**不修改已读标记**），返回 `messageCount` | 通过 `BODY.PEEK` 拉取最近 50 封（上限 200 封），RFC 2047 解码 + **Muse 风格安全过滤**后入库 | 凭证仅加密存入本地 Vault；强制硬拦截 OTP 验证码、密码重置链接与登录 Magic Link |
 
 ### 3.1 Muse 风格 Gmail / IMAP 安全过滤契约
 - **凭证零落盘明文**：提交的 `appPassword` / `password` / `secret` 在接口层即刻写入加密 `Vault`（键名 `data_source_secret:<source_id>`），SQLite 仅保存 `metadata.hasSecret = true`；删除数据源时同步清除 Vault 密钥。
@@ -56,7 +56,7 @@ flowchart LR
   - 匹配密码重置与 Magic Link 关键词/URL（`reset your password`、`重置密码`、`reset-password`、`magic-link`、`verify-email`、`auth/callback`）→ 整封正文硬拦截替换。
   - 对放行邮件中的敏感 URL 参数（`?token=`、`&otp=`、`&code=`、`&sig=`）执行行内 `[REDACTED]` 脱敏。
   - 在 `metadata.redacted_security_emails` 记录本次拦截数量，保证可审计性。
-- **快捷服务商预设（`GET /api/data-sources/presets`）**：内置 Gmail（`imap.gmail.com:993`）、Outlook（`outlook.office365.com:993`）、iCloud（`imap.mail.me.com:993`）、QQ（`imap.qq.com:993`）、163（`imap.163.com:993`），用户点击胶囊一键填充服务器与默认 `INBOX`。
+- **快捷服务商预设（`GET /api/data-sources/presets`）**：内置 Gmail（`imap.gmail.com:993`）、iCloud（`imap.mail.me.com:993`）、QQ（`imap.qq.com:993`）、163（`imap.163.com:993`），用户点击胶囊一键填充服务器与默认 `INBOX`。
 
 ---
 

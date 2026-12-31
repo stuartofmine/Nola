@@ -562,21 +562,31 @@ fn local_source_version(kind: &str, location: &Path) -> Option<String> {
 
 const REMOTE_REFRESH_RETRY: Duration = Duration::from_secs(60);
 
-/// Bring an existing index up to date before it is read. Local sources are
-/// compared with their files; remote ones follow their freshness policy.
+/// Mails indexed by an older reader can hold sign-in codes that it could not see.
+const MAIL_INDEX_FORMAT: u64 = 2;
+
+pub fn is_indexable_kind(kind: &str) -> bool {
+    is_local_source_kind(kind) || matches!(connector_kind(kind), "http" | "rss" | "imap")
+}
+
+/// Bring an index up to date before it is read, or build the first one. Local sources
+/// are compared with their files; remote ones follow their freshness policy.
 /// `Ok(Some(reason))` means the older index is still usable, but is not current.
 fn refresh_index(store: &Store, record: &Value, network_allowed: bool) -> Result<Option<String>, String> {
     static FAILED: std::sync::Mutex<std::collections::BTreeMap<(u64, String), (Instant, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-    let (Some(id), Some(indexed_at)) = (record["id"].as_str(), record["metadata"]["indexed_at_ms"].as_i64()) else { return Ok(None) };
+    let Some(id) = record["id"].as_str() else { return Ok(None) };
     let kind = connector_kind(record["kind"].as_str().unwrap_or_default());
+    if !is_indexable_kind(kind) { return Err("this kind of source has no searchable index".into()); }
+    let indexed_at = record["metadata"]["indexed_at_ms"].as_i64()
+        .filter(|_| kind != "imap" || record["metadata"]["mail_index_format"].as_u64() == Some(MAIL_INDEX_FORMAT));
     let policy = &record["freshness_policy"];
     let outcome = if is_local_source_kind(kind) {
         let current = local_source_version(kind, Path::new(source_location(record)));
-        if current.is_some() && current.as_deref() == record["metadata"]["index_version"].as_str() { return Ok(None); }
+        if indexed_at.is_some() && current.is_some() && current.as_deref() == record["metadata"]["index_version"].as_str() { return Ok(None); }
         index_data_source(store, id)
     } else {
         let age = policy["maximum_age_minutes"].as_i64().unwrap_or(60).max(1);
-        if now_ms().saturating_sub(indexed_at) <= age.saturating_mul(60_000) { return Ok(None); }
+        if indexed_at.is_some_and(|at| now_ms().saturating_sub(at) <= age.saturating_mul(60_000)) { return Ok(None); }
         let key = (store.instance_id(), id.to_owned());
         let recent = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
             .filter(|(at, _)| at.elapsed() < REMOTE_REFRESH_RETRY).map(|(_, error)| error.clone());
@@ -598,8 +608,22 @@ fn refresh_index(store: &Store, record: &Value, network_allowed: bool) -> Result
         Ok(_) => Ok(None),
         // Another search or an edit committed first; its index is the newer one.
         Err(error) if error == "revision_conflict" => Ok(None),
-        Err(error) if policy["allow_stale_fallback"] == false => Err(error),
+        Err(error) if indexed_at.is_none() || policy["allow_stale_fallback"] == false => Err(error),
         Err(error) => Ok(Some(error)),
+    }
+}
+
+/// Read the source an automation is built on and turn it on for the run. Says what came of it.
+pub fn refresh_for_automation(store: &Store, conversation: &str, source_id: &str, network_allowed: bool) -> String {
+    let remote = store.get_module_record::<Value>(KIND_DATA_SOURCE, source_id).ok().flatten()
+        .is_some_and(|r| !is_local_source_kind(r["kind"].as_str().unwrap_or_default()));
+    if remote && !network_allowed {
+        return format!("\n\n[DataSource '{source_id}' refresh skipped: network access is disabled for this automation.]");
+    }
+    let _ = crate::source_access::set_conversation_override(store, conversation, source_id, &json!("enabled"));
+    match index_data_source(store, source_id) {
+        Ok(chunks) => format!("\n\n[DataSource '{source_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{source_id}' to inspect the latest content.]"),
+        Err(e) => format!("\n\n[DataSource '{source_id}' refresh note: {e}]"),
     }
 }
 
@@ -607,13 +631,31 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
     index_source_revision(store, source_id, None)
 }
 
+/// One reader at a time per source. Whoever waited takes over the index that was built meanwhile.
 pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u64>) -> Result<usize, String> {
+    type Turns = std::collections::BTreeMap<(u64, String), std::sync::Weak<std::sync::Mutex<()>>>;
+    static TURNS: std::sync::Mutex<Turns> = std::sync::Mutex::new(Turns::new());
+    let turn = {
+        let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let slot = turns.entry((store.instance_id(), source_id.to_owned())).or_default();
+        slot.upgrade().unwrap_or_else(|| { let turn = Arc::default(); *slot = Arc::downgrade(&turn); turn })
+    };
+    let asked_at = now_ms();
+    let (_turn, waited) = match turn.try_lock() {
+        Ok(guard) => (guard, false),
+        Err(std::sync::TryLockError::Poisoned(e)) => (e.into_inner(), false),
+        Err(std::sync::TryLockError::WouldBlock) => (turn.lock().unwrap_or_else(|e| e.into_inner()), true),
+    };
     let raw = store.get_module_record::<Value>(KIND_DATA_SOURCE, source_id)
         .map_err(|e| e.to_string())?.ok_or_else(|| format!("data source '{source_id}' not found"))?;
     if !raw["deleted_at_ms"].is_null() || raw["deleted"] == true {
         return Err(format!("data source '{source_id}' has been deleted"));
     }
     if expected.is_some_and(|rev| rev != raw["revision"].as_u64().unwrap_or(1)) { return Err("revision_conflict".into()); }
+    if waited && raw["metadata"]["indexed_at_ms"].as_i64().is_some_and(|at| at >= asked_at) {
+        return Ok(raw["metadata"]["indexed_chunks"].as_u64().unwrap_or(0) as usize);
+    }
     let kind_norm = connector_kind(raw["kind"].as_str().unwrap_or_default());
     let location_str = source_location(&raw);
     let mut stats = serde_json::Map::new();
@@ -694,6 +736,7 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
                 let doc = format!("# {}\nFrom: {}\nTo: {}\nDate: {}\nMailbox: {}\n\n{}", msg.subject, msg.from, msg.to, msg.date, fetched.mailbox, msg.body);
                 push_doc_chunks(format!("email/msg-{}.md", msg.seq), &doc);
             }
+            stats.insert("mail_index_format".into(), json!(MAIL_INDEX_FORMAT));
             stats.insert("redacted_security_emails".into(), json!(fetched.redacted_security_emails));
             stats.insert("total_messages".into(), json!(fetched.total_messages));
         }
@@ -761,14 +804,15 @@ impl ToolHandler for DocumentSearchTool {
         }
         let explicit = args.get("source_ids").is_some() || args.get("source_id").is_some();
         let search = || -> Result<_, String> {
-            if ctx.session_id.is_empty() { return Ok((Vec::new(), Vec::new())); }
+            if ctx.session_id.is_empty() { return Ok((Vec::new(), Vec::new(), 0)); }
             let access = crate::source_access::SourceAccess::load(&self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally())
                 .map_err(|(_, m)| m)?;
             let records = self.suite.list_records::<Value>(KIND_DATA_SOURCE).map_err(|e| e.to_string())?;
             let (mut eligible, mut outdated) = (Vec::new(), Vec::new());
             for record in &records {
                 let Some(id) = record["id"].as_str() else { continue };
-                if (!explicit || source_ids.iter().any(|r| r == id))
+                let kind = record["kind"].as_str().unwrap_or_default();
+                if (if explicit { source_ids.iter().any(|r| r == id) } else { is_indexable_kind(kind) })
                     && crate::source_access::source_validation_ready(record)
                     && access.disabled_reason(record).map_err(|(_, m)| m)?.is_none()
                 {
@@ -785,17 +829,18 @@ impl ToolHandler for DocumentSearchTool {
             for id in hits.iter().map(|hit| hit.source_id.as_str()).collect::<std::collections::BTreeSet<_>>() {
                 record_data_source_usage(&self.suite.store, id, None, Some(&ctx.session_id), ctx.model_discloses_externally()).map_err(|e| e.to_string())?;
             }
-            Ok((hits, outdated))
+            Ok((hits, outdated, eligible.len()))
         };
         match search() {
-            Ok((hits, outdated)) => {
+            Ok((hits, outdated, searched)) => {
                 let count = hits.len();
                 let results: Vec<Value> = hits.into_iter().map(|h| json!({
                     "id": h.id, "source_id": h.source_id, "path": h.path, "chunk_index": h.chunk_index,
                     "score": h.score, "snippet": h.content.chars().take(400).collect::<String>(),
                     "content": h.content, "sha256": h.sha256, "updated_at_ms": h.updated_at_ms
                 })).collect();
-                let mut out = json!({"query": query, "count": count, "hits": results});
+                let mut out = json!({"query": query, "count": count, "searched_sources": searched, "hits": results});
+                if searched == 0 && outdated.is_empty() { out["note"] = json!("No data source is turned on for this conversation, so nothing was searched."); }
                 if !outdated.is_empty() { out["not_current"] = json!(outdated); }
                 ok_json(out, format!("Found {count} matching document chunk(s) for '{query}'"))
             }

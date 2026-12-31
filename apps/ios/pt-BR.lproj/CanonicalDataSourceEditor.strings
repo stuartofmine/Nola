@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "E-mail (Gmail / IMAP)";
-"editor.hint.imap" = "IMAP somente leitura (Senha de app do Gmail, Outlook, iCloud, QQ, 163). As senhas ficam no Vault local criptografado; códigos OTP e links de redefinição de senha são ocultados automaticamente antes de chegar à IA.";
+"editor.hint.imap" = "IMAP somente leitura (Senha de app do Gmail, iCloud, QQ, 163). As senhas ficam no Vault local criptografado; códigos OTP e links de redefinição de senha são ocultados automaticamente antes de chegar à IA.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "Predefinições rápidas";
 "editor.imap.username" = "Endereço de e-mail";

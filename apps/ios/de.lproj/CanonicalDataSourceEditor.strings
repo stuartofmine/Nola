@@ -12,7 +12,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "E-Mail (Gmail / IMAP)";
-"editor.hint.imap" = "Schreibgeschütztes IMAP (Gmail-App-Passwort, Outlook, iCloud, QQ, 163). Passwörter bleiben im verschlüsselten lokalen Vault; OTP-Codes und Passwort-Reset-Links werden vor der KI automatisch geschwärzt.";
+"editor.hint.imap" = "Schreibgeschütztes IMAP (Gmail-App-Passwort, iCloud, QQ, 163). Passwörter bleiben im verschlüsselten lokalen Vault; OTP-Codes und Passwort-Reset-Links werden vor der KI automatisch geschwärzt.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "Schnellvorlagen";
 "editor.imap.username" = "E-Mail-Adresse";

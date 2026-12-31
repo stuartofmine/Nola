@@ -19,6 +19,7 @@ chrono-tz = "0.10.4"
 hex = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }
+mail-parser = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }

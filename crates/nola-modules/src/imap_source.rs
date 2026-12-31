@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Read-only IMAP4rev1 Email DataSource connector (Gmail / Outlook / iCloud / QQ / 163 / custom)
+//! Read-only IMAP4rev1 Email DataSource connector (Gmail / iCloud / QQ / 163 / custom)
 //! with OS-native TLS (`native-tls`) and Muse-style hard security filtering that blocks
 //! one-time verification codes (OTPs), password-reset links, and login magic links
 //! before any email content enters FTS5 RAG or LLM context.
@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use base64::Engine;
+use mail_parser::{Address, MessageParser};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use native_tls::TlsConnector;
 use regex::Regex;
@@ -18,7 +18,9 @@ const DEFAULT_IMAP_PORT: u16 = 993;
 const IMAP_IO_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_MAX_MESSAGES: usize = 50;
 const HARD_MAX_MESSAGES: usize = 200;
-const MAX_BODY_PEEK_BYTES: usize = 8192;
+/// Enough for long headers and the text of a mail; attachments follow the text.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_BODY_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone)]
 pub struct ImapConnectionSpec {
@@ -68,6 +70,9 @@ pub struct SanitizedEmail {
 }
 
 /// Built-in Muse-style email / connector presets for 1-click setup across Web & native apps.
+pub const WRONG_PASSWORD: &str = "IMAP authentication failed (check email address and app password)";
+pub const MICROSOFT_REFUSES_PASSWORDS: &str = "Microsoft no longer accepts passwords for reading mail over IMAP, not even app passwords";
+
 pub fn builtin_connector_presets() -> Value {
     json!([
         {
@@ -78,15 +83,6 @@ pub fn builtin_connector_presets() -> Value {
             "mailbox": "INBOX",
             "authType": "app_password",
             "helpUrl": "https://myaccount.google.com/apppasswords"
-        },
-        {
-            "id": "outlook_imap",
-            "name": "Outlook / Office 365",
-            "kind": "imap",
-            "host": "outlook.office365.com:993",
-            "mailbox": "INBOX",
-            "authType": "app_password",
-            "helpUrl": "https://account.microsoft.com/security"
         },
         {
             "id": "icloud_imap",
@@ -121,12 +117,10 @@ pub fn builtin_connector_presets() -> Value {
 /// Muse-style hard security filter: blocks OTP / 2FA verification codes, password resets,
 /// and login magic links before any email body is indexed into FTS5 or exposed to an LLM.
 pub fn sanitize_email_for_ai(subject: &str, from: &str, raw_body: &str) -> SanitizedEmail {
-    let combined_lower = format!(
-        "{}\n{}\n{}",
-        subject.to_ascii_lowercase(),
-        from.to_ascii_lowercase(),
-        raw_body.to_ascii_lowercase()
-    );
+    // Line breaks and invisible characters inside a phrase must not hide it.
+    let combined_lower = [subject, from, raw_body].join("\n").to_lowercase()
+        .replace(|c| matches!(c, '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'), "")
+        .split_whitespace().collect::<Vec<_>>().join(" ");
 
     const OTP_KEYWORDS: &[&str] = &[
         "verification code",
@@ -155,8 +149,31 @@ pub fn sanitize_email_for_ai(subject: &str, from: &str, raw_body: &str) -> Sanit
         "確認コード",
         "인증 코드",
         "인증번호",
+        "驗證碼",
+        "動態碼",
+        "動態密碼",
+        "动态密码",
+        "一次性密碼",
+        "安全碼",
+        "bestätigungscode",
+        "sicherheitscode",
+        "código de verificación",
+        "código de seguridad",
+        "code de vérification",
+        "code de sécurité",
+        "код подтверждения",
+        "проверочный код",
+        "código de verificação",
+        "código de segurança",
+        "codice di verifica",
+        "codice di sicurezza",
+        "kode verifikasi",
+        "رمز التحقق",
+        "सत्यापन कोड",
     ];
-    if OTP_KEYWORDS.iter().any(|kw| combined_lower.contains(kw)) {
+    // "482913 is your Example code"
+    let code_first = Regex::new(r"\b\d{4,8} (?:is|ist|es|est|è|é|adalah) (?:your|ihr|dein|tu|su|votre|il tuo|o seu|seu|kode)\b").is_ok_and(|re| re.is_match(&combined_lower));
+    if code_first || OTP_KEYWORDS.iter().any(|kw| combined_lower.contains(kw)) {
         return SanitizedEmail {
             body: "[REDACTED BY NOLA SECURITY FILTER: verification code / OTP email blocked]"
                 .to_string(),
@@ -178,6 +195,22 @@ pub fn sanitize_email_for_ai(subject: &str, from: &str, raw_body: &str) -> Sanit
         "登录链接",
         "パスワードをリセット",
         "비밀번호 재설정",
+        "重設密碼",
+        "重置密碼",
+        "登入連結",
+        "passwort zurücksetzen",
+        "restablecer tu contraseña",
+        "restablecer su contraseña",
+        "réinitialiser votre mot de passe",
+        "réinitialisation du mot de passe",
+        "сброс пароля",
+        "сбросить пароль",
+        "redefinir sua senha",
+        "reimposta la password",
+        "reimpostare la password",
+        "atur ulang kata sandi",
+        "إعادة تعيين كلمة المرور",
+        "पासवर्ड रीसेट",
     ];
     if RESET_KEYWORDS.iter().any(|kw| combined_lower.contains(kw)) {
         return SanitizedEmail {
@@ -239,10 +272,14 @@ fn infer_preset_host(raw: &str) -> Option<&'static str> {
         || lower.ends_with("@mac.com")
     {
         Some("imap.mail.me.com")
-    } else if lower == "qq" || lower.ends_with("@qq.com") {
+    } else if lower == "qq" || lower.ends_with("@qq.com") || lower.ends_with("@foxmail.com") {
         Some("imap.qq.com")
     } else if lower == "163" || lower.ends_with("@163.com") {
         Some("imap.163.com")
+    } else if lower == "126" || lower.ends_with("@126.com") {
+        Some("imap.126.com")
+    } else if lower.ends_with("@yeah.net") {
+        Some("imap.yeah.net")
     } else {
         None
     }
@@ -431,6 +468,13 @@ fn escape_imap_quoted(s: &str) -> String {
     out
 }
 
+/// A refused command leaves the session usable; a lost connection does not.
+enum Fault { Refused(String), Lost(String) }
+
+impl From<Fault> for String {
+    fn from(fault: Fault) -> Self { match fault { Fault::Refused(m) | Fault::Lost(m) => m } }
+}
+
 struct ImapSession {
     reader: BufReader<Box<dyn ImapStream>>,
     tag_counter: u32,
@@ -439,103 +483,92 @@ struct ImapSession {
 impl ImapSession {
     fn open(spec: &ImapConnectionSpec) -> Result<Self, String> {
         let stream = connect_imap_stream(spec)?;
-        let mut session = Self {
-            reader: BufReader::new(stream),
-            tag_counter: 0,
-        };
-        let mut greeting = String::new();
-        session
-            .reader
-            .read_line(&mut greeting)
-            .map_err(|e| format!("failed to read IMAP greeting: {e}"))?;
+        let mut session = Self { reader: BufReader::new(stream), tag_counter: 0 };
+        let greeting = session.read_line().map_err(|e| format!("failed to read IMAP greeting: {}", String::from(e)))?;
         if !greeting.trim_start().starts_with("* OK") && !greeting.trim_start().starts_with("* PREAUTH") {
             return Err(format!("unexpected IMAP greeting: {}", greeting.trim()));
         }
+        session.login(spec)?;
         Ok(session)
     }
 
-    fn next_tag(&mut self) -> String {
-        self.tag_counter += 1;
-        format!("A{:04}", self.tag_counter)
-    }
-
-    fn send_command(&mut self, cmd: &str) -> Result<Vec<String>, String> {
-        let tag = self.next_tag();
-        let line = format!("{tag} {cmd}\r\n");
-        self.reader
-            .get_mut()
-            .write_all(line.as_bytes())
-            .map_err(|e| format!("IMAP write failed: {e}"))?;
-        self.reader
-            .get_mut()
-            .flush()
-            .map_err(|e| format!("IMAP flush failed: {e}"))?;
-
-        let mut lines = Vec::new();
-        let ok_prefix = format!("{tag} OK");
-        let no_prefix = format!("{tag} NO");
-        let bad_prefix = format!("{tag} BAD");
-
-        loop {
-            let mut buf = String::new();
-            let n = self
-                .reader
-                .read_line(&mut buf)
-                .map_err(|e| format!("IMAP read failed: {e}"))?;
-            if n == 0 {
-                return Err("IMAP server closed connection unexpectedly".into());
-            }
-            let trimmed = buf.trim_end_matches(&['\r', '\n'][..]).to_string();
-            if trimmed.starts_with(&ok_prefix) {
-                return Ok(lines);
-            }
-            if trimmed.starts_with(&no_prefix) || trimmed.starts_with(&bad_prefix) {
-                return Err(format!("IMAP command rejected: {trimmed}"));
-            }
-            // Handle IMAP literal `{N}` continuation cleanly so binary/multiline bodies never desync
-            if let Some(lit_len) = parse_imap_literal_len(&trimmed) {
-                lines.push(trimmed);
-                let keep_len = lit_len.min(MAX_BODY_PEEK_BYTES * 2);
-                let mut lit_buf = vec![0u8; keep_len];
-                self.reader
-                    .read_exact(&mut lit_buf)
-                    .map_err(|e| format!("IMAP literal read failed: {e}"))?;
-                let mut remaining = lit_len.saturating_sub(keep_len);
-                let mut discard = [0u8; 4096];
-                while remaining > 0 {
-                    let chunk = remaining.min(discard.len());
-                    self.reader
-                        .read_exact(&mut discard[..chunk])
-                        .map_err(|e| format!("IMAP literal drain failed: {e}"))?;
-                    remaining -= chunk;
-                }
-                lines.push(String::from_utf8_lossy(&lit_buf).into_owned());
-            } else {
-                lines.push(trimmed);
-            }
+    fn read_line(&mut self) -> Result<String, Fault> {
+        let mut buf = Vec::new();
+        match (&mut self.reader).take(64 * 1024).read_until(b'\n', &mut buf) {
+            Ok(0) => Err(Fault::Lost("IMAP server closed connection unexpectedly".into())),
+            Ok(_) => Ok(String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string()),
+            Err(e) => Err(Fault::Lost(format!("IMAP read failed: {e}"))),
         }
     }
 
-    fn login(&mut self, user: &str, pass: &str) -> Result<(), String> {
-        let cmd = format!("LOGIN {} {}", escape_imap_quoted(user), escape_imap_quoted(pass));
-        self.send_command(&cmd)
-            .map(|_| ())
-            .map_err(|_| "IMAP authentication failed (check email address and app password)".to_string())
+    fn send_command(&mut self, cmd: &str) -> Result<(Vec<String>, Option<Vec<u8>>), Fault> {
+        let tag = self.send(cmd)?;
+        self.answer(&tag)
+    }
+
+    fn send(&mut self, cmd: &str) -> Result<String, Fault> {
+        self.tag_counter += 1;
+        let tag = format!("A{:04}", self.tag_counter);
+        let stream = self.reader.get_mut();
+        stream.write_all(format!("{tag} {cmd}\r\n").as_bytes()).and_then(|()| stream.flush())
+            .map_err(|e| Fault::Lost(format!("IMAP write failed: {e}")))?;
+        Ok(tag)
+    }
+
+    /// The lines of the answer and the raw bytes of its last literal.
+    fn answer(&mut self, tag: &str) -> Result<(Vec<String>, Option<Vec<u8>>), Fault> {
+        let (mut lines, mut literal) = (Vec::new(), None);
+        loop {
+            let line = self.read_line()?;
+            match line.strip_prefix(tag).map(str::trim_start) {
+                Some(status) if status.starts_with("OK") => return Ok((lines, literal)),
+                Some(_) => return Err(Fault::Refused(format!("IMAP command rejected: {line}"))),
+                None => {}
+            }
+            // A literal `{N}` is N raw bytes in whatever charset the mail uses.
+            if let Some(len) = parse_imap_literal_len(&line) {
+                let mut kept = Vec::new();
+                let mut body = (&mut self.reader).take(len as u64);
+                let read = (&mut body).take(MAX_MESSAGE_BYTES as u64).read_to_end(&mut kept)
+                    .and_then(|n| Ok(n as u64 + std::io::copy(&mut body, &mut std::io::sink())?))
+                    .map_err(|e| Fault::Lost(format!("IMAP read failed: {e}")))?;
+                if read < len as u64 { return Err(Fault::Lost("IMAP server closed connection unexpectedly".into())); }
+                literal = Some(kept);
+            }
+            lines.push(line);
+        }
+    }
+
+    fn login(&mut self, spec: &ImapConnectionSpec) -> Result<(), String> {
+        let host = spec.host.to_ascii_lowercase();
+        let microsoft = host.ends_with(".office365.com") || host.ends_with(".outlook.com");
+        let cmd = format!("LOGIN {} {}", escape_imap_quoted(&spec.username), escape_imap_quoted(&spec.password));
+        self.send_command(&cmd).map_err(|fault| match fault {
+            Fault::Refused(_) if microsoft => MICROSOFT_REFUSES_PASSWORDS.into(),
+            Fault::Refused(_) => WRONG_PASSWORD.into(),
+            Fault::Lost(reason) => reason,
+        })?;
+        // 163, 126 and yeah.net open no mailbox for a client that has not named itself (RFC 2971).
+        let names_itself = match self.send_command("CAPABILITY") {
+            Ok((lines, _)) => lines.iter().any(|l| l.split_whitespace().any(|word| word.eq_ignore_ascii_case("ID"))),
+            Err(Fault::Refused(_)) => false,
+            Err(lost) => return Err(lost.into()),
+        };
+        if names_itself {
+            if let Err(Fault::Lost(reason)) = self.send_command(r#"ID ("name" "Nola")"#) { return Err(reason); }
+        }
+        Ok(())
     }
 
     fn examine(&mut self, mailbox: &str) -> Result<usize, String> {
-        let cmd = format!("EXAMINE {}", escape_imap_quoted(mailbox));
-        let lines = self.send_command(&cmd)?;
-        let mut exists = 0usize;
-        for line in lines {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "*" && parts[2].eq_ignore_ascii_case("EXISTS") {
-                if let Ok(n) = parts[1].parse::<usize>() {
-                    exists = n;
-                }
+        let (lines, _) = self.send_command(&format!("EXAMINE {}", escape_imap_quoted(mailbox)))?;
+        Ok(lines.iter().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                (Some("*"), Some(n), Some(word)) if word.eq_ignore_ascii_case("EXISTS") => n.parse().ok(),
+                _ => None,
             }
-        }
-        Ok(exists)
+        }).last().unwrap_or(0))
     }
 
     fn logout(mut self) {
@@ -553,139 +586,51 @@ fn parse_imap_literal_len(line: &str) -> Option<usize> {
     inner.parse::<usize>().ok()
 }
 
-/// Decode common RFC 2047 MIME encoded-words (`=?UTF-8?B?...?=` and `=?UTF-8?Q?...?=`).
-fn decode_rfc2047(input: &str) -> String {
-    let Ok(re) = Regex::new(r"(?i)=\?([^?]+)\?([BQ])\?([^?]+)\?=") else {
-        return input.to_string();
-    };
-    re.replace_all(input, |caps: &regex::Captures| {
-        let encoding = caps[2].to_ascii_uppercase();
-        let payload = &caps[3];
-        if encoding == "B" {
-            base64::engine::general_purpose::STANDARD
-                .decode(payload.as_bytes())
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .unwrap_or_else(|| caps[0].to_string())
-        } else {
-            let mut bytes = Vec::with_capacity(payload.len());
-            let raw = payload.as_bytes();
-            let mut i = 0;
-            while i < raw.len() {
-                if raw[i] == b'_' {
-                    bytes.push(b' ');
-                    i += 1;
-                } else if raw[i] == b'=' && i + 2 < raw.len() {
-                    if let Ok(hex_str) = std::str::from_utf8(&raw[i + 1..i + 3]) {
-                        if let Ok(val) = u8::from_str_radix(hex_str, 16) {
-                            bytes.push(val);
-                            i += 3;
-                            continue;
-                        }
-                    }
-                    bytes.push(raw[i]);
-                    i += 1;
-                } else {
-                    bytes.push(raw[i]);
-                    i += 1;
-                }
-            }
-            String::from_utf8(bytes).unwrap_or_else(|_| caps[0].to_string())
-        }
+fn address_line(list: Option<&Address<'_>>) -> String {
+    list.into_iter().flat_map(Address::iter).map(|a| match (a.name(), a.address()) {
+        (Some(name), Some(mail)) => format!("{name} <{mail}>"),
+        (name, mail) => name.or(mail).unwrap_or_default().to_string(),
+    }).collect::<Vec<_>>().join(", ")
+}
+
+/// Decode one mail as its reader would see it, then keep sign-in secrets out of it.
+fn read_message(seq: usize, mut raw: Vec<u8>) -> Option<ImapEmailMessage> {
+    if raw.len() >= MAX_MESSAGE_BYTES {
+        // Close the parts the size limit cut open. The parser leaves an open part undecoded.
+        let head = String::from_utf8_lossy(&raw).into_owned();
+        let boundary = Regex::new(r#"(?i)boundary\s*=\s*(?:"([^"\r\n]+)"|([^\s;"]+))"#).ok()?;
+        let open: Vec<_> = boundary.captures_iter(&head).filter_map(|c| c.get(1).or_else(|| c.get(2)).map(|m| m.as_str())).collect();
+        for name in open.into_iter().rev() { raw.extend(format!("\r\n--{name}--\r\n").into_bytes()); }
+    }
+    let mail = MessageParser::default().parse(&raw)?;
+    let subject = mail.subject().unwrap_or_default().trim().to_string();
+    let (from, to) = (address_line(mail.from()), address_line(mail.to()));
+    let text = (0..mail.text_body_count()).filter_map(|i| mail.body_text(i)).collect::<Vec<_>>().join("\n\n");
+    // The HTML version can say more than the plain one that is kept.
+    let shown = (0..mail.html_body_count()).filter_map(|i| mail.body_html(i))
+        .map(|html| mail_parser::decoders::html::html_to_text(&html)).collect::<Vec<_>>().join("\n");
+    let mut safe = sanitize_email_for_ai(&subject, &from, &text);
+    if !safe.redacted {
+        let whole = sanitize_email_for_ai("", "", &shown);
+        if whole.redacted { safe = whole; }
+    }
+    let body = safe.body.replace(['\u{200b}', '\u{34f}', '\u{ad}', '\u{feff}'], "").lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    Some(ImapEmailMessage {
+        seq,
+        subject: if safe.redacted { "[Redacted security email]".into() } else { subject },
+        from,
+        to,
+        date: mail.header_raw("Date").unwrap_or_default().trim().to_string(),
+        message_id: mail.message_id().unwrap_or_default().to_string(),
+        body: body.chars().take(MAX_BODY_CHARS).collect(),
+        security_redacted: safe.redacted,
+        redaction_reason: safe.reason,
     })
-    .into_owned()
-}
-
-fn parse_headers_block(raw: &str) -> (String, String, String, String, String) {
-    let mut subject = String::new();
-    let mut from = String::new();
-    let mut to = String::new();
-    let mut date = String::new();
-    let mut message_id = String::new();
-
-    for line in raw.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = decode_rfc2047(v.trim());
-            match key.as_str() {
-                "subject" => subject = val,
-                "from" => from = val,
-                "to" => to = val,
-                "date" => date = val,
-                "message-id" => message_id = val,
-                _ => {}
-            }
-        }
-    }
-    (subject, from, to, date, message_id)
-}
-
-fn strip_basic_html(raw: &str) -> String {
-    if !raw.contains('<') {
-        return raw.trim().to_string();
-    }
-    let no_script =
-        Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>")
-            .map(|re| re.replace_all(raw, " ").into_owned())
-            .unwrap_or_else(|_| raw.to_string());
-    // Strip inline formatting tags with empty string so split words (`<b>ver</b><b>ification</b>`)
-    // cannot evade security keyword matching; replace block/other tags with space.
-    let no_inline =
-        Regex::new(r"(?is)</?(?:b|strong|i|em|u|span|font|mark|small|sub|sup)\b[^>]*>")
-            .map(|re| re.replace_all(&no_script, "").into_owned())
-            .unwrap_or(no_script);
-    let no_tags = Regex::new(r"(?s)<[^>]+>")
-        .map(|re| re.replace_all(&no_inline, " ").into_owned())
-        .unwrap_or(no_inline);
-    // Decode quoted-printable soft line breaks and hex escapes before entity decoding.
-    let qp_decoded = decode_quoted_printable_best_effort(&no_tags);
-    qp_decoded
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn decode_quoted_printable_best_effort(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'=' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'\n' {
-                i += 2;
-                continue;
-            }
-            if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
-                i += 3;
-                continue;
-            }
-            if i + 2 < bytes.len() {
-                if let (Some(hi), Some(lo)) = (
-                    (bytes[i + 1] as char).to_digit(16),
-                    (bytes[i + 2] as char).to_digit(16),
-                ) {
-                    out.push(((hi << 4) | lo) as u8);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 /// Real bounded read-only IMAP probe (`LOGIN` + `EXAMINE` + `LOGOUT`).
 pub fn probe_imap_mailbox(spec: &ImapConnectionSpec) -> Result<ImapProbeResult, String> {
     let mut session = ImapSession::open(spec)?;
-    session.login(&spec.username, &spec.password)?;
     let count = session.examine(&spec.mailbox)?;
     session.logout();
     Ok(ImapProbeResult {
@@ -699,62 +644,23 @@ pub fn probe_imap_mailbox(spec: &ImapConnectionSpec) -> Result<ImapProbeResult, 
 /// Fetch recent messages read-only via `BODY.PEEK` and apply Muse-style OTP/reset security filtering.
 pub fn fetch_recent_imap_messages(spec: &ImapConnectionSpec) -> Result<ImapFetchResult, String> {
     let mut session = ImapSession::open(spec)?;
-    session.login(&spec.username, &spec.password)?;
     let total = session.examine(&spec.mailbox)?;
 
-    let mut messages = Vec::new();
-    let mut redacted_security_emails = 0usize;
-
-    if total > 0 {
-        let start = total.saturating_sub(spec.max_messages) + 1;
-        for seq in (start..=total).rev() {
-            let hdr_lines = session
-                .send_command(&format!(
-                    "FETCH {seq} (BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)])"
-                ))
-                .unwrap_or_default();
-            let hdr_raw = hdr_lines
-                .iter()
-                .skip(1)
-                .filter(|l| l.as_str() != ")")
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let (subject, from, to, date, message_id) = parse_headers_block(&hdr_raw);
-
-            let body_lines = session
-                .send_command(&format!(
-                    "FETCH {seq} (BODY.PEEK[TEXT]<0.{MAX_BODY_PEEK_BYTES}>)"
-                ))
-                .unwrap_or_default();
-            let raw_body = body_lines
-                .iter()
-                .skip(1)
-                .filter(|l| l.as_str() != ")")
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let clean_body = strip_basic_html(&raw_body);
-            let sanitized = sanitize_email_for_ai(&subject, &from, &clean_body);
-            let safe_subject = if sanitized.redacted {
-                redacted_security_emails += 1;
-                "[Redacted security email]".to_string()
-            } else {
-                subject
-            };
-            messages.push(ImapEmailMessage {
-                seq,
-                subject: safe_subject,
-                from,
-                to,
-                date,
-                message_id,
-                body: sanitized.body,
-                security_redacted: sanitized.redacted,
-                redaction_reason: sanitized.reason,
-            });
+    // A lost connection is an error: a shorter list would replace the good index with half of it.
+    let (mut messages, mut refused) = (Vec::new(), None);
+    // Asked for together, so that the wait for the server counts once and not per mail.
+    let asked = (1..=total).rev().take(spec.max_messages)
+        .map(|seq| Ok((seq, session.send(&format!("FETCH {seq} (BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>)"))?)))
+        .collect::<Result<Vec<_>, Fault>>()?;
+    for (seq, tag) in asked {
+        match session.answer(&tag) {
+            Ok((_, raw)) => messages.extend(raw.and_then(|raw| read_message(seq, raw))),
+            Err(Fault::Refused(reason)) => refused = Some(reason),
+            Err(lost) => return Err(lost.into()),
         }
     }
+    if let Some(reason) = refused.filter(|_| messages.is_empty()) { return Err(reason); }
+    let redacted_security_emails = messages.iter().filter(|m| m.security_redacted).count();
 
     session.logout();
     Ok(ImapFetchResult {

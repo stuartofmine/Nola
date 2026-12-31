@@ -949,7 +949,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
     };
     let save_source = |request, operation| {
-        reply_pair(request, save_data_source(&suite, &body, operation).unwrap_or_else(|error| (500, json!({"error": error}))));
+        let locale = reader_locale(&request);
+        reply_pair(request, save_data_source(&suite, &body, operation, locale).unwrap_or_else(|error| (500, json!({"error": error}))));
     };
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
@@ -4033,20 +4034,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if format == "data_source" {
                     let ds_id = action.str_or(&["url"], "").trim();
                     if !ds_id.is_empty() {
-                        let ds_kind = store.get_module_record::<Value>(nola_modules::data_sources::KIND_DATA_SOURCE, ds_id)
-                            .ok().flatten()
-                            .and_then(|r| r["kind"].as_str().map(|s| s.to_ascii_lowercase()))
-                            .unwrap_or_default();
-                        let is_remote_ds = matches!(ds_kind.as_str(), "http" | "rss" | "imap" | "url");
-                        if is_remote_ds && !network_allowed {
-                            effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh skipped: network access is disabled for this automation.]"));
-                        } else {
-                            let _ = nola_modules::source_access::set_conversation_override(&store, &conv_id, ds_id, &json!("enabled"));
-                            match nola_modules::data_sources::index_data_source(&store, ds_id) {
-                                Ok(chunks) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]")),
-                                Err(e) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh note: {e}]")),
-                            }
-                        }
+                        effective_prompt.push_str(&nola_modules::data_sources::refresh_for_automation(&store, &conv_id, ds_id, network_allowed));
                     }
                 }
                 match resolve_model_route(&cfg) {
@@ -4241,7 +4229,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let Ok(expected) = parse_query_str(query, "expected_revision").as_deref().map(str::parse::<u64>).transpose() else {
                 return reply(req, 400, &json!({"error": "invalid_argument"}));
             };
-            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id))
+            let locale = reader_locale(&req);
+            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id), locale)
                 .unwrap_or_else(|error| (500, json!({"error": error}))));
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {

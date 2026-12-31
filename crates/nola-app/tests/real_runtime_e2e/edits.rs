@@ -89,7 +89,7 @@ fn real_device_edit_replaces_turns_only_when_it_starts_e2e() {
     // A newer question makes that edit old. It is refused, and asking again works.
     device.ask("three", "And a museum?");
     let refused = device.refused("edit", "Plan the Porto trip");
-    assert!(refused.contains("went on"), "{refused}");
+    assert!(refused.contains("revision_conflict"), "{refused}");
     assert_eq!(device.shown().len(), 6);
     assert!(!device.started("edit"));
 

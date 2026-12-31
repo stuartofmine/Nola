@@ -2,6 +2,7 @@
 //! Attachment media decoding, document payload extraction, sensitive-path guards, and data-source probing.
 
 use crate::json_args::JsonValueExt;
+use crate::tui::i18n::TuiLocale;
 use std::path::Path;
 
 use chrono::Utc;
@@ -110,6 +111,7 @@ pub(super) fn save_data_source(
     suite: &ModulesSuite,
     body: &Value,
     operation: SourceWrite,
+    locale: TuiLocale,
 ) -> Result<(u16, Value), String> {
     use crate::daemon::domain::{finish_source_validation, mutate_source};
     use crate::web_api::normalize_data_source_record;
@@ -268,6 +270,7 @@ pub(super) fn save_data_source(
     let mut probe =
         test_data_source_connection_with_secret(&source, credential.as_ref().and_then(|(_, s)| s.as_deref()));
     let ok = probe["ok"] == true;
+    if !ok { probe["error"] = json!(crate::reasons::explain(probe.str_or(&["error"], ""), locale)); }
     let count = ["messageCount", "itemCount", "tableCount", "entryCount"]
         .iter()
         .find_map(|key| probe[*key].as_u64())

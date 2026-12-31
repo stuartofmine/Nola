@@ -13,7 +13,7 @@
 "editor.placeholder.sqlite" = "~/Documents/app.db";
 "editor.placeholder.git" = "~/Projects/my-repo";
 "editor.kind.imap" = "이메일 (Gmail / IMAP)";
-"editor.hint.imap" = "읽기 전용 IMAP(Gmail 앱 비밀번호, Outlook, iCloud, QQ, 163). 비밀번호는 암호화된 로컬 Vault에만 저장되며, OTP 인증 코드와 비밀번호 재설정 링크는 AI 전달 전에 자동 차단됩니다.";
+"editor.hint.imap" = "읽기 전용 IMAP(Gmail 앱 비밀번호, iCloud, QQ, 163). 비밀번호는 암호화된 로컬 Vault에만 저장되며, OTP 인증 코드와 비밀번호 재설정 링크는 AI 전달 전에 자동 차단됩니다.";
 "editor.placeholder.imap" = "imap.gmail.com:993";
 "editor.imap.presets" = "빠른 프리셋";
 "editor.imap.username" = "이메일 주소";

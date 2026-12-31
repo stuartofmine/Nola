@@ -1673,7 +1673,7 @@ fn scripted_200_round_long_task_cancel_resend_and_security_guards() {
             &lower_sid,
             nola_store::HistoryBoundary::Message("MSG-TURN-1"),
             "op-long-1",
-            json!({"conversation_id": lower_sid, "ok": true}),
+            json!({"conversation_id": lower_sid, "run_id": "op-long-1", "ok": true}),
         )
         .expect("an edit after a failed turn must succeed");
     assert_eq!(prepared["ok"], true);
