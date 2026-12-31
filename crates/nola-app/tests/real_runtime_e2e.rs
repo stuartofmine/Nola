@@ -4476,6 +4476,8 @@ fn real_server_handshake_and_model_profile_tombstone_resurrection_e2e() {
         .env("HOME", &home_dir)
         .env("XDG_CONFIG_HOME", home_dir.join(".config"))
         .env("XDG_DATA_HOME", home_dir.join(".local/share"))
+        // The server ends with the program that started it, which it knows by this pipe.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -4508,7 +4510,13 @@ fn real_server_handshake_and_model_profile_tombstone_resurrection_e2e() {
         .get(format!("{client_api}/agent/settings"))
         .bearer_auth(token)
         .send()
-        .expect("GET /api/mobile/agent/settings on live nola server");
+        .unwrap_or_else(|error| {
+            let ended = child.try_wait();
+            let _ = child.kill();
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said);
+            panic!("GET /api/mobile/agent/settings on live nola server: {error:?}; server {ended:?} said: {said}")
+        });
     assert_eq!(probe.status().as_u16(), 200);
 
     let _ = child.kill();
