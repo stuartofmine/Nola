@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.health.*
+import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.*
 import com.nola.ui.components.*
@@ -585,7 +586,7 @@ internal fun DataSourcesContent(
 
     if (showEditor) {
         DataSourceEditorDialog(
-            source = editingSource, validating = state.validatingSourceId != null, errorMessage = state.operationError,
+            source = editingSource, imapPresets = state.imapPresets, validating = state.validatingSourceId != null, errorMessage = state.operationError,
             onClearError = onClearError,
             onDismiss = { onClearError(); showEditor = false; editingSourceId = null },
             onDelete = editingSource?.let { src -> { onDelete(src.id); showEditor = false; editingSourceId = null } },
@@ -677,20 +678,12 @@ private fun CustomDataSourceRow(
     }
 }
 
-private data class ImapProviderPreset(val id: String, val label: String, val server: String, val mailbox: String = "INBOX")
-
-private val IMAP_PROVIDER_PRESETS = listOf(
-    ImapProviderPreset("gmail", "Gmail", "imap.gmail.com:993"),
-    ImapProviderPreset("outlook", "Outlook", "outlook.office365.com:993"),
-    ImapProviderPreset("icloud", "iCloud", "imap.mail.me.com:993"),
-    ImapProviderPreset("qq", "QQ", "imap.qq.com:993"),
-    ImapProviderPreset("163", "163", "imap.163.com:993"),
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DataSourceEditorDialog(
-    source: CustomDataSourceConfig?, validating: Boolean, errorMessage: String? = null,
+    source: CustomDataSourceConfig?,
+    imapPresets: List<AndroidApplicationRuntime.CoreDataSourcePreset>,
+    validating: Boolean, errorMessage: String? = null,
     onClearError: () -> Unit = {}, onDismiss: () -> Unit, onDelete: (() -> Unit)?,
     onTestAndSave: (CustomDataSourceConfig) -> Unit,
 ) {
@@ -763,14 +756,14 @@ private fun DataSourceEditorDialog(
                         )
                     }
                 }
-                if (kind == UnifiedDataSourceKind.Imap) {
+                if (kind == UnifiedDataSourceKind.Imap && imapPresets.isNotEmpty()) {
                     item {
                         EditorChipGroup(stringResource(R.string.data_sources_imap_presets_label)) {
-                            IMAP_PROVIDER_PRESETS.forEach { preset ->
+                            imapPresets.forEach { preset ->
                                 NolaChoiceFilterChip(
-                                    location.trim().equals(preset.server, ignoreCase = true),
-                                    { if (name.isBlank()) name = preset.label; location = preset.server; imapMailbox = preset.mailbox; clearErr() },
-                                    { Text(preset.label) }, Modifier.testTag("data.sources.editor.imap.preset.${preset.id}"), enabled = !validating,
+                                    location.trim().equals(preset.host, ignoreCase = true),
+                                    { if (name.isBlank()) name = preset.name; location = preset.host; imapMailbox = preset.mailbox; clearErr() },
+                                    { Text(preset.name) }, Modifier.testTag("data.sources.editor.imap.preset.${preset.id}"), enabled = !validating,
                                 )
                             }
                         }

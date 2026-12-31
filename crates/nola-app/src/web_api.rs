@@ -68,7 +68,22 @@ pub(crate) fn ensure_source_store_epoch(store: &Store) -> String {
     persistent_id(store, "source_store_epoch", false).unwrap_or_else(invalid_source)
 }
 
-pub(crate) fn session_revision(meta: &Value) -> i64 { meta.i64_any(&["revision"]).unwrap_or(1).max(1) }
+/// A read pinned by a remote client must never switch to another host or
+/// store, including between consecutive ranges of the same document.
+pub(crate) fn check_expected_source(store: &Store, args: &Value) -> Result<(), &'static str> {
+    for (field, key, mismatch) in [
+        ("expected_host_id", "host_id", "host_identity_mismatch"),
+        ("expected_source_store_epoch", "source_store_epoch", "source_store_epoch_mismatch"),
+    ] {
+        let Some(expected) = args.get(field) else { continue };
+        let current = store.get_kv(key).map_err(|_| "storage_error")?;
+        let id = current.as_ref().and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        if id.is_none() || id != expected.as_str() { return Err(mismatch); }
+    }
+    Ok(())
+}
+
+pub(crate) use nola_types::session_revision;
 
 pub fn session_meta_key(id: &str) -> String { format!("conv_meta:{id}") }
 
@@ -672,27 +687,6 @@ pub(crate) fn conversation_preview_text(store: &Store, id: &str) -> Option<Strin
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty())
 }
 
-pub(crate) fn session_display_title(
-    s: &Session, meta: &Value, bot: &BotIdentity, has_user_messages: bool,
-    first_title: impl FnOnce() -> Option<String>,
-) -> String {
-    let manual = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
-    let is_bot_default = meta.str_any(&["titleSource"]) == Some("bot_default");
-    let bot_title = is_bot_default || (bot.id.is_some() && bot.name.as_deref().is_some_and(|name| {
-        !name.trim().is_empty() && s.title.trim().eq_ignore_ascii_case(name.trim())
-    }));
-    if !manual && bot_title {
-        if has_user_messages {
-            if let Some(topic) = first_title().filter(|title| !title.trim().is_empty()) {
-                return topic;
-            }
-        } else if let Some(live_name) = bot.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            return live_name.to_owned();
-        }
-    }
-    s.title.clone()
-}
-
 pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
     session_header_json_inner(store, s, None, None, None, None, None, None, None, None)
 }
@@ -782,10 +776,8 @@ fn session_header_json_inner(
             preloaded_head.flatten()?["history_preview"].as_str().map(ToOwned::to_owned)
         }).unwrap_or_default();
 
-    let display_title = session_display_title(s, meta, bot, last_user_ms.is_some(), || {
-        store.first_user_value(&s.id, |_, payload| {
-            Some(nola_engine::conversation_title::message_title(payload))
-        }).ok().flatten().flatten()
+    let display_title = bot.display_title(s, meta, last_user_ms.is_some(), || {
+        store.first_user_value(&s.id, nola_engine::conversation_title::first_caption).ok().flatten()
     });
     let mut out = json!({
         "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": shelf.pinned, "isArchived": shelf.archived,
@@ -1126,6 +1118,15 @@ fn project_events(
                     "attachments": ev.payload.get("attachments").cloned().unwrap_or_else(|| json!([])),
                     "createdAtMs": ev.created_at_ms
                 });
+                // Project the URL for this owner only. The event stores a stable
+                // resource reference and never embeds the host or its credentials.
+                if let Some(files) = entry["attachments"].as_array_mut() {
+                    for file in files {
+                        if let Some(id) = file["resourceId"].as_str().filter(|id| nola_types::is_question_resource_id(id)) {
+                            file["url"] = json!(crate::conversation_resources::preview_url(conversation_id, id));
+                        }
+                    }
+                }
                 if let Some(payload) = ev.payload["attachment_payload"].as_str() { entry["attachment_payload"] = json!(payload); }
                 if let Some(run_id) = ev.payload.str_non_empty(&["run_id"]) { entry["run_id"] = json!(run_id); }
                 for key in ["expertMentions", "parts"] {

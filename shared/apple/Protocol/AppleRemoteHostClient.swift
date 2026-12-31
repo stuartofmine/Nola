@@ -135,9 +135,9 @@ actor AppleHostReadGate {
     }
 
     private enum State {
-        case probing(UUID, [AsyncStream<Void>.Continuation])
+        case probing(UUID, retry: Bool, [AsyncStream<Void>.Continuation])
         case ready(UUID, ContinuousClock.Instant)
-        case offline(URLError.Code, ContinuousClock.Instant)
+        case offline(UUID, URLError.Code, ContinuousClock.Instant)
     }
 
     private var origins: [Origin: State] = [:]
@@ -173,28 +173,32 @@ actor AppleHostReadGate {
 
     private func acquire(_ origin: Origin, retry: Bool) async throws -> UUID {
         var mayRetry = retry
+        var waitedFor: UUID?
         while true {
             try Task.checkCancellation()
             let now = clock.now
             switch origins[origin] {
             case let .ready(ticket, until) where now < until:
                 return ticket
-            case let .offline(code, until) where now < until && !mayRetry:
+            case let .offline(failed, code, until) where now < until && (!mayRetry || (waitedFor != nil && waitedFor != failed)):
                 throw URLError(code)
-            case let .probing(ticket, waiters):
+            case let .probing(ticket, isRetry, waiters):
                 let (stream, signal) = AsyncStream<Void>.makeStream()
-                origins[origin] = .probing(ticket, waiters + [signal])
-                mayRetry = false
+                origins[origin] = .probing(ticket, retry: isRetry, waiters + [signal])
+                // Only the failed probe we joined can grant a retry. Another
+                // waiter may finish that retry before this task even resumes.
+                mayRetry = mayRetry && !isRetry && waitedFor == nil
+                waitedFor = ticket
                 for await _ in stream {}
             default:
                 origins = origins.filter { _, state in
                     switch state {
                     case .probing: return true
-                    case .offline(_, let until), .ready(_, let until): return now < until
+                    case .offline(_, _, let until), .ready(_, let until): return now < until
                     }
                 }
                 let ticket = UUID()
-                origins[origin] = .probing(ticket, [])
+                origins[origin] = .probing(ticket, retry: retry, [])
                 return ticket
             }
         }
@@ -203,17 +207,17 @@ actor AppleHostReadGate {
     private func finish(_ origin: Origin, ticket: UUID, error: Error?) {
         let offline = error.flatMap(Self.offlineCode)
         switch origins[origin] {
-        case let .probing(active, waiters) where active == ticket:
+        case let .probing(active, _, waiters) where active == ticket:
             defer { for signal in waiters { signal.finish() } }
             if let offline {
-                origins[origin] = .offline(offline, clock.now + .seconds(30))
+                origins[origin] = .offline(ticket, offline, clock.now + .seconds(30))
             } else if error == nil {
                 origins[origin] = .ready(ticket, clock.now + .seconds(30))
             } else {
                 origins[origin] = nil
             }
         case let .ready(active, _) where active == ticket:
-            if let offline { origins[origin] = .offline(offline, clock.now + .seconds(30)) }
+            if let offline { origins[origin] = .offline(ticket, offline, clock.now + .seconds(30)) }
         default:
             break
         }
@@ -261,9 +265,9 @@ nonisolated enum AppleConversationQueue: Sendable {
                 try runtime.conversationRuntimeSnapshot(conversationID: id).queuedMessages
             }.value
         case .remote(let endpoint):
-            return try await AppleHostReadGate.read(from: endpoint.baseURL, retry: retry) {
-                try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(endpoint: endpoint, conversationID: id).queuedMessages
-            }
+            return try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(
+                endpoint: endpoint, conversationID: id, retry: retry
+            ).queuedMessages
         case .unavailable: throw AppleRemoteHostClientError.invalidURL
         }
     }
@@ -726,14 +730,14 @@ nonisolated enum AppleRemoteHostAPI {
 
     static func fetchExecutionBackendsUsage<Backend: Decodable>(endpoint: AppleRemoteHostEndpoint, backendID: String? = nil, refresh: Bool = false, timeout: TimeInterval = 25) async throws -> [Backend] {
         let url = AppleRemoteHostRuntimeURL.executionBackendsUsage(base: endpoint.url(path: "execution-backends/usage", useMobilePrefix: false), backendID: backendID, refresh: refresh)
-        return try await AppleHostReadGate.read(from: url, retry: refresh, automatic: !refresh) {
+        return try await AppleHostReadGate.read(from: url, retry: refresh) {
             try await AppleRemoteHostHTTP.sendDecodable(ExecutionBackendsUsageResponse<Backend>.self, endpoint: endpoint, url: url, timeout: timeout).backends
         }
     }
 
-    static func fetchConversationRuntimeSnapshot(endpoint: AppleRemoteHostEndpoint, conversationID: String, timeout: TimeInterval = 20) async throws -> AppleConversationRuntimeSnapshot {
+    static func fetchConversationRuntimeSnapshot(endpoint: AppleRemoteHostEndpoint, conversationID: String, timeout: TimeInterval = 20, retry: Bool = false) async throws -> AppleConversationRuntimeSnapshot {
         guard let url = AppleRemoteHostRuntimeURL.conversationEndpoint(base: endpoint.url(path: "chat/conversations", useMobilePrefix: false), conversationID: conversationID, endpoint: "runtime-snapshot") else { throw AppleRemoteHostClientError.invalidURL }
-        return try await AppleHostReadGate.read(from: url) {
+        return try await AppleHostReadGate.read(from: url, retry: retry) {
             try await AppleRemoteHostHTTP.sendDecodable(AppleConversationRuntimeSnapshot.self, endpoint: endpoint, url: url, timeout: timeout)
         }
     }
@@ -808,9 +812,9 @@ nonisolated enum AppleRemoteHostAPI {
         return url
     }
 
-    static func fetchSettingsObject(endpoint: AppleRemoteHostEndpoint, modelsOnly: Bool = false, view: String? = nil, timeout: TimeInterval = 20) async throws -> [String: Any] {
+    static func fetchSettingsObject(endpoint: AppleRemoteHostEndpoint, modelsOnly: Bool = false, view: String? = nil, timeout: TimeInterval = 20, retry: Bool = false) async throws -> [String: Any] {
         let url = AppleRemoteHostURL.hostSettingsURL(baseURL: endpoint.baseURL, useMobilePrefix: endpoint.useMobilePrefix, modelsOnly: modelsOnly, view: view)
-        return try await AppleHostReadGate.read(from: url) {
+        return try await AppleHostReadGate.read(from: url, retry: retry) {
             try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: url, timeout: timeout, mobileCryptoHeader: false)
         }
     }

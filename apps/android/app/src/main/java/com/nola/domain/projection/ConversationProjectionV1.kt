@@ -31,6 +31,8 @@ data class ConversationProjectionV1(
         val parts: List<Part>,
         val replyAttribution: ReplyAttribution? = null,
         val attachmentPayload: String? = null,
+        // Keep the original order and document text, including entries without a projected part.
+        val attachmentRecords: List<JsonObject> = emptyList(),
     )
 
     enum class Role { User, Assistant, System }
@@ -223,6 +225,8 @@ object ConversationProjectionV1Decoder {
             state = decodeMessageState(obj.requiredString("state")), revision = obj.requiredLong("revision"),
             createdAtMs = obj.requiredLong("created_at_ms"), parts = obj.requiredArray("parts").map { decodePart(it, messageId) },
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(obj), attachmentPayload = obj.optionalString("attachment_payload"),
+            attachmentRecords = if (obj["role"] == JsonPrimitive("user"))
+                (obj["attachments"] as? JsonArray).orEmpty().map { it.jsonObject } else emptyList(),
         )
     }
 

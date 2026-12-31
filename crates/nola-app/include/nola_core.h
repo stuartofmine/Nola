@@ -153,6 +153,7 @@ char *nola_core_remote_host_stream_poll(NolaCoreRemoteHostStream *stream, uint32
 void nola_core_remote_host_stream_cancel(NolaCoreRemoteHostStream *stream);
 void nola_core_remote_host_stream_free(NolaCoreRemoteHostStream *stream);
 char *nola_core_lan_discover_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_parse_connection_input_json(const uint8_t *raw_ptr, size_t raw_len);
 char *nola_core_automation_plan_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_approval_words_json(const uint8_t *json_ptr, size_t json_len);
 

@@ -57,9 +57,25 @@ nonisolated struct AppleBotText: Sendable {
 
 nonisolated struct AppleWorkerText: Sendable {
     private let text: AppleSharedText
-    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.workerPairing) }
+    private let locale: Locale
+    init(_ locale: Locale) {
+        self.locale = locale
+        text = AppleSharedText(locale, catalog: AppleSharedText.workerPairing)
+    }
     func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String {
-        text.value("verifyRuntime." + name, values)
+        let message = text.value("verifyRuntime." + name, values)
+        let role: String
+        switch name {
+        case "pairGuideMac", "pairGuideWindows": role = "connections.worker.roleWorkerTitle"
+        case "workerIntro": role = "connections.worker.roleHostTitle"
+        default: return message
+        }
+        let relay = AppleRelayText(locale)
+        let path = text.value("verifyRuntime.pairingPath", [
+            "0": "Nola", "1": relay("connections.tabTitle"),
+            "2": relay("connections.nav.workerPairing"), "3": relay(role)
+        ])
+        return message.replacingOccurrences(of: "{0}", with: path)
     }
 
     func taskTitle(_ assignment: AppleTaskAssignment?, check: Int?) -> String? {

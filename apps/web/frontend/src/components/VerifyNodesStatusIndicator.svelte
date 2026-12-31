@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { connectionHref } from '../lib/connectionRoutes';
     import { tick } from 'svelte';
     import { isLoopbackHostname } from '../lib/login';
     import { isRelayTransportActive } from '../lib/relayTransport';
@@ -45,7 +46,7 @@
         open = false;
         const target = tasks
             ? `/workspace-review?conversation=${encodeURIComponent(conversationId ?? '')}&verify=1`
-            : '/connections?section=sharing&target=worker';
+            : connectionHref('workerPairing');
         window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, { detail: target, cancelable: true }));
     }
 

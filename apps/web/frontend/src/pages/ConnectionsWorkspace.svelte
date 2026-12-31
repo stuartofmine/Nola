@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { connectionHref, connectionSection, requestedConnection, windowsDesktop as desktop, withConnectionRoute, type ConnectionRoute } from '../lib/connectionRoutes';
     import { onDestroy, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { api as request } from '../lib/api';
@@ -23,30 +24,23 @@
 
     const api = workspacePageApi(request);
     const page = workspacePageLocation();
-    const desktop = typeof window !== 'undefined' &&
-        (window as Window & {NolaDesktop?: {platform?: string}}).NolaDesktop?.platform === 'windows';
     const phone = $derived(!page.key && (innerWidth.current ?? window.innerWidth) <= 760);
     const url = $derived(page.read());
     const hostOrigin = hostWebAddress(window.location.origin);
     const canShareAddress = hostOrigin && !isLoopbackHostname(hostOrigin.hostname) &&
         !['0.0.0.0', '[::]'].includes(hostOrigin.hostname);
-    type Section = 'sharing' | 'remoteHost' | 'workerPairing';
-    // Preserve direct links from task views and older desktop builds while presenting
-    // a clean 2-tab mental model (`sharing` vs `remoteHost`).
-    const section = $derived.by((): Section => {
-        const requested = url.searchParams.get('section');
-        if (desktop && url.searchParams.get('mode') === 'asWorker' && (requested === 'workerPairing' || requested === 'remoteHost')) {
-            return 'remoteHost';
-        }
-        if (requested === 'workerPairing' || requested !== 'remoteHost' && url.searchParams.get('target') === 'worker') return 'workerPairing';
-        if (requested === 'remoteHost' || viaRelay || session && !session.authenticated ||
-            !requested && phone && session && !session.localTrust) return 'remoteHost';
-        return 'sharing';
+    const remoteNext = encodeURIComponent(connectionHref('remoteHost'));
+    const route = $derived.by((): ConnectionRoute => {
+        const requested = requestedConnection(url.searchParams);
+        if (requested === 'workerPairing' || requested === 'asWorker') return requested;
+        if (viaRelay || (session && !session.authenticated) ||
+            (!requested && phone && session && !session.localTrust)) return 'remoteHost';
+        return requested ?? 'sharing';
     });
-    const topSection = $derived<'sharing' | 'remoteHost'>(section === 'remoteHost' ? 'remoteHost' : 'sharing');
-    const worker = $derived(section === 'workerPairing');
-    const asWorker = $derived(topSection === 'remoteHost' && desktop && url.searchParams.get('mode') === 'asWorker');
-    const sharing = $derived(topSection === 'sharing');
+    const section = $derived(connectionSection(route));
+    const pairingHost = $derived(route === 'workerPairing');
+    const asWorker = $derived(route === 'asWorker');
+    const needsHostStatus = $derived(route === 'sharing' || pairingHost);
     let hostAddress = $state('');
     let checkAddress = $state(false);
     let blockedAddress = $state('');
@@ -87,9 +81,23 @@
     const directions = [
         {key: 'sharing', label: 'shareHost', short: 'mobileShort', icon: 'in'},
         {key: 'remoteHost', label: 'remoteHost', short: 'remoteShort', icon: 'out'},
+        {key: 'workerPairing', label: 'workerPairing', short: 'workerShort', icon: 'tasks'},
     ] as const;
     let pendingAccountNonce = $state('');
-    let accountLinked = $state(false);
+    let pendingPortalOrigin = $state('');
+    const accountLinked = $derived(!!status?.account?.linked);
+    const accountLabel = $derived((status?.account?.account_label ?? '').trim());
+    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
+    const accountPortalUrl = $derived(status?.account?.portal_url || '');
+    const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
+
+    function formatTrafficBytes(bytes: number): string {
+        const value = Math.max(0, Number(bytes) || 0);
+        if (value >= 1_000_000_000) return (value / 1_000_000_000).toFixed(2) + ' GB';
+        if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + ' MB';
+        if (value >= 1_000) return (value / 1_000).toFixed(1) + ' KB';
+        return Math.round(value) + ' B';
+    }
     const platforms: WorkerOS[] = ['windows', 'macos', 'linux'];
     const hostCommand = 'nola server --host 0.0.0.0 --port 5001';
     let confirmation = $state<ConfirmationHandle>();
@@ -101,15 +109,10 @@
     let root: HTMLDivElement;
     let navHeight = $state(0);
 
-    async function select(key: Section, receive = false) {
-        const changed = section !== key || asWorker !== receive;
-        const next = new URL(url);
-        next.searchParams.set('section', receive ? 'remoteHost' : key);
-        next.searchParams.delete('target');
-        if (receive) next.searchParams.set('mode', 'asWorker');
-        else next.searchParams.delete('mode');
+    async function select(next: ConnectionRoute) {
+        const changed = route !== next;
         copied = copyError = '';
-        page.replace(next);
+        page.replace(withConnectionRoute(url, next));
         // Start a newly selected role at its explanation. Polling for a receipt
         // must leave the reader's place and any in-progress form edits alone.
         if (!changed) return;
@@ -166,7 +169,7 @@
         try {
             const result = await api('/api/web/logout', {method: 'POST', body: '{}'});
             if (!logoutConfirmed(result)) throw new Error();
-            if (alive) window.location.assign('/login?logged_out=1&next=%2Fconnections%3Fsection%3DremoteHost');
+            if (alive) window.location.assign('/login?logged_out=1&next=' + remoteNext);
         } catch {
             if (alive) sessionError = 'settings.logoutError';
         } finally {
@@ -212,8 +215,8 @@
     const manageable = $derived(!!session?.authenticated && !viaRelay);
     const showComputerChats = $derived(session?.authenticated && !sessionError && (!manageable || section === 'remoteHost')
         && (viaRelay || isHandoffClient(innerWidth.current ?? window.innerWidth)));
-    const shownDevices = $derived(devices.filter(d => d.role === (worker ? 'worker' : 'mobile')));
-    const hasRecords = $derived(shownDevices.length || worker && pairings?.length);
+    const shownDevices = $derived(devices.filter(d => d.role === (pairingHost ? 'worker' : 'mobile')));
+    const hasRecords = $derived(shownDevices.length || pairingHost && pairings?.length);
     // A successful enrollment is scoped to the exact invitation. A new poll
     // can remove it, even when another window performed the revocation.
     const mobileDone = $derived(relayReady && mobileResult && mobileResult !== 'expired'
@@ -237,8 +240,8 @@
         return relayInvitePhase(relayFailed ? undefined : status, relayDevice(id, role));
     }
 
-    function officialRelay(host: string) {
-        return DEFAULT_PUBLIC_RELAYS.includes(host);
+    function isStatusOfficial(value: RelayStatus): boolean {
+        return value.using_official_relays ?? value.relays.every(host => DEFAULT_PUBLIC_RELAYS.includes(host));
     }
 
     function applyRelayStatus(next: RelayStatus) {
@@ -272,7 +275,7 @@
     }
 
     function updateRelayDraft(value: RelayStatus) {
-        custom = value.relays.some(host => !officialRelay(host));
+        custom = !isStatusOfficial(value);
         customRelays = custom ? value.relays.join(', ') : '';
     }
 
@@ -299,8 +302,8 @@
     }
 
     $effect(() => {
-        if (!page.active() || !sharing || !manageable) return;
-        const includeLan = worker || !!computer?.lan;
+        if (!page.active() || !needsHostStatus || !manageable) return;
+        const includeLan = pairingHost || !!computer?.lan;
         poll = pollWhileVisible({
             read: signal => Promise.allSettled([
                 api<RelayStatus>('/api/relay/status', {cache: 'no-store', signal}).then(relaySnapshot),
@@ -330,11 +333,11 @@
     });
 
     $effect(() => {
-        if (!isWaiting || !page.active() || !sharing) return;
+        if (!isWaiting || !page.active() || !needsHostStatus) return;
         // Only the visible LAN code counts down in seconds. Do not tick the
         // seven-day phone invitation on every frame of an unrelated screen.
         const nextExpiry = Math.min(mobile?.expires ?? Infinity, computer?.expires ?? Infinity);
-        const maxWait = worker && computer?.lan ? 1000 : 2_147_483_647;
+        const maxWait = pairingHost && computer?.lan ? 1000 : 2_147_483_647;
         // Read now reactively for the one-second code timer. A hidden page
         // may resume much later than the last snapshot.
         const delay = nextExpiry - Math.max(now, Date.now());
@@ -342,18 +345,53 @@
         return () => clearTimeout(timer);
     });
 
+    async function completeAccountLink(nonce?: string, label?: string) {
+        if (!manageable || !page.active()) return;
+        try {
+            const payload: Record<string, string> = {};
+            if (nonce) payload.nonce = nonce;
+            if (label) payload.account_label = label;
+            const next = relaySnapshot(await api<RelayStatus>('/api/relay/account-link/complete', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+                cache: 'no-store',
+            }));
+            if (alive) {
+                applyRelayStatus(next);
+                notice = 'settings.connections.share.accountLinked';
+                pendingAccountNonce = '';
+            }
+        } catch {
+            if (alive) void poll?.refresh(true);
+        }
+    }
+
     function handleAccountCallback(event: Event) {
         const raw = (event as CustomEvent<string>).detail ?? '';
         if (!raw.startsWith('nola-account://')) return;
         if (raw.startsWith('nola-account://linked/')) {
-            const nonce = raw.slice('nola-account://linked/'.length).split(/[?#]/)[0];
+            const rest = raw.slice('nola-account://linked/'.length);
+            const [noncePart, queryPart = ''] = rest.split('?');
+            const nonce = noncePart.split('#')[0];
+            const label = new URLSearchParams(queryPart.split('#')[0]).get('label') ?? '';
             if (!pendingAccountNonce || nonce === pendingAccountNonce) {
-                accountLinked = true;
-                pendingAccountNonce = '';
-                notice = 'settings.connections.share.accountLinked';
-                void poll?.refresh(true);
+                void completeAccountLink(nonce || pendingAccountNonce, label);
             }
         } else if (raw.startsWith('nola-account://cancel/')) {
+            pendingAccountNonce = '';
+        }
+    }
+
+    function handleAccountPostMessage(event: MessageEvent) {
+        if (!accountPortalOrigin || event.origin !== accountPortalOrigin) return;
+        const data = event.data as {type?: string; ok?: boolean; nonce?: string; accountLabel?: string} | null;
+        if (!data || data.type !== 'nola:account-linked') return;
+        if (data.ok) {
+            const nonce = data.nonce || pendingAccountNonce;
+            if (!pendingAccountNonce || !data.nonce || data.nonce === pendingAccountNonce) {
+                void completeAccountLink(nonce, data.accountLabel ?? '');
+            }
+        } else {
             pendingAccountNonce = '';
         }
     }
@@ -361,14 +399,21 @@
     $effect(() => {
         if (typeof window === 'undefined') return;
         window.addEventListener('nola:account-callback', handleAccountCallback);
+        window.addEventListener('message', handleAccountPostMessage);
         if (url.searchParams.get('account_linked') === '1') {
-            accountLinked = true;
-            notice = 'settings.connections.share.accountLinked';
+            const nonce = url.searchParams.get('account_nonce') ?? '';
+            const label = url.searchParams.get('account_label') ?? '';
             const cleaned = new URL(url);
             cleaned.searchParams.delete('account_linked');
+            cleaned.searchParams.delete('account_nonce');
+            cleaned.searchParams.delete('account_label');
             page.replace(cleaned);
+            void completeAccountLink(nonce || undefined, label || undefined);
         }
-        return () => window.removeEventListener('nola:account-callback', handleAccountCallback);
+        return () => {
+            window.removeEventListener('nola:account-callback', handleAccountCallback);
+            window.removeEventListener('message', handleAccountPostMessage);
+        };
     });
 
     function linkAccount() {
@@ -380,13 +425,17 @@
         const popup = desktop ? null : window.open('about:blank', 'nola_account_link', 'popup=yes,width=500,height=740');
         void change('account', async () => {
             try {
-                const {proof} = await api<{proof: string}>('/api/relay/account-link', {method: 'POST', body: '{}', cache: 'no-store'});
-                if (!proof.startsWith(room + '.') || !alive || room !== status?.room_id) throw new Error();
-                const parts = proof.split('.');
-                pendingAccountNonce = parts[2] ?? '';
                 const mode = desktop ? 'mac' : (popup ? 'web' : 'tab');
-                const ret = !desktop ? '?ret=' + encodeURIComponent(window.location.origin + '/connections?account_linked=1') : '';
-                const target = 'https://account.nola.top/' + ret + '#' + mode + '=' + encodeURIComponent(proof);
+                const returnUrl = !desktop ? window.location.origin + '/connections?account_linked=1' : undefined;
+                const result = await api<{proof: string; nonce?: string; portal_origin?: string; authorize_url?: string}>(
+                    '/api/relay/account-link',
+                    {method: 'POST', body: JSON.stringify({mode, ...(returnUrl ? {return_url: returnUrl} : {})}), cache: 'no-store'},
+                );
+                if (!result.proof.startsWith(room + '.') || !alive || room !== status?.room_id) throw new Error();
+                pendingAccountNonce = result.nonce ?? (result.proof.split('.')[2] ?? '');
+                if (result.portal_origin) pendingPortalOrigin = result.portal_origin;
+                const target = result.authorize_url;
+                if (!target) throw new Error();
                 if (popup) {
                     popup.location.replace(target);
                     const watch = setInterval(() => {
@@ -531,9 +580,98 @@
     </details>
 {/snippet}
 
+{#snippet stepStrip(keys: string[])}
+    <ol class="step-strip">
+        {#each keys as key, i (key)}
+            <li>
+                <span class="step-num" aria-hidden="true">{i + 1}</span>
+                <span>{t($locale, 'settings.connections.steps.' + key)}</span>
+            </li>
+        {/each}
+    </ol>
+{/snippet}
+
+{#snippet relayAccountAndTrafficStrip()}
+    {#if status && !relayFailed}
+        {@const traffic = status.traffic}
+        {@const usedBytes = traffic?.today_total_bytes ?? 0}
+        {@const txBytes = traffic?.today_tx_bytes ?? 0}
+        {@const rxBytes = traffic?.today_rx_bytes ?? 0}
+        {@const limitBytes = Math.max(1, traffic?.official_daily_limit_bytes ?? 100_000_000)}
+        {@const pct = Math.min(100, (traffic?.usage_ratio ?? (usedBytes / limitBytes)) * 100)}
+        {@const severity = traffic?.severity ?? 'normal'}
+        {@const canLinkLocal = manageable && usingOfficialRelays
+            && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
+        <div class="account-traffic-box stack" data-testid="relay-account-strip">
+            <div class="row account-row">
+                <div class="account-identity">
+                    <span class="status-dot" class:online={usingOfficialRelays && accountLinked}
+                        class:warn={usingOfficialRelays && !accountLinked} aria-hidden="true"></span>
+                    <strong>
+                        {t($locale, !usingOfficialRelays
+                            ? 'settings.connections.share.account.customRelay'
+                            : accountLinked
+                                ? 'settings.connections.share.account.loggedIn'
+                                : 'settings.connections.share.account.notLoggedIn')}
+                    </strong>
+                    {#if usingOfficialRelays && accountLinked && accountLabel}
+                        <span class="account-email" dir="auto">· {accountLabel}</span>
+                    {/if}
+                </div>
+                {#if usingOfficialRelays}
+                    {#if accountLinked && accountPortalUrl}
+                        <a class="button compact-btn" href={accountPortalUrl} target="_blank" rel="noopener noreferrer"
+                            data-testid="manage-relay-account">
+                            {t($locale, 'settings.connections.share.account.manage')}
+                        </a>
+                    {:else if canLinkLocal}
+                        <button type="button" class="compact-btn" disabled={!!busy} onclick={linkAccount}
+                            data-testid="link-relay-account">
+                            {t($locale, 'settings.connections.share.linkAccount')}
+                        </button>
+                    {/if}
+                {/if}
+            </div>
+            <div class="traffic-meter" data-testid="relay-traffic">
+                <div class="traffic-head">
+                    <span>{t($locale, 'settings.connections.share.traffic.title')}</span>
+                    <strong class="traffic-value">
+                        {usingOfficialRelays
+                            ? t($locale, 'settings.connections.share.traffic.usedOfLimit', {
+                                used: formatTrafficBytes(usedBytes),
+                                limit: formatTrafficBytes(limitBytes),
+                            })
+                            : t($locale, 'settings.connections.share.traffic.usedOnly', {
+                                used: formatTrafficBytes(usedBytes),
+                            })}
+                    </strong>
+                </div>
+                {#if usingOfficialRelays}
+                    <div class="traffic-bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+                        <span class="traffic-bar-fill" class:warn={severity === 'warning'} class:danger={severity === 'critical'}
+                            style:width={usedBytes > 0 ? Math.max(2, pct) + '%' : '0%'}></span>
+                    </div>
+                {/if}
+                <div class="traffic-meta">
+                    <span>{t($locale, 'settings.connections.share.traffic.breakdown', {
+                        tx: formatTrafficBytes(txBytes),
+                        rx: formatTrafficBytes(rxBytes),
+                    })}</span>
+                    <span>{t($locale, 'settings.connections.share.traffic.note')}</span>
+                </div>
+            </div>
+        </div>
+    {/if}
+{/snippet}
+
 {#snippet mobilePanel()}
     <section class="card stack" data-testid="mobile-invite">
-        <h2>{t($locale, 'settings.connections.share.mobile.webTitle')}</h2>
+        <div class="card-heading-row">
+            <h2>{t($locale, 'settings.connections.share.mobile.relayTitle')}</h2>
+            <span class="rec-badge">{t($locale, 'settings.connections.share.mobile.relayBadge')}</span>
+        </div>
+        <p class="card-subtitle">{t($locale, 'settings.connections.share.mobile.relayDesc')}</p>
+        {@render relayAccountAndTrafficStrip()}
         {#if mobile}
             {@const invite = mobile}
             {@const phase = relayPhase(invite.id, 'mobile')}
@@ -576,8 +714,9 @@
                 </div>
             </div>
         {:else}
+            {@render stepStrip(['mobile1', 'mobile2', 'mobile3'])}
             {#if mobileDone || mobileResult === 'expired'}
-                <p role="status" class:success={!!mobileDone}>{t($locale, mobileDone
+                <p role="status">{t($locale, mobileDone
                     ? 'settings.connections.share.mobile.done' : 'settings.connections.share.expired')}</p>
             {/if}
             <p>{t($locale, 'settings.connections.share.mobile.before')}</p>
@@ -588,29 +727,33 @@
                     : mobileDone ? 'settings.connections.share.mobile.another' : 'settings.relay.pairMobile')}
             </button>
         {/if}
-        {#if !desktop}
-            <details class="command direct" data-testid="mobile-direct">
-                <summary>{t($locale, 'settings.connections.share.mobile.lanTitle')}</summary>
-                <div class="stack">
-                    <p>{t($locale, 'settings.connections.share.mobile.lanManual')}</p>
-                    {#if canShareAddress && hostOrigin}
-                        <p>{t($locale, 'settings.connections.share.mobile.lanToken')}</p>
-                        <div class="row">
-                            <code>{hostOrigin.origin}</code>
-                            {@render copyButton(hostOrigin.origin, 'mobile-address', 'shell.markdown.copy')}
-                        </div>
-                    {:else}
-                        <p>{t($locale, 'settings.connections.share.mobile.localOnly')}</p>
-                    {/if}
-                </div>
-            </details>
-        {/if}
     </section>
+    {#if !desktop}
+        <section class="card stack direct-peer" data-testid="mobile-direct">
+            <div class="card-heading-row">
+                <h2>{t($locale, 'settings.connections.share.mobile.lanPeerTitle')}</h2>
+                <span class="lan-badge">{t($locale, 'settings.connections.share.mobile.lanPeerBadge')}</span>
+            </div>
+            <p class="card-subtitle">{t($locale, 'settings.connections.share.mobile.lanPeerDesc')}</p>
+            {#if canShareAddress && hostOrigin}
+                {@render stepStrip(['lan1', 'lan2', 'lan3'])}
+                <p>{t($locale, 'settings.connections.share.mobile.lanManual')}</p>
+                <div class="row">
+                    <code>{hostOrigin.origin}</code>
+                    {@render copyButton(hostOrigin.origin, 'mobile-address', 'shell.markdown.copy')}
+                </div>
+                <p class="card-subtitle">{t($locale, 'settings.connections.share.mobile.lanToken')}</p>
+            {:else}
+                <p>{t($locale, 'settings.connections.share.mobile.localOnly')}</p>
+            {/if}
+        </section>
+    {/if}
 {/snippet}
 
 {#snippet setupWorker()}
     <div class="stack">
         <h2>{t($locale, 'settings.connections.share.worker.step2Title')}</h2>
+        {@render stepStrip(['workerSend1', 'workerSend2', 'workerSend3'])}
         {#if pairedComputer || computerResult === 'expired'}
             <p role="status" class:success={!!pairedComputer}>
                 {pairedComputer ? t($locale, 'verifyRuntime.pairComplete', {name: pairedComputer})
@@ -822,20 +965,10 @@
                         {t($locale, 'settings.relay.saveServers')}
                     </button>
                 {/if}
-                {#if relay.relays.some(host => !officialRelay(host))}
+                {#if !isStatusOfficial(relay)}
                     <button type="button" onclick={() => configure({reset_relays: true})}>{t($locale, 'settings.relay.resetServers')}</button>
                 {/if}
             </fieldset>
-            {#if topSection === 'sharing' && manageable && !relayFailed && !custom && relay.relays.every(officialRelay)
-                && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
-                {#if accountLinked}
-                    <p role="status" class="success">{t($locale, 'settings.connections.share.accountLinked')}</p>
-                {:else}
-                    <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
-                        {t($locale, 'settings.connections.share.linkAccount')}
-                    </button>
-                {/if}
-            {/if}
             <div class="row room">
                 <span>{t($locale, 'settings.relay.roomId')}</span>
                 <code>{relay.room_id}</code>
@@ -881,44 +1014,22 @@
     </header>
 {/snippet}
 
-{#snippet sharePanel()}
-    <div class="share-role-grid" role="group" aria-label={t($locale, 'settings.connections.share.step1Title')}>
-        <button type="button" class="share-role-card" data-target="mobile" aria-pressed={!worker}
-            onclick={() => select('sharing')}>
-            <span class="role-card-head">
-                {@render directionIcon('phone')}
-                <strong>{t($locale, 'settings.connections.nav.webSender')}</strong>
-            </span>
-            <span class="role-card-desc">{t($locale, 'settings.connections.share.kind.mobileDesc')}</span>
-        </button>
-        <button type="button" class="share-role-card" data-section="workerPairing" data-target="worker" aria-pressed={worker}
-            onclick={() => select('workerPairing')}>
-            <span class="role-card-head">
-                {@render directionIcon('tasks')}
-                <strong>{t($locale, 'settings.connections.share.kind.workerTitle')}</strong>
-            </span>
-            <span class="role-card-desc">{t($locale, 'settings.connections.share.kind.workerDesc')}</span>
-        </button>
-    </div>
+{#snippet hostStatusAndRecords()}
     {#if notice === 'settings.connections.share.addressChanged'}
         <p class="warning" data-testid="address-changed" role="status">{t($locale, notice)}</p>
     {/if}
-    {#if relayFailed || worker && lanFailed}
+    {#if relayFailed || (pairingHost && lanFailed)}
         <div class="row error" role="alert">
             <div>
                 {#if relayFailed}<p>{t($locale, 'settings.relay.loadFailed')}</p>{/if}
-                {#if worker && lanFailed}<p>{t($locale, 'verifyRuntime.pairingsUnavailable')}</p>{/if}
+                {#if pairingHost && lanFailed}<p>{t($locale, 'verifyRuntime.pairingsUnavailable')}</p>{/if}
             </div>
             <button type="button" disabled={!!busy} onclick={() => poll?.refresh()}>{t($locale, 'shell.retry')}</button>
         </div>
     {/if}
-    {#if worker}
-        <section class="card" data-testid="computer-invite">
-            {#if computer}{@render finishWorker(computer)}{:else}{@render setupWorker()}{/if}
-        </section>
-    {:else}
-        {@render mobilePanel()}
-    {/if}
+{/snippet}
+
+{#snippet hostRecordsAndAdvanced()}
     {#if failure}
         <div class="error row" role="alert">
             <p>{t($locale, failure)}</p>
@@ -936,7 +1047,7 @@
                     {@render deviceRow('relay', device.device_id, title, device.bound, t($locale, 'settings.connections.share.relay'),
                         device.exp_sec * 1000 <= now)}
                 {/each}
-                {#each worker ? pairings ?? [] : [] as item (item.token_id)}
+                {#each pairingHost ? pairings ?? [] : [] as item (item.token_id)}
                     {@render deviceRow('lan', item.token_id, item.node_id, item.bound,
                         verifyOsName(item.os) + ' · ' + t($locale, 'settings.connections.share.lan'))}
                 {/each}
@@ -944,6 +1055,47 @@
         </section>
     {/if}
     {#if status}{@render advanced(status)}{/if}
+{/snippet}
+
+{#snippet sharePanel()}
+    {@render hostStatusAndRecords()}
+    {@render mobilePanel()}
+    {@render hostRecordsAndAdvanced()}
+{/snippet}
+
+{#snippet workerPanel()}
+    {#if desktop}
+        <div class="share-role-grid" role="group" aria-label={t($locale, 'settings.connections.nav.workerPairing')}>
+            <button type="button" class="share-role-card" data-worker-role="host" aria-pressed={pairingHost}
+                onclick={() => select('workerPairing')}>
+                <span class="role-card-top">
+                    {@render directionIcon('out')}
+                    <span class="role-pill">{t($locale, 'settings.connections.worker.roleHostBadge')}</span>
+                </span>
+                <strong class="role-card-title">{t($locale, 'settings.connections.worker.roleHostTitle')}</strong>
+                <span class="role-card-desc">{t($locale, 'settings.connections.worker.roleHostDesc')}</span>
+            </button>
+            <button type="button" class="share-role-card" data-worker-role="worker" aria-pressed={asWorker}
+                onclick={() => select('asWorker')}>
+                <span class="role-card-top">
+                    {@render directionIcon('in')}
+                    <span class="role-pill">{t($locale, 'settings.connections.worker.roleWorkerBadge')}</span>
+                </span>
+                <strong class="role-card-title">{t($locale, 'settings.connections.worker.roleWorkerTitle')}</strong>
+                <span class="role-card-desc">{t($locale, 'settings.connections.worker.roleWorkerDesc')}</span>
+            </button>
+        </div>
+    {/if}
+    {#if asWorker}
+        {@render stepStrip(['workerRecv1', 'workerRecv2', 'workerRecv3'])}
+        <DesktopWorker active={page.active()}/>
+    {:else}
+        {@render hostStatusAndRecords()}
+        <section class="card" data-testid="computer-invite">
+            {#if computer}{@render finishWorker(computer)}{:else}{@render setupWorker()}{/if}
+        </section>
+        {@render hostRecordsAndAdvanced()}
+    {/if}
 {/snippet}
 
 {#snippet remotePanel()}
@@ -1014,22 +1166,22 @@
                     {t($locale, 'settings.logout')}
                 </button>
             {:else if !session.authenticated}
-                <a class="button primary" href="/login?next=%2Fconnections%3Fsection%3DremoteHost">{t($locale, 'settings.signIn')}</a>
+                <a class="button primary" href="/login?next={remoteNext}">{t($locale, 'settings.signIn')}</a>
             {/if}
         </div>
     </section>
 {/snippet}
 
 <div class="connections-page" class:standalone={!page.key} bind:this={root}>
-    {#if manageable || !session && !viaRelay}
+    {#if manageable || (!session && !viaRelay)}
         <nav bind:offsetHeight={navHeight} aria-label={t($locale, 'settings.connections.tabTitle')}>
-            <div class="tabs" class:connection-subnav={phone} use:slideTabs={topSection}
-                style:--active-section={directions.findIndex(item => item.key === topSection)}
+            <div class="tabs" class:connection-subnav={phone} use:slideTabs={section}
+                style:--active-section={directions.findIndex(item => item.key === section)}
                 style:--section-count={directions.length}>
                 {#each directions as item (item.key)}
                     <button type="button" data-section={item.key}
-                        aria-pressed={topSection === item.key} aria-label={t($locale, 'settings.connections.nav.' + item.label)}
-                        onclick={() => select(item.key, false)}>
+                        aria-pressed={section === item.key} aria-label={t($locale, 'settings.connections.nav.' + item.label)}
+                        onclick={() => select(item.key === section ? route : item.key)}>
                         {@render directionIcon(item.icon)}
                         <span class="label">{t($locale, 'settings.connections.nav.' + item.label)}</span>
                         <span class="compact">{t($locale, 'settings.connections.nav.' + item.short)}</span>
@@ -1063,33 +1215,19 @@
             <p class="initial-load-status" role="status">{t($locale, 'shell.pageLoading')}</p>
         {:else if !manageable}
             {@render connection(session)}
-        {:else if topSection === 'remoteHost'}
-            {#if desktop}
-                <div class="tabs fill-phone" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.remoteHost')}>
-                    <button type="button" aria-pressed={!asWorker} onclick={() => select('remoteHost', false)}>
-                        {@render directionIcon('out')}
-                        {t($locale, 'settings.connections.nav.remoteHost')}
-                    </button>
-                    <button type="button" aria-pressed={asWorker} onclick={() => select('remoteHost', true)}>
-                        {@render directionIcon('in')}
-                        {t($locale, 'settings.connections.remote.modeAsWorker')}
-                    </button>
-                </div>
-            {/if}
+        {:else if section === 'remoteHost'}
+            {#if !session.localTrust}{@render connection(session)}{/if}
+            {@render remotePanel()}
+            {#if session.localTrust}{@render connection(session)}{/if}
+        {:else if section === 'workerPairing'}
             {#if asWorker}
                 {@render direction('share.kind.clientTitle', 'nav.thisDevice', 'remote.asWorkerGuide')}
-                <DesktopWorker active={page.active()}/>
             {:else}
-                {#if !session.localTrust}{@render connection(session)}{/if}
-                {@render remotePanel()}
-                {#if session.localTrust}{@render connection(session)}{/if}
-            {/if}
-        {:else}
-            {#if worker}
                 {@render direction('nav.thisHost', 'share.kind.clientTitle', 'guide.sendWorker')}
-            {:else}
-                {@render direction('nav.webSender', 'nav.thisHost', 'guide.shareHost')}
             {/if}
+            {@render workerPanel()}
+        {:else}
+            {@render direction('nav.webSender', 'nav.thisHost', 'guide.shareHost')}
             {@render sharePanel()}
         {/if}
     </div>
@@ -1139,8 +1277,7 @@
     nav .tabs button { flex: 1 1 auto; min-width: 0; }
     nav .compact { display: none; }
     .tabs svg { width: 16px; height: 16px; }
-    .tabs svg, .flow svg { flex: none; }
-    .stack > .tabs { align-self: flex-start; }
+    .tabs svg, .direction-heading > span svg { flex: none; }
     .share-role-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -1167,12 +1304,143 @@
         border-color: var(--accent, var(--content));
         background: color-mix(in srgb, var(--accent, var(--content)) 7%, var(--group-bg));
     }
-    .role-card-head { display: inline-flex; align-items: center; gap: 8px; font-size: 0.9375rem; }
+    .role-card-top { display: inline-flex; align-items: center; gap: 8px; }
+    .role-pill, .rec-badge, .lan-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent);
+        color: var(--accent, var(--content));
+    }
+    .lan-badge {
+        background: color-mix(in srgb, var(--success) 14%, transparent);
+        color: color-mix(in srgb, var(--success) 75%, var(--content));
+    }
+    .card-subtitle { font-size: 0.875rem; color: var(--content-muted); line-height: 1.5; }
+    .account-traffic-box {
+        padding: 12px 14px;
+        border-radius: var(--field-radius);
+        background: color-mix(in srgb, var(--content) 3.5%, var(--surface));
+        border: 1px solid var(--hairline);
+        gap: 10px;
+    }
+    .account-row { gap: 8px 12px; }
+    .account-identity {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 7px;
+        font-size: 0.875rem;
+    }
+    .status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        flex: none;
+        background: var(--content-muted);
+    }
+    .status-dot.online { background: var(--success); }
+    .status-dot.warn { background: var(--warning, #d97706); }
+    .account-email { font-size: 0.8125rem; color: var(--content-muted); }
+    .compact-btn { min-height: 34px; padding: 6px 12px; font-size: 0.8125rem; }
+    .traffic-meter { display: flex; flex-direction: column; gap: 6px; }
+    .traffic-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 0.8125rem;
+        color: var(--content-muted);
+    }
+    .traffic-value { color: var(--content); font-variant-numeric: tabular-nums; }
+    .traffic-bar {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--content) 10%, transparent);
+        overflow: hidden;
+    }
+    .traffic-bar-fill {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--accent, var(--content));
+        transition: width 220ms ease;
+    }
+    .traffic-bar-fill.warn { background: var(--warning, #d97706); }
+    .traffic-bar-fill.danger { background: var(--danger-button-text); }
+    .traffic-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        font-size: 0.78125rem;
+        color: var(--content-muted);
+        font-variant-numeric: tabular-nums;
+    }
+    .role-card-title { font-size: 0.9375rem; line-height: 1.35; }
     .role-card-desc { font-size: 0.84375rem; color: var(--content-muted); line-height: 1.45; }
+    .card-heading-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .step-strip {
+        list-style: none;
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: var(--field-radius);
+        background: color-mix(in srgb, var(--content) 4%, var(--surface));
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 16px;
+    }
+    .step-strip li {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 0.84375rem;
+        font-weight: 500;
+        color: var(--content);
+    }
+    .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        flex: none;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent);
+        color: var(--accent, var(--content));
+    }
     .flow { display: grid; gap: 10px; padding: 4px 0; }
-    .direction-heading, .direction-heading span { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .direction-heading { gap: 16px; font-size: 1.125rem; }
+    .direction-heading {
+        display: grid;
+        grid-template-columns: minmax(0, max-content) max-content minmax(0, max-content);
+        align-items: center;
+        gap: 10px;
+        font-size: 1rem;
+    }
+    .direction-heading > span {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: var(--group-bg);
+        border: 1px solid var(--hairline);
+        font-size: 0.9375rem;
+        font-weight: 600;
+    }
     .flow .arrow { color: var(--content-muted); }
+    .flow .arrow:dir(rtl) { scale: -1 1; }
     .host-field { display: grid; gap: 8px; }
     .host-field input { font-family: var(--font-code); }
     .invalid { color: var(--danger-button-text); }
@@ -1203,7 +1471,6 @@
     }
     .relay-switch:has(input:disabled) { cursor: not-allowed; }
     .options, .room, .command { border-top: 1px solid var(--row-divider); }
-    .direct:not([open]) { margin-bottom: -12px; }
     .room { padding-top: 14px; }
     .room > :first-child { flex: none; }
     .room code { flex: 1 1 10rem; }
@@ -1300,10 +1567,10 @@
             padding: 7px 5px;
             border-radius: var(--field-radius);
         }
-        nav .compact { display: block; }
+        nav .compact { display: block; font-size: 0.8125rem; line-height: 1.25; }
         nav .label { display: none; }
-        .direction-heading { gap: 10px; font-size: 1rem; }
-        .direction-heading span { gap: 6px; }
+        .direction-heading { gap: 8px; font-size: 0.9375rem; }
+        .direction-heading > span { gap: 5px; padding: 4px 9px; font-size: 0.875rem; }
         button, .button { min-height: 44px; }
         .mobile-pair { flex-direction: column; gap: 12px; }
         .mobile-pair > .stack { width: 100%; }
@@ -1323,7 +1590,7 @@
         .standalone nav .tabs button {
             min-height: 44px; padding: 6px 3px;
             border: 0; border-radius: 8px; background: transparent; box-shadow: none;
-            color: var(--content-muted); font-size: .875rem; font-weight: 550; text-wrap: balance;
+            color: var(--content-muted); font-size: .8125rem; font-weight: 550; text-wrap: balance;
         }
         .standalone nav .tabs button[aria-pressed='true'] { color: var(--content); }
         .standalone nav .tabs button svg { display: none; }

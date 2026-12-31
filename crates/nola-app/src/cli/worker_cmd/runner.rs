@@ -6,22 +6,42 @@ use crate::verify_runtime::envelope::{Grant, Recipient};
 use std::io::Write;
 use zeroize::Zeroize;
 
+#[derive(Default)]
+struct CommandOutput {
+    log: Vec<u8>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl CommandOutput {
+    fn capture(&mut self, bytes: &[u8], diagnostic: bool) {
+        let room = MAX_CAPTURED_OUTPUT_BYTES.saturating_sub(self.log.len());
+        self.log.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        // Only retain enough of each stream for the 1024-character summary.
+        let preview = if diagnostic { &mut self.stderr } else { &mut self.stdout };
+        let room = 4096usize.saturating_sub(preview.len());
+        preview.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    fn summary(&self, code: Option<i32>) -> String {
+        // A successful tool's result is stdout. The downloadable log always
+        // includes stderr, including toolchain cache diagnostics on macOS.
+        let output = if code != Some(0) && !self.stderr.is_empty() { &self.stderr } else { &self.stdout };
+        String::from_utf8_lossy(output).trim().chars().take(1024).collect()
+    }
+}
+
 fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
     mut reader: R,
-    sink: Arc<Mutex<Vec<u8>>>,
+    sink: Arc<Mutex<CommandOutput>>,
+    diagnostic: bool,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
             match reader.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => {
-                    let mut buf = sink.lock().unwrap();
-                    if buf.len() < MAX_CAPTURED_OUTPUT_BYTES {
-                        let remain = MAX_CAPTURED_OUTPUT_BYTES - buf.len();
-                        buf.extend_from_slice(&chunk[..n.min(remain)]);
-                    }
-                }
+                Ok(n) => sink.lock().unwrap().capture(&chunk[..n], diagnostic),
                 Err(_) => break,
             }
         }
@@ -56,12 +76,16 @@ fn verification_command(
     }
     #[cfg(target_os = "macos")]
     {
+        // The /usr/bin developer tool shims consult the system license receipt
+        // even for git. Some /System frameworks resolve into /Library/Apple.
         let mut profile = String::from(
             r#"(version 1)
 (allow default)
 (deny network* file-write* file-read-data)
 (allow file-read-data (literal "/") (subpath "/System") (subpath "/usr") (subpath "/bin")
  (subpath "/sbin") (subpath "/Library/Developer") (subpath "/Applications/Xcode.app")
+ (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
+ (subpath "/Library/Apple/System/Library/PrivateFrameworks")
  (subpath "/opt/homebrew") (subpath "/dev") (subpath "/private/etc") (subpath "/private/var/db/dyld"))
 (allow file-write* (literal "/dev/null"))
 "#,
@@ -491,6 +515,7 @@ pub(crate) fn runner_main() -> Result<u8, String> {
     )
     .unwrap_or_else(|e| Outcome {
         code: Some(-1),
+        // The person viewing this job can use a different language from the worker.
         summary: e.chars().take(1024).collect(),
         log: vec![],
         patch: vec![],
@@ -539,6 +564,24 @@ fn execute(
         .filter(|s| !matches!(*s, "" | "true"))
         .ok_or("Missing verification command")?;
     let mut env = clean_subprocess_env(&req.home);
+    if value["access"] == "read_only" {
+        env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = Command::new("/usr/bin/xcode-select").arg("-p").output() {
+        // Resolve developer tools before the /usr/bin shims. Their lookup
+        // cache lives outside the job and must remain unwritable.
+        let bin = Path::new(String::from_utf8_lossy(&output.stdout).trim()).join("usr/bin");
+        if output.status.success() && bin.is_absolute() && bin.is_dir() {
+            let path = env.entry("PATH".into()).or_insert_with(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+            let mut dirs = std::env::split_paths(path).collect::<Vec<_>>();
+            let index = dirs.iter().position(|p| p == Path::new("/usr/bin")).unwrap_or(dirs.len());
+            dirs.insert(index, bin);
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                *path = joined.to_string_lossy().into_owned();
+            }
+        }
+    }
     for key in [
         "TMPDIR",
         "TMP",
@@ -573,9 +616,9 @@ fn execute(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Sandbox launch failed: {e}"))?;
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let stdout = spawn_bounded_pipe_reader(child.stdout.take().unwrap(), buf.clone());
-    let stderr = spawn_bounded_pipe_reader(child.stderr.take().unwrap(), buf.clone());
+    let buf = Arc::new(Mutex::new(CommandOutput::default()));
+    let stdout = spawn_bounded_pipe_reader(child.stdout.take().unwrap(), buf.clone(), false);
+    let stderr = spawn_bounded_pipe_reader(child.stderr.take().unwrap(), buf.clone(), true);
     let code = child.wait().map_err(|_| "Tool wait failed")?.code();
     #[cfg(windows)]
     if let Some(mut guard) = session {
@@ -588,12 +631,9 @@ fn execute(
     {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let log = std::mem::take(&mut *buf.lock().unwrap());
-    let summary = String::from_utf8_lossy(&log)
-        .trim()
-        .chars()
-        .take(1024)
-        .collect();
+    let output = std::mem::take(&mut *buf.lock().unwrap());
+    let summary = output.summary(code);
+    let log = output.log;
     let mut patch = Vec::new();
     if job.access == nola_engine::VerifyAccessMode::ReadWrite && code == Some(0) {
         let mut diff = Command::new("git")
@@ -661,10 +701,15 @@ fn model_job(
         .send()
         .map_err(|_| "Runner authorization failed")?;
         if !response.status().is_success() {
-            return Err(format!(
-                "Runner authorization failed ({})",
-                response.status()
-            ));
+            let status = response.status();
+            // Only forward known public reasons. A host can return arbitrary
+            // diagnostics, including credential or endpoint details.
+            if let Ok(reply) = serde_json::from_reader::<_, Value>(response.take(8192)) {
+                if reply["message"] == nola_types::data_tier::CHAT_TEXT_ONLY {
+                    return Err(nola_types::data_tier::CHAT_TEXT_ONLY.into());
+                }
+            }
+            return Err(format!("Runner authorization failed ({status})"));
         }
         remote = Some(response);
     }
@@ -697,6 +742,7 @@ fn model_job(
                     model::worker_route(req.config.clone(), Some(job)).map_err(|_| super::messages::config())?,
                 );
                 let output = model::infer_prepared_with_questions(
+                    None,
                     &local.0,
                     prepared,
                     Arc::new(AtomicBool::new(false)),

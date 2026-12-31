@@ -84,7 +84,7 @@ public struct RawEvent: Identifiable, Hashable, Sendable, Codable {
     }
 }
 
-public enum EventSource: String, Codable, Hashable {
+nonisolated public enum EventSource: String, Codable, Hashable, Sendable {
     case contact
     case calendar
     case reminder
@@ -398,7 +398,7 @@ public struct PreprocessConfig {
 }
 
 /// Processed event with score and hash.
-public struct ProcessedEvent: Identifiable, Codable {
+nonisolated public struct ProcessedEvent: Identifiable, Codable, Sendable {
     public let id: String
     // Concrete source category used by platform preprocessing and presentation.
     public let source: EventSource
@@ -422,7 +422,7 @@ public struct ProcessedEvent: Identifiable, Codable {
     public let notes: String?
     public let hash: Int
 
-    public enum SourceType: String, Codable {
+    public enum SourceType: String, Codable, Sendable {
         case calendar
         case reminder
         case url

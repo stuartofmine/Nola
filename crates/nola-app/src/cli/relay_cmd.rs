@@ -50,10 +50,29 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                 println!("{val}");
             } else {
                 let relays: Vec<&str> = val["relays"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let acct_linked = val["account"]["linked"].as_bool().unwrap_or(false);
+                let acct_label = val["account"]["account_label"].as_str().unwrap_or("");
+                let acct_text = if acct_linked && !acct_label.is_empty() {
+                    format!("linked ({acct_label})")
+                } else if acct_linked {
+                    "linked".to_owned()
+                } else {
+                    "not linked".to_owned()
+                };
+                let total_mb = val["traffic"]["today_total_bytes"].as_u64().unwrap_or(0) as f64 / 1_000_000.0;
+                let limit_mb = val["traffic"]["official_daily_limit_bytes"].as_u64().unwrap_or(100_000_000) as f64 / 1_000_000.0;
+                let traffic_text = if val["using_official_relays"].as_bool().unwrap_or(true) {
+                    format!("{total_mb:.2} MB / {limit_mb:.0} MB")
+                } else {
+                    format!("{total_mb:.2} MB")
+                };
                 facts(&[
                     ("Remote access", say(if val["enabled"] == true { "on" } else { "off" }).to_owned()),
                     ("Room", text(&val["room_id"], "")), ("Epoch", val["epoch"].to_string()), ("App address", text(&val["app_url"], "")),
-                    ("Relays", relays.join(if json_mode || !std::io::stdout().is_terminal() { ", " } else { "\n" })), ("Paired devices", val["paired_devices"].as_array().map_or(0, Vec::len).to_string()),
+                    ("Relays", relays.join(if json_mode || !std::io::stdout().is_terminal() { ", " } else { "\n" })),
+                    ("Official account", acct_text),
+                    ("Today relay traffic", traffic_text),
+                    ("Paired devices", val["paired_devices"].as_array().map_or(0, Vec::len).to_string()),
                 ]);
             }
             Ok(0)

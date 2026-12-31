@@ -18,7 +18,9 @@ pub(super) fn run_real_model_connection_probe(store: &Store, suite: &nola_module
         "error":code, "profile_id":body["profile_id"]
     });
     let Some(id) = body.str_non_empty(&["connection_id"]) else { return fail("missing_probe_target") };
-    let inventory = super::model_inventory::build_model_connections_inventory(store, suite);
+    let Ok(inventory) = super::model_inventory::build_model_connections_inventory(store, suite) else {
+        return fail("storage_error");
+    };
     let Some(snapshot) = inventory.arr_any(&["connections"]).and_then(|rows|
         rows.iter().find(|s| s["document"]["connection"]["id"] == id))
     else { return fail("invalid_connection") };

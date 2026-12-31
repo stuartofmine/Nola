@@ -178,6 +178,74 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
         XCTAssertTrue(pdf.write(to: url), "Failed to write generated multi-page PDF")
     }
 
+    func testConversationTitlesFollowCoreAcrossRealTurns() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["NOLA_REAL_LLM_ENDPOINT"], let url = URL(string: endpoint),
+              url.scheme == "http", url.host == "127.0.0.1", url.port != nil, url.path.hasSuffix("/v1"),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
+            throw XCTSkip("Provide a real loopback /v1 model endpoint via NOLA_REAL_LLM_ENDPOINT")
+        }
+        let wire = try XCTUnwrap(MacModelWireProtocol(rawValue: env["NOLA_REAL_LLM_WIRE_PROTOCOL"] ?? "responses"))
+        let config = RealLLMConfig(endpoint: endpoint, model: env["NOLA_REAL_LLM_MODEL"] ?? "gpt-6-luna",
+                                   apiKey: "", wireProtocol: wire)
+        let h = try await makeWorkspaceHarness(prefix: "titles", config: config)
+        let model = h.workspaceModel
+        defer {
+            if model.isRunning { model.stop(reason: "teardown") }
+            model.presentationDidDetach()
+            h.window.close()
+        }
+        let option = try XCTUnwrap(model.configuredModelOptions.first { $0.modelID == config.model })
+        func revision(_ id: String) throws -> Int64 {
+            try XCTUnwrap(h.port.loadConversationMetadata(id)).revision
+        }
+        func send(_ text: String, expecting title: String) async throws {
+            try await model.waitForModelConfigurationCommit()
+            let id = try XCTUnwrap(model.selectedConversationID)
+            let before = try revision(id)
+            model.draft = text
+            model.send()
+            XCTAssertTrue(model.isRunning)
+            let deadline = ContinuousClock.now + .seconds(90)
+            while model.isRunning && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertFalse(model.isRunning)
+            XCTAssertEqual(model.composerQueueCompletion?.successful, true)
+            XCTAssertEqual(try revision(id), before, "A turn must not issue an additional rename")
+            XCTAssertEqual(try h.port.loadConversationProjectionPageV1(id, offset: 0, limit: 20).title, title)
+            XCTAssertEqual(try h.port.listConversations().first { $0.id == id }?.title, title)
+            let visible = ContinuousClock.now + .seconds(5)
+            while model.selectedConversationDisplayTitle != title && ContinuousClock.now < visible {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertEqual(model.selectedConversationDisplayTitle, title)
+            await model.followConversationDirectory()
+            XCTAssertEqual(model.selectedConversationDisplayTitle, title)
+        }
+
+        let first = try XCTUnwrap(model.selectedConversationID)
+        XCTAssertEqual(model.selectedConversationDisplayTitle, String(localized: "New Conversation"))
+        let digits = String(repeating: "0123456789", count: 7)
+        try await send("Reply    OK.\n" + digits + " trailing text", expecting: "Reply OK. " + digits)
+
+        // This would be an automatic placeholder without the explicit user source.
+        let beforeRename = try revision(first)
+        model.beginRenaming(try XCTUnwrap(model.selectedConversation))
+        model.renameDraft = "New Conversation"
+        model.commitRename()
+        XCTAssertEqual(try revision(first), beforeRename + 1)
+        try await send("Please reply with OK again.", expecting: "New Conversation")
+
+        model.newConversation()
+        await model.loadSelectedConversationIfNeeded()
+        XCTAssertNotEqual(model.selectedConversationID, first)
+        model.selectModel(option)
+        try await send("你好", expecting: "你好")
+        try await send("请只回复一个好字。", expecting: "你好")
+        XCTAssertEqual(try h.port.loadConversation(first)?.title, "New Conversation")
+    }
+
     // MARK: - 1. Full Real Permission Matrix: Cautious Deny -> Cautious Allow Once -> AllowAll 0-Prompt -> Cautious Re-Prompt -> Plan Mode
 
     func testFullRealPermissionMatrixAndPlanMode() async throws {

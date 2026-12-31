@@ -18,6 +18,7 @@ pub mod data_tier;
 pub mod error;
 pub mod external_agents;
 pub mod identity_color;
+pub mod locale;
 pub mod markdown;
 pub mod reveal;
 pub mod media;
@@ -193,8 +194,21 @@ pub fn is_session_uuid(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
 }
 
+/// Generated question attachment IDs share this shape. Actual ownership
+/// comes from a scoped record and the question's reference, never the prefix.
+pub fn is_question_resource_id(id: &str) -> bool {
+    id.strip_prefix("doc-").is_some_and(is_session_uuid)
+}
+
 pub fn same_session_id(left: &str, right: &str) -> bool {
     left == right || (is_session_uuid(left) && left.eq_ignore_ascii_case(right))
+}
+
+/// Transcript rows are immutable. Replacing a question creates a new row.
+pub const STORED_MESSAGE_REVISION: i64 = 1;
+
+pub fn session_revision(meta: &Value) -> i64 {
+    meta["revision"].as_i64().unwrap_or(1).max(1)
 }
 
 /// Generate a new UUIDv4 string.

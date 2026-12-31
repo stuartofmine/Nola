@@ -147,6 +147,10 @@ final class MacDataSourceRegistry {
         }
     }
 
+    func imapPresets() -> [AppleConnectorPreset] {
+        ((try? dataSourceClient?.listDataSourcePresets()) ?? []).filter { $0.kind == "imap" }
+    }
+
     private let dataSourceClient: (any MacDataSourceApplicationClient)?
 
     init(storeURL: URL? = nil, applicationPort: (any MacDataSourceApplicationClient)? = nil) {

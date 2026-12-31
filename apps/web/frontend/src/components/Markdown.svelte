@@ -34,8 +34,8 @@
 
     import { replyMotion } from '../lib/replyMotion';
 
-    let { source, streaming = false, initialText = '', prose = false }: {
-        source: string; prose?: boolean; streaming?: boolean; initialText?: string;
+    let { source, streaming = false, initialText = '', prose = false, embedImages = true }: {
+        source: string; prose?: boolean; streaming?: boolean; initialText?: string; embedImages?: boolean;
     } = $props();
     let MermaidDiagramView = $state<MermaidDiagramComponent | null>(cachedMermaid), SvgDiagramView = $state<SvgDiagramComponent | null>(cachedSvg);
     let wrapOverrides = $state<Record<string, boolean>>({}), container: HTMLDivElement, selectionQueued = false;
@@ -237,7 +237,17 @@
                 <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{#if compactBare}{compactBare}{:else}{@render inlines(node.children, live, activeStream)}{#if host}{' '}(<bdi>{host}</bdi>){/if}{/if}</a>
             {:else}{@render inlines(node.children, live, activeStream)}{/if}
         {:else if node.kind === 'image'}
-            {#if node.href}<a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer" aria-label={t($locale, 'shell.markdown.image', { label: node.text || t($locale, 'shell.markdown.view_image') })}><img class="markdown-image" src={node.href} alt={node.text || t($locale, 'shell.markdown.view_image')} loading="lazy" /></a>{:else}{node.text}{/if}
+            {#if node.href}
+                {@const label = node.text || t($locale, 'shell.markdown.view_image')}
+                <a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer"
+                    title={node.href} aria-label={t($locale, 'shell.markdown.image', { label })}>
+                    {#if embedImages}
+                        <img class="markdown-image" src={node.href} alt={label} loading="lazy" />
+                    {:else}
+                        {label} <PrototypeIcon name="external" size={13} />
+                    {/if}
+                </a>
+            {:else}{node.text}{/if}
         {/if}
     {/each}
 {/snippet}

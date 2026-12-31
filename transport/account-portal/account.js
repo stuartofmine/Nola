@@ -34,24 +34,31 @@ function captureReturnUrl() {
     return safe || sanitizeReturnUrl(sessionStorage.getItem(returnKey) || '');
 }
 
-function returnToNola(source, nonce, cancelled = false) {
+function returnToNola(source, nonce, cancelled = false, accountLabel = '') {
     const ret = captureReturnUrl();
     sessionStorage.removeItem(returnKey);
+    const labelParam = !cancelled && accountLabel ? '?label=' + encodeURIComponent(accountLabel) : '';
     if (source === 'mac') {
-        location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce);
+        location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce + labelParam);
         return;
     }
     try {
         if (window.opener && !window.opener.closed) {
-            window.opener.postMessage({ type: 'nola:account-linked', ok: !cancelled, nonce }, '*');
+            window.opener.postMessage({ type: 'nola:account-linked', ok: !cancelled, nonce, accountLabel: cancelled ? '' : accountLabel }, '*');
             window.opener.focus();
         }
     } catch {}
     try { window.close(); } catch {}
     setTimeout(() => {
         if (!document.hidden) {
-            if (ret) location.replace(ret);
-            else location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce);
+            if (ret) {
+                const target = new URL(ret);
+                if (!cancelled && nonce) target.searchParams.set('account_nonce', nonce);
+                if (!cancelled && accountLabel) target.searchParams.set('account_label', accountLabel);
+                location.replace(target.href);
+            } else {
+                location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce + labelParam);
+            }
         }
     }, 180);
 }
@@ -254,7 +261,8 @@ function confirmLink(profile, link) {
         box.replaceChildren();
         add(box, 'h1', t('电脑已绑定', 'Computer linked'));
         add(box, 'p', t('正在自动返回 Nola…', 'Returning to Nola automatically…'));
-        const finish = () => returnToNola(source, nonce, false);
+        const primaryIdentity = (profile.identities || []).map(i => i.label).filter(Boolean)[0] || '';
+        const finish = () => returnToNola(source, nonce, false, primaryIdentity);
         button(box, t('返回 Nola', 'Return to Nola'), finish, 'main');
         finish();
     }, 'main');

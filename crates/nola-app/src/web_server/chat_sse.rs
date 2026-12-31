@@ -3,8 +3,7 @@
 //! and cancellation-safe turn lifecycle guards.
 
 use crate::json_args::JsonValueExt;
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -169,101 +168,6 @@ fn chatgpt_plan_selection(
         return Some((profile_source.to_owned(), full));
     }
     None
-}
-
-const MAX_STAGED_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
-
-fn sanitize_staged_attachment_name(raw: &str, idx: usize) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let cleaned: String = base.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
-        .collect();
-    let trimmed = cleaned.trim_start_matches('.').trim_matches('_');
-    if trimmed.is_empty() {
-        format!("attachment_{idx}.bin")
-    } else {
-        trimmed[..trimmed.len().min(120)].to_owned()
-    }
-}
-
-/// Strips client-supplied `path` fields, and puts a file that the model cannot be given and that has
-/// no text into `.nola-staged-attachments`, where its tools can work with it.
-pub(crate) fn stage_binary_attachments_for_turn(
-    workspace_root: &Path, attachments: &[Value], stage_media_for_external: bool, takes: &dyn Fn(&str) -> bool,
-) -> (Vec<Value>, Vec<Value>) {
-    let mut prepared = Vec::with_capacity(attachments.len());
-    let mut persisted = Vec::with_capacity(attachments.len());
-    let mut stage_dir: Option<PathBuf> = None;
-
-    for (idx, att) in attachments.iter().enumerate() {
-        let mut sanitized_att = att.clone();
-        if let Some(obj) = sanitized_att.as_object_mut() { obj.remove("path"); }
-        let fallback = format!("attachment_{idx}");
-        let name = sanitized_att.str_non_empty(&["name", "filename"]).unwrap_or(&fallback).to_owned();
-        let data_url_raw = sanitized_att.str_non_empty(&["data_url", "dataUrl"]);
-        let has_data_url = data_url_raw.is_some();
-        let has_text = sanitized_att.str_any(&["extracted_text", "extractedText", "text"])
-            .is_some_and(|s| !s.trim().is_empty());
-        let b64_from_data_url = if stage_media_for_external {
-            data_url_raw.and_then(|du| du.split_once("base64,").map(|(_, b)| b))
-        } else {
-            None
-        };
-        let b64_raw = sanitized_att.str_non_empty(&[
-            "data_base64", "base64_data", "base64Data", "dataBase64", "bytes_base64", "base64", "data",
-        ]).or(b64_from_data_url);
-
-        let should_stage = if stage_media_for_external {
-            !has_text && b64_raw.is_some()
-        } else {
-            !has_data_url && !has_text && b64_raw.is_some()
-        };
-        let staged_entry = should_stage.then_some(b64_raw).flatten().and_then(|b64| {
-            let encoded: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-            let bytes = (!encoded.is_empty()).then(|| BASE64_STANDARD.decode(&encoded).ok()).flatten()?;
-            if bytes.is_empty() || bytes.len() > MAX_STAGED_ATTACHMENT_BYTES { return None; }
-            let explicit_mime = sanitized_att.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]).unwrap_or("");
-            let resolved_mime = nola_tools::binary_docs::attachment_mime(&name, explicit_mime, &bytes);
-            let mime_lower = resolved_mime.to_ascii_lowercase();
-            if !stage_media_for_external && (mime_lower == "application/pdf" || takes(&mime_lower) || nola_tools::extract_document_text_from_bytes(&name, &mime_lower, &bytes).is_some()) {
-                return None;
-            }
-            let dir = match &stage_dir {
-                Some(d) => d.clone(),
-                None => {
-                    let cand = workspace_root.join(".nola-staged-attachments").join(new_id());
-                    std::fs::create_dir_all(&cand).ok()?;
-                    stage_dir = Some(cand.clone());
-                    cand
-                }
-            };
-            let safe_name = sanitize_staged_attachment_name(&name, idx);
-            let mut dest = dir.join(&safe_name);
-            if dest.exists() { dest = dir.join(format!("{idx}_{safe_name}")); }
-            std::fs::write(&dest, &bytes).ok()?;
-            Some(json!({"name": name, "mimeType": resolved_mime, "path": dest.to_string_lossy()}))
-        });
-
-        let prepared_entry = staged_entry.clone().unwrap_or_else(|| sanitized_att.clone());
-        let persisted_entry = if stage_media_for_external && has_data_url {
-            sanitized_att
-        } else {
-            staged_entry.unwrap_or_else(|| {
-                let mut clean = sanitized_att;
-                if should_stage {
-                    if let Some(obj) = clean.as_object_mut() {
-                        for k in ["data_base64", "base64_data", "base64Data", "dataBase64", "bytes_base64", "base64", "data"] {
-                            obj.remove(k);
-                        }
-                    }
-                }
-                clean
-            })
-        };
-        prepared.push(prepared_entry);
-        persisted.push(persisted_entry);
-    }
-    (prepared, persisted)
 }
 
 /// Who asks for a turn, and what that allows.
@@ -548,9 +452,6 @@ fn prepare_chat_turn(
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
 
-    let takes = |mime: &str| nola_llm::takes_media(&route, mime);
-    let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments, is_external_turn, &takes);
-    let turn_attachments = TurnAttachments::prepare(Vec::new(), &prepared_attachments, &takes, true);
     let fallback_routes = (!using_plan && !is_external_turn).then(|| crate::config::fallback_resolver(&cfg)).flatten();
 
     let main_agent_dispatch = body["expert_dispatch"].as_str() == Some("main_agent");
@@ -588,6 +489,21 @@ fn prepare_chat_turn(
             }
         }
     };
+    let restored = crate::conversation_resources::restore_question_attachments(
+        &store, &conversation_id, replaced.map(|(from, _)| from), &mut attachments,
+    ).map_err(|error| match error {
+        nola_store::StoreError::Conflict(_) => (409, json!({"error":"invalid_resource","code":"invalid_resource"})),
+        _ => (500, json!({"error":error.to_string()})),
+    })?;
+    let turn_attachments = TurnAttachments::in_workspace(
+        &effective_workspace_root, &mut attachments, (!is_external_turn).then_some(&route),
+    ).map_err(|reason| (400, json!({
+        "code": "invalid_resource", "error": "invalid_resource", "message": crate::reasons::explain(reason, locale)
+    })))?;
+    for (index, reference) in restored {
+        attachments[index] = reference;
+    }
+
     let mut paired_turn = match PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt) {
         Ok(turn) => turn,
         Err(error) => return Err((409, json!({"error": error}))),
@@ -598,16 +514,15 @@ fn prepare_chat_turn(
         .unwrap_or_else(new_id);
 
     let public_run_id = paired_turn.is_none().then(|| runtime_run_id.clone());
-    let user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "attachments": &persisted_attachments, "expertMentions": &requested_experts});
-    let admitted = if let Some((from, latest)) = replaced {
-        crate::daemon::host_run::replace_question(&store, &conversation_id, from, latest, user_event)
-    } else if let Some(reservation) = queued {
+    let mut user_event = json!({"run_id": &runtime_run_id, "content": &raw_prompt, "expertMentions": &requested_experts});
+    user_event["attachments"] = Value::Array(attachments);
+    let admitted = if let Some(reservation) = queued {
         if let Err(code) = reservation.append(user_event, 50_000) {
             return Err((super::code_http_status(code), json!({"error":code,"code":code})));
         }
         Ok(true)
     } else {
-        store.append_event(&conversation_id, "chat_user", user_event, 50_000).map(|_| true)
+        crate::daemon::host_run::commit_question(&store, &conversation_id, replaced, user_event)
     };
     match admitted {
         Ok(true) => {}
@@ -677,10 +592,10 @@ fn prepare_chat_turn(
                 turn_reasoning_effort,
                 Some(room_attr),
             );
+            let (prompt, media) = turn_attachments.finish(&prompt, None);
             let room_res = dispatch_selected_experts_parallel(
                 &suite, caller, route, policy, &effective_workspace_root, &conversation_id,
-                requested_room_id.as_deref(), &selected_expert_ids, &turn_attachments.render(&prompt, None),
-                Arc::clone(&cancel),
+                requested_room_id.as_deref(), &selected_expert_ids, &prompt, &media, Arc::clone(&cancel),
             );
             let _commit_guard = crate::runtime_state::conversation_commit_guard();
             match room_res {
@@ -918,8 +833,7 @@ fn prepare_chat_turn(
         let discloses_externally = caller.discloses_externally(&route);
         let mut ctx = ToolContext::new(&effective_workspace_root);
         let allow_read = !is_external_turn && registry.get("read_file").is_some();
-        let prompt = turn_attachments.render(&prompt, allow_read.then_some(&mut ctx));
-        let user_media = turn_attachments.media;
+        let (prompt, user_media) = turn_attachments.finish(&prompt, allow_read.then_some(&mut ctx));
         let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(registry), caller);
         ctx.locale = locale.code();
         ctx.shell = shell_pipeline;

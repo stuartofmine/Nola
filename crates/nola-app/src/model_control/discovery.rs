@@ -26,10 +26,8 @@ fn request(
     let is_gemini = protocol == nola_types::ModelProtocol::Gemini;
 
     // A saved connection can point to the inference route itself.
-    let mut parsed = Url::parse(base).map_err(|e| e.to_string())?;
-    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
-        return Err("invalid remote endpoint URL".into());
-    }
+    let mut parsed = crate::model_catalog::remote_endpoint_url(base)
+        .ok_or_else(|| "invalid remote endpoint URL".to_string())?;
     let path = parsed.path().trim_end_matches('/');
     let base = if is_gemini && (path.contains(":generateContent") || path.contains(":streamGenerateContent")) {
         path.split_once("/models/")
@@ -115,14 +113,17 @@ pub(crate) fn fetch_with_headers(
     protocol: &str,
     key: &str,
     headers: &std::collections::BTreeMap<String, String>,
+    refresh: bool,
 ) -> Result<(String, Vec<Value>), String> {
     const MAX: u64 = 8 * 1024 * 1024;
+    let endpoint = endpoint.trim().trim_end_matches('/');
     let (url, client, req) = request(
         endpoint,
         crate::model_catalog::model_protocol(protocol),
         key,
         headers,
     )?;
+    crate::model_catalog::ensure_metadata_cache_loaded(refresh);
     let response = req
         .send()
         .map_err(|err| format!("model catalog request failed: {err}"))?;
@@ -157,6 +158,7 @@ pub(crate) fn fetch_with_headers(
         }
     }
     ingest_catalog(endpoint, &rows);
+    enrich_catalog_with_known_metadata(&mut rows, endpoint, refresh);
     Ok((url, rows))
 }
 
@@ -164,14 +166,13 @@ pub(crate) fn discover(
     conn: &ConnectionConfig,
     refresh: bool,
 ) -> Result<(String, Vec<Value>), String> {
-    let (url, mut models) = fetch_with_headers(
+    fetch_with_headers(
         &conn.endpoint,
         conn.model_protocol().as_str(),
         &resolve_connection_api_key(conn).unwrap_or_default(),
         &conn.headers,
-    )?;
-    enrich_catalog_with_known_metadata(&mut models, &conn.endpoint, refresh);
-    Ok((url, models))
+        refresh,
+    )
 }
 
 /// Only the catalog changes. Never persist the runtime's hydrated credentials or

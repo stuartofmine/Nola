@@ -4059,10 +4059,18 @@ test('Real Chrome E2E for on-demand external agents and interrupted usage reads'
                 requests.push(params.request.url);
             }
         });
-        await viewport(390, 844, true);
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.send('Network.enable');
+        // On desktop this route mounts inside Chat. Opening the endpoint
+        // editor must not start the hidden conversation's external providers.
+        await viewport(1440, 920);
+        await cdp.navigate(baseUrl + '/models?tab=api');
+        await click('[data-testid=model-new-endpoint]');
+        await ready(query('[data-testid=model-create][open] [data-model-id]'));
+        assert.deepEqual(requests, [], 'The desktop API editor should not start external CLIs');
+        await cdp.navigate(baseUrl + '/api/health');
+        await viewport(390, 844, true);
         await blockReads(true);
         await cdp.navigate(baseUrl + '/models?tab=api');
         await ready(query('#tab-api[aria-selected=true]'));
@@ -4200,6 +4208,52 @@ test('Real Chrome E2E for external CLI profile drafts, errors and argument bound
     });
 });
 
+test('Real Chrome E2E for API model defaults and concurrent catalog edits', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { query, ready, click, fill, viewport } = pageActions(cdp);
+        const models = ['gpt-6-luna', 'gpt-6-luna-healthcare'].map(modelName => ({
+            id: randomUUID(), modelName, displayName: modelName, enabled: true, priority: 50,
+            capabilities: ['chat'], parameters: { maxOutputTokens: 16384 },
+            executionCapabilities: { reasoning: true, toolCalls: true, imageInput: true, samplingParameters: false },
+        }));
+        const endpoint = { id: randomUUID(), name: 'OpenAI', baseURL: 'https://api.openai.com/v1',
+            wireProtocol: 'chat_completions', enabled: true, models };
+        const read = async () => (await (await fetch(baseUrl + '/api/model-profiles')).json()).profiles;
+        const write = async () => {
+            const expectedRevisions = Object.fromEntries((await read()).map(p => [p.id, p.revision]));
+            const result = await fetch(baseUrl + '/api/model-profiles/catalog/replace', {
+                method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ expectedRevisions, endpoints: [endpoint] }),
+            });
+            assert.equal(result.status, 200);
+        };
+        await write();
+        await viewport(1440, 920);
+        await cdp.navigate(baseUrl + '/models?tab=api');
+        const chooser = '.default-model-picker select';
+        const row = 'article.model';
+        for (const index of [1, 0]) {
+            await click(row + ' .use-default-btn');
+            await ready(query(chooser) + '?.value === ' + JSON.stringify(models[index].id));
+            const profiles = await read();
+            assert.equal(profiles.find(p => p.selected)?.id, models[index].id);
+            assert.ok(profiles.every(p => p.priority === 50));
+        }
+        await click(row + ' .action-menu summary');
+        await click(row + ' .menu-panel button[aria-label*=": "]');
+        const dialog = '[data-testid=model-preferences][open]';
+        const name = dialog + ' fieldset .fields input';
+        await fill(name, 'Unsaved draft');
+        models[0].displayName = 'Another window';
+        await write();
+        await ready(query(chooser) + ".textContent.includes('Another window')");
+        await click(dialog + ' .dialog-foot .primary');
+        await ready(query(dialog + ' [role=alert]'));
+        assert.equal(await cdp.evalJson(query(name) + '.value'), 'Unsaved draft');
+        assert.equal((await read()).find(p => p.id === models[0].id).displayName, 'Another window');
+    });
+});
+
 test('Real Chrome E2E for localized model setup and provider changes', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { query, ready, click, fill, viewport, appearance, escape } = pageActions(cdp);
@@ -4255,8 +4309,11 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
             await fill(field('input[type="url"]'), discovery.baseUrl);
             await click(field('[data-model-discover]'));
             await ready(query(model) + ".value === 'nola-e2e-stream-model' && " + query(field('.discovered-box')));
+            const picker = field('details[data-discovery-result]');
+            await ready('!' + query(picker) + '.open');
+            await click(field('details[data-discovery-result] summary'));
             const choices = query(field('.discovered-box'));
-            await ready(choices + '.clientHeight > 65 && ' + query(field('.discovered-box .preset-chip')) +
+            await ready(query(picker) + '.clientHeight > 65 && ' + choices + '.clientHeight > 0 && ' + query(field('.discovered-box .preset-chip')) +
                 '.getBoundingClientRect().bottom <= ' + query(field('.actions')) + '.getBoundingClientRect().top + 2');
             await screenshot(cdp, 'model-discovery-mobile-dark');
             await selectProvider('anthropic');
@@ -4277,6 +4334,7 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
             await fill(field('.discovered-box input[type=search]'), 'model-9');
             await click(field('.discovered-box .preset-chip'));
             await ready(query(model) + ".value === 'nola-e2e-model-9' && " + query(field('[data-endpoint-name]')) + ".value === 'My test connection'");
+            await ready("!" + query(field('details[data-discovery-result]')) + ".open && document.activeElement === " + query(field('details[data-discovery-result] summary')));
             await screenshot(cdp, 'model-choice-mobile-dark');
         } finally {
             await multiple.close();
@@ -5287,7 +5345,7 @@ test('Real Chrome E2E for explicit connection invitations, receipts and sign-out
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/connections');
         await ready("document.querySelector('[data-testid=create-mobile]:enabled')");
-        assert.ok(await cdp.evalJson("document.querySelector('.advanced:not([open]) [data-testid=link-relay-account]')"));
+        assert.ok(await cdp.evalJson("!!document.querySelector('[data-testid=relay-account-strip] [data-testid=link-relay-account]') && !!document.querySelector('[data-testid=relay-traffic]')"));
         const roomPrefix = (await relay()).room_id.slice(0, 8);
         assert.ok(!await cdp.evalJson("document.querySelector('.connections-page').innerText.includes(" + JSON.stringify(roomPrefix) + ")"));
         for (const theme of ['light', 'dark']) {
@@ -5295,13 +5353,31 @@ test('Real Chrome E2E for explicit connection invitations, receipts and sign-out
             await checkFit();
             await screenshot(cdp, 'connections-start-' + theme);
         }
-        const direct = '[data-testid=mobile-direct]';
-        await click(direct + ' summary');
-        await ready("document.querySelector('[data-testid=mobile-direct][open]')");
-        // A loopback-only origin must never be offered as a shareable phone address.
-        assert.ok(!await cdp.evalJson("document.querySelector('[data-copy=mobile-address]')"));
+        // Peer-level direct LAN card is expanded by default; a loopback-only origin must never expose a shareable address.
+        assert.ok(await cdp.evalJson("!!document.querySelector('[data-testid=mobile-direct]') && !document.querySelector('[data-copy=mobile-address]')"));
+        // Verify official relay account login persists in Core across page reload and renders traffic meter.
+        const initialRelay = await relay();
+        assert.equal(initialRelay.account?.linked, false);
+        assert.equal(initialRelay.traffic?.official_daily_limit_bytes, 100000000);
+        const linkProof = await (await fetch(baseUrl + '/api/relay/account-link', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: '{}',
+        })).json();
+        const linkNonce = linkProof.proof.split('.')[2];
+        const linkedRes = await (await fetch(baseUrl + '/api/relay/account-link/complete', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nonce: linkNonce, account_label: 'alice@example.com' }),
+        })).json();
+        assert.equal(linkedRes.account?.linked, true);
+        assert.equal(linkedRes.account?.account_label, 'alice@example.com');
+        await cdp.navigate(baseUrl + '/connections');
+        await ready("document.querySelector('[data-testid=manage-relay-account]') && document.querySelector('[data-testid=relay-account-strip]')?.innerText.includes('alice@example.com')");
+        await screenshot(cdp, 'connections-logged-in-dark');
+        await fetch(baseUrl + '/api/relay/account-link/clear', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: '{}',
+        });
+        await cdp.navigate(baseUrl + '/connections');
+        await ready("document.querySelector('[data-testid=link-relay-account]')");
         await checkFit();
-        await click(direct + ' summary');
         const directions = '[data-section=workerPairing]';
         const field = '[data-testid=open-host] input';
         await click(directions);

@@ -515,10 +515,10 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun probeHost(url: String, token: String, pin: String, timeoutMs: Long): HostProbeOutcome {
+    private suspend fun probeHost(url: String, token: String, pin: String, timeoutMs: Long, retry: Boolean): HostProbeOutcome {
         val startMs = SystemClock.elapsedRealtime()
         val settings = try {
-            withTimeoutOrNull(timeoutMs) { webHostApi.getAgentSettings(url, token, pin, modelsOnly = true) }
+            withTimeoutOrNull(timeoutMs) { webHostApi.getAgentSettings(url, token, pin, modelsOnly = true, retry = retry) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -600,9 +600,9 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    fun loadModels(silent: Boolean = false) = loadInventory(silent)
+    fun loadModels(silent: Boolean = false, retry: Boolean = false) = loadInventory(silent, retry = retry)
 
-    private fun loadInventory(silent: Boolean, verified: VerifiedProbe? = null) {
+    private fun loadInventory(silent: Boolean, verified: VerifiedProbe? = null, retry: Boolean = false) {
         modelInventoryJob?.cancel()
         hostProbeJob?.cancel()
         // Claim the read before the host probe. A save that starts while we
@@ -652,7 +652,7 @@ class ModelsViewModel @Inject constructor(
             val probe = when {
                 host == null -> null
                 verified?.matches(activeHostId, host) == true -> verified.result
-                else -> probeHost(webHostUrl, webHostToken, webHostCertificateSha256, 3_000)
+                else -> probeHost(webHostUrl, webHostToken, webHostCertificateSha256, 3_000, retry = retry)
             }
             val hostSettings = probe?.settings
 
@@ -675,7 +675,7 @@ class ModelsViewModel @Inject constructor(
                 }
                 ModelsSwrCache.store(_uiState.value)
             }
-            probeInactiveSavedWebHosts(savedHosts, activeHostId.takeIf { hasWebHostConfig })
+            probeInactiveSavedWebHosts(savedHosts, activeHostId.takeIf { hasWebHostConfig }, retry = retry)
 
             // A routing save can race either the host probe or the read below.
             if (routingGen != subagentRoutingGeneration) return@launchCancellable
@@ -827,10 +827,25 @@ class ModelsViewModel @Inject constructor(
         else -> null
     }
 
-    fun saveApiEndpoint(endpoint: String, apiKey: String, model: String, wireProtocol: ModelWireProtocol, onSaved: () -> Unit = {}) {
+    fun clearEndpointSaveError() {
+        pendingActivation = null
+        _uiState.update { state ->
+            if (state.endpointSaveError != null && state.connectionTestResult == state.endpointSaveError) {
+                state.copy(endpointSaveError = null, connectionTestResult = null, connectionTestSucceeded = null)
+            } else state.copy(endpointSaveError = null)
+        }
+    }
+
+    // A committed save can still fail during activation. Retry the same profile
+    // without writing its credentials or creating another profile.
+    private var pendingActivation: Pair<ApiModelConfig, ModelInfo>? = null
+
+    internal fun saveApiEndpoint(draft: EndpointConfigDraft, onSaved: () -> Unit) {
         val state = _uiState.value
         if (state.savingEndpoint || state.activatingModelId != null) return
         val editing = state.editingApiConfig
+        val config = ApiModelConfig(draft.endpoint.trim(), draft.key, draft.model.trim(), draft.protocol, target = editing?.target)
+        val catalog = draft.catalog
         editModelJob?.cancel()
         _uiState.update {
             it.copy(savingEndpoint = true, endpointSaveError = null, connectionTestResult = null, connectionTestSucceeded = null)
@@ -840,20 +855,21 @@ class ModelsViewModel @Inject constructor(
             onError = { error ->
                 val msg = (if (committed) null else modelEditError(error)) ?: failureMessageWithDetail(
                     context.getString(if (committed) R.string.models_saved_not_activated else R.string.models_endpoint_save_failed),
-                    error, secrets = listOf(apiKey),
+                    error, secrets = listOf(config.apiKey),
                 )
-                _uiState.update { it.copy(endpointSaveError = if (committed) null else msg, connectionTestResult = msg, connectionTestSucceeded = false) }
+                _uiState.update { it.copy(endpointSaveError = msg, connectionTestResult = msg, connectionTestSucceeded = false) }
                 if (committed || error is ModelEditConflict) loadModels(silent = true)
             },
             onFinally = { _uiState.update { it.copy(savingEndpoint = false) } },
         ) {
-            val config = ApiModelConfig(endpoint.trim(), apiKey, model, wireProtocol, target = editing?.target)
-            val configured = modelRepo.saveApiModelConfig(config)
+            val pending = pendingActivation?.takeIf { it.first == config }
+            val configured = pending?.second ?: modelRepo.saveApiModelConfig(config, catalog)
             committed = true
-            // Commit and activation have separate failure modes. Never submit the
-            // same add again if only activation fails.
-            if (editing == null) connectionDraft.reset()
-            onSaved()
+            val target = editing?.let {
+                ModelProfileTarget(requireNotNull(configured.profileId), requireNotNull(configured.profileRevision))
+            }
+            pendingActivation = config.copy(target = target) to configured
+            if (editing != null) _uiState.update { it.copy(editingApiConfig = editing.copy(target = target)) }
             modelInventoryJob?.cancel()
             val configuredModels = modelRepo.listConfiguredModels()
             _uiState.update { it.copy(configuredApiModels = configuredModels) }
@@ -866,6 +882,9 @@ class ModelsViewModel @Inject constructor(
                     connectionTestResult = context.getString(R.string.models_endpoint_saved), connectionTestSucceeded = true,
                 )
             }
+            pendingActivation = null
+            if (editing == null) connectionDraft.reset()
+            onSaved()
             ModelsSwrCache.store(_uiState.value)
             loadConnectionInventory()
         }
@@ -919,6 +938,7 @@ class ModelsViewModel @Inject constructor(
 
     fun dismissEditApiModel() {
         editModelJob?.cancel()
+        if (pendingActivation?.first?.target != null) pendingActivation = null
         _uiState.update { it.copy(editingApiConfig = null, endpointSaveError = null) }
     }
 
@@ -1147,7 +1167,7 @@ class ModelsViewModel @Inject constructor(
 
     fun clearHostWorkspaceError() { _uiState.update { it.copy(hostWorkspaceError = null) } }
 
-    private fun probeInactiveSavedWebHosts(hosts: List<SavedWebHostProfile>, activeHostId: String?) {
+    private fun probeInactiveSavedWebHosts(hosts: List<SavedWebHostProfile>, activeHostId: String?, retry: Boolean) {
         hostProbeJob?.cancel()
         val inactive = hosts.filter { it.id != activeHostId }
         if (inactive.isEmpty()) return
@@ -1160,7 +1180,7 @@ class ModelsViewModel @Inject constructor(
                     HostProbeStatus(online = false, needsPairing = true)
                 } else {
                     if (cfg.address != savedHost.address || cfg.identity != savedHost.identity || cfg.pin != savedHost.pin) continue
-                    val probe = probeHost(cfg.address, cfg.token, cfg.pin, 2_000)
+                    val probe = probeHost(cfg.address, cfg.token, cfg.pin, 2_000, retry = retry)
                     if (probe.settings != null) {
                         prefs.updateWebHostMetadata(
                             id = savedHost.id, workspaceRoot = probe.workspaceRoot,
@@ -1235,10 +1255,10 @@ class ModelsViewModel @Inject constructor(
                         withContext(Dispatchers.IO) { opened = applicationRuntime.startRelayClientTunnel(invitation.link) }
                         val candidate = checkNotNull(opened)
                         check(candidate.logicalOrigin == normalizedUrl && candidate.roomId == invitation.room)
-                        webHostApi.getAgentSettings(candidate.localOrigin, candidate.localAccessToken, "", modelsOnly = true)
+                        webHostApi.getAgentSettings(candidate.localOrigin, candidate.localAccessToken, "", modelsOnly = true, retry = true)
                     } else {
                         tailcatTransport.withDraftPairing(normalizedUrl, token.trim(), importedHostIdentity ?: previousIdentity, normalizedPin) {
-                            webHostApi.getAgentSettings(normalizedUrl, token.trim(), normalizedPin, modelsOnly = true)
+                            webHostApi.getAgentSettings(normalizedUrl, token.trim(), normalizedPin, modelsOnly = true, retry = true)
                         }
                     }
                 } ?: throw java.net.SocketTimeoutException()

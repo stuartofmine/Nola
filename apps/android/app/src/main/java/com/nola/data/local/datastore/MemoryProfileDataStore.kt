@@ -51,6 +51,7 @@ class MemoryProfileDataStore @Inject constructor(
     val profile: Flow<ChatMemoryProfile> = revisionFlow { readProfile() }
     suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) { readProfile(blockedKinds, emptySet()) }
     fun dataSources(contentIds: Set<String>) = applicationRuntime.listDataSources(contentIds)
+    fun dataSourcePresets() = runCatching { applicationRuntime.listDataSourcePresets() }.getOrDefault(emptyList())
 
     private fun readProfile(blockedKinds: Set<String> = emptySet(), sourceContentIds: Set<String>? = null): ChatMemoryProfile {
         val snap = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null else applicationRuntime.memorySnapshot()
@@ -244,6 +245,7 @@ class MemoryProfileDataStore @Inject constructor(
         model: String,
         wireProtocol: String = "chat_completions",
         target: ModelProfileTarget? = null,
+        catalog: ApiModelCatalog? = null,
     ): CanonicalModelProfile = withContext(Dispatchers.IO) {
         synchronized(modelConfiguration) {
             modelConfiguration.validateInput(endpoint, model)
@@ -252,7 +254,7 @@ class MemoryProfileDataStore @Inject constructor(
             val ref = key.takeIf { it.isNotEmpty() }?.let { "android-model:" + UUID.randomUUID() }
             if (ref != null) check(secureTokenStore.saveModelAccountSecret(ref, key)) { "Unable to store model account credential" }
             val saved = try {
-                modelConfiguration.save(endpoint, model, wireProtocol, ref, target)
+                modelConfiguration.save(endpoint, model, wireProtocol, ref, target, catalog)
             } catch (pending: AndroidApplicationRuntime.PendingMutation) {
                 // The transaction may yet commit. Do not revoke its credential.
                 throw pending

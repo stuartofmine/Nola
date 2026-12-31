@@ -324,10 +324,7 @@
                 onchange={event => { event.currentTarget.checked = !!status?.enabled; void run(status?.enabled ? 'stop' : 'start'); }} />
         </label>
     {:else if status && !preview}
-        <p>{t($locale, 'verifyRuntime.workerIntro', {
-            path: [t($locale, 'settings.connections.tabTitle'), t($locale, 'settings.connections.nav.workerPairing'),
-                t($locale, 'settings.connections.share.kind.workerTitle')].join(' → '),
-        })}</p>
+        <p>{t($locale, 'verifyRuntime.workerIntro')}</p>
         <div class="pair-inputs">
             <label>
                 {t($locale, 'verifyRuntime.workerHost')}

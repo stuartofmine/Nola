@@ -54,6 +54,7 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
     /// Core decides what `model` may read. Without one it takes the model of the conversation.
     func resolveDataSources(conversationID: String?, model: String?) throws -> [MacConversationSourceSelection]
     func listDataSources() throws -> [MacCanonicalDataSource]
+    func listDataSourcePresets() throws -> [AppleConnectorPreset]
     func deleteDataSource(
         _ id: String,
         expectedRevision: Int64,

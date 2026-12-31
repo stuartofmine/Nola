@@ -236,7 +236,7 @@
         if (!disposed) await api(`${base}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
     }
     async function selectDefaultChatModel(modelId: string, selectEl?: HTMLSelectElement) {
-        if (!modelId || defaultModelSaving) return;
+        if (!modelId || defaultModelSaving || apiPage?.defaultSelectionBlocked()) return;
         const choice = modelChoices.find(m => m.id === modelId);
         if (!choice) return;
         defaultModelSaving = true;
@@ -252,6 +252,11 @@
                 }
                 await startAndSelectLocalModel(choice.id, localRunning);
                 window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
+            } else if (tab === 'api' && apiPage) {
+                await apiPage.selectDefault(modelId);
+                await loadModelChoices();
+                if (selectEl) selectEl.value = activeDefaultModel?.id ?? '';
+                return;
             } else {
                 await api('/api/models/config', {
                     method: 'POST',
@@ -756,7 +761,7 @@
                     <span class="muted">{t($locale, 'settings.models.defaultChat')}</span>
                     <select
                         value={activeDefaultModel?.id ?? ''}
-                        disabled={defaultModelSaving}
+                        disabled={defaultModelSaving || apiPage?.defaultSelectionBlocked()}
                         onchange={e => void selectDefaultChatModel(e.currentTarget.value, e.currentTarget)}
                     >
                         {#each modelChoices as choice (choice.id)}

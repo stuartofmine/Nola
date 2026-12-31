@@ -15,13 +15,14 @@ fn file_lock(path: &std::path::Path, id: &str) -> io::Result<fs::File> {
     let path = path.canonicalize()?;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = parent.join(".nola-turns");
-    let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        dir.mode(0o700);
-    }
-    match dir.create(&folder) {
+        fs::DirBuilder::new().mode(0o700).create(&folder)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(&folder);
+    match created {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),

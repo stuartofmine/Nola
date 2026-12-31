@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Private checkpoint data. Never serialize extracted bodies into provider history.
 use nola_tools::ToolContext;
-use nola_types::{sha256_hex, HistoryMessage};
+use nola_types::{sha256_hex, DocumentMedia, HistoryMessage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -17,31 +17,57 @@ pub(crate) struct SavedDocument {
     text: String,
 }
 
+// A long PDF keeps its preview with the original, so a later route can
+// choose the file or the preview. Never treat image captions as handles.
+fn sources(message: &HistoryMessage) -> impl Iterator<Item = (&str, String)> {
+    let (prompt, files) = match message {
+        HistoryMessage::User { content, media } => (content.as_str(), media.as_slice()),
+        _ => ("", &[][..]),
+    };
+    std::iter::once(prompt)
+        .filter(|text| text.contains("attachment://"))
+        .map(|text| (text, sha256_hex(text.as_bytes())))
+        .chain(files.iter().filter_map(move |file| {
+            let DocumentMedia::TextFallback(text) = file.document.as_ref()? else {
+                return None;
+            };
+            text.contains("attachment://").then(|| {
+                let owner = format!(
+                    "pdf:{}:{}",
+                    sha256_hex(prompt.as_bytes()),
+                    sha256_hex(text.as_bytes())
+                );
+                (text.as_str(), owner)
+            })
+        }))
+}
+
 impl SavedDocument {
     // Only accept bindings created by the current input adapter, never handles
     // mentioned by a user, a tool result, or an assistant message.
-    pub fn capture(ctx: &ToolContext, prompt: &str, index: usize) -> Vec<Self> {
+    pub fn capture(ctx: &ToolContext, message: &HistoryMessage, index: usize) -> Vec<Self> {
         let mut remaining = MAX_RETAINED_BYTES;
+        let sources: Vec<_> = sources(message).collect();
         ctx.attached_documents()
-            .filter(|(path, text)| text.len() <= MAX_RETAINED_BYTES && prompt.contains(path))
-            .take(MAX_RETAINED_FILES)
             .filter_map(|(path, text)| {
+                let (_, owner) = sources.iter().find(|(source, _)| source.contains(path))?;
                 remaining = remaining.checked_sub(text.len())?;
                 Some(Self {
                     history_index: index,
-                    owner: sha256_hex(prompt.as_bytes()),
+                    owner: owner.clone(),
                     path: path.to_owned(),
                     text: text.to_owned(),
                 })
             })
+            .take(MAX_RETAINED_FILES)
             .collect()
     }
 
     pub fn restore(&self, ctx: &mut ToolContext, history: &[HistoryMessage]) {
-        if let Some(HistoryMessage::User { content, .. }) = history.get(self.history_index) {
-            if content.contains(&self.path) && sha256_hex(content.as_bytes()) == self.owner {
-                ctx.restore_document(&self.path, &self.text);
-            }
+        if history.get(self.history_index).is_some_and(|message| {
+            sources(message).any(|(text, owner)| owner == self.owner && text.contains(&self.path))
+        }) {
+            ctx.restore_document(&self.path, &self.text);
         }
     }
 
@@ -54,12 +80,7 @@ impl SavedDocument {
         let owners: BTreeMap<_, _> = history
             .iter()
             .enumerate()
-            .filter_map(|(i, message)| match message {
-                HistoryMessage::User { content, .. } if content.contains("attachment://") => {
-                    Some((sha256_hex(content.as_bytes()), i))
-                }
-                _ => None,
-            })
+            .flat_map(|(i, message)| sources(message).map(move |(_, owner)| (owner, i)))
             .collect();
         let mut remaining = MAX_RETAINED_BYTES;
         let mut count = 0;

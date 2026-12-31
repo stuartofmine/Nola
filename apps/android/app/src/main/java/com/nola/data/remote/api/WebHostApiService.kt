@@ -67,6 +67,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.URI
@@ -226,7 +228,8 @@ class WebHostApiService @Inject constructor(
         hostBaseUrl: String, token: String, path: String, pinnedCertificateSha256: String,
         client: HttpClient = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256),
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
-    ): JsonObject = AndroidHostReadGate.read(hostBaseUrl) {
+        retry: Boolean = false,
+    ): JsonObject = AndroidHostReadGate.read(hostBaseUrl, retry = retry) {
         requestV2Json(HttpMethod.Get, hostBaseUrl, token, path, null, pinnedCertificateSha256, client, onRoute)
     }
 
@@ -315,26 +318,67 @@ class WebHostApiService @Inject constructor(
             .requireHost(host), id, offset, revision)
     }
 
+    private suspend fun pairedConfiguration(host: WebAgentProvider.Config, id: String): JsonObject {
+        val path = "chat/conversations/${encodeUrlSegment(id)}/configuration?expected_host_id=${encodeUrlSegment(host.expectedHostId)}"
+        return getV2Json(host.hostBaseUrl, host.token, path, host.pinnedCertificateSha256, onRoute = {})
+            .requireHost(host).also { require(it.getValue("result").jsonObject["conversationId"] == JsonPrimitive(id)) }
+    }
+
+    internal suspend fun conversationResourceChunk(
+        host: WebAgentProvider.Config, id: String, resourceId: String, epoch: String?,
+        offset: Long, limit: Int,
+    ): JsonObject {
+        require(host.expectedHostId.isNotBlank() && host.token.isNotBlank())
+        val path = "chat/conversations/" + encodeUrlSegment(id) + "/resources/" + encodeUrlSegment(resourceId) + "/chunk"
+        return postV2Json(host.hostBaseUrl, host.token, path, buildJsonObject {
+            put("expected_host_id", host.expectedHostId)
+            epoch?.let { put("expected_source_store_epoch", it) }
+            put("offset_bytes", offset)
+            put("limit_bytes", limit)
+        }, host.pinnedCertificateSha256)
+    }
+
+    private suspend fun pairedMessages(host: WebAgentProvider.Config, id: String): JsonObject =
+        postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/messages", buildJsonObject {
+            put("operation", "history")
+            put("messages_only", true)
+            put("expected_host_id", host.expectedHostId)
+        }, host.pinnedCertificateSha256).requireHost(host)
+
+    private fun historyTitle(header: JsonObject, history: JsonObject): HostHistoryTitle? {
+        val epoch = header.nonBlankString("source_store_epoch") ?: return null
+        if (history.nonBlankString("source_store_epoch") != epoch) return null
+        val configuration = header.getValue("result").jsonObject
+        val transcript = history.getValue("result").jsonObject
+        if (transcript["conversationId"] != configuration["conversationId"] || transcript["hasMore"] != JsonPrimitive(false)) return null
+        // A receipt's user_message_id can differ from the persisted event ID (msg-{seq}).
+        val first = transcript.getValue("messages").jsonArray.firstOrNull { it.jsonObject["role"] == JsonPrimitive("user") }
+            ?.jsonObject?.nonBlankString("id") ?: return null
+        return HostHistoryTitle(configuration.nonBlankString("title") ?: return null, first)
+    }
+
+    internal suspend fun hostHistoryTitle(host: WebAgentProvider.Config, id: String): HostHistoryTitle? =
+        historyTitle(pairedConfiguration(host, id), pairedMessages(host, id))
+
     /** With [shown] the Host answers as soon as the running reply moved on from it. */
     suspend fun v2ChatHistory(
-        hostBaseUrl: String, token: String, localId: String, remoteId: String, expectedHostId: String,
-        pinnedCertificateSha256: String, checkExists: Boolean, shown: WebHostChatHistory? = null,
+        host: WebAgentProvider.Config, localId: String, remoteId: String, checkExists: Boolean, shown: WebHostChatHistory? = null,
     ): WebHostChatHistory? {
         val path = "chat/conversations/" + encodeUrlSegment(remoteId)
         val configuration = if (checkExists) {
-            try { getV2Json(hostBaseUrl, token, "$path/configuration", pinnedCertificateSha256, onRoute = {}) }
+            try { pairedConfiguration(host, remoteId) }
             catch (failure: WebHostStatusException) { if (failure.statusCode == 404) return null; throw failure }
         } else null
         val follow = shown?.follow?.let { "?follow=${encodeUrlSegment(it)}&wait_ms=$FOLLOW_WAIT_MS" }.orEmpty()
-        val progress = getV2Json(hostBaseUrl, token, "$path/progress$follow", pinnedCertificateSha256)
+        val progress = getV2Json(host.hostBaseUrl, host.token, "$path/progress$follow", host.pinnedCertificateSha256)
         if (shown != null) {
-            val live = decodeWebHostProgress(remoteId, expectedHostId, progress)
+            val live = decodeWebHostProgress(remoteId, host.expectedHostId, progress)
             if (live.continues(shown)) return live.copy(messages = shown.messages, surfaces = shown.surfaces)
         }
-        val history = postV2Json(hostBaseUrl, token, "$path/messages",
-            buildJsonObject { put("operation", "history"); put("messages_only", true); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
-        val backend = configuration?.nonBlankString("executionBackend", "execution_backend")
-        return decodeWebHostChatHistory(localId, remoteId, expectedHostId, progress, history).copy(
+        val history = pairedMessages(host, remoteId)
+        val backend = configuration?.getValue("result")?.jsonObject?.nonBlankString("executionBackend", "execution_backend")
+        return decodeWebHostChatHistory(localId, remoteId, host.expectedHostId, progress, history).copy(
+            title = configuration?.let { historyTitle(it, history) },
             executionBackend = if (backend == "nola-v2") "nola" else backend,
         )
     }
@@ -343,8 +387,8 @@ class WebHostApiService @Inject constructor(
         requestV2Json(HttpMethod.Delete, hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}", pinnedCertificateSha256 = pinnedCertificateSha256, allowNotFound = true)
     }
 
-    internal suspend fun workerAccess(host: String, token: String, pin: String): List<WorkerAccess> {
-        val response = json.decodeFromJsonElement<WorkerAccessList>(getV2Json(host, token, "verify/tokens", pin))
+    internal suspend fun workerAccess(host: String, token: String, pin: String, retry: Boolean = false): List<WorkerAccess> {
+        val response = json.decodeFromJsonElement<WorkerAccessList>(getV2Json(host, token, "verify/tokens", pin, retry = retry))
         val ids = hashSetOf<String>()
         check(response.ok && response.pairings.all { it.valid() && ids.add(it.id) })
         return response.pairings
@@ -374,16 +418,16 @@ class WebHostApiService @Inject constructor(
         check(json.decodeFromJsonElement<WorkerAccessReceipt>(response).ok)
     }
 
-    internal suspend fun verifyNodes(host: String, token: String, pin: String): VerifyNodes =
-        json.decodeFromJsonElement<VerifyNodes>(getV2Json(host, token, "verify/nodes", pin))
+    internal suspend fun verifyNodes(host: String, token: String, pin: String, retry: Boolean = false): VerifyNodes =
+        json.decodeFromJsonElement<VerifyNodes>(getV2Json(host, token, "verify/nodes", pin, retry = retry))
             .also { response ->
                 check(response.ok && response.nodes.distinctBy { it.id }.size == response.nodes.size)
             }
 
-    internal suspend fun verifyRuns(host: String, token: String, pin: String, owner: String): List<VerifyRunSummary> {
+    internal suspend fun verifyRuns(host: String, token: String, pin: String, owner: String, retry: Boolean = false): List<VerifyRunSummary> {
         if (owner.isBlank()) return emptyList()
         val id = encodeUrlSegment(owner)
-        val response = json.decodeFromJsonElement<VerifyRuns>(getV2Json(host, token, "verify/runs?conversation_id=$id", pin))
+        val response = json.decodeFromJsonElement<VerifyRuns>(getV2Json(host, token, "verify/runs?conversation_id=$id", pin, retry = retry))
         check(response.ok && response.runs.distinctBy { it.run.id }.size == response.runs.size &&
             response.runs.all { entry ->
                 entry.run.belongsTo(owner) && entry.jobs.distinctBy { it.id }.size == entry.jobs.size &&
@@ -800,12 +844,12 @@ class WebHostApiService @Inject constructor(
     }
 
     suspend fun getAgentSettings(
-        hostBaseUrl: String, token: String, pinnedCertificateSha256: String = "", modelsOnly: Boolean = false,
+        hostBaseUrl: String, token: String, pinnedCertificateSha256: String = "", modelsOnly: Boolean = false, retry: Boolean = false,
     ): AgentSettingsResponse {
         var verifiedTransport: VerifiedHostTransport? = null
         val path = if (modelsOnly) "agent/settings?view=models" else "agent/settings"
         val body = getV2Json(hostBaseUrl, token, path, pinnedCertificateSha256,
-            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256), onRoute = { verifiedTransport = it })
+            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256), onRoute = { verifiedTransport = it }, retry = retry)
         return json.decodeFromJsonElement<AgentSettingsResponse>(body).copy(verifiedTransport = verifiedTransport)
     }
 

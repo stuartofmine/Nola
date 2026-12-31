@@ -2,8 +2,9 @@
 //! Client-side paired submissions. The receipt must match the frozen request and
 //! its admission before the conversation can acquire a remote source.
 use super::canonical_json_value;
+use crate::conversation_resources::NativeQuestion;
 use crate::json_args::{pick_str, JsonValueExt, StorageErrExt};
-use nola_store::{db::ConversationSourceOwner, Store, StoreError, StoreTx};
+use nola_store::{db::{ConversationSourceOwner, StoreSnapshot}, Store, StoreError, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
 
@@ -106,7 +107,7 @@ fn clear_if_current(tx: &StoreTx<'_>, conv: &str, id: &Value) -> Result<(), Stor
 }
 
 /// The turns an edit replaces, as the computer knows them. `None` when it never took any of them.
-pub(super) fn replaced_turns(store: &Store, prepared: &Value) -> Result<Option<Value>, StoreError> {
+pub(super) fn replaced_turns(store: &StoreSnapshot<'_>, prepared: &Value) -> Result<Option<Value>, StoreError> {
     let Some(conv) = prepared["conversation_id"].as_str() else { return Ok(None) };
     let mut taken = Vec::new();
     for run in prepared["rewind"]["runs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -135,26 +136,15 @@ fn admit_user(
     if let Some(text) = input["user_text"].as_str() {
         let admission = format!("msg_admission:{conv_id}:{user_message_id}");
         if tx.get_kv(&admission)?.is_none() {
-            let metadata = input["user_content_json"]
-                .as_str()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .unwrap_or_default();
-            let attachments = metadata["nola.attachments"]
-                .as_str()
-                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .and_then(|payload| payload.get("items").cloned())
-                .unwrap_or_else(|| json!([]));
-            let event = tx.append_event(
-                conv_id,
-                "user_message",
-                json!({
-                    "id": user_message_id, "message_id": user_message_id,
-                    "run_id": sub_id, "role": "user",
-                    "content": metadata["displayText"].as_str().unwrap_or(text),
-                    "attachments": attachments, "created_at_ms": created_at_ms
-                }),
-                50_000,
-            )?;
+            let question = NativeQuestion::read(input);
+            let mut payload = json!({
+                "id": user_message_id, "message_id": user_message_id,
+                "run_id": sub_id, "role": "user",
+                "content": question.display.as_deref().unwrap_or(text),
+                "attachments": [], "created_at_ms": created_at_ms
+            });
+            question.annotate(&mut payload);
+            let event = tx.append_event(conv_id, "user_message", payload, 50_000)?;
             tx.set_kv(&admission, &json!({
                     "ok": true, "admitted": true, "conversation_id": conv_id,
                     "message_id": user_message_id, "seq": event.seq, "created_at_ms": created_at_ms
@@ -194,10 +184,9 @@ fn bind(store: &Store, identity: &Value, request: &Value) -> CommandResult<Value
         }
         let mut intent = json!({"identity":identity, "request_digest":digest, "phase":"bound"});
         if let Some(pending) = previous.get("pending_queue") {
-            let queued = !pending["queued_message_id"].is_null();
             if pending["queued_message_id"] != request["queued_message_id"]
                 || pending["replacement"] != request["replacement"]
-                || queued && pending["user_text"] != crate::turn_context::chat_request_text(request)
+                || pending["user_text"] != crate::turn_context::chat_request_text(request)
             {
                 return Err(conflict());
             }
@@ -261,7 +250,8 @@ fn receive(store: &Store, receipt: &Value, observe: bool) -> CommandResult<Value
                 if previous["identity"] != *id || previous["request_digest"] != *digest || previous["phase"] != "bound" {
                     return Err(conflict());
                 }
-                super::host_run::record_admitted(tx, conv, run, id["assistant_message_id"].as_str().unwrap_or_default(), now_ms())?;
+                super::host_run::record_admitted(tx, conv, run, id["assistant_message_id"].as_str().ok_or_else(conflict)?,
+                    now_ms(), id["user_message_id"].as_str().ok_or_else(conflict)?, pending["user_text"].as_str().ok_or_else(conflict)?)?;
                 // What an edit removes takes the mark of the running turn with it. This one runs.
                 update_active(tx, id, digest, observe)?;
                 admit_user(tx, id, pending, &pending["created_at_ms"])?;
@@ -380,29 +370,31 @@ pub(super) fn dispatch(store: &Store, cmd: &str, args: &Value) -> CommandResult<
                     return Err(("invalid_argument", "invalid_submission_request".into()));
                 }
             }
-            let edit = store.get_kv(&format!("prepared_in_place_resend_op:{sub_id}")).storage_err()?
-                .filter(|record| record["rewind"].is_object());
-            if queued_id.is_some() || edit.is_some() {
-                let replacement = edit.as_ref().map(|record| replaced_turns(store, record)).transpose().storage_err()?.flatten();
-                intent["pending_queue"] = json!({
-                    "queued_message_id": queued_id, "user_text": input["user_text"], "replacement": replacement,
-                    "user_content_json": input["user_content_json"], "created_at_ms": intent["created_at_ms"]
-                });
-            }
             write(store, |tx| {
-                if !tx
-                    .snapshot()
-                    .conversation_source_owner(conv_id)?
-                    .allows_host(source_host_id)
-                {
+                let view = tx.snapshot();
+                if !view.conversation_source_owner(conv_id)?.allows_host(source_host_id) {
                     return Err(conflict());
+                }
+                let edit = view.prepared_edit(Some(conv_id), Some(&sub_id))?
+                    .filter(|record| record["rewind"].is_object());
+                if let Some(prepared) = &edit {
+                    super::host_run::verify_edit(prepared, user_message_id, input["user_text"].as_str().ok_or_else(conflict)?)?;
+                }
+                if queued_id.is_some() || edit.is_some() {
+                    let replacement = edit.as_ref().map(|record| replaced_turns(&view, record)).transpose()?.flatten();
+                    intent["pending_queue"] = json!({
+                        "queued_message_id": queued_id, "user_text": input["user_text"], "replacement": replacement,
+                        "user_content_json": input["user_content_json"], "created_at_ms": intent["created_at_ms"]
+                    });
                 }
                 let intent_key = format!("remote_sub_intent:{conv_id}");
                 if let Some(existing) = tx.get_kv(&intent_key)? {
                     if existing["identity"] == identity {
                         if matches!(existing["phase"].as_str(), Some("prepared" | "bound"))
                             && (existing["pending_queue"]["queued_message_id"] != intent["pending_queue"]["queued_message_id"]
-                                || existing["pending_queue"]["user_text"] != intent["pending_queue"]["user_text"])
+                                || existing["pending_queue"]["user_text"] != intent["pending_queue"]["user_text"]
+                                || NativeQuestion::read(&existing["pending_queue"]) != NativeQuestion::read(&intent["pending_queue"])
+                                || existing["pending_queue"]["replacement"] != intent["pending_queue"]["replacement"])
                         {
                             return Err(conflict());
                         }

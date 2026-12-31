@@ -17,6 +17,7 @@ export type RemoteProfileDraft = RemoteProfile & { executionCapabilityDraft?: Mo
 export type ModelExecutionCapabilities = {
     toolCalls: boolean;
     imageInput: boolean;
+    nativePdfInput?: boolean;
     imageGeneration?: boolean;
     videoGeneration?: boolean;
     reasoning: boolean;
@@ -25,11 +26,43 @@ export type ModelExecutionCapabilities = {
     chatOutputTokenField?: 'auto' | 'max_tokens' | 'max_completion_tokens';
 };
 
-export const importExecutionCapabilities = (): ModelExecutionCapabilities => ({
-    toolCalls: true, imageInput: true, imageGeneration: false, videoGeneration: false, reasoning: false, samplingParameters: false,
-    samplingRequiresNoReasoning: false,
-    chatOutputTokenField: 'auto',
-});
+type CapabilityFields = Partial<ModelExecutionCapabilities> & {
+    tool_calls?: boolean;
+    image_input?: boolean;
+    native_pdf_input?: boolean;
+    image_generation?: boolean;
+    video_generation?: boolean;
+    sampling_parameters?: boolean;
+    sampling_requires_no_reasoning?: boolean;
+    chat_output_token_field?: ModelExecutionCapabilities['chatOutputTokenField'];
+};
+
+export type DiscoveredModel = {
+    model_id: string;
+    display_name?: string;
+    context_window?: number | null;
+    output_limit?: number | null;
+    reasoning_levels?: string[];
+    execution_capabilities?: CapabilityFields | null;
+};
+
+// Each choice starts with its own declaration, never the previously selected model's flags.
+export function importExecutionCapabilities(raw?: CapabilityFields | null): Required<ModelExecutionCapabilities> {
+    const reasoning = raw?.reasoning ?? false;
+    const samplingParameters = raw?.samplingParameters ?? raw?.sampling_parameters ?? false;
+    return {
+        toolCalls: raw?.toolCalls ?? raw?.tool_calls ?? true,
+        imageInput: raw?.imageInput ?? raw?.image_input ?? true,
+        nativePdfInput: raw?.nativePdfInput ?? raw?.native_pdf_input ?? false,
+        imageGeneration: raw?.imageGeneration ?? raw?.image_generation ?? false,
+        videoGeneration: raw?.videoGeneration ?? raw?.video_generation ?? false,
+        reasoning,
+        samplingParameters,
+        samplingRequiresNoReasoning: reasoning && samplingParameters
+            && (raw?.samplingRequiresNoReasoning ?? raw?.sampling_requires_no_reasoning ?? false),
+        chatOutputTokenField: raw?.chatOutputTokenField ?? raw?.chat_output_token_field ?? 'auto',
+    };
+}
 
 export type ReasoningConfiguration = {
     control: 'automatic' | 'effort' | 'budget';
@@ -39,6 +72,16 @@ export type ReasoningConfiguration = {
 };
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+export function discoveredReasoning(model: DiscoveredModel | undefined, protocol: string,
+    execution: ModelExecutionCapabilities): ReasoningConfiguration | null {
+    if (!execution.reasoning || !model) return null;
+    const supported = efforts.filter(level => model.reasoning_levels?.includes(level));
+    if (execution.samplingRequiresNoReasoning && !supported.includes('none')) supported.unshift('none');
+    return supported.length ? {
+        control: 'effort', efforts: supported, responses: ['responses', 'siwc_responses'].includes(protocol),
+    } : null;
+}
 
 export function reasoningOptions(value: ReasoningConfiguration, protocol: string, outputLimit = value.outputLimit ?? 16384) {
     if (value.control === 'effort' && ['responses', 'siwc_responses', 'chat_completions', 'anthropic', 'gemini'].includes(protocol)) {
@@ -81,7 +124,7 @@ export function executionParameterValidationError(profile: RemoteProfile): Model
     const parameters = profile.parameters;
     if (profile.executionCapabilities?.samplingRequiresNoReasoning
         && (!profile.executionCapabilities.samplingParameters || !profile.executionCapabilities.reasoning
-            || !['responses', 'siwc_responses'].includes(profile.endpoint.wireProtocol) || profile.reasoning?.control !== 'effort'
+            || !['responses', 'siwc_responses', 'chat_completions'].includes(profile.endpoint.wireProtocol) || profile.reasoning?.control !== 'effort'
             || !profile.reasoning.efforts?.includes('none'))) return { code: 'modelValidation.executionSamplingReasoning' };
     if (!profile.executionCapabilities?.samplingParameters
         && ((parameters.temperature != null && Number(parameters.temperature) !== 0.7)
@@ -107,21 +150,12 @@ export function metadataDraft(profile: RemoteProfileDraft): {
     executionCapabilities: ModelExecutionCapabilities;
     executionCapabilitiesConfirmed: boolean;
 } {
-    const rawExec = (profile.executionCapabilities ?? profile.executionCapabilityDraft) as
-        (ModelExecutionCapabilities & { image_generation?: boolean; video_generation?: boolean }) | null | undefined;
-    const baseExec = importExecutionCapabilities();
-    const { image_generation: _ignoredSnakeCase, video_generation: _ignoredVideoSnake, ...cleanRawExec } = rawExec ?? {};
     return {
         displayName: profile.displayName,
         enabled: profile.enabled,
         priority: profile.priority ?? 50,
         capabilities: [...(profile.capabilities ?? [])],
-        executionCapabilities: {
-            ...baseExec,
-            ...cleanRawExec,
-            imageGeneration: Boolean(rawExec?.imageGeneration ?? rawExec?.image_generation ?? baseExec.imageGeneration),
-            videoGeneration: Boolean(rawExec?.videoGeneration ?? rawExec?.video_generation ?? baseExec.videoGeneration),
-        },
+        executionCapabilities: importExecutionCapabilities(profile.executionCapabilities ?? profile.executionCapabilityDraft),
         executionCapabilitiesConfirmed: profile.executionCapabilities != null,
     };
 }

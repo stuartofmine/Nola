@@ -85,7 +85,7 @@ struct MacDataCenterView: View {
             } cancel: { editingWebSource = nil }
         }
         .sheet(isPresented: $presentsCanonicalEditor) {
-            MacCanonicalDataSourceEditor(existing: editingCanonicalSource) { name, kind, location, policy, maximumAgeMinutes, imapUsername, imapMailbox, imapPassword in
+            MacCanonicalDataSourceEditor(existing: editingCanonicalSource, imapPresets: registry.imapPresets()) { name, kind, location, policy, maximumAgeMinutes, imapUsername, imapMailbox, imapPassword in
                 if registry.upsertCanonicalSource(
                     id: editingCanonicalSource?.id, name: name, kind: kind, location: location, policy: policy,
                     maximumAgeMinutes: maximumAgeMinutes, imapUsername: imapUsername, imapMailbox: imapMailbox, imapPassword: imapPassword
@@ -907,19 +907,9 @@ private struct MacCanonicalDataSourceCard: View {
     }
 }
 
-private struct MacImapProviderPreset: Identifiable, Hashable {
-    let id: String; let label: String; let defaultName: String; let host: String; let mailbox: String
-    static let all: [MacImapProviderPreset] = [
-        .init(id: "gmail", label: "Gmail", defaultName: "Gmail", host: "imap.gmail.com:993", mailbox: "INBOX"),
-        .init(id: "outlook", label: "Outlook", defaultName: "Outlook", host: "outlook.office365.com:993", mailbox: "INBOX"),
-        .init(id: "icloud", label: "iCloud", defaultName: "iCloud Mail", host: "imap.mail.me.com:993", mailbox: "INBOX"),
-        .init(id: "qq", label: "QQ", defaultName: "QQ Mail", host: "imap.qq.com:993", mailbox: "INBOX"),
-        .init(id: "163", label: "163", defaultName: "163 Mail", host: "imap.163.com:993", mailbox: "INBOX"),
-    ]
-}
-
 private struct MacCanonicalDataSourceEditor: View {
     let existing: MacCanonicalDataSource?
+    let imapPresets: [AppleConnectorPreset]
     let save: (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void
     let cancel: () -> Void
 
@@ -935,10 +925,11 @@ private struct MacCanonicalDataSourceEditor: View {
 
     init(
         existing: MacCanonicalDataSource?,
+        imapPresets: [AppleConnectorPreset] = [],
         save: @escaping (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void,
         cancel: @escaping () -> Void
     ) {
-        self.existing = existing; self.save = save; self.cancel = cancel
+        self.existing = existing; self.imapPresets = imapPresets; self.save = save; self.cancel = cancel
         _name = State(initialValue: existing?.name ?? "")
         let initialKind = existing?.kind ?? .localFile
         _kind = State(initialValue: initialKind == .directory ? .localFolder : initialKind)
@@ -978,21 +969,21 @@ private struct MacCanonicalDataSourceEditor: View {
             && (hasSavedImapSecret || !imapPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
-    private func applyImapPreset(_ preset: MacImapProviderPreset) {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = preset.defaultName }
+    private func applyImapPreset(_ preset: AppleConnectorPreset) {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = preset.name }
         location = preset.host
         imapMailbox = preset.mailbox
     }
 
-    private func presetPill(for preset: MacImapProviderPreset) -> some View {
-        let isSelected = location.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.host
+    private func presetPill(for preset: AppleConnectorPreset) -> some View {
+        let isSelected = location.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.host.lowercased()
         let isDark = colorScheme == .dark
         let foreground = isSelected ? (isDark ? Color.white : Color.black) : (isDark ? Color.white.opacity(0.70) : Color.black.opacity(0.68))
         let fill = isSelected ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)) : (isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.03))
         let border = isSelected ? (isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.28)) : (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10))
         let shape = Capsule(style: .continuous)
         return Button { withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) { applyImapPreset(preset) } } label: {
-            Text(preset.label).font(.system(size: 11.5, weight: isSelected ? .semibold : .medium)).foregroundStyle(foreground)
+            Text(preset.name).font(.system(size: 11.5, weight: isSelected ? .semibold : .medium)).foregroundStyle(foreground)
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(shape.fill(fill)).overlay(shape.strokeBorder(border, lineWidth: 1)).contentShape(shape)
         }
@@ -1034,9 +1025,11 @@ private struct MacCanonicalDataSourceEditor: View {
                 Picker(macDataCenterText("mac.data_sources.form.kind", "Source Type"), selection: $kind) {
                     ForEach(pickerKinds) { Text($0.displayTitle).tag($0) }
                 }
-                if kind == .imap {
+                if kind == .imap && !imapPresets.isEmpty {
                     LabeledContent(macDataCenterText("mac.data_sources.form.imap_presets", "Quick Presets")) {
-                        HStack(spacing: 6) { ForEach(MacImapProviderPreset.all) { presetPill(for: $0) } }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) { ForEach(imapPresets) { presetPill(for: $0) } }
+                        }
                     }
                 }
                 HStack {

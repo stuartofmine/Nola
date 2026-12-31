@@ -1,6 +1,7 @@
 import { commandPreviewPrograms } from './corePresentationPolicy';
 import { toolCommand } from './executionStages';
 import { MAX_DOCUMENT_CHARS } from './documentLimits';
+import { MAX_CHAT_FILE_BYTES } from './chatResources';
 import { localizedToolName, t, type Locale } from './i18n';
 import {
     parseV2Attachment,
@@ -10,8 +11,6 @@ import {
     type V2ToolCall,
 } from './v2Chat';
 
-export const MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-export const MAX_NON_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const LONG_PASTE_CHAR_THRESHOLD = 2500;
 export const LONG_PASTE_LINE_THRESHOLD = 40;
 
@@ -237,8 +236,8 @@ export async function processAttachmentFiles(
     for (const file of Array.from(files)) {
         const label = file.name || (file.type.startsWith('image/') ? 'image' : 'file');
         try {
+            if (file.size > MAX_CHAT_FILE_BYTES) { rejected.push(label); continue; }
             if (file.type.startsWith('image/')) {
-                if (file.size > MAX_IMAGE_ATTACHMENT_BYTES) { rejected.push(label); continue; }
                 const dataUrl = await new Promise<string>((resolve, reject) => {
                     const reader = new FileReader();
                     reader.onload = () => resolve(String(reader.result ?? ''));
@@ -246,15 +245,14 @@ export async function processAttachmentFiles(
                     reader.readAsDataURL(file);
                 });
                 if (!dataUrl) { rejected.push(label); continue; }
-                added.push({ name: file.name || 'image', mimeType: file.type, dataUrl });
+                added.push({ name: file.name || 'image', mimeType: file.type, dataUrl, byteCount: file.size });
                 continue;
             }
-            if (file.size > MAX_NON_IMAGE_ATTACHMENT_BYTES) { rejected.push(label); continue; }
             const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
             const mimeType = file.type || INFERRED_MIME_BY_EXT[ext] || 'application/octet-stream';
             const dataBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
             const parsed = await parseV2Attachment({ filename: file.name, mimeType, dataBase64 });
-            if (parsed.status === 'unsupported') { added.push({ name: file.name, mimeType, dataBase64 }); continue; }
+            if (parsed.status === 'unsupported') { added.push({ name: file.name, mimeType, dataBase64, byteCount: file.size }); continue; }
             let content = parsed.extracted ? parsed.text : '';
             let incomplete = parsed.truncated;
             if (parsed.ocrPages.length) {
@@ -271,10 +269,18 @@ export async function processAttachmentFiles(
                     incomplete = true;
                 }
             }
-            if (!content.trim()) { rejected.push(label); continue; }
+            // Keep the original alongside the local fallback. Only Core knows
+            // the route (and its trust tier) when this draft is actually sent.
+            const pdf = parsed.format === 'pdf' && (parsed.extracted || parsed.ocrPages.length > 0);
+            const office = parsed.extracted && ['docx', 'pptx', 'spreadsheet'].includes(parsed.format ?? '');
+            if (!content.trim() && !pdf) { rejected.push(label); continue; }
             const scalars = Array.from(content);
             if (incomplete || scalars.length > MAX_DOCUMENT_CHARS) partial.push(label);
-            added.push({ name: file.name, mimeType, text: scalars.slice(0, MAX_DOCUMENT_CHARS).join('') });
+            added.push({
+                name: file.name, byteCount: file.size, mimeType: pdf ? 'application/pdf' : mimeType,
+                ...(pdf || office ? { dataBase64 } : {}),
+                ...(scalars.length ? { text: scalars.slice(0, MAX_DOCUMENT_CHARS).join('') } : {}),
+            });
         } catch {
             rejected.push(label);
         }

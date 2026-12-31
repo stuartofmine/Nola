@@ -9,14 +9,13 @@
 //! - 5-stage anti-spam decision pipeline (tier gate, foreground focus guard,
 //!   idempotent dedupe + `collapse_key` in-place merging, per-scope cooldown &
 //!   global rate limit, and quiet hours).
-//! - 9-locale real-time template rendering (`zh-Hans`, `zh-Hant`, `en`, `ja`,
-//!   `ko`, `de`, `es`, `fr`, `ru`) so switching locale immediately re-renders
-//!   inbox history without stale English strings.
+//! - Real-time template rendering in the selected locale, including inbox history.
 
 use std::collections::BTreeMap;
 
 use chrono::{Local, Timelike};
 use nola_store::{Store, StoreError, StoreTx};
+use nola_types::locale::{text_column, LOCALE_CODES};
 use nola_types::{new_id, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -328,7 +327,7 @@ pub struct NotificationDispatchDecision {
     pub item: Option<RenderedNotification>,
 }
 
-/// Normalize any BCP-47 / Accept-Language tag to one of the 9 supported Nola locales.
+/// Normalize any BCP-47 / Accept-Language tag to a supported Nola locale.
 pub fn normalize_locale(raw: Option<&str>) -> &'static str {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return "en";
@@ -389,38 +388,14 @@ pub fn normalize_locale(raw: Option<&str>) -> &'static str {
     "en"
 }
 
-fn locale_index(locale: &str) -> usize {
-    match locale {
-        "zh-Hans" => 0,
-        "zh-Hant" => 1,
-        "en" => 2,
-        "ja" => 3,
-        "ko" => 4,
-        "de" => 5,
-        "es" => 6,
-        "fr" => 7,
-        "ru" => 8,
-        "pt-BR" => 9,
-        "ar" => 10,
-        "it" => 11,
-        "hi" => 12,
-        "id" => 13,
-        _ => 2,
-    }
-}
-
-pub(crate) fn pick9(arr: [&str; 14], locale: &str) -> String {
-    arr[locale_index(locale)].to_string()
-}
-
-fn subst(template: String, title: &str, count: u32, detail: &str) -> String {
+fn subst(template: &str, title: &str, count: u32, detail: &str) -> String {
     template
         .replace("{title}", title)
         .replace("{count}", &count.to_string())
         .replace("{detail}", detail)
 }
 
-/// Render a language-neutral `NotificationRecord` into any of the 9 supported locales.
+/// Render a language-neutral `NotificationRecord` into the selected locale.
 pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>) -> RenderedNotification {
     let locale = normalize_locale(raw_locale);
     let subject = record
@@ -440,12 +415,14 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
     let count = record.count.max(1);
     let multi = count > 1;
 
-    let (title_tpl, body_tpl) = match (record.kind, multi) {
+    type Template = [&'static str; LOCALE_CODES.len()];
+    let column = text_column(locale);
+    let (title_tpl, body_tpl): (Template, Template) = match (record.kind, multi) {
         (NotificationKind::ApprovalRequired, false) => (
             [
+                "Permission confirmation needed",
                 "需要你的权限确认",
                 "需要您的權限確認",
-                "Permission confirmation needed",
                 "権限の確認が必要です",
                 "권한 확인이 필요합니다",
                 "Berechtigung erforderlich",
@@ -454,9 +431,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Требуется подтверждение разрешения", "Confirmação de permissão necessária", "تأكيد الإذن مطلوب", "Conferma autorizzazione necessaria", "अनुमति की पुष्टि आवश्यक है", "Konfirmasi izin diperlukan",
             ],
             [
+                "\"{title}\" is waiting for your approval: {detail}",
                 "「{title}」正在等待你的审批：{detail}",
                 "「{title}」正在等待您的核准：{detail}",
-                "\"{title}\" is waiting for your approval: {detail}",
                 "「{title}」が承認待ちです：{detail}",
                 "\"{title}\"에서 승인을 기다리고 있습니다: {detail}",
                 "„{title}“ wartet auf deine Freigabe: {detail}",
@@ -467,9 +444,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::ApprovalRequired, true) => (
             [
+                "{count} permission requests pending",
                 "{count} 项权限确认待处理",
                 "{count} 項權限確認待處理",
-                "{count} permission requests pending",
                 "{count} 件の権限確認が保留中です",
                 "권한 확인 요청 {count}건 대기 중",
                 "{count} Berechtigungsanfragen offen",
@@ -478,9 +455,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Ожидают подтверждения: {count}", "{count} solicitações de permissão pendentes", "{count} طلبات أذونات معلّقة", "{count} richieste di autorizzazione in sospeso", "{count} अनुमति अनुरोध लंबित हैं", "{count} permintaan izin tertunda",
             ],
             [
+                "\"{title}\" has {count} actions waiting for your confirmation.",
                 "「{title}」有 {count} 项操作等待你的确认。",
                 "「{title}」有 {count} 項操作等待您的確認。",
-                "\"{title}\" has {count} actions waiting for your confirmation.",
                 "「{title}」に {count} 件の承認待ち操作があります。",
                 "\"{title}\"에 확인을 기다리는 작업이 {count}건 있습니다.",
                 "„{title}“ hat {count} offene Freigaben.",
@@ -491,9 +468,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::QuestionPending, false) => (
             [
+                "Nola has a question for you",
                 "Nola 等待你的回答",
                 "Nola 等待您的回答",
-                "Nola has a question for you",
                 "Nola から確認事項があります",
                 "Nola가 답변을 기다리고 있습니다",
                 "Nola wartet auf deine Antwort",
@@ -502,9 +479,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Nola ждёт вашего ответа", "O Nola tem uma pergunta para você", "لدى Nola سؤال لك", "Nola ha una domanda per te", "Nola का आपसे एक प्रश्न है", "Nola punya pertanyaan untuk Anda",
             ],
             [
+                "\"{title}\" needs your input: {detail}",
                 "「{title}」需要你补充信息：{detail}",
                 "「{title}」需要您補充資訊：{detail}",
-                "\"{title}\" needs your input: {detail}",
                 "「{title}」で入力が必要です：{detail}",
                 "\"{title}\"에서 추가 입력이 필요합니다: {detail}",
                 "„{title}“ benötigt deine Eingabe: {detail}",
@@ -515,9 +492,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::QuestionPending, true) => (
             [
+                "{count} questions waiting for your answer",
                 "{count} 个问题等待你的回答",
                 "{count} 個問題等待您的回答",
-                "{count} questions waiting for your answer",
                 "{count} 件の質問が回答待ちです",
                 "답변 대기 중인 질문 {count}건",
                 "{count} Fragen warten auf Antwort",
@@ -526,9 +503,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Ожидают ответа: {count}", "{count} perguntas aguardando sua resposta", "{count} أسئلة بانتظار إجابتك", "{count} domande in attesa della tua risposta", "{count} प्रश्न आपके उत्तर की प्रतीक्षा में हैं", "{count} pertanyaan menunggu jawaban Anda",
             ],
             [
+                "\"{title}\" has {count} pending questions.",
                 "「{title}」有 {count} 项待回答内容。",
                 "「{title}」有 {count} 項待回答內容。",
-                "\"{title}\" has {count} pending questions.",
                 "「{title}」に {count} 件の未回答があります。",
                 "\"{title}\"에 답변이 필요한 항목이 {count}건 있습니다.",
                 "„{title}“ hat {count} offene Fragen.",
@@ -539,9 +516,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::RunBlocked, _) => (
             [
+                "Task is blocked and needs attention",
                 "任务已阻塞，需要处理",
                 "任務已阻塞，需要處理",
-                "Task is blocked and needs attention",
                 "タスクが停止しています（対応が必要）",
                 "작업이 차단되어 확인이 필요합니다",
                 "Aufgabe blockiert – Eingriff erforderlich",
@@ -550,9 +527,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Задача заблокирована и требует внимания", "A tarefa está bloqueada e precisa de atenção", "المهمة محظورة وتحتاج إلى اهتمام", "L'attività è bloccata e richiede attenzione", "कार्य रुका हुआ है और ध्यान देने की आवश्यकता है", "Tugas terblokir dan memerlukan perhatian",
             ],
             [
+                "\"{title}\" cannot proceed yet: {detail}",
                 "「{title}」暂时无法继续：{detail}",
                 "「{title}」暫時無法繼續：{detail}",
-                "\"{title}\" cannot proceed yet: {detail}",
                 "「{title}」を続行できません：{detail}",
                 "\"{title}\" 작업을 계속할 수 없습니다: {detail}",
                 "„{title}“ kann nicht fortfahren: {detail}",
@@ -563,9 +540,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationReadyToMerge, false) => (
             [
+                "Delegated work is ready to merge",
                 "协作成果待合并",
                 "協作成果待合併",
-                "Delegated work is ready to merge",
                 "委任したタスクがマージ待ちです",
                 "위임한 작업이 병합을 기다립니다",
                 "Delegierte Aufgabe bereit zum Zusammenführen",
@@ -574,9 +551,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Порученная задача готова к слиянию", "O trabalho delegado está pronto para mesclar", "العمل المفوّض جاهز للدمج", "Il lavoro delegato è pronto per il merge", "सौंपा गया कार्य मर्ज के लिए तैयार है", "Pekerjaan yang didelegasikan siap digabungkan",
             ],
             [
-                "「{title}」：{detail}",
-                "「{title}」：{detail}",
                 "“{title}”: {detail}",
+                "「{title}」：{detail}",
+                "「{title}」：{detail}",
                 "「{title}」：{detail}",
                 "‘{title}’: {detail}",
                 "„{title}“: {detail}",
@@ -592,9 +569,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationReadyToMerge, true) => (
             [
+                "{count} delegated results are ready to merge",
                 "{count} 项协作成果待合并",
                 "{count} 項協作成果待合併",
-                "{count} delegated results are ready to merge",
                 "委任したタスク {count} 件がマージ待ちです",
                 "위임한 작업 {count}건이 병합을 기다립니다",
                 "{count} delegierte Aufgaben bereit zum Zusammenführen",
@@ -603,9 +580,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Порученные задачи готовы к слиянию: {count}", "{count} resultados delegados estão prontos para mesclar", "{count} نتائج مفوّضة جاهزة للدمج", "{count} risultati delegati sono pronti per il merge", "{count} सौंपे गए परिणाम मर्ज करने के लिए तैयार हैं", "{count} hasil yang didelegasikan siap digabungkan",
             ],
             [
+                "Review the changes of “{title}” before merging them.",
                 "请查看「{title}」的改动，再决定是否合并。",
                 "請檢視「{title}」的變更，再決定是否合併。",
-                "Review the changes of “{title}” before merging them.",
                 "マージする前に「{title}」の変更内容を確認してください。",
                 "병합하기 전에 ‘{title}’의 변경 내용을 확인하세요.",
                 "Prüfe die Änderungen von „{title}“, bevor du sie zusammenführst.",
@@ -616,9 +593,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::RunFailed, false) => (
             [
+                "Background task failed",
                 "后台任务执行失败",
                 "背景任務執行失敗",
-                "Background task failed",
                 "バックグラウンドタスクが失敗しました",
                 "백그라운드 작업이 실패했습니다",
                 "Hintergrundaufgabe fehlgeschlagen",
@@ -627,9 +604,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Ошибка фоновой задачи", "Falha na tarefa em segundo plano", "فشلت المهمة في الخلفية", "Attività in background non riuscita", "बैकग्राउंड कार्य विफल रहा", "Tugas latar belakang gagal",
             ],
             [
+                "\"{title}\" encountered an error: {detail}",
                 "「{title}」执行出错：{detail}",
                 "「{title}」執行出錯：{detail}",
-                "\"{title}\" encountered an error: {detail}",
                 "「{title}」でエラーが発生しました：{detail}",
                 "\"{title}\" 실행 중 오류가 발생했습니다: {detail}",
                 "Fehler bei „{title}“: {detail}",
@@ -640,9 +617,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::RunFailed, true) => (
             [
+                "{count} background tasks failed",
                 "{count} 项后台任务执行失败",
                 "{count} 項背景任務執行失敗",
-                "{count} background tasks failed",
                 "{count} 件のバックグラウンドタスクが失敗",
                 "백그라운드 작업 {count}건 실패",
                 "{count} Hintergrundaufgaben fehlgeschlagen",
@@ -651,9 +628,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Завершились с ошибкой фоновые задачи: {count}", "{count} tarefas em segundo plano falharam", "فشلت {count} مهام في الخلفية", "{count} attività in background non riuscite", "{count} बैकग्राउंड कार्य विफल रहे", "{count} tugas latar belakang gagal",
             ],
             [
+                "{count} tasks including \"{title}\" failed. Review details in conversation.",
                 "「{title}」等 {count} 项任务遇到错误，请查看详情。",
                 "「{title}」等 {count} 項任務遇到錯誤，請檢視詳情。",
-                "{count} tasks including \"{title}\" failed. Review details in conversation.",
                 "「{title}」を含む {count} 件のタスクが失敗しました。",
                 "\"{title}\" 포함 {count}건의 작업이 실패했습니다.",
                 "{count} Aufgaben inkl. „{title}“ sind fehlgeschlagen.",
@@ -664,9 +641,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationFailed, _) => (
             [
+                "Delegated work failed",
                 "协作任务失败",
                 "協作任務失敗",
-                "Delegated work failed",
                 "委任したタスクが失敗しました",
                 "위임한 작업이 실패했습니다",
                 "Delegierte Aufgabe fehlgeschlagen",
@@ -675,9 +652,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Порученная задача не выполнена", "O trabalho delegado falhou", "فشل العمل المفوّض", "Lavoro delegato non riuscito", "सौंपा गया कार्य विफल रहा", "Pekerjaan yang didelegasikan gagal",
             ],
             [
-                "「{title}」：{detail}",
-                "「{title}」：{detail}",
                 "“{title}”: {detail}",
+                "「{title}」：{detail}",
+                "「{title}」：{detail}",
                 "「{title}」：{detail}",
                 "‘{title}’: {detail}",
                 "„{title}“: {detail}",
@@ -693,9 +670,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::AutomationFailed, _) => (
             [
+                "Automation failed",
                 "自动化任务执行失败",
                 "自動化任務執行失敗",
-                "Automation failed",
                 "オートメーションの実行に失敗しました",
                 "자동화 작업 실패",
                 "Automatisierung fehlgeschlagen",
@@ -704,9 +681,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Ошибка автоматизации", "Falha na automação", "فشلت الأتمتة", "Automazione non riuscita", "ऑटोमेशन विफल", "Otomasi gagal",
             ],
             [
+                "Automation \"{title}\" failed: {detail}",
                 "自动化「{title}」运行失败：{detail}",
                 "自動化「{title}」執行失敗：{detail}",
-                "Automation \"{title}\" failed: {detail}",
                 "オートメーション「{title}」が失敗しました：{detail}",
                 "자동화 \"{title}\" 실행이 실패했습니다: {detail}",
                 "Automatisierung „{title}“ fehlgeschlagen: {detail}",
@@ -717,9 +694,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::LongTurnCompleted, false) => (
             [
+                "Background task completed",
                 "后台任务已完成",
                 "背景任務已完成",
-                "Background task completed",
                 "バックグラウンドタスクが完了しました",
                 "백그라운드 작업이 완료되었습니다",
                 "Hintergrundaufgabe abgeschlossen",
@@ -728,9 +705,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Фоновая задача завершена", "Tarefa em segundo plano concluída", "اكتملت المهمة في الخلفية", "Attività in background completata", "बैकग्राउंड कार्य पूर्ण हुआ", "Tugas latar belakang selesai",
             ],
             [
+                "\"{title}\" has finished.",
                 "「{title}」已完成处理。",
                 "「{title}」已完成處理。",
-                "\"{title}\" has finished.",
                 "「{title}」の処理が完了しました。",
                 "\"{title}\" 처리가 완료되었습니다.",
                 "„{title}“ wurde abgeschlossen.",
@@ -741,9 +718,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::LongTurnCompleted, true) => (
             [
+                "{count} background tasks completed",
                 "{count} 项后台任务已完成",
                 "{count} 項背景任務已完成",
-                "{count} background tasks completed",
                 "{count} 件のバックグラウンドタスクが完了",
                 "백그라운드 작업 {count}건 완료",
                 "{count} Hintergrundaufgaben abgeschlossen",
@@ -752,9 +729,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Завершены фоновые задачи: {count}", "{count} tarefas em segundo plano concluídas", "اكتملت {count} مهام في الخلفية", "{count} attività in background completate", "{count} बैकग्राउंड कार्य पूरे हुए", "{count} tugas latar belakang selesai",
             ],
             [
+                "{count} tasks including \"{title}\" have finished.",
                 "「{title}」等 {count} 项任务已完成。",
                 "「{title}」等 {count} 項任務已完成。",
-                "{count} tasks including \"{title}\" have finished.",
                 "「{title}」を含む {count} 件のタスクが完了しました。",
                 "\"{title}\" 포함 {count}건의 작업이 완료되었습니다.",
                 "{count} Aufgaben inkl. „{title}“ wurden abgeschlossen.",
@@ -765,9 +742,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationCompleted, _) => (
             [
+                "Delegated work is finished",
                 "协作任务已完成",
                 "協作任務已完成",
-                "Delegated work is finished",
                 "委任したタスクが完了しました",
                 "위임한 작업이 완료되었습니다",
                 "Delegierte Aufgaben abgeschlossen",
@@ -776,9 +753,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Порученные задачи выполнены", "O trabalho delegado foi concluído", "اكتمل العمل المفوّض", "Il lavoro delegato è terminato", "सौंपा गया कार्य पूरा हो गया है", "Pekerjaan yang didelegasikan selesai",
             ],
             [
+                "Everything in “{title}” is done.",
                 "「{title}」的任务已全部完成。",
                 "「{title}」的任務已全部完成。",
-                "Everything in “{title}” is done.",
                 "「{title}」のタスクがすべて完了しました。",
                 "‘{title}’의 작업이 모두 끝났습니다.",
                 "Alle Aufgaben in „{title}“ sind erledigt.",
@@ -789,9 +766,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::AutomationCompleted, false) => (
             [
+                "Automation completed",
                 "自动化任务已完成",
                 "自動化任務已完成",
-                "Automation completed",
                 "オートメーションが完了しました",
                 "자동화 작업 완료",
                 "Automatisierung abgeschlossen",
@@ -800,9 +777,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Автоматизация завершена", "Automação concluída", "اكتملت الأتمتة", "Automazione completata", "ऑटोमेशन पूरा हुआ", "Otomasi selesai",
             ],
             [
+                "Automation \"{title}\" completed.",
                 "自动化「{title}」已执行完成。",
                 "自動化「{title}」已執行完成。",
-                "Automation \"{title}\" completed.",
                 "オートメーション「{title}」の実行が完了しました。",
                 "자동화 \"{title}\" 실행이 완료되었습니다.",
                 "Automatisierung „{title}“ abgeschlossen.",
@@ -813,9 +790,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::AutomationCompleted, true) => (
             [
+                "{count} automations completed",
                 "{count} 项自动化任务已完成",
                 "{count} 項自動化任務已完成",
-                "{count} automations completed",
                 "{count} 件のオートメーションが完了",
                 "자동화 작업 {count}건 완료",
                 "{count} Automatisierungen abgeschlossen",
@@ -824,9 +801,9 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Выполнены автоматизации: {count}", "{count} automações concluídas", "اكتملت {count} أتمتة", "{count} automazioni completate", "{count} ऑटोमेशन पूरे हुए", "{count} otomatisasi selesai",
             ],
             [
+                "{count} automations including \"{title}\" completed.",
                 "「{title}」等 {count} 项自动化已执行完成。",
                 "「{title}」等 {count} 項自動化已執行完成。",
-                "{count} automations including \"{title}\" completed.",
                 "「{title}」を含む {count} 件のオートメーションが完了しました。",
                 "\"{title}\" 포함 {count}건의 자동화가 완료되었습니다.",
                 "{count} Automatisierungen inkl. „{title}“ abgeschlossen.",
@@ -847,8 +824,8 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         run_id: record.run_id.clone(),
         opens: record.kind.opens(),
         count,
-        title: subst(pick9(title_tpl, locale), subject, count, detail),
-        body: subst(pick9(body_tpl, locale), subject, count, detail),
+        title: subst(title_tpl[column], subject, count, detail),
+        body: subst(body_tpl[column], subject, count, detail),
         locale: locale.to_string(),
         is_read: record.is_read,
         os_alerted: record.os_alerted,

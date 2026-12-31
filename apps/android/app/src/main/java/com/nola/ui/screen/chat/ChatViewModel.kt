@@ -135,6 +135,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.nola.data.local.conversationSourceOwner
+import com.nola.domain.model.ModelAttachment
+import com.nola.domain.projection.ConversationProjectionV1.Part.Attachment
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -162,11 +164,6 @@ internal fun conversationPermissionMode(
     default: com.nola.core.AndroidAgentPermissionMode,
 ): com.nola.core.AndroidAgentPermissionMode =
     if (stored == null) default else com.nola.core.AndroidAgentPermissionMode.fromWireValue(stored)
-
-private val CHAT_ATTACHMENT_BLOCK = Regex(
-    pattern = """<attachment\b[^>]*>.*?</attachment>""",
-    options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-)
 
 private fun List<JsonObject>.dropLastUserMessage(): List<JsonObject> {
     val lastUserIndex = indexOfLast { message ->
@@ -248,8 +245,8 @@ class ChatViewModel @Inject constructor(
         block(host).also { check(HostConversationTarget(_uiState.value) == target) }
     }
 
-    internal suspend fun workerAccess(target: HostConversationTarget): List<WorkerAccess> =
-        withConversationHost(target) { webAgentProvider.workerAccess(it) }
+    internal suspend fun workerAccess(target: HostConversationTarget, retry: Boolean): List<WorkerAccess> =
+        withConversationHost(target) { webAgentProvider.workerAccess(it, retry = retry) }
 
     internal suspend fun issueWorkerCode(target: HostConversationTarget, device: WorkerTarget): WorkerInvitation =
         withConversationHost(target) { webAgentProvider.issueWorkerCode(it, device) }
@@ -257,11 +254,11 @@ class ChatViewModel @Inject constructor(
     internal suspend fun revokeWorker(target: HostConversationTarget, record: WorkerAccess) =
         withConversationHost(target) { webAgentProvider.revokeWorker(it, record) }
 
-    internal suspend fun verifyNodes(target: HostConversationTarget): VerifyNodes =
-        withConversationHost(target) { webAgentProvider.verifyNodes(it) }
+    internal suspend fun verifyNodes(target: HostConversationTarget, retry: Boolean): VerifyNodes =
+        withConversationHost(target) { webAgentProvider.verifyNodes(it, retry = retry) }
 
-    internal suspend fun verifyRuns(target: HostConversationTarget): List<VerifyRunSummary> =
-        withConversationHost(target) { webAgentProvider.verifyRuns(it, hostConversationId(target)) }
+    internal suspend fun verifyRuns(target: HostConversationTarget, retry: Boolean): List<VerifyRunSummary> =
+        withConversationHost(target) { webAgentProvider.verifyRuns(it, hostConversationId(target), retry = retry) }
 
     internal suspend fun conversationProject(target: HostConversationTarget): HostConversationProject =
         withConversationHost(target) { webAgentProvider.conversationProject(it, hostConversationId(target)) }
@@ -387,6 +384,53 @@ class ChatViewModel @Inject constructor(
         val config = resolveBoundHost(binding)
         if (source is com.nola.data.local.ConversationSourceOwner.Remote) require(source.hostId == config.expectedHostId)
         return CommandHost(sessionId?.takeIf(String::isNotBlank) ?: readHostSession(config.expectedHostId, id) ?: id, config)
+    }
+
+    private fun readLocalOriginal(owner: String, id: String, offset: Long): JsonObject =
+        applicationRuntime.executeQuery(buildJsonObject {
+            put("type", "read_conversation_resource_chunk")
+            put("conversation_id", owner)
+            put("resource_id", id)
+            put("offset_bytes", offset)
+            put("limit_bytes", RESOURCE_CHUNK_BYTES)
+        }).jsonObject
+
+    internal suspend fun openOriginal(
+        target: HostConversationTarget, message: ConversationMessage, part: ConversationProjectionV1.Part.Attachment,
+    ): AndroidInlinePreviewRequest = withContext(Dispatchers.IO) {
+        val local = message.conversationId
+        fun requireCurrent() {
+            val current = uiState.value
+            require(target.owner == local && HostConversationTarget(current) == target)
+            require(current.messages.any {
+                it.conversationId == local && it.id == message.id && it.role == ChatRole.user &&
+                    part in it.canonicalParts && it.meta == message.meta
+            })
+        }
+        requireCurrent()
+        val id = part.attachmentId
+        val host = commandHost(local, null)
+        val owner = host?.id ?: local
+        part.requireOwner(owner)
+        val sourceHost = message.meta?.get("nola.attachmentHost")
+        val result = if (host == null) {
+            require(sourceHost == null && target.binding == null)
+            conversationAttachmentPreview(context, "local", owner, id) { offset ->
+                readLocalOriginal(owner, id, offset)
+            }
+        } else {
+            val hostId = host.config.expectedHostId
+            require(target.binding != null && (target.remoteId.isNullOrBlank() || target.remoteId == owner))
+            val stored = applicationRuntime.remoteUiEpoch(local, hostId)
+            require(sourceHost == hostId || (sourceHost == null && stored != null))
+            val epoch = message.meta?.get("nola.attachmentEpoch") ?: stored
+            require(stored == null || epoch == stored)
+            conversationAttachmentPreview(context, "host:$hostId:$epoch", owner, id) { offset ->
+                webAgentProvider.webHostApi.conversationResourceChunk(host.config, owner, id, epoch, offset, RESOURCE_CHUNK_BYTES)
+            }
+        }
+        requireCurrent()
+        result
     }
 
     internal suspend fun botContext(id: String): BotContextSnapshot? = withContext(Dispatchers.IO) {
@@ -2232,10 +2276,22 @@ class ChatViewModel @Inject constructor(
             }
             return@withContext
         }
-        val first = messages.firstOrNull { it.role == ChatRole.user }
-        if (first != null && applicationRuntime.updateFirstMessageTitle(localId, first.id, first.text.trim().take(80), verifiedHostHistory = true)) {
-            loadConversations()
-        }
+    }
+
+    private suspend fun syncHostTitle(
+        localId: String, configuration: WebAgentProvider.Config, remoteId: String,
+        read: suspend () -> com.nola.data.remote.api.HostHistoryTitle?,
+    ) {
+        // A failed title read must not interrupt the turn or discard a recovered transcript.
+        runCancellable {
+            val reference = hostSessionReference(localId) ?: return
+            if (reference["handoff"] == JsonPrimitive(true) || hostSessionId(configuration.expectedHostId, reference) != remoteId) return
+            val title = read() ?: return
+            val current = hostSessionReference(localId) ?: return
+            if (current["handoff"] == JsonPrimitive(true) || current["bound_submission"] != reference["bound_submission"] ||
+                hostSessionId(configuration.expectedHostId, current) != remoteId) return
+            if (withContext(Dispatchers.IO) { applicationRuntime.applyHostHistoryTitle(localId, title) }) loadConversations()
+        }.onFailure { Log.w("ChatViewModel", "Host title unavailable (${it.javaClass.simpleName})") }
     }
 
     private suspend fun observePairedRun(
@@ -2370,6 +2426,7 @@ class ChatViewModel @Inject constructor(
                     if (!active && sealKind != null) session.v2TurnCompleted = true
                     if (!active || saved == null && checkExists) {
                         rememberHostSession(configuration.expectedHostId, localId, remoteId, snapshot.messages)
+                        if (!borrowed && snapshot.title != null) syncHostTitle(localId, configuration, remoteId) { snapshot.title }
                     }
                     if (!current()) return@launch
                     val firstPage = checkExists
@@ -3364,14 +3421,13 @@ class ChatViewModel @Inject constructor(
         if (sameSelection() && _uiState.value.processingState == ProcessingState.AwaitingRecovery) recheckHostTurn(id)
     }
 
-    /** What to say when a request failed. If the computer did not answer, ask it once more
-     * in the background, so the page does not go on showing it as online. */
+    /** Refresh status after a failed request, respecting the background offline cooldown. */
     private fun hostFailureText(failure: Throwable): String? {
         val state = _uiState.value
         if (state.currentModel?.source != ModelInfo.ModelSource.WebHost ||
             !com.nola.data.remote.api.AndroidHostReadGate.isOfflineException(failure)) return failure.message
         val generation = modelSelectionGeneration
-        executionScope.launch { refreshHostAgentSettings(state.conversationId, generation, retrying = true) }
+        executionScope.launch { refreshHostAgentSettings(state.conversationId, generation) }
         return com.nola.ui.screen.models.webHostConnectionMessage(context, failure)
     }
 
@@ -3385,9 +3441,7 @@ class ChatViewModel @Inject constructor(
         if (!retrying) updateChat { if (it.hostOnline == false) it.copy(hostOnline = null, hostConnectionErrorRes = null) else it }
         try {
             val settings = checkNotNull(
-                com.nola.data.remote.api.AndroidHostReadGate.read(request.configuration.hostBaseUrl, retry = retrying) {
-                    webAgentProvider.fetchHostAgentSettings(request.configuration)
-                }
+                webAgentProvider.fetchHostAgentSettings(request.configuration, retry = retrying)
             )
             if (!current()) return
             if (settings.hostIdentity?.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
@@ -3803,16 +3857,18 @@ class ChatViewModel @Inject constructor(
     suspend fun truncateAndResendV2Message(message: ConversationMessage, editedText: String): Boolean {
         val state = _uiState.value
         val convId = state.conversationId ?: return false
-        val trimmed = editedText.trim()
-        val boundaryIndex = state.messages.indexOfFirst { it.id == message.id }
-        if (trimmed.isEmpty() || state.processingState.blocksInput || state.executionTeardownPending ||
-            message.conversationId != convId || message.role != ChatRole.user || boundaryIndex < 0) return false
+        val boundaryIndex = state.messages.indexOf(message)
+        if (state.processingState.blocksInput || state.executionTeardownPending ||
+            message.conversationId != convId || message.role != ChatRole.user || boundaryIndex < 0 ||
+            state.currentModel?.source != ModelInfo.ModelSource.WebHost) return false
         val sourceChanged = context.getString(R.string.chat_edit_source_changed)
         return try {
-            val cfg = state.executionHostBinding?.let { resolveBoundHost(it) }
-                ?: remoteObservationConfiguration ?: webAgentProvider.config
-                ?: error(context.getString(R.string.chat_error_web_host_not_configured))
-            val remoteId = readHostSession(cfg.expectedHostId, convId) ?: state.v2SessionId ?: convId
+            val origin = HostConversationTarget(state)
+            val host = withContext(Dispatchers.IO) { commandHost(convId, null) }
+            check(host != null && origin.binding != null && (origin.remoteId == null || origin.remoteId == host.id)) { sourceChanged }
+            val cfg = host.config
+            val remoteId = host.id
+            val storedEpoch = withContext(Dispatchers.IO) { applicationRuntime.remoteUiEpoch(convId, cfg.expectedHostId) }
             val history = checkNotNull(webAgentProvider.v2ChatHistory(convId, remoteId, cfg, checkExists = true)) { sourceChanged }
             // The page may show only the latest part of a long chat.
             val earlier = history.messages.size - state.messages.size
@@ -3822,13 +3878,39 @@ class ChatViewModel @Inject constructor(
             val target = shownHistory[boundaryIndex]
             val seq = checkNotNull(target.meta?.get("nola.v2Seq")?.toLongOrNull()) { sourceChanged }
             check(message.meta?.get("nola.v2Seq")?.let { it == seq.toString() && message.id == target.id } != false) { sourceChanged }
-            check(_uiState.value.conversationId == convId && !_uiState.value.processingState.blocksInput) { sourceChanged }
+            val epoch = target.meta?.get("nola.attachmentEpoch") ?: storedEpoch
+            check(target.meta?.get("nola.attachmentHost") == cfg.expectedHostId &&
+                message.meta?.get("nola.attachmentHost")?.let { it == cfg.expectedHostId } != false &&
+                message.meta?.get("nola.attachmentEpoch")?.let { it == epoch } != false &&
+                (storedEpoch == null || storedEpoch == epoch)) { sourceChanged }
+            val files = target.canonicalParts.filterIsInstance<Attachment>()
+            val displayed = message.canonicalParts.filterIsInstance<Attachment>()
+            check(target.meta?.get("nola.attachmentIncomplete") == null && message.meta?.get("nola.attachmentIncomplete") == null &&
+                (displayed.map { it.attachmentId } == files.map { it.attachmentId } ||
+                    displayed.isEmpty() && message.meta?.get("nola.v2Seq") == null) &&
+                (message.meta?.get("nola.attachments") == null || decodeMessageAttachments(message.meta).map { it.name } == files.map { it.name })) {
+                context.getString(R.string.chat_attachment_open_failed)
+            }
+            files.forEach { it.requireOwner(remoteId) }
+            check(files.distinctBy { it.attachmentId }.size == files.size && (files.isNotEmpty() || editedText.isNotBlank())) { sourceChanged }
+            val current = _uiState.value
+            check(HostConversationTarget(current) == origin && !current.processingState.blocksInput &&
+                current.messages == state.messages) { sourceChanged }
             val latest = shownHistory.last { it.role == ChatRole.user }.meta?.get("nola.v2Seq")?.toLongOrNull()
-            // The computer swaps the turns in one write, and refuses when somebody asked something else meanwhile.
+            val boundary = buildJsonObject {
+                put("fromSeq", seq)
+                put("latestUserSeq", checkNotNull(latest) { sourceChanged })
+            }
+            // The computer validates every reference against this exact question before replacing it.
             _uiState.update { it.copy(messages = shownHistory, error = null) }
-            sendMessage(trimmed, fromComposer = false, replaces = target.id, replacement = buildJsonObject {
-                put("fromSeq", seq); put("latestUserSeq", checkNotNull(latest) { sourceChanged })
-            })
+            // The live reply can complete without a history reload. Keep the Host originals on
+            // the new row, but never copy the replaced question's sequence or local handles.
+            val meta = buildMap {
+                put("nola.attachmentHost", cfg.expectedHostId)
+                epoch?.let { put("nola.attachmentEpoch", it) }
+            }
+            sendMessage(editedText, messageMeta = meta, fromComposer = false,
+                replacement = Replacement.Host(convId, target.id, cfg, remoteId, epoch, boundary, files))
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -4152,6 +4234,38 @@ class ChatViewModel @Inject constructor(
     private val _messageEditDraft = MutableStateFlow<AndroidMessageEditDraft?>(null)
     val messageEditDraft: StateFlow<AndroidMessageEditDraft?> = _messageEditDraft.asStateFlow()
 
+    internal sealed class Replacement(val owner: String, val messageId: String) {
+        class Device(owner: String, messageId: String, val files: List<ModelAttachment>) : Replacement(owner, messageId)
+        class Host(
+            owner: String, messageId: String, val config: WebAgentProvider.Config, val remoteId: String,
+            val epoch: String?, val boundary: JsonObject, val files: List<Attachment>,
+        ) : Replacement(owner, messageId)
+    }
+
+    private fun currentLocalQuestion(owner: String, id: String): ConversationMessage {
+        val state = _uiState.value
+        val changed = context.getString(R.string.chat_edit_source_changed)
+        check(state.conversationId == owner && state.executionHostBinding == null &&
+            state.currentModel?.source != ModelInfo.ModelSource.WebHost && !state.processingState.blocksInput) { changed }
+        return checkNotNull(state.messages.singleOrNull {
+            it.conversationId == owner && it.role == ChatRole.user && it.meta?.get("nola.canonicalMessageID") == id
+        }) { changed }
+    }
+
+    private suspend fun localQuestion(
+        shown: ConversationMessage, id: String, revision: Long,
+    ): Pair<Long, ConversationProjectionV1.Message> {
+        val changed = context.getString(R.string.chat_edit_source_changed)
+        val owner = shown.conversationId
+        check(commandHost(owner, null) == null) { changed }
+        val projection = applicationRuntime.loadConversationProjectionV1(owner)
+        check(projection.conversationId == owner && projection.activeRun == null && projection.taskChildOwner == null) { changed }
+        val row = checkNotNull(projection.messages.singleOrNull { it.messageId == id }) { changed }
+        check(row.role == ConversationProjectionV1.Role.User && row.state == ConversationProjectionV1.MessageState.Completed &&
+            row.revision == revision && row.parts.filterIsInstance<Attachment>() == shown.canonicalParts.filterIsInstance<Attachment>()) { changed }
+        return projection.revision to row
+    }
+
     fun beginMessageEdit(message: ConversationMessage) {
         if (_messageEditDraft.value?.busy == true || _uiState.value.processingState.blocksInput) return
         if (_uiState.value.currentModel?.source == ModelInfo.ModelSource.WebHost) return
@@ -4161,12 +4275,9 @@ class ChatViewModel @Inject constructor(
                 val canonicalId = checkNotNull(message.meta?.get("nola.canonicalMessageID")) { "The original message identity is unavailable" }
                 val expectedRevision = checkNotNull(message.meta?.get("nola.canonicalMessageRevision")?.toLongOrNull())
                 val facts = withContext(Dispatchers.IO) {
-                    val projection = applicationRuntime.loadConversationProjectionV1(source)
-                    check(projection.activeRun == null && projection.taskChildOwner == null) { "Wait for the current Run to finish before editing" }
-                    val original = projection.messages.single { it.messageId == canonicalId }
-                    check(original.role == ConversationProjectionV1.Role.User && original.state == ConversationProjectionV1.MessageState.Completed &&
-                        original.revision == expectedRevision && original.parts.size == 1)
-                    val part = original.parts.single()
+                    val (revision, original) = localQuestion(message, canonicalId, expectedRevision)
+                    val body = original.parts.filterNot { it is Attachment }
+                    val part = body.singleOrNull()
                     val text = when (part) {
                         is ConversationProjectionV1.Part.Text -> part.markdown.takeIf { part.isFinal }
                         is ConversationProjectionV1.Part.Historical -> part.projection.let { p ->
@@ -4174,17 +4285,22 @@ class ChatViewModel @Inject constructor(
                                 p.owner["conversation_id"] == JsonPrimitive(source) && p.owner["message_id"] == JsonPrimitive(canonicalId) &&
                                 p.owner["part_id"] == JsonPrimitive(part.partId) && p.canonicalTextUTF8Bytes == it.toByteArray(Charsets.UTF_8).size.toLong() }
                         }
+                        null -> "".takeIf { body.isEmpty() && original.parts.isNotEmpty() }
                         else -> null
                     }
-                    check(text != null && text == message.text) { "The original message changed; reload it before editing" }
-                    projection.revision
+                    check(text == message.text) { context.getString(R.string.chat_edit_source_changed) }
+                    revision
                 }
-                val remote = withContext(Dispatchers.IO) { applicationRuntime.conversationSourceOwner(source) } as? com.nola.data.local.ConversationSourceOwner.Remote
+                check(currentLocalQuestion(source, canonicalId) == message) { context.getString(R.string.chat_edit_source_changed) }
                 _messageEditDraft.value = AndroidMessageEditDraft(AndroidPrepareInPlaceResend(
                     UUID.randomUUID().toString(), source, canonicalId, facts, expectedRevision, message.text, System.currentTimeMillis()), message.text,
-                    mentions = historyMentions(message.text, message.expertMentionHistory()).map { it.copy(host = remote?.hostId, epoch = remote?.storeEpoch) })
+                    mentions = historyMentions(message.text, message.expertMentionHistory()))
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (failure: Exception) {
-                updateChat { it.copy(error = failure.message ?: "The original message is unavailable") }
+                if (_uiState.value.conversationId == message.conversationId) {
+                    updateChat { it.copy(error = context.getString(R.string.chat_edit_source_changed)) }
+                }
             }
         }
     }
@@ -4203,9 +4319,11 @@ class ChatViewModel @Inject constructor(
     }
 
     fun regenerateFromUserMessage(userMessage: ConversationMessage) {
-        if (_uiState.value.processingState.blocksInput) return
-        val prompt = userMessage.text.trim()
-        if (prompt.isEmpty()) return
+        val state = _uiState.value
+        if (state.processingState.blocksInput || userMessage.role != ChatRole.user ||
+            userMessage.conversationId != state.conversationId || userMessage !in state.messages) return
+        val prompt = userMessage.text
+        if (prompt.isBlank() && userMessage.userAttachments().isEmpty()) return
         if (_uiState.value.currentModel?.source == ModelInfo.ModelSource.WebHost) {
             // A question sent from this page has no position on the computer yet, so ask
             // for it. Sending it again would leave the question and its old reply behind.
@@ -4214,7 +4332,10 @@ class ChatViewModel @Inject constructor(
         }
         val canonicalId = userMessage.meta?.get("nola.canonicalMessageID")
         val expectedRevision = userMessage.meta?.get("nola.canonicalMessageRevision")?.toLongOrNull()
-        if (canonicalId == null || expectedRevision == null) { sendMessage(prompt, fromComposer = false); return }
+        if (canonicalId == null || expectedRevision == null) {
+            updateChat { it.copy(error = context.getString(R.string.chat_edit_source_changed)) }
+            return
+        }
         val owner = userMessage.conversationId
         launchCancellable(onError = { err ->
             if (_uiState.value.conversationId.equals(owner, ignoreCase = true)) {
@@ -4229,21 +4350,42 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    private fun ownedRunIdentity(conversationId: String, runId: String): JsonObject? =
+        applicationRuntime.loadRunIdentity(runId)?.also { identity ->
+            check(identity["conversation_id"] == JsonPrimitive(conversationId) &&
+                identity["run_id"] == JsonPrimitive(runId)) { context.getString(R.string.chat_edit_source_changed) }
+        }
+
     /**
      * Core removes the old turns in the same write that starts the new one. The page shows that
      * from the first frame, and shows the old turns again when the new one never starts.
      */
     private suspend fun resendInPlace(input: AndroidPrepareInPlaceResend, mentions: List<InlineExpertMention> = emptyList()) {
         val owner = input.conversationId
-        suspend fun started() = withContext(Dispatchers.IO) { applicationRuntime.loadRunIdentity(input.operationId) } != null
+        suspend fun started() = withContext(Dispatchers.IO) { ownedRunIdentity(owner, input.operationId) != null }
         if (started()) return
+        val changed = context.getString(R.string.chat_edit_source_changed)
+        val shown = currentLocalQuestion(owner, input.messageId)
+        val (files, payload) = withContext(Dispatchers.IO) {
+            val (revision, row) = localQuestion(shown, input.messageId, input.expectedMessageRevision)
+            check(revision == input.expectedRevision) { changed }
+            try {
+                row.restoreOriginals(owner) { id, offset -> readLocalOriginal(owner, id, offset) } to row.attachmentPayload
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                throw IllegalStateException(context.getString(R.string.chat_attachment_open_failed), failure)
+            }
+        }
+        val meta = payload?.let { mapOf("nola.attachments" to it, MESSAGE_DISPLAY_TEXT_META_KEY to input.editedText) }
+        check(currentLocalQuestion(owner, input.messageId) == shown) { changed }
         val prepared = withContext(Dispatchers.IO) { applicationRuntime.prepareInPlaceResend(input) }
+        check(currentLocalQuestion(owner, input.messageId) == shown) { changed }
         val before = _uiState.value
-        check(before.conversationId.equals(owner, ignoreCase = true)) { "The original message changed; reopen it before editing" }
         conversationLoads.invalidate()
         try {
             if (!sendMessage(input.editedText, submissionIdentity = prepared.runId, canonicalUserMessageId = prepared.userMessageId,
-                    inlineMentions = mentions, replaces = input.messageId)) error(_uiState.value.error ?: "Resend was not admitted")
+                    inlineMentions = mentions, messageMeta = meta, replacement = Replacement.Device(owner, input.messageId, files))) error(_uiState.value.error ?: "Resend was not admitted")
             kotlinx.coroutines.withTimeoutOrNull(30_000) {
                 while (true) {
                     // Read before the question, so a turn that began and ended in between is not missed.
@@ -4282,10 +4424,10 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun sendMessage(
+    internal fun sendMessage(
         text: String,
         messageMeta: Map<String, String>? = null,
-        attachments: List<com.nola.domain.model.ModelAttachment> = emptyList(),
+        attachments: List<AndroidChatAttachment> = emptyList(),
         submissionIdentity: String? = null,
         queuedAdmission: com.nola.core.AndroidQueuedUserAdmission? = null,
         remoteQueuedCommandId: String? = null,
@@ -4293,14 +4435,15 @@ class ChatViewModel @Inject constructor(
         canonicalUserMessageId: String? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(),
         uiAction: JsonObject? = null,
-        /** The question this one takes the place of, with everything after it. */
-        replaces: String? = null,
-        /** The same turns as a paired computer knows them. */
-        replacement: JsonObject? = null,
+        replacement: Replacement? = null,
         /** False when the text did not come from the editor: whatever is being written there stays. */
         fromComposer: Boolean = submissionIdentity == null,
     ): Boolean {
-        if (text.isBlank() && attachments.isEmpty()) return false
+        if (text.isBlank() && attachments.isEmpty() && when (replacement) {
+                is Replacement.Device -> replacement.files.isEmpty()
+                is Replacement.Host -> replacement.files.isEmpty()
+                null -> true
+            }) return false
         val state = _uiState.value
         if (Log.effectiveLevel() == com.nola.util.DiagnosticLevel.DEBUG) {
             val existing = runRegistry.find(composerDrafts.ownerKey(state.conversationId))
@@ -4320,7 +4463,7 @@ class ChatViewModel @Inject constructor(
         return dispatchSendMessage(
             text, messageMeta, attachments, submissionIdentity, queuedAdmission,
             remoteQueuedCommandId, remoteQueuedConfiguration, canonicalUserMessageId, inlineMentions,
-            uiAction = uiAction, fromComposer = fromComposer, replaces = replaces, replacement = replacement,
+            uiAction = uiAction, fromComposer = fromComposer, replacement = replacement,
         )
     }
 
@@ -4351,16 +4494,19 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun dispatchSendMessage(
-        text: String, messageMeta: Map<String, String>? = null, attachments: List<com.nola.domain.model.ModelAttachment> = emptyList(),
+        text: String, messageMeta: Map<String, String>? = null, attachments: List<AndroidChatAttachment> = emptyList(),
         submissionIdentity: String? = null, queuedAdmission: com.nola.core.AndroidQueuedUserAdmission? = null,
         remoteQueuedCommandId: String? = null, remoteQueuedConfiguration: WebAgentProvider.Config? = null,
         canonicalUserMessageId: String? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(), expectedConversationId: String? = null, uiAction: JsonObject? = null,
         queuedMessageId: String? = null, queuedContinuation: List<String> = emptyList(),
-        goalInstruction: JsonObject? = null, fromComposer: Boolean = submissionIdentity == null, replaces: String? = null,
-        replacement: JsonObject? = null,
+        goalInstruction: JsonObject? = null, fromComposer: Boolean = submissionIdentity == null,
+        replacement: Replacement? = null,
     ): Boolean {
         val state = _uiState.value
+        val replaces = replacement?.messageId
+        if (replacement != null && (replacement.owner != state.conversationId || attachments.isNotEmpty() || fromComposer ||
+                (replacement is Replacement.Host) != (state.currentModel?.source == ModelInfo.ModelSource.WebHost))) return false
         if (expectedConversationId != null && state.conversationId != expectedConversationId) return false
         val (selectedExpertSource, selectedExpertContext) = validateSendPreconditions(state, text, inlineMentions) ?: return false
         val executionOwner = composerDrafts.ownerKey(state.conversationId)
@@ -4387,9 +4533,10 @@ class ChatViewModel @Inject constructor(
             val submittedDraftOwner = composerDrafts.ownerKey(state.conversationId)
             val submittedDraftCapture = if (fromComposer) composerDrafts.captureSubmission(submittedDraftOwner) else null
             // The question stands above its reply from the first frame and leaves the editor in the same one.
+            val hostOriginals = (replacement as? Replacement.Host)?.files.orEmpty()
             val asked = if (submissionIdentity != null && replaces == null) null else ConversationMessage(
                 id = canonicalUserMessageId ?: submissionId, conversationId = state.conversationId ?: draftConversationId(submittedDraftOwner),
-                role = ChatRole.user, text = text, meta = messageMeta,
+                role = ChatRole.user, text = text, meta = messageMeta, canonicalParts = hostOriginals,
             )
             handedOver = submittedDraftCapture?.draft?.also { it.handOver() }
             _uiState.update { it.beginAssistantTurn(responseId, responseStartedAt).run { if (asked == null) this else copy(messages = messages.upTo(replaces) + asked) } }
@@ -4397,6 +4544,9 @@ class ChatViewModel @Inject constructor(
             runRegistry.start(session) {
                 try {
                     if (submittedDraftCapture != null) { session.submittedDraft = composerDrafts.prepareSubmission(submittedDraftCapture); session.submittedDraftRunId = submissionId }
+                    val modelAttachments = (replacement as? Replacement.Device)?.files ?: withContext(Dispatchers.IO) {
+                        attachments.map { it.modelAttachment(context) }
+                    }
                     val convId = ensureConversation(state, submittedDraftOwner)
                     val conv = conversationRepo.getConversation(convId) ?: error(context.getString(R.string.chat_conversation_unavailable))
                     check(state.conversationId == null || state.configurationRevision == conv.configurationRevision) { context.getString(R.string.chat_error_config_changed) }
@@ -4412,6 +4562,11 @@ class ChatViewModel @Inject constructor(
                         applyRuntimeReasoningEffort(baseParameters, liveBotEffort, reasoningEfforts(model))
                     } else baseParameters
                     val frozenHost = if (model.source == ModelInfo.ModelSource.WebHost) resolveBoundHost(checkNotNull(conv.executionHostBinding)) else null
+                    if (replacement != null) {
+                        check(replacement.owner == convId && (replacement as? Replacement.Host)?.config == frozenHost) {
+                            context.getString(R.string.chat_edit_source_changed)
+                        }
+                    }
                     if (selectedExpertContext != null) {
                         require(if (frozenHost == null) selectedExpertSource == null else selectedExpertSource?.host == frozenHost.expectedHostId) { context.getString(R.string.expert_profile_changed) }
                         if (frozenHost != null) withContext(Dispatchers.IO) { mainExpertDirectory(expertRoomRepository(convId, selectedExpertSource?.epoch), inline = inlineMentions.isNotEmpty()) }
@@ -4443,7 +4598,7 @@ class ChatViewModel @Inject constructor(
                     val activeMessages = conversationRepo.getActiveMessages(convId).upTo(replaces)
                     val userMsg = ConversationMessage(
                         id = canonicalUserMessageId ?: queuedAdmission?.userMessageId ?: remoteQueuedCommandId?.let { "ui:$it:user" } ?: submissionId,
-                        conversationId = convId, role = ChatRole.user, text = text, meta = messageMeta,
+                        conversationId = convId, role = ChatRole.user, text = text, meta = messageMeta, canonicalParts = hostOriginals,
                     )
                     if (usesCanonicalDeviceCore) {
                         check(com.nola.data.local.AndroidApplicationRuntime.isAvailable) { "A compatible Nola Application runtime is required for local and API model execution" }
@@ -4470,7 +4625,7 @@ class ChatViewModel @Inject constructor(
                         val prepared = prepareFinalContext(conv, activeMessages + userMsg, text, contextRoute, modelTools, turnState = turnState)
                         withContext(Dispatchers.IO) { contextPreparer.recordDataSourceUsage(prepared, convId, model.coreModelName()) }
                         runDeviceAgentResponse(
-                            input = text, convId = convId, prepared = prepared, state = turnState, toolPlan = toolPlan, attachments = attachments,
+                            input = text, convId = convId, prepared = prepared, state = turnState, toolPlan = toolPlan, attachments = modelAttachments,
                             canonicalTurn = AndroidCanonicalTurnDescriptor(
                                 conversationId = convId, conversationTitle = conv.title.orEmpty(), submissionId = submissionId,
                                 userMessageId = queuedAdmission?.userMessageId ?: userMsg.id, queuedUserAdmission = queuedAdmission,
@@ -4486,12 +4641,12 @@ class ChatViewModel @Inject constructor(
                         )
                     } else {
                         streamAgentResponse(
-                            ModelInput(messages = listOf(mapOf("role" to "user", "content" to text)), attachments = attachments),
+                            ModelInput(messages = listOf(mapOf("role" to "user", "content" to text)), attachments = modelAttachments),
                             convId, submissionId, userMsg, conv.configurationRevision, activeMessages.lastOrNull()?.id, remoteQueuedCommandId,
                             selectedExpertContext?.get("selected_experts")?.jsonArray, selectedExpertContext?.get("expected_source_store_epoch")?.jsonPrimitive?.content,
                             selectedExpertContext?.get("expert_mentions")?.jsonObject, uiAction,
                             initialPermission = requestedPermission, queuedMessageId = queuedMessageId,
-                            conversationTitle = conv.title.orEmpty(), replacement = replacement,
+                            conversationTitle = conv.title.orEmpty(), replacement = replacement as? Replacement.Host,
                         )
                     }
                 } catch (e: Exception) {
@@ -4626,17 +4781,31 @@ class ChatViewModel @Inject constructor(
                         val identity = cursor.getValue("identity").jsonObject
                         require(identity.getValue("conversation_id").jsonPrimitive.content == convId && identity.getValue("run_id").jsonPrimitive.content == canonicalTurn.submissionId) { "Local journal belongs to another conversation or Run" }
                         val messageId = identity.getValue("assistant_message_id").jsonPrimitive.content
-                        val (updated, decodedThinking, decodedTools) = withContext(Dispatchers.IO) {
+                        val publication: Triple<ConversationMessage, String, List<HostAgentToolEvent>>? = withContext(Dispatchers.IO) {
                             if (localJournalProjection?.messages?.none { it.messageId == messageId } != false) {
                                 localJournalProjection = conversationRepo.getProjectionWindow(convId, null).projection
                                 localJournalAdmissions = CanonicalConversationProjector.project(checkNotNull(localJournalProjection))
                             }
                             val projection = checkNotNull(localJournalProjection)
-                            val source = checkNotNull(projection.messages.find { it.messageId == messageId }) { "Local journal message has no visible canonical admission" }
+                            val source = projection.messages.singleOrNull { it.messageId == messageId }
+                            // A fast answer can clear the live placeholder just before its final row
+                            // commits. Only defer this cursor for the exact admitted turn. The next
+                            // cursor reloads the window and Completed still requires the committed row.
+                            if (source == null && projection.activeRun == null && projection.conversationId == convId &&
+                                messageId == canonicalTurn.assistantMessageId && projection.messages.lastOrNull()?.let {
+                                    it.role == ConversationProjectionV1.Role.User && it.messageId == canonicalTurn.userMessageId
+                                } == true) {
+                                val admission = ownedRunIdentity(convId, canonicalTurn.submissionId)
+                                if (admission?.get("assistant_message_id") == JsonPrimitive(messageId)) return@withContext null
+                            }
+                            check(source != null && source.role == ConversationProjectionV1.Role.Assistant) {
+                                context.getString(R.string.chat_edit_source_changed)
+                            }
                             val projected = CanonicalConversationProjector.project(projection.copy(messages = listOf(source.copy(parts = assistantJournal.displayParts(cursor, source.revision))))).single()
                             Triple(projected, if (messageId == canonicalTurn.assistantMessageId) decodeAgentThinkingFromMeta(projected.meta) else "",
                                 if (messageId == canonicalTurn.assistantMessageId) decodeHostToolEventsFromMeta(projected.meta) else emptyList())
                         }
+                        val (updated, decodedThinking, decodedTools) = publication ?: continue
                         _uiState.update { s ->
                             if (s.conversationId != convId || turnRuntime.agentTurnHandle() !== turn) s else {
                                 val messages = CanonicalConversationProjector.mergeJournalMessage(s.messages, localJournalAdmissions, updated)
@@ -4674,7 +4843,7 @@ class ChatViewModel @Inject constructor(
         input: ModelInput, convId: String, submissionId: String, userMessage: ConversationMessage,
         expectedConfigurationRevision: Long?, expectedParentMessageId: String?, queuedUserCommandId: String? = null,
         selectedExperts: JsonArray? = null, expertSourceEpoch: String? = null, expertMentions: JsonObject? = null, uiAction: JsonObject? = null,
-        initialPermission: AndroidAgentPermissionMode?, conversationTitle: String, queuedMessageId: String?, replacement: JsonObject?,
+        initialPermission: AndroidAgentPermissionMode?, conversationTitle: String, queuedMessageId: String?, replacement: Replacement.Host?,
     ) {
         remoteConversationObserver.reset()
         val configuration = checkNotNull(remoteObservationConfiguration)
@@ -4684,6 +4853,10 @@ class ChatViewModel @Inject constructor(
         check(!executionSession.directHistoryMissing) { context.getString(R.string.chat_missing_host_history) }
         executionSession.directHistoryJob?.cancel()
         val linkedId = _uiState.value.v2SessionId ?: readHostSession(hostId, convId)
+        if (replacement != null) {
+            check(replacement.config == configuration && replacement.remoteId == linkedId &&
+                readHostSession(hostId, convId) == linkedId) { context.getString(R.string.chat_edit_source_changed) }
+        }
         val borrowed = hostSessionReference(convId)?.get("handoff") == JsonPrimitive(true)
         if (borrowed) check(linkedId != null && continuity.owns(convId)) { context.getString(R.string.handoff_lost) }
         val isFreshRemote = linkedId == null
@@ -4717,7 +4890,8 @@ class ChatViewModel @Inject constructor(
             expectedConfigurationRevision = expectedConfigurationRevision.takeIf { convId == remoteConvId },
             expectedParentMessageId = expectedParentMessageId.takeIf { convId == remoteConvId },
             selectedExperts = selectedExperts, expertSourceEpoch = expertSourceEpoch, expertMentions = expertMentions,
-            mainAgentDispatch = state.expertContextOwner == null, uiAction = uiAction, replacement = replacement,
+            mainAgentDispatch = state.expertContextOwner == null, uiAction = uiAction, replacement = replacement?.boundary,
+            replacementResourceIds = replacement?.files?.map { it.attachmentId }, replacementEpoch = replacement?.epoch,
         )
         if (borrowed) check(continuity.owns(convId)) { context.getString(R.string.handoff_lost) }
         val frozen = preparePairedSubmission(request, handoff = borrowed, transport = webAgentProvider.submissionTransport(configuration))
@@ -4727,6 +4901,7 @@ class ChatViewModel @Inject constructor(
         if (borrowed) check(continuity.owns(convId)) { context.getString(R.string.handoff_lost) }
         executionSession.directPrepared = bound; executionSession.dispatchStarted = true
         var streamPermitsAdvance = true
+        var needsTitle = !borrowed && (isFreshRemote || conversationTitle.isBlank() || replacement != null)
         try {
             webAgentProvider.streamFrozenSubmission(frozen, configuration).collect { event ->
                 if (!currentRemoteJournal(owner)) return@collect
@@ -4735,14 +4910,22 @@ class ChatViewModel @Inject constructor(
                     require(receipt.phase == RemoteSubmissionPhase.Admitted)
                     remoteAdmissionReceipt = receipt; remoteSubmissionAdmitted = true
                     retireSubmittedDraft(userMessage)
-                    // The list names the chat while its first reply is still being written.
-                    if (isFreshRemote) updateFirstMessageTitle(convId, userMessage.id, userMessage.text, admittedByHost = true)
                 } else {
                     if (event is SseEvent.Error) {
                         if (event.code == "queued_message_stale") throw AndroidApplicationRuntime.RejectedMutation(event.message, event.code)
                         error(event.message)
                     }
                     require(remoteSubmissionAdmitted) { "Host response preceded submission admission" }
+                    // Admission precedes Core naming. SessionStarted follows it; some routes only emit completion.
+                    if (needsTitle && (event is SseEvent.V2SessionStarted && event.sessionId == remoteConvId ||
+                            event is SseEvent.V2TurnCompleted && event.sessionId == remoteConvId)) {
+                        needsTitle = false
+                        executionScope.launch {
+                            syncHostTitle(convId, configuration, remoteConvId) {
+                                webAgentProvider.hostHistoryTitle(configuration, remoteConvId)
+                            }
+                        }
+                    }
                     when (event) {
                         is SseEvent.AssistantJournal -> {
                             require(event.envelope["source_host_id"] == JsonPrimitive(hostId) && event.envelope["session_id"] == JsonPrimitive(remoteConvId))
@@ -6117,13 +6300,9 @@ class ChatViewModel @Inject constructor(
         conv.id
     }
 
-    private suspend fun updateFirstMessageTitle(owner: String, firstMessageId: String? = null, text: String = "", admittedByHost: Boolean = false) {
+    private suspend fun updateFirstMessageTitle(owner: String) {
         try {
-            val changed = withContext(Dispatchers.IO) {
-                if (firstMessageId == null) applicationRuntime.refreshFirstMessageTitle(owner)
-                else applicationRuntime.updateFirstMessageTitle(owner, firstMessageId, text.replace(CHAT_ATTACHMENT_BLOCK, "").trim().take(80),
-                    verifiedHostHistory = admittedByHost)
-            }
+            val changed = withContext(Dispatchers.IO) { applicationRuntime.refreshFirstMessageTitle(owner) }
             if (changed) loadConversations()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

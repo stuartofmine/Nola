@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+    import { connectionHref, isConnectionsPage } from '../lib/connectionRoutes';
     import { liveChats, onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
@@ -39,6 +40,7 @@
     import { createReplyHold } from '../lib/replyFollow';
     import { foldAway } from '../lib/foldAway';
     import { replyMotion } from '../lib/replyMotion';
+    import { AnonymousDraft } from '../lib/anonymousDraft.svelte.ts';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
     import ChatHandoffPicker from '../components/ChatHandoffPicker.svelte';
@@ -50,7 +52,6 @@
     import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, hostOffline, HostTransportError, isAbortError, type CanonicalError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
-    import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
     import { allowsMidRun, bundledSlashCommands, splitComposerCommand, commandFeedback, currentCommandName, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, findSlashCommand, matchedSlashAlias, needsArgument, type SlashCommandItem } from '../lib/slashCommands';
@@ -67,7 +68,7 @@
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { PERMISSION_PROFILE_MODES } from '../lib/securityPolicy';
-    import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
+    import { conversationUrl, displayConversationTitle, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, compactV2Conversation, createV2Conversation, emptyV2TokenUsage,
@@ -87,7 +88,7 @@
     } from '../lib/v2Chat';
     import ChatConversationManager from '../components/ChatConversationManager.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
-    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { attachmentPreview, type InspectorPreviewItem } from '../lib/inspectorPreview';
     import { INSPECTOR_REGIONS, type InspectorRegion } from '../lib/inspectorTabs';
     import CommandPalette from '../components/CommandPalette.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
@@ -766,23 +767,7 @@
     let lastCompositionEndMs = 0;
 
     function openAttachmentPreview(att: V2Attachment) {
-        const mediaSrc = att.url || att.dataUrl;
-        const mime = att.mimeType.toLowerCase();
-        const isImage =
-            (mime.startsWith('image/') && Boolean(mediaSrc))
-            || Boolean(att.dataUrl?.startsWith('data:image/'));
-        const isVideo =
-            (mime.startsWith('video/') && Boolean(mediaSrc))
-            || Boolean(att.dataUrl?.startsWith('data:video/'));
-        filePreviewModal = {
-            title: att.name,
-            subtitle: att.mimeType,
-            kind: isImage ? 'image' : isVideo ? 'video' : 'text',
-            mimeType: att.mimeType,
-            imageUrl: isImage ? mediaSrc : undefined,
-            videoUrl: isVideo ? mediaSrc : undefined,
-            text: isImage || isVideo ? undefined : att.text || att.name,
-        };
+        filePreviewModal = attachmentPreview(att, active?.conversationId);
     }
 
     $effect(() => {
@@ -1329,6 +1314,8 @@
             if (!visible) {
                 sideQuestion = null;
                 if (handoff.owned || handoff.transferring) flushAllDraftSyncTimers();
+            } else if (pendingChatSources) {
+                void loadChatSources();
             }
             handoff.show(visible);
         });
@@ -1347,40 +1334,13 @@
         return conv?.conversationId ?? NEW_DRAFT_KEY;
     }
 
-    const NEW_DRAFT_STORAGE_KEY = 'nola:pending-draft:' + NEW_DRAFT_KEY;
+    const newDraft = new AnonymousDraft('nola:pending-draft:' + NEW_DRAFT_KEY);
     const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: (keepalive?: boolean) => void }>();
     let newDraftTimer: { timer: ReturnType<typeof setTimeout>; flush: () => void } | null = null;
     const dirtyDrafts = new Set<string>();
     const draftWrites = new Map<string, Promise<void>>();
     const draftSyncedMetaSigs = new Map<string, { attSig: string; expSig: string }>();
     const draftWriteControllers = new Map<string, AbortController>();
-
-    function readNewDraft(): ConversationDraftState | null {
-        let raw: string | null = null;
-        try { raw = sessionStorage.getItem(NEW_DRAFT_STORAGE_KEY); } catch { return null; }
-        if (raw === null) return null;
-        if (raw.startsWith('nola-draft-v2:')) {
-            try {
-                const value = JSON.parse(raw.slice('nola-draft-v2:'.length));
-                if (typeof value.text === 'string' && Array.isArray(value.attachments) && Array.isArray(value.experts)) {
-                    return {
-                        text: value.text, attachments: value.attachments, experts: value.experts,
-                        updatedAtMs: typeof value.updatedAtMs === 'number' && Number.isFinite(value.updatedAtMs) ? value.updatedAtMs : undefined,
-                    };
-                }
-            } catch { /* Preserve an older plaintext draft with the same prefix. */ }
-        }
-        return { text: raw, attachments: [], experts: [] };
-    }
-
-    function writeNewDraft(serialized: string | null) {
-        try {
-            if (serialized === null) sessionStorage.removeItem(NEW_DRAFT_STORAGE_KEY);
-            else sessionStorage.setItem(NEW_DRAFT_STORAGE_KEY, serialized);
-        } catch {
-            if (serialized !== null) error = t($locale, 'chatDraft.storageFull');
-        }
-    }
 
     const cancelNewDraftTimer = () => { if (newDraftTimer) { clearTimeout(newDraftTimer.timer); newDraftTimer = null; } };
     const cancelDraftSyncTimer = (key: string) => {
@@ -1402,22 +1362,23 @@
         }
     }
 
+    const draftExperts = (experts: V2Expert[]) => experts.map(({ id, name, revision }) => ({ id, name, revision }));
+
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
         if (!key || (active?.conversationId === key && shielded)) return;
         const staged = conversationDrafts.get(key);
         const draft_attachments = [...(staged?.attachments ?? [])];
-        const draft_experts = (staged?.experts ?? []).map(({ id, name, revision }) => ({ id, name, revision }));
+        const draft_experts = draftExperts(staged?.experts ?? []);
         const updatedAtMs = Date.now();
         if (staged) staged.updatedAtMs = updatedAtMs;
 
         if (key === NEW_DRAFT_KEY) {
             cancelNewDraftTimer();
             const flushStage = () => {
-                const lightAttachments = draft_attachments.map(att =>
-                    att.dataUrl && att.dataUrl.length > 65536
-                        ? { name: att.name, mimeType: att.mimeType, ...(att.text !== undefined ? { text: att.text } : {}) } : att,
-                );
-                writeNewDraft('nola-draft-v2:' + JSON.stringify({ text, attachments: lightAttachments, experts: draft_experts, updatedAtMs }));
+                if (!newDraft.write({ text, attachments: draft_attachments, experts: draft_experts, updatedAtMs })) {
+                    if (currentDraftKey() === key) error = t($locale, 'chatDraft.storageFull');
+                    else pushToast(t($locale, 'chatDraft.storageFull'), 'error');
+                }
             };
             if (immediate) flushStage();
             else newDraftTimer = { timer: setTimeout(() => { newDraftTimer = null; flushStage(); }, 200), flush: flushStage };
@@ -1438,9 +1399,9 @@
                 const handoffKey = boundLease();
                 if (signal.aborted || handoffKey === null) return;
                 try {
-                    const attSig = draft_attachments.map(a =>
-                        `${a.name}|${a.mimeType ?? ''}|${a.dataUrl?.length ?? 0}|${a.text?.length ?? 0}|${a.path ?? ''}`
-                    ).join('\n');
+                    // Each import gets a fresh object, including replacements
+                    // with the same name and byte count as the previous file.
+                    const attSig = draft_attachments.map(stagedAttachmentKey).join(',');
                     const expSig = JSON.stringify(draft_experts);
                     const prevMeta = draftSyncedMetaSigs.get(key);
                     const patch: { draft_text: string; draft_attachments?: V2Attachment[]; draft_experts?: V2Expert[] } = { draft_text: text };
@@ -1479,8 +1440,25 @@
         persistDraftToRuntime(key, text, immediateSync);
     }
 
-    function restoreDraftForKey(key: string) {
-        const saved = conversationDrafts.get(key) ?? (key === NEW_DRAFT_KEY ? readNewDraft() : null);
+    async function restoreDraftForKey(key: string) {
+        let saved = conversationDrafts.get(key);
+        if (!saved && key === NEW_DRAFT_KEY) {
+            const serial = generation, wasLoading = loading;
+            // A previous conversation must not remain in the anonymous composer
+            // while its files are being restored.
+            draft = '';
+            attachments = [];
+            selectedExperts = [];
+            loading = true;
+            const restored = await newDraft.read().catch(() => undefined);
+            if (serial !== generation || currentDraftKey() !== key) return;
+            loading = wasLoading;
+            if (conversationDrafts.has(key)) return;
+            if (restored === undefined) error = t($locale, 'chatDraft.storageFull');
+            else if (restored?.missing) error = t($locale, 'chatTextAttachment.invalidFile');
+            saved = restored ?? undefined;
+            if (saved) conversationDrafts.set(key, saved);
+        }
         draft = saved?.text ?? '';
         attachments = saved ? [...saved.attachments] : [];
         selectedExperts = saved ? [...saved.experts] : [];
@@ -1490,24 +1468,21 @@
         draft = control.draft_text;
         attachments = [...control.draft_attachments];
         selectedExperts = [...(control.draft_experts ?? [])];
+        // Core already owns these files. A text-only edit after a reload must
+        // not upload them again, especially in a pagehide keepalive request.
+        draftSyncedMetaSigs.set(key, {
+            attSig: attachments.map(stagedAttachmentKey).join(','),
+            expSig: JSON.stringify(draftExperts(selectedExperts)),
+        });
         conversationDrafts.set(key, { text: draft, attachments, experts: selectedExperts, updatedAtMs: control.updated_at_ms ?? 0 });
     }
 
-    async function renameConversation(id: string, nextTitle: string): Promise<string | undefined> {
-        let body: { title: string; expectedRevision: number };
-        try { body = conversationTitleRequest(nextTitle, active?.conversationId === id ? active.revision : 0); }
-        catch { const msg = t($locale, 'chatConversations.invalidTitle'); pushToast(msg, 'error'); return msg; }
-        try {
-            const updated = parseChatConversation(await api<Record<string, unknown>>(conversationUrl(id), { method: 'PATCH', body: JSON.stringify(body) }));
-            if (updated.conversationId !== id) throw new Error('Conversation id mismatch');
-            if (active?.conversationId === id) active = updated;
-            void conversationManager?.refresh();
-            return undefined;
-        } catch (cause) {
-            const msg = t($locale, conversationErrorKey(cause, 'write'));
-            pushToast(msg, 'error');
-            return msg;
-        }
+    async function renameConversation(id: string, nextTitle: string, expectedRevision: number) {
+        if (active?.conversationId !== id || !conversationManager) return 'chatConversations.writeFailed';
+        const serial = generation;
+        const failure = await conversationManager.renameConversation(active, nextTitle, expectedRevision);
+        if (failure && serial === generation && active?.conversationId === id) pushToast(t($locale, failure), 'error');
+        return failure;
     }
 
     const supportsFieldSizing = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
@@ -2046,7 +2021,7 @@
     const expertColor = (id?: string, name?: string) =>
         availableExperts.find(expert => id ? expert.id === id : expert.name === name)?.color;
     const showsExperts = $derived(messages.some(msg => msg.expertId || msg.expertReplies?.length));
-    $effect(() => { if (showsExperts) untrack(() => void ensureExpertsLoaded()); });
+    $effect(() => { if (isConversationTabActive && showsExperts) untrack(() => void ensureExpertsLoaded()); });
 
     async function handlePlanDecision(action: 'approve' | 'reject' | 'clear') {
         if (!active || planBusy) return;
@@ -3020,16 +2995,37 @@
 
     let openRequest = 0;
 
+    // A pagehide PATCH may outlive the document. Store only Core's last
+    // observed timestamp so the next tab load can detect a stale read.
+    const pendingDraftKey = (id: string) => 'nola:pending-draft-refresh:' + id;
+
     function readConversation(id: string, signal: AbortSignal) {
+        const key = pendingDraftKey(id);
+        let pendingStamp: string | null = null;
+        try { pendingStamp = sessionStorage.getItem(key); } catch { /* Storage unavailable. */ }
+        const readOpeningSnapshot = async () => {
+            let snap = await getV2ConversationRuntimeSnapshot(id, signal);
+            if (pendingStamp === null) return snap;
+            // A previous minimal PATCH acknowledged the write without returning
+            // its timestamp. Recheck once, then only if Core still shows the old version.
+            snap = await getV2ConversationRuntimeSnapshot(id, signal);
+            if (String(snap.control.updated_at_ms) === pendingStamp) {
+                snap = await getV2ConversationRuntimeSnapshot(id, signal);
+            }
+            if (!signal.aborted) {
+                try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ }
+            }
+            return snap;
+        };
         // A prior visit may still be changing this conversation. Read only after its PATCH settles.
         const pending = permissionChanges.get(id)?.request;
         const hydration = Promise.resolve(pending).catch(() => {}).then(() => Promise.allSettled([
-            getV2ConversationConfiguration(id, signal), getV2ConversationRuntimeSnapshot(id, signal),
+            getV2ConversationConfiguration(id, signal), readOpeningSnapshot(),
         ]));
         // Stored messages and a reply in progress appear together.
         const history = Promise.all([
             loadV2MessagesWithUsage(id, signal),
-            Promise.race([hydration, new Promise<undefined>(resolve => setTimeout(resolve, 300))]),
+            pendingStamp !== null ? hydration : Promise.race([hydration, new Promise<undefined>(resolve => setTimeout(resolve, 300))]),
         ]);
         history.catch(() => {});
         return { hydration, history };
@@ -3120,7 +3116,8 @@
                     });
                 }
                 const running = state?.[1].status === 'fulfilled' ? state[1].value : undefined;
-                if (running?.live_turn && isActiveConversationPhase(running.phase) && !running.handoff?.active) {
+                if (running?.live_turn && isActiveConversationPhase(running.phase)
+                    && (!running.handoff?.active || running.handoff?.owned)) {
                     appendLiveTurn(running.live_turn, conv);
                     attached = true;
                 }
@@ -3180,7 +3177,6 @@
                 hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
                 restorePrompts(snap);
                 if (!localWritePending && !dirtyDrafts.has(draftOwner) && conversationDrafts.get(draftOwner) === initialDraft) {
-                    draftSyncedMetaSigs.delete(draftOwner);
                     restoreRuntimeDraft(draftOwner, snap.control);
                 }
                 if (snap.control.plan_mode) {
@@ -3234,17 +3230,25 @@
             resolvedPath,
             resolved?.titleKey ?? 'shell.settings',
         );
-        syncUrl(active?.conversationId ?? null, resolvedPath);
+        syncSelectedContent();
+    }
+
+    function syncSelectedContent() {
+        const selected = selectedContentTab;
+        syncUrl(active?.conversationId ?? null, selected?.kind === 'page' ? selected.path : null);
+    }
+
+    function updateContentLocation(key: string, path: string) {
+        contentTabs = updatePageContentLocation(contentTabs, key, path);
+        if (key === contentTabs.selected && isConnectionsPage(path)) syncSelectedContent();
     }
 
     function handleSelectContentTab(key: string) {
         const prevTab = selectedContentTab;
         contentTabs = selectContentTab(contentTabs, key);
-        const sel = contentTabs.items.find(item => item.key === contentTabs.selected);
-        syncUrl(active?.conversationId ?? null, sel?.kind === 'page' ? sel.path : null);
+        syncSelectedContent();
         if (key === conversationTabKey && prevTab?.kind === 'page' && isModelsTabPath(prevTab.path)) {
-            void refreshHostIdentity();
-            void refreshModelChoices();
+            void loadChatSources();
         }
         if (key === conversationTabKey && prevTab?.kind === 'page' && (prevTab.path === '/bots' || prevTab.path.startsWith('/bots?'))) {
             void conversationManager?.refresh();
@@ -3271,11 +3275,9 @@
         const wasModelsTab = closingTab?.kind === 'page' && isModelsTabPath(closingTab.path);
         contentTabs = closeContentTab(contentTabs, key);
         tabViewports.delete(key);
-        const sel = contentTabs.items.find(item => item.key === contentTabs.selected);
-        syncUrl(active?.conversationId ?? null, sel?.kind === 'page' ? sel.path : null);
+        syncSelectedContent();
         if (wasModelsTab && contentTabs.selected === conversationTabKey) {
-            void refreshHostIdentity();
-            void refreshModelChoices();
+            void loadChatSources();
         }
     }
 
@@ -3311,7 +3313,7 @@
             saveDraftForKey(created.conversationId);
             conversationDrafts.delete(NEW_DRAFT_KEY);
             cancelNewDraftTimer();
-            writeNewDraft(null);
+            newDraft.write(null);
             return null;
         }
         return created;
@@ -3342,13 +3344,16 @@
         const targetDraftKey = currentDraftKey();
         error = '';
         pendingImports[targetDraftKey] = (pendingImports[targetDraftKey] ?? 0) + 1;
-        const { added, rejected, partial } = await processAttachmentFiles(list).finally(() => {
+        const { added, rejected, partial } = await processAttachmentFiles(list).then(async result => {
+            if (targetDraftKey === NEW_DRAFT_KEY) result.added = await newDraft.stage(result.added);
+            return result;
+        }).finally(() => {
             if (--pendingImports[targetDraftKey] === 0) delete pendingImports[targetDraftKey];
         });
         if (added.length > 0) {
             if (currentDraftKey() === targetDraftKey) {
                 attachments = [...attachments, ...added];
-                saveDraftForKey(targetDraftKey);
+                saveDraftForKey(targetDraftKey, draft, attachments, selectedExperts, true);
             } else {
                 const existing = conversationDrafts.get(targetDraftKey);
                 saveDraftForKey(
@@ -3356,6 +3361,7 @@
                     existing?.text ?? '',
                     [...(existing?.attachments ?? []), ...added],
                     existing?.experts ?? [],
+                    true,
                 );
             }
         }
@@ -3439,7 +3445,7 @@
 
     function removeAttachment(index: number) {
         attachments = attachments.filter((_, idx) => idx !== index);
-        saveDraftForKey(currentDraftKey());
+        saveDraftForKey(currentDraftKey(), draft, attachments, selectedExperts, true);
     }
 
     async function sendPrompt(
@@ -3533,7 +3539,7 @@
                 if (draftKeyBeforeSend === NEW_DRAFT_KEY) {
                     conversationDrafts.delete(NEW_DRAFT_KEY);
                     cancelNewDraftTimer();
-                    writeNewDraft(null);
+                    newDraft.write(null);
                 }
                 // Keep the original Core draft until this quoted send has been admitted.
                 if (!quote) saveDraftForKey(conv.conversationId, '', [], [], true);
@@ -3826,7 +3832,7 @@
             if (key !== currentDraftKey()) {
                 conversationDrafts.delete(key);
                 cancelNewDraftTimer();
-                writeNewDraft(null);
+                newDraft.write(null);
             }
             saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
         };
@@ -4167,11 +4173,18 @@
         void focusComposerEnd();
     }
 
+    // Desktop management pages share the chat shell. Probing external CLIs
+    // from that hidden shell can unpack their runtimes just to open Settings.
+    let pendingChatSources = false;
     function loadChatSources() {
+        if (!isConversationTabActive || (pickerEntry && pickingHandoff && !active)) {
+            pendingChatSources = true;
+            return;
+        }
+        pendingChatSources = false;
         void ensureToolsetsLoaded();
-        void refreshModelChoices();
         void ensureExpertsLoaded();
-        void refreshHostIdentity();
+        return Promise.all([refreshModelChoices(), refreshHostIdentity()]);
     }
 
     /**
@@ -4207,7 +4220,7 @@
     const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
         || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || awaitingNext || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
 
-    onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
+    onCoreChange(['models', 'settings'], loadChatSources);
     onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
     onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
     onCoreChange(
@@ -4217,9 +4230,16 @@
     );
 
     onMount(() => {
-        if (!pickerEntry) loadChatSources();
         const listeners: Array<[string, EventListener]> = [
-            ['pagehide', () => { flushAllDraftSyncTimers(true); handoff.dispose(); }],
+            ['pagehide', () => {
+                flushAllDraftSyncTimers(true);
+                if (active && !shielded && dirtyDrafts.has(active.conversationId)) {
+                    try {
+                        sessionStorage.setItem(pendingDraftKey(active.conversationId), String(runtimeSnapshot?.control.updated_at_ms ?? 0));
+                    } catch { /* Storage unavailable. */ }
+                }
+                handoff.dispose();
+            }],
             ['pageshow', event => {
                 if ((event as PageTransitionEvent).persisted && active) {
                     handoff.bind(active.conversationId, true);
@@ -4237,7 +4257,7 @@
                 }
                 if (target.pathname !== '/chat') { event.preventDefault(); openManagementTab(target.pathname + target.search + target.hash); }
             }],
-            ['nola:models-updated', () => { void refreshHostIdentity(); void refreshModelChoices(); }],
+            ['nola:models-updated', () => { void loadChatSources(); }],
             ['nola:bots-updated', event => {
                 void conversationManager?.refresh();
                 const detail = event instanceof CustomEvent ? (event.detail as {
@@ -4316,10 +4336,11 @@
                 // loads a chat, even if a conversation ID accompanies it.
                 if (pickerEntry) {
                     window.history.replaceState(window.history.state, '', '/chat');
-                    restoreDraftForKey(NEW_DRAFT_KEY);
+                    await restoreDraftForKey(NEW_DRAFT_KEY);
                     return;
                 }
                 if (initialContent) openManagementTab(initialContent);
+                void loadChatSources();
                 loadingIndicatorTimer = setTimeout(() => {
                     if (bootCurrent() && loading) showLoadingIndicator = true;
                 }, 150);
@@ -4333,7 +4354,8 @@
                     await ready;
                     if (disposed || !isCurrentConversation(conv.conversationId, serial)) return;
                 } else {
-                    restoreDraftForKey(NEW_DRAFT_KEY);
+                    await restoreDraftForKey(NEW_DRAFT_KEY);
+                    if (!bootCurrent()) return;
                 }
                 if (initialPrompt) handleSelectWelcomePrompt(initialPrompt);
             } catch (cause) {
@@ -4343,8 +4365,8 @@
                     syncUrl(requestedId);
                     return;
                 }
-                restoreDraftForKey(NEW_DRAFT_KEY);
-                reportChatError(cause);
+                await restoreDraftForKey(NEW_DRAFT_KEY);
+                if (bootCurrent()) reportChatError(cause);
             } finally {
                 if (bootCurrent()) {
                     clearTimeout(loadingIndicatorTimer);
@@ -4674,10 +4696,10 @@
         {/if}
         <footer class="sidebar-footer">
             <button type="button" class="sidebar-action sidebar-footer-item"
-                class:active={selectedContentTab?.kind === 'page' && (selectedContentTab.path.startsWith('/connections') || selectedContentTab.path.startsWith('/device-collaboration'))}
+                class:active={selectedContentTab?.kind === 'page' && isConnectionsPage(selectedContentTab.path)}
                 title={t($locale, 'settings.connections.tabTitle')} aria-label={t($locale, 'settings.connections.tabTitle')}
                 data-testid="sidebar-connections"
-                onclick={() => openManagementTab('/connections')}>
+                onclick={() => openManagementTab(connectionHref())}>
                 <PrototypeIcon name={utilityDestinations.connections.icon} size={16} />
                 {#if sidebarOpen}<span>{t($locale, 'settings.connections.tabTitle')}</span>{/if}
             </button>
@@ -4724,6 +4746,7 @@
                 modelPicker={viewportWidth <= 760 && !shielded && isConversationTabActive ? modelPicker : undefined}
                 state={contentTabs}
                 title={activeTabTitle}
+                titleRevision={active?.revision ?? 0}
                 pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
@@ -4754,7 +4777,7 @@
                                 data-testid="host-status-pill"
                                 title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
                                 aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
-                                onclick={() => { moreActions?.close(true); openManagementTab('/connections?section=remoteHost'); }}
+                                onclick={() => { moreActions?.close(true); openManagementTab(connectionHref('remoteHost')); }}
                             >
                                 <span class="host-status-dot" aria-hidden="true"></span>
                                 <PrototypeIcon name="host" size={14} />
@@ -4954,7 +4977,7 @@
                                 showConfigureModel={showModelSetup}
                                 onconfigureModel={() => openManagementTab('/models')}
                                 onconnectComputer={isRelayTransportActive() || isUnauthorizedError ? undefined
-                                    : () => openManagementTab('/connections?section=remoteHost')}
+                                    : () => openManagementTab(connectionHref('remoteHost'))}
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else if messages.length > 0}
@@ -5251,7 +5274,7 @@
         {#each contentTabs.items.filter(tab => tab.kind === 'page') as pageTab (pageTab.key)}
             {@const isPageActive = selectedContentTab?.key === pageTab.key}
             <div class="management-panel" role="region" id={contentTabDomId('panel', ownerKey, pageTab.key)} aria-labelledby={contentTabDomId('tab', ownerKey, pageTab.key)} hidden={!isPageActive}>
-                <WorkspacePageTab path={pageTab.path} ownerKey={pageTab.key} viewport={viewportFor(pageTab.key)} active={isPageActive} onlocation={nextPath => (contentTabs = updatePageContentLocation(contentTabs, pageTab.key, nextPath))} />
+                <WorkspacePageTab path={pageTab.path} ownerKey={pageTab.key} viewport={viewportFor(pageTab.key)} active={isPageActive} onlocation={nextPath => updateContentLocation(pageTab.key, nextPath)} />
             </div>
         {/each}
     </main>

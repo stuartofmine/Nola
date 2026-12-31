@@ -29,6 +29,8 @@ import com.nola.core.AgentCoreTaskHandle
 import com.nola.data.local.remoteGoalControlInput
 import com.nola.data.repository.*
 import com.nola.domain.model.*
+import com.nola.domain.model.ChatRole
+import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.ui.components.*
 import com.nola.ui.screen.scheduled.ScheduleTimeFields
@@ -623,6 +625,8 @@ internal fun ConversationResourcesPanel(
     onClose: () -> Unit,
     selectedPreview: AndroidInlinePreviewRequest? = null,
     onSelectPreview: (AndroidInlinePreviewRequest?) -> Unit = {},
+    onOpenOriginal: ((OriginalRequest) -> Unit)? = null,
+    openingId: String? = null,
 ) {
     val context = LocalContext.current
     var localPreview by remember(state.conversationId) { mutableStateOf<AndroidInlinePreviewRequest?>(null) }
@@ -636,12 +640,15 @@ internal fun ConversationResourcesPanel(
     }
 
     val messages = state.messages.filter { it.conversationId == state.conversationId }
-    val isResourcePart: (ConversationProjectionV1.Part) -> Boolean = {
-        it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation || it is ConversationProjectionV1.Part.Attachment
+    fun resourceParts(message: ConversationMessage) = message.canonicalParts.filter {
+        it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation ||
+            (message.role != ChatRole.user && it is ConversationProjectionV1.Part.Attachment)
     }
-    val parts = messages.flatMap { it.canonicalParts }.filter(isResourcePart)
+    val parts = messages.flatMap(::resourceParts)
     val sources = messages.flatMap { decodeAnswerSourcesFromMeta(it.meta) }.distinctBy { it.id }
-    val attachments = messages.flatMap { decodeMessageAttachments(it.meta) }.distinctBy { it.uri }
+    val attachments = messages.flatMap { message ->
+        message.userAttachments().map { message to it }
+    }.distinctBy { it.second.original?.attachmentId ?: it.second.uri }
     val selectedDataSources = state.dataSources.filter { it.id in state.selectedDataSourceIds }
     Column(Modifier.fillMaxSize().testTag("inspector.resources.list")) {
         NolaTopAppBar(title = stringResource(R.string.inspector_resources), onBack = onClose)
@@ -654,7 +661,7 @@ internal fun ConversationResourcesPanel(
                     NolaSectionTitle(icon = NolaIcons.Folder, title = stringResource(R.string.chat_sources_title))
                     messages.forEach { message ->
                         key(message.conversationId, message.id) {
-                            val messageParts = message.canonicalParts.filter(isResourcePart)
+                            val messageParts = resourceParts(message)
                             if (messageParts.isNotEmpty()) CanonicalPartReaderBoundary(message.conversationId, message.id, messageParts) { onReadText ->
                                 CanonicalSourceCards(messageParts, onReadText)
                             }
@@ -666,13 +673,17 @@ internal fun ConversationResourcesPanel(
             if (attachments.isNotEmpty()) {
                 NolaCard {
                     NolaSectionTitle(icon = NolaIcons.Attach, title = stringResource(R.string.inspector_resources))
-                    attachments.forEachIndexed { index, attachment ->
+                    attachments.forEachIndexed { index, (message, attachment) ->
                         if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        val canOpen = canPreviewAttachmentUri(attachment.uri)
+                        val canOpen = if (attachment.original != null) onOpenOriginal != null else canPreviewAttachmentUri(attachment.uri)
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = canOpen, role = Role.Button) {
+                                if (attachment.original != null) {
+                                    onOpenOriginal?.invoke(OriginalRequest(message, attachment.original))
+                                    return@clickable
+                                }
                                 when (resolveAttachmentPreviewTarget(attachment.uri, hasInlineInspector = true)) {
-                                    AttachmentPreviewTarget.InlineInspector -> setPreview(AndroidInlinePreviewRequest(attachment.uri, attachment.mimeType, attachment.name))
+                                    AttachmentPreviewTarget.InlineInspector -> setPreview(AndroidInlinePreviewRequest(attachment.uri, attachment.mimeType, attachment.name, attachment.sizeBytes))
                                     AttachmentPreviewTarget.ExternalBrowser -> openAttachmentPreview(context, attachment.uri, attachment.mimeType, attachment.name)
                                     AttachmentPreviewTarget.Unsupported -> Unit
                                 }
@@ -681,7 +692,11 @@ internal fun ConversationResourcesPanel(
                         ) {
                             Text(attachment.name, style = MaterialTheme.typography.bodyMedium,
                                 color = if (canOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                            NolaBadge(attachment.sizeLabel, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (openingId != null && openingId == attachment.original?.attachmentId) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else if (attachment.sizeLabel.isNotEmpty()) {
+                                NolaBadge(attachment.sizeLabel, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -702,12 +717,11 @@ internal fun ConversationResourcesPanel(
 @Composable
 private fun InlineResourcePreview(context: Context, activePreview: AndroidInlinePreviewRequest, onBack: () -> Unit) {
     var previewBitmap by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<Bitmap?>(null) }
-    var previewPdfPages by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    // Compose may still draw a published page after recomposition. Let the last
+    // reference to the image release its pixels instead of recycling them here.
+    var previewPdfPages by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var previewText by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf<String?>(null) }
     var loadingPreview by remember(activePreview.uri, activePreview.mimeType) { mutableStateOf(true) }
-    DisposableEffect(previewPdfPages) {
-        onDispose { previewPdfPages.forEach { if (!it.isRecycled) it.recycle() } }
-    }
     LaunchedEffect(activePreview.uri, activePreview.mimeType) {
         loadingPreview = true; previewBitmap = null; previewPdfPages = emptyList(); previewText = null
         when {
@@ -736,7 +750,7 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
                 previewPdfPages.isNotEmpty() -> previewPdfPages.forEachIndexed { idx, pageBitmap ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(Color.White).border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)), contentAlignment = Alignment.Center) {
-                            Image(pageBitmap.asImageBitmap(), "${activePreview.title} (${idx + 1})", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+                            Image(pageBitmap, "${activePreview.title} (${idx + 1})", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
                         }
                         Text("${idx + 1} / ${previewPdfPages.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.End))
                     }
@@ -758,7 +772,11 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
                 }
                 !loadingPreview -> NolaCard {
                     Text(activePreview.title, style = MaterialTheme.typography.titleSmall)
-                    activePreview.mimeType?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    val detail = listOf(
+                        attachmentTypeLabel(activePreview.title, activePreview.mimeType),
+                        attachmentSizeLabel(activePreview.sizeBytes),
+                    ).filter(String::isNotBlank).joinToString(" · ")
+                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { openAttachmentPreview(context, activePreview.uri, activePreview.mimeType, activePreview.title) }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(stringResource(R.string.intelligence_view))
                     }
@@ -771,7 +789,7 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
 private fun isPdfPreviewUri(uri: String, mimeType: String?): Boolean =
     mimeType?.equals("application/pdf", true) == true || uri.substringBefore('?').endsWith(".pdf", true)
 
-private suspend fun loadPdfPreviewPages(context: Context, rawUri: String, maxPages: Int = 6): List<Bitmap> = withContext(Dispatchers.IO) {
+private suspend fun loadPdfPreviewPages(context: Context, rawUri: String, maxPages: Int = 6): List<ImageBitmap> = withContext(Dispatchers.IO) {
     val parsed = Uri.parse(rawUri)
     val pfd = when (parsed.scheme?.lowercase()) {
         "content" -> runCatching { context.contentResolver.openFileDescriptor(parsed, "r") }.getOrNull()
@@ -781,19 +799,24 @@ private suspend fun loadPdfPreviewPages(context: Context, rawUri: String, maxPag
         else -> null
     } ?: return@withContext emptyList()
     pfd.use { descriptor ->
-        runCatching {
+        try {
             PdfRenderer(descriptor).use { renderer ->
                 List(renderer.pageCount.coerceAtMost(maxPages)) { i ->
+                    currentCoroutineContext().ensureActive()
                     renderer.openPage(i).use { page ->
                         val targetW = 800
                         val targetH = ((page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()) * targetW).toInt().coerceIn(200, 1800)
                         Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).apply {
                             eraseColor(android.graphics.Color.WHITE)
                             page.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        }
+                        }.asImageBitmap()
                     }
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }

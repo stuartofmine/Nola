@@ -793,6 +793,9 @@ impl PrivacyRedactor {
             if let HistoryMessage::User { media, .. } | HistoryMessage::Tool { media, .. } = msg {
                 for file in media {
                     redact_string_in_place(&mut file.filename, extra_secrets, options);
+                    if let Some(nola_types::DocumentMedia::ImageCaption(text) | nola_types::DocumentMedia::TextFallback(text)) = &mut file.document {
+                        redact_string_in_place(text, extra_secrets, options);
+                    }
                 }
             }
             match msg {

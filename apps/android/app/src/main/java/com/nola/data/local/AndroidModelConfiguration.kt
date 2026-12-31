@@ -1,11 +1,14 @@
 package com.nola.data.local
 
 import com.nola.core.NolaJson
+import com.nola.core.bool
+import com.nola.core.int
 import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.domain.model.RemoteModelEndpointURL
 import com.nola.domain.model.ModelExecutionCapabilities
+import com.nola.domain.model.ModelParameterLimits
 import com.nola.domain.model.ModelWireProtocol
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -18,6 +21,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.net.URI
 import java.util.UUID
+
+/** One discovery result, scoped to the endpoint and protocol that produced it. */
+class ApiModelCatalog internal constructor(
+    private val endpoint: String, private val protocol: ModelWireProtocol, val models: Map<String, JsonObject>,
+) {
+    internal fun matching(url: String, wireProtocol: String): Map<String, JsonObject> =
+        if (endpoint == url.trimEnd('/') && protocol.wireValue == wireProtocol) models else emptyMap()
+}
 
 data class ModelProfileTarget(val id: String, val revision: Long)
 class ModelEditConflict : IllegalStateException()
@@ -119,6 +130,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         wireProtocol: String,
         credentialReference: String?,
         target: ModelProfileTarget?,
+        discovery: ApiModelCatalog?,
     ): CanonicalModelProfile {
         val normalizedEndpoint = endpoint.trim()
         val names = parseModelNames(models)
@@ -129,6 +141,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val now = System.currentTimeMillis()
         val merged = mergeRemoteModelProfiles(
             catalog, normalizedEndpoint, names, wireProtocol, credentialReference, now, edited,
+            discovery?.matching(normalizedEndpoint, wireProtocol).orEmpty(),
         )
         val selected = merged.single { it.selected }
         return runtime.replaceModelProfiles(
@@ -208,19 +221,23 @@ private fun buildRemoteModelSourceJson(
     endpointId: String,
     endpoint: String,
     order: Int,
-    isNewModel: Boolean,
+    discovered: JsonObject?,
     wireProtocol: String,
     defaultEndpointOrder: Int = 0,
 ): String {
     val fields = template?.let { remoteModelConfigJson.parseToJsonElement(it.sourceJson).jsonObject.toMutableMap() } ?: mutableMapOf()
-    if (isNewModel) {
-        fields.remove("reasoning")
-        // Execution support belongs to the exact model, never its sibling.
-        fields.remove("executionCapabilities")
-        fields.remove("reasoningSummarySupported")
-        fields["priority"] = JsonPrimitive(50)
-        fields["capabilities"] = JsonArray(listOf(JsonPrimitive("chat")))
+    // Only the same route can supply a template. Discovery fills missing declarations.
+    discovered?.obj("execution_capabilities")?.let { declared ->
+        val saved = fields["executionCapabilities"] as? JsonObject
+        fields["executionCapabilities"] = when {
+            saved == null -> declared
+            saved.bool("reasoning") == true && saved.bool("samplingParameters") == true &&
+                "samplingRequiresNoReasoning" !in saved && declared.bool("samplingRequiresNoReasoning") == true ->
+                JsonObject(saved + ("samplingRequiresNoReasoning" to JsonPrimitive(true)))
+            else -> saved
+        }
     }
+    discovered?.bool("summary_supported")?.let { fields.putIfAbsent("reasoningSummarySupported", JsonPrimitive(it)) }
     fields["schemaVersion"] = JsonPrimitive(2)
     fields["endpointID"] = JsonPrimitive(endpointId)
     fields["endpointName"] = fields["endpointName"] ?: JsonPrimitive(URI(endpoint).host ?: endpoint)
@@ -243,6 +260,7 @@ private fun mergeRemoteModelProfiles(
     credentialReference: String?,
     now: Long,
     edited: CanonicalModelProfile?,
+    discovered: Map<String, JsonObject>,
 ): List<CanonicalModelProfile> {
     // A managed connection owns its account, catalog and routing. A manual model
     // must never inherit any of those fields from a matching URL.
@@ -257,7 +275,7 @@ private fun mergeRemoteModelProfiles(
     val endpointId = template?.endpointID?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
     val endpointOrder = template?.endpointOrder ?: ((sources.values.maxOfOrNull { it.endpointOrder } ?: -1) + 1)
     var nextOrder = (group.maxOfOrNull { sources.getValue(it.id).modelOrder } ?: -1) + 1
-    val defaults = remoteModelConfigJson.encodeToString(ModelParametersStore.defaultParameters)
+    val defaults = ModelParametersStore.defaultParameters
     val usedIds = catalog.mapTo(mutableSetOf()) { it.id }
     val retained = catalog.filterNot { it.id == edited?.id }.map { if (it.selected) it.copy(selected = false) else it }
     val additions = names.mapIndexed { index, name ->
@@ -266,13 +284,14 @@ private fun mergeRemoteModelProfiles(
         val id = previous?.id ?: if (usedIds.add(name)) name else UUID.randomUUID().toString()
         val sameGroup = previous != null && previous in group
         val sameModel = sameGroup && previous?.modelName == name
+        val entry = discovered[name]
         val order = if (sameGroup) sources.getValue(id).modelOrder else nextOrder++
         val baseSource = buildRemoteModelSourceJson(
             template = previous?.takeIf { sameModel },
             endpointId = endpointId,
             endpoint = normalizedEndpoint,
             order = order,
-            isNewModel = !sameModel,
+            discovered = entry,
             wireProtocol = wireProtocol,
             defaultEndpointOrder = endpointOrder,
         )
@@ -289,7 +308,14 @@ private fun mergeRemoteModelProfiles(
             modelName = name,
             runtime = "remote",
             sourceJson = sourceWithCredential,
-            parametersJson = previous?.parametersJson ?: defaults,
+            parametersJson = previous?.takeIf { sameModel }?.parametersJson ?: remoteModelConfigJson.encodeToString(
+                defaults.copy(
+                    maxContextTokens = entry?.int("context_window")?.takeIf { it in ModelParameterLimits.remoteContextTokens }
+                        ?: defaults.maxContextTokens,
+                    maxCompletionTokens = entry?.int("output_limit")?.takeIf { it in ModelParameterLimits.outputTokens }
+                        ?: defaults.maxCompletionTokens,
+                ),
+            ),
             selected = index == 0,
             enabled = true,
             revision = previous?.revision ?: 0,

@@ -867,14 +867,8 @@ private struct IOSBotsSettingsView: View {
     private var botCopy: AppleBotText { AppleBotText(locale) }
 
     private func activeHostCredentials() -> (hostID: String, baseURL: URL, token: String, name: String, pinnedSHA256: String?)? {
-        let profiles = IOSPairedHostRoster.loadProfiles()
-        let activeID = IOSPairedHostRoster.activeHostID()
-        let chosen = activeID == nil ? profiles.first : profiles.first(where: { $0.hostID == activeID })
-        guard let profile = chosen, !profile.hostID.isEmpty,
-              let url = profile.baseURL,
-              let token = IOSPairedHostRoster.token(for: profile),
-              !token.isEmpty else { return nil }
-        return (profile.hostID, url, token, profile.computerName, profile.tlsCertificateSHA256)
+        guard let host = WebAgentProvider.activePairedHostCredentials(), !host.hostID.isEmpty else { return nil }
+        return (host.hostID, host.baseURL, host.token, host.displayName, host.pinnedCertificateSHA256)
     }
 
     var body: some View {
@@ -1120,7 +1114,7 @@ private struct IOSBotsSettingsView: View {
         }
         let settings = try await WebAgentProvider.fetchHostAgentSettings(
             baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256,
-            modelsOnly: true, expectedHostID: host.hostID
+            modelsOnly: true, expectedHostID: host.hostID, retry: true
         )
         guard settings.host_identity?.id == host.hostID,
               settings.host_identity?.permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion,

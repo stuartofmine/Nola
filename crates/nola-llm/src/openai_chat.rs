@@ -23,13 +23,13 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::adapter::{
-    audio_format_for_mime, finalize_response, format_tail_reminders, join_frozen_system_prefix,
+    audio_format_for_mime, format_tail_reminders, is_gpt6, is_openai_api, join_frozen_system_prefix,
     normalized_wire_reasoning_effort, parse_tool_arguments, BuiltHttpRequest, LlmError,
-    ProtocolMediaLimits, ProviderWireAdapter,
+    ProtocolMediaLimits, ProviderWireAdapter, ResponseTextMode,
 };
 use crate::streaming::{
-    allows_tool_calls, bearer_headers, finalize_partial_tool_calls, for_each_sse_frame,
-    normalized_media_mime, owned_str, reported_error, resolve_v1_endpoint, str_field, validate_request_media,
+    allows_tool_calls, bearer_headers, finalize_partial_tool_calls, normalized_media_mime,
+    owned_str, read_sse_frames, reported_error, resolve_v1_endpoint, str_field, validate_request_media,
     SseFrame, SseResponseAccumulator,
 };
 
@@ -103,6 +103,9 @@ fn user_content_value(text: &str, media: &[MediaAttachment]) -> Value {
         parts.push(json!({"type": "text", "text": text}));
     }
     for att in media {
+        if let Some(caption) = att.image_caption() {
+            parts.push(json!({"type": "text", "text": caption}));
+        }
         let mime = normalized_media_mime(&att.mime_type);
         if let Some(audio_fmt) = audio_format_for_mime(&mime) {
             parts.push(json!({
@@ -332,7 +335,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         body.insert("messages".into(), Value::Array(messages));
         let endpoint = Url::parse(&route.endpoint).ok();
         let host = endpoint.as_ref().and_then(Url::host_str).unwrap_or_default();
-        let official_openai = host == "api.openai.com";
+        let official_openai = endpoint.as_ref().is_some_and(is_openai_api);
         let limit_field = match params.chat_output_token_field.or(route.capabilities.chat_output_token_field) {
             Some(nola_types::ChatTokenLimit::MaxCompletionTokens) => "max_completion_tokens",
             Some(nola_types::ChatTokenLimit::MaxTokens) => "max_tokens",
@@ -388,14 +391,13 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             _ => None,
         });
         if official_openai
-            && (route.model == "gpt-6"
-                || route.model.starts_with("gpt-6-")
-                || route.model.starts_with("gpt-6."))
-            && wire_effort.is_none()
+            && is_gpt6(&route.model)
+            && (wire_effort.is_none() || !route.capabilities.reasoning)
             && route.capabilities.tool_calls
             && !req.prefix_stable_tools.is_empty()
         {
-            // This Chat route rejects function tools under the provider's default reasoning level.
+            // Omitting this field selects the provider's incompatible default,
+            // even when the profile disables reasoning and explicitly selects none.
             body.insert("reasoning_effort".into(), json!("none"));
         }
         if let Some(effort) = raw_effort {
@@ -463,7 +465,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
 
     fn decode_response(
         &self,
-        _route: &ModelRouteConfig,
+        route: &ModelRouteConfig,
         body: &Value,
     ) -> Result<NormalizedModelResponse, LlmError> {
         let choice = body
@@ -501,32 +503,35 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             }
         }
 
-        Ok(finalize_response(
-            owned_str(body, "id"),
-            owned_str(body, "model"),
+        Ok(ResponseTextMode::for_openai(route).finalize(NormalizedModelResponse {
+            response_id: owned_str(body, "id"),
+            response_model: owned_str(body, "model"),
             content,
             reasoning,
             tool_calls,
             stop_reason,
-            parse_openai_usage(body.get("usage")),
-            None,
-        ))
+            usage: parse_openai_usage(body.get("usage")),
+            continuation: None,
+        }))
     }
 
     fn parse_sse_stream_cancellable(
         &self,
-        _route: &ModelRouteConfig,
+        route: &ModelRouteConfig,
         reader: &mut dyn BufRead,
         cancel: Option<Arc<AtomicBool>>,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let mut acc = SseResponseAccumulator::new();
+        let mode = ResponseTextMode::for_openai(route);
+        let structured = mode == ResponseTextMode::Structured;
+        let mut acc = SseResponseAccumulator::with_text_mode(mode);
+        let mut saw_done = false;
         let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
 
-        for_each_sse_frame(reader, cancel, |frame| {
+        read_sse_frames(reader, cancel, structured, |frame| {
             let chunk = match frame {
                 SseFrame::Done => {
-                    acc.saw_terminal = true;
+                    saw_done = true;
                     return Ok(());
                 }
                 SseFrame::Json { payload, .. } => payload,
@@ -601,9 +606,14 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             Ok(())
         })?;
 
-        acc.require_terminal(
-            "chat SSE stream ended prematurely without finish_reason or [DONE]",
-        )?;
+        // finish_reason closes a choice. Usage and the stream terminator
+        // follow it. Never commit a tool call from a truncated OpenAI stream.
+        acc.saw_terminal = if structured {
+            acc.saw_terminal && saw_done
+        } else {
+            acc.saw_terminal || saw_done
+        };
+        acc.require_terminal("chat SSE stream ended prematurely without finish_reason or [DONE]")?;
         let tool_calls =
             finalize_partial_tool_calls(acc.stop_reason, partial_calls.into_values())?;
         acc.flush_text(on_delta)?;

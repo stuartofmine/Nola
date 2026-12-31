@@ -1,4 +1,4 @@
-import type { RemoteProfile, RemoteProfileDraft } from './modelProfiles.ts';
+import type { DiscoveredModel, RemoteProfile, RemoteProfileDraft } from './modelProfiles.ts';
 import { executionParameterValidationError, groupedProfiles, reasoningExecutionValidationError } from './modelProfiles.ts';
 import { endpointSnapshot, endpointValidationError } from './modelEndpoints.ts';
 import { ModelValidationError, type ModelValidationIssue } from './modelValidation.ts';
@@ -19,9 +19,19 @@ export function copyRemoteCatalog(profiles: RemoteProfileDraft[]): RemoteProfile
     }));
 }
 
-export function catalogReplacement(saved: RemoteProfile[], draft: RemoteProfile[]) {
-    const expectedRevisions = Object.fromEntries(saved.filter(profile => profile.provider === 'openai-compatible' && !profile.connectionId)
+export function catalogRevisions(profiles: RemoteProfile[]) {
+    return Object.fromEntries(profiles.filter(profile => profile.provider === 'openai-compatible' && !profile.connectionId)
         .map(profile => [profile.id, profile.revision]));
+}
+
+export function sameCatalogRevisions(saved: RemoteProfile[], incoming: RemoteProfile[]) {
+    const before = catalogRevisions(saved), after = catalogRevisions(incoming);
+    return Object.keys(before).length === Object.keys(after).length
+        && Object.entries(before).every(([id, revision]) => after[id] === revision);
+}
+
+export function catalogReplacement(saved: RemoteProfile[], draft: RemoteProfile[]) {
+    const expectedRevisions = catalogRevisions(saved);
     const endpoints = groupedProfiles(draft.filter(profile => profile.provider === 'openai-compatible' && !profile.connectionId)).map(group => ({
         id: group.endpoint.id,
         name: group.endpoint.name,
@@ -83,19 +93,37 @@ export function endpointDiscoveryMatchesSaved(saved: RemoteProfile[], draft: Rem
         && savedEndpoint.wireProtocol === draftEndpoint.wireProtocol;
 }
 
-export type DiscoveredModelCatalog = { baseURL: string; wireProtocol: string; models: string[] };
+/** A saved endpoint resolves its own protocol, headers and credentials in Core. */
+export async function discoverRemoteCatalog(api: typeof import('./api').api,
+    endpoint: Pick<RemoteProfile['endpoint'], 'id' | 'baseURL' | 'wireProtocol'>,
+    apiKey = '', signal?: AbortSignal): Promise<DiscoveredModel[] | null> {
+    const { id, baseURL, wireProtocol } = endpoint;
+    const path = id ? '/api/model-endpoints/' + encodeURIComponent(id) + '/discover' : '/api/model-endpoints/discover';
+    const data = await api<{ catalog?: DiscoveredModel[]; models?: string[] }>(path, {
+        method: 'POST', signal,
+        body: JSON.stringify(id ? {} : { base_url: baseURL.trim(), wire_protocol: wireProtocol, api_key: apiKey.trim() }),
+    });
+    const rows = data.catalog ?? data.models?.map(model_id => ({ model_id }));
+    if (!Array.isArray(rows) || !rows.every(row => typeof row?.model_id === 'string' && row.model_id.trim())) return null;
+    return [...new Map(rows.map(row => [row.model_id, row])).values()];
+}
+
+export type DiscoveredModelCatalog = {
+    baseURL: string;
+    wireProtocol: string;
+    credentialRevision: number;
+    catalog: DiscoveredModel[];
+};
 
 export function discoveredModelsForEndpoint(catalog: DiscoveredModelCatalog | undefined,
     endpoint: RemoteProfile['endpoint']): string[] {
     return catalog?.baseURL === endpoint.baseURL && catalog.wireProtocol === endpoint.wireProtocol
-        ? catalog.models : [];
+        ? catalog.catalog.map(row => row.model_id) : [];
 }
 
-export function primaryChatModelId(draft: RemoteProfile[]): string | undefined {
-    return groupedProfiles(draft).flatMap(group => group.models)
-        .filter(model => model.enabled && model.endpoint.enabled && model.capabilities.includes('chat'))
-        .sort((left, right) => right.priority - left.priority || left.endpoint.order - right.endpoint.order
-            || left.order - right.order || left.id.localeCompare(right.id))[0]?.id;
+export function primaryChatModelId(profiles: RemoteProfile[]): string | undefined {
+    return profiles.find(model => model.selected && model.enabled && model.endpoint.enabled
+        && model.capabilities.includes('chat'))?.id;
 }
 
 export function stageEndpoint(draft: RemoteProfile[], id: string, changes: Partial<RemoteProfile['endpoint']>) {

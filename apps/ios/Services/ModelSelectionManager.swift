@@ -523,11 +523,8 @@ public final class ModelSelectionManager {
               let current = modelInfo(from: existing) else {
             throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "experts.savedModelUnavailable")])
         }
-        guard !capabilities.samplingRequiresNoReasoning else {
-            let field = String(localized: "Sampling requires reasoning disabled", table: "ModelCenter")
-            let message = String(format: String(localized: "Invalid model configuration field: %@"), field)
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
-        }
+        var capabilities = capabilities
+        if !capabilities.samplingParameters || !capabilities.reasoning { capabilities.samplingRequiresNoReasoning = false }
         let source = try JSONSerialization.jsonObject(with: Data(existing.sourceJSON.utf8)) as? [String: Any]
         if let connectionID = source?["connectionID"] as? String {
             let service = IOSModelConnectionService(application: store)

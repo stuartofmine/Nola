@@ -17,7 +17,7 @@
 
 import Foundation
 
-public enum JSONValue: Codable, Equatable {
+nonisolated public enum JSONValue: Codable, Equatable, Sendable {
     case string(String)
     case number(Double)
     case object([String: JSONValue])

@@ -183,6 +183,7 @@ struct MacConversationCanvas: View {
                                 ?? model.selectedPendingUserInputRequest.map { _ in .input },
                             modelRetry: model.modelRetry
                         )
+                        .environment(\.macConversationResourceReader, model)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()

@@ -27,13 +27,13 @@ final class MacExtensionsCatalogLoader: ObservableObject {
     @Published private(set) var hasRemovedBuiltInSkills = false
     private var generation = UUID()
     private let local: (URL?) async throws -> [MacExtensionItem]
-    private let host: () async throws -> [MacExtensionItem]?
+    private let host: (Bool) async throws -> [MacExtensionItem]?
     private let removedSkills: @Sendable () throws -> Bool
     private let useSharedCache: Bool
     private var localKey: CacheKey?
 
     init(local: @escaping (URL?) async throws -> [MacExtensionItem],
-         host: @escaping () async throws -> [MacExtensionItem]?,
+         host: @escaping (Bool) async throws -> [MacExtensionItem]?,
          removedSkills: @escaping @Sendable () throws -> Bool,
          kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases),
          useSharedCache: Bool = false,
@@ -73,7 +73,7 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         sharedCache.removeAll()
     }
 
-    func load(includeLocal: Bool, includeHost: Bool, workspaceURL: URL?) async {
+    func load(includeLocal: Bool, includeHost: Bool, workspaceURL: URL?, retry: Bool = false) async {
         let request = UUID()
         generation = request
         let key = Self.cacheKey(kinds: kinds, workspaceURL: workspaceURL)
@@ -98,7 +98,7 @@ final class MacExtensionsCatalogLoader: ObservableObject {
         }
         var failures: [String] = []
         let hostTask: Task<Result<[MacExtensionItem]?, Error>, Never>? = includeHost ? Task {
-            do { return .success(try await self.host()) } catch { return .failure(error) }
+            do { return .success(try await self.host(retry)) } catch { return .failure(error) }
         } : nil
         defer { hostTask?.cancel() }
         if includeLocal {

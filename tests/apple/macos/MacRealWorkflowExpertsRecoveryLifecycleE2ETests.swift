@@ -96,21 +96,15 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         XCTAssertEqual(try connService.connections().count, 1)
 
         // 2. Discover WITHOUT /props -> enable -> verify no reasoning options yet
-        let rawModel = AppleModelCatalogDiscovery.Model(
-            id: "qwen3.8-flash-next-iq3_s",
-            displayName: "qwen3.8-flash-next-iq3_s",
-            contextWindow: 262144,
-            modalities: ["text", "image"]
-        )
-        let rawEntry = try JSONDecoder().decode(
-            MacCanonicalJSONValue.self,
-            from: rawModel.catalogData(wireProtocol: "chat_completions")
-        )
+        var rawModel: [String: MacCanonicalJSONValue] = [
+            "model_id": .string("qwen3.8-flash-next-iq3_s"), "protocol": .string("chat_completions"),
+            "context_window": .signedInteger(262144), "modalities": .array([.string("text"), .string("image")])
+        ]
         let cat1: MacModelConnectionSnapshot = try connService.command([
             "type": .string("refresh_connection_catalog"),
             "connection_id": .string(created.id),
             "expected_revision": .signedInteger(created.revision),
-            "models": .array([rawEntry]),
+            "models": .array([.object(rawModel)]),
             "observed_at_ms": .signedInteger(1_000),
         ])
         let modelKey = try XCTUnwrap(cat1.document.catalog?.models.first?.id)
@@ -119,20 +113,14 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         XCTAssertTrue(configStore.load(model: opt1.profileID)?.reasoning?.options.isEmpty ?? true)
 
         // 3. Re-discover WITH /props metadata (WITHOUT toggling enable!) -> reasoning options appear IMMEDIATELY
-        var propsModel = rawModel
-        propsModel.reasoningSupported = true
-        propsModel.reasoningLevels = ["none", "low", "medium", "high"]
-        propsModel.toolCalls = true
-        propsModel.outputLimit = 16384
-        let propsEntry = try JSONDecoder().decode(
-            MacCanonicalJSONValue.self,
-            from: propsModel.catalogData(wireProtocol: "chat_completions")
-        )
+        rawModel["execution_capabilities"] = .object(["reasoning": .bool(true), "toolCalls": .bool(true)])
+        rawModel["reasoning_levels"] = .array(["none", "low", "medium", "high"].map(MacCanonicalJSONValue.string))
+        rawModel["output_limit"] = .signedInteger(16384)
         let cat2: MacModelConnectionSnapshot = try connService.command([
             "type": .string("refresh_connection_catalog"),
             "connection_id": .string(created.id),
             "expected_revision": .signedInteger(cat1.revision),
-            "models": .array([propsEntry]),
+            "models": .array([.object(rawModel)]),
             "observed_at_ms": .signedInteger(2_000),
         ])
         let cfg2 = try XCTUnwrap(configStore.load(model: opt1.profileID))

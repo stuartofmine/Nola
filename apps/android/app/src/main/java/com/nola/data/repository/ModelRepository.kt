@@ -2,6 +2,7 @@ package com.nola.data.repository
 
 import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
+import com.nola.data.local.ApiModelCatalog
 import com.nola.data.local.CanonicalModelProfile
 import com.nola.data.local.ChatGptPlanRoute
 import com.nola.data.local.isChatGptPlan
@@ -31,7 +32,7 @@ interface ModelRepository {
     suspend fun listConfiguredModels(): List<ModelInfo>
     suspend fun getApiModelConfig(): ApiModelConfig?
     suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
-    suspend fun saveApiModelConfig(config: ApiModelConfig): ModelInfo
+    suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo
     suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities)
     suspend fun getResponseStyle(): String
     suspend fun saveResponseStyle(style: String)
@@ -93,9 +94,9 @@ class ModelRepositoryImpl @Inject constructor(
             resolve(profile, parameters)
         }
 
-    override suspend fun saveApiModelConfig(config: ApiModelConfig): ModelInfo =
+    override suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo =
         memoryProfileDataStore.saveAgentLlmConfig(
-            config.endpoint, config.apiKey, config.model, config.wireProtocol.wireValue, config.target,
+            config.endpoint, config.apiKey, config.model, config.wireProtocol.wireValue, config.target, catalog,
         ).toConfiguredModelInfo()
 
     override suspend fun updateModelExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities) {

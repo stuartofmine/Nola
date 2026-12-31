@@ -187,46 +187,56 @@ fn read_partial_output(
     Ok((text, reasoning, tools))
 }
 
+/// The operation ID reserves one particular replacement question. An old
+/// client callback must not be able to spend it on a different message.
+pub(super) fn verify_edit(prepared: &Value, user: &str, text: &str) -> Result<(), nola_store::StoreError> {
+    let edited = &prepared["input"]["edited_text"];
+    if prepared["user_message_id"] != user || (!edited.is_null() && edited != text) {
+        return Err(nola_store::StoreError::Conflict("submission_conflict".into()));
+    }
+    Ok(())
+}
+
 /// One record per turn, written with the message that starts it. It is how a
 /// client that lost the answer learns that a turn was already accepted.
 /// An edit takes the turns it replaces with it.
 pub(crate) fn record_admitted(
-    tx: &nola_store::StoreTx<'_>, conv: &str, run: &str, assistant: &str, at_ms: i64,
+    tx: &nola_store::StoreTx<'_>, conv: &str, run: &str, assistant: &str, at_ms: i64, user: &str, text: &str,
 ) -> Result<(), nola_store::StoreError> {
     let key = format!("run_identity:{run}");
     // A client that missed the answer may send the same turn again. It must not run twice.
-    if tx.get_kv(&key)?.is_some() { return Err(nola_store::StoreError::Conflict("This message was already sent.".into())); }
-    forgetting_its_name(tx, conv, || tx.cut_for_edit(conv, run))?;
+    if tx.snapshot().has_admitted_run(run)? {
+        return Err(nola_store::StoreError::Conflict(crate::reasons::ALREADY_SENT.into()));
+    }
+    tx.cut_prepared_edit(conv, run, |from, prepared| {
+        verify_edit(prepared, user, text)?;
+        nola_engine::conversation_title::prepare_title_for_edit(tx, conv, from)
+    })?;
     tx.set_kv(&key, &json!({
         "conversation_id": conv, "run_id": run, "assistant_message_id": assistant, "admitted_at_ms": at_ms,
     }))
 }
 
-/// When the question that gave the chat its name goes, the name goes too. The next question names it.
-fn forgetting_its_name<T>(
-    tx: &nola_store::StoreTx<'_>, conv: &str, cut: impl FnOnce() -> Result<T, nola_store::StoreError>,
-) -> Result<T, nola_store::StoreError> {
-    let first_title = || tx.first_user_value(conv, |_, payload| Some(nola_engine::conversation_title::message_title(payload)));
-    let named_by = first_title()?.flatten();
-    let done = cut()?;
-    if named_by.is_some() && first_title()?.is_none() {
-        if let Some(mut session) = tx.get_session(conv)?.filter(|s| Some(&s.title) == named_by.as_ref()) {
-            session.title.clear();
-            tx.upsert_session(&session)?;
-        }
-    }
-    Ok(done)
-}
-
-/// Put an edited question in the place of the one at `from` and of everything after it, in one
-/// write. False when `latest` is no longer the last question.
-pub(crate) fn replace_question(store: &Store, conv: &str, from: i64, latest: i64, event: Value) -> Result<bool, nola_store::StoreError> {
+/// Commit attachment resources together with their question. A stale edit
+/// must leave both the resources and the old timeline unchanged.
+pub(crate) fn commit_question(
+    store: &Store, conv: &str, replacement: Option<(i64, i64)>, mut event: Value,
+) -> Result<bool, nola_store::StoreError> {
+    let originals = crate::conversation_resources::QuestionAttachments::detach(conv, &mut event, &[]);
     store.with_write_tx(|tx| {
-        if !forgetting_its_name(tx, conv, || tx.take_out_turns(conv, from, latest))? { return Ok(false); }
-        match tx.get_session(conv)? {
-            Some(session) => append_question(tx, session, "chat_user", event)?,
-            None => tx.append_event(conv, "chat_user", event, 50_000)?,
-        };
+        if let Some((from, latest)) = replacement {
+            if !tx.replace_turns_with(conv, from, latest, &event, |seq| {
+                nola_engine::conversation_title::prepare_title_for_edit(tx, conv, seq)
+            })? { return Ok(false); }
+        }
+        originals.save(tx, conv)?;
+        if replacement.is_some() {
+            if let Some(session) = tx.get_session(conv)? {
+                append_question(tx, session, "chat_user", event)?;
+                return Ok(true);
+            }
+        }
+        tx.append_event(conv, "chat_user", event, 50_000)?;
         Ok(true)
     })
 }

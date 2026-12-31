@@ -1,3 +1,4 @@
+import { connectionTabPath, isConnectionsPage } from './connectionRoutes';
 import type { ConversationPdfResource } from './chatResources';
 
 export type PdfContentTab = { key: string; kind: 'pdf'; resource: ConversationPdfResource };
@@ -22,6 +23,9 @@ export function managementContentPath(href: string, origin: string): {path: stri
     try {
         const url = new URL(href, origin);
         if (url.origin !== new URL(origin).origin || url.username || url.password || !Object.hasOwn(pageTitles, url.pathname)) return null;
+        if (isConnectionsPage(url.pathname)) {
+            return {path: connectionTabPath(url), titleKey: pageTitles[url.pathname]};
+        }
         const dataTitles: Record<string, string> = {knowledge: 'chatKnowledge.knowledgePoints',
             sources: 'data_sources.tab.sources', memory: 'data_sources.tab.memory', plans: 'data_sources.tab.plans',
             activity: 'shell.informationActivity', usage: 'data_sources.tab.usage'};
@@ -35,11 +39,6 @@ export function managementContentPath(href: string, origin: string): {path: stri
         return {path: url.pathname + url.search + url.hash, titleKey};
     } catch { return null; }
 }
-export function isConnectionsPage(path: string): boolean {
-    const pathname = path.split(/[?#]/, 1)[0];
-    return pathname === '/connections' || pathname === '/device-collaboration';
-}
-
 export function openPageContentTab(state: ConversationContentTabs, path: string, titleKey: string): ConversationContentTabs {
     // Opening a specific direction from chat must supersede the last selected
     // section. Keep a single mounted panel so active invitations stay visible.

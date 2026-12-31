@@ -4090,7 +4090,7 @@ struct ChatView: View {
         if queued == nil { autoSendIDs.removeAll() }
         container.chatManager.submissionUseCase.start(prepared, input: .init(
             prompt: promptMessage, displayText: userMessage, metadata: userAttachmentMeta,
-            attachments: ChatAttachmentDraft.modelAttachments(for: attachmentsToSend),
+            attachments: attachmentsToSend,
             responseStyle: selectedResponseStyle,
             preferredHostID: container.chatManager.preferredNativeAppHostId,
             hybridToolsEnabled: hybridSurfaceActive, hybridCapabilities: capabilities, selectedExperts: selectedExperts,

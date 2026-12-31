@@ -177,59 +177,27 @@ private struct IOSSideQuestion: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     let side: IOSConversationActions.Side
-    @State private var question = ""
-    @State private var answer = ""
-    @State private var failure: String?
-    @State private var task: Task<Void, Never>?
-    @State private var promoting = false
-    @State private var started = false
-    @State private var copied = false
+    @State private var controller = AppleSideQuestionController()
 
     private func submit() {
-        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard task == nil, !promoting, !text.isEmpty else { return }
-        focused = false
-        answer = ""
-        copied = false
-        failure = nil
-        task = Task {
-            defer { task = nil }
-            do {
-                let result = try await side.source.ask(text, locale: locale.identifier)
-                guard !Task.isCancelled else { return }
-                answer = result
-                side.answered?()
-            } catch {
-                if !Task.isCancelled {
-                    failure = IOSConversationActions.failure(error, fallback: "answerFailed")
-                }
-            }
-        }
+        controller.submit(
+            ask: { try await side.source.ask($0, locale: locale.identifier) },
+            mapError: { IOSConversationActions.failure($0, fallback: $1) },
+            onAnswered: side.answered,
+            onBeforeSubmit: { focused = false }
+        )
     }
 
     private func promote() {
-        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard task == nil, !promoting, !q.isEmpty, !a.isEmpty else { return }
-        promoting = true
-        failure = nil
-        task = Task {
-            defer {
-                task = nil
-                promoting = false
-            }
-            do {
-                let promoted = try await side.source.promote(question: q, answer: a, locale: locale.identifier)
-                guard !Task.isCancelled else { return }
+        controller.promote(
+            run: { try await side.source.promote(question: $0, answer: $1, locale: locale.identifier).conversation_id },
+            mapError: { IOSConversationActions.failure($0, fallback: $1) },
+            onSuccess: { conversationID in
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 dismiss()
-                side.onPromote?(promoted.conversation_id)
-            } catch {
-                if !Task.isCancelled {
-                    failure = IOSConversationActions.failure(error, fallback: "promoteFailed")
-                }
+                side.onPromote?(conversationID)
             }
-        }
+        )
     }
 
     var body: some View {
@@ -238,78 +206,78 @@ private struct IOSSideQuestion: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(verbatim: copy("sideHint")).font(.subheadline)
-                    TextField(copy("sidePrompt"), text: $question, axis: .vertical)
+                    TextField(copy("sidePrompt"), text: $controller.prompt, axis: .vertical)
                         .focused($focused).lineLimit(2...6)
                         .padding(.vertical, DesignTokens.spacing_sm)
                         .nolaInputFieldSurface()
-                        .disabled(task != nil || promoting)
+                        .disabled(controller.asking || controller.promoting)
                         .accessibilityIdentifier("chat.side.question")
                     HStack {
-                        if answer.isEmpty && task == nil {
+                        if controller.answer.isEmpty && !controller.asking {
                             Label(copy("sidePromoteHint"), systemImage: "arrow.up.right.square")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        if task != nil && !promoting {
+                        if controller.asking {
                             ProgressView(copy("asking")).frame(minHeight: 44)
                         } else {
                             Button(action: submit) {
                                 Label(copy("ask"), systemImage: "arrow.up").font(.headline)
                             }
                             .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill, horizontalPadding: 18))
-                            .disabled(promoting || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!controller.canSubmit)
                             .accessibilityIdentifier("chat.side.submit")
                         }
                     }
-                    if let failure {
+                    if let failure = controller.failureKey {
                         Label(copy(failure), systemImage: "exclamationmark.circle").foregroundStyle(DesignTokens.dangerColor)
                             .accessibilityIdentifier("chat.side.error")
                     }
-                    if !answer.isEmpty {
+                    if !controller.answer.isEmpty {
                         Divider()
-                        ChatMarkdownView(content: answer)
+                        ChatMarkdownView(content: controller.answer)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("chat.side.answer")
                         HStack(spacing: 12) {
                             Button {
-                                UIPasteboard.general.string = answer
+                                UIPasteboard.general.string = controller.answer
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                copied = true
+                                controller.copied = true
                             } label: {
-                                Label(copied ? copy("copied") : copy("copyAnswer"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                                Label(controller.copied ? copy("copied") : copy("copyAnswer"), systemImage: controller.copied ? "checkmark" : "doc.on.doc")
                                     .frame(minHeight: 44)
                             }
                             .buttonStyle(NolaSecondaryButtonStyle())
-                            .task(id: copied) {
-                                guard copied else { return }
+                            .task(id: controller.copied) {
+                                guard controller.copied else { return }
                                 try? await Task.sleep(for: .seconds(1.8))
-                                copied = false
+                                controller.copied = false
                             }
 
                             if side.onPromote != nil {
                                 Button(action: promote) {
                                     HStack(spacing: 6) {
-                                        if promoting {
+                                        if controller.promoting {
                                             ProgressView().controlSize(.small)
                                         } else {
                                             Image(systemName: "arrow.up.right.square")
                                         }
-                                        Text(verbatim: promoting ? copy("sidePromoting") : copy("sidePromote"))
+                                        Text(verbatim: controller.promoting ? copy("sidePromoting") : copy("sidePromote"))
                                     }
                                     .frame(minHeight: 44)
                                 }
                                 .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill, horizontalPadding: 16))
-                                .disabled(promoting || task != nil)
+                                .disabled(!controller.canPromote)
                                 .accessibilityIdentifier("chat.side.promote")
                             }
                         }
                     }
                 }
                 .padding(20)
-                .animation(.easeOut(duration: 0.2), value: answer.isEmpty)
-                .animation(.easeOut(duration: 0.18), value: failure)
+                .animation(.easeOut(duration: 0.2), value: controller.answer.isEmpty)
+                .animation(.easeOut(duration: 0.18), value: controller.failureKey)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(copy("sideTitle"))
@@ -321,12 +289,15 @@ private struct IOSSideQuestion: View {
             }
         }
         .onAppear {
-            guard !started else { return }
-            started = true
-            question = side.initial
-            if question.isEmpty { focused = true } else { submit() }
+            controller.start(
+                initial: side.initial,
+                onNeedsFocus: { focused = true },
+                ask: { try await side.source.ask($0, locale: locale.identifier) },
+                mapError: { IOSConversationActions.failure($0, fallback: $1) },
+                onAnswered: side.answered
+            )
         }
-        .onDisappear { task?.cancel() }
+        .onDisappear { controller.cancel() }
     }
 }
 

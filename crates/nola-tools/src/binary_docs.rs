@@ -4,6 +4,7 @@
 //! PDFs (`lopdf` + `PDFKit`/`pdftotext` + `pdftoppm`/`gs`/`fitz`), audio, and images.
 
 mod office;
+pub use office::{extract_office_images, OfficeImage, MAX_UPLOAD_IMAGES, MAX_UPLOAD_IMAGE_BYTES};
 mod pdf_pages;
 pub(crate) mod search;
 
@@ -153,12 +154,13 @@ fn validate_zip_office_entries<R: Read + std::io::Seek>(reader: R, format_label:
     Ok(())
 }
 
-fn make_media_attachment(mime_type: &str, filename: String, bytes: &[u8]) -> MediaAttachment {
+pub fn make_media_attachment(mime_type: &str, filename: String, bytes: &[u8]) -> MediaAttachment {
     MediaAttachment {
         mime_type: mime_type.into(),
         filename,
         sha256: sha256_hex(bytes),
         raw_bytes_len: bytes.len(),
+        document: None,
         bytes_base64: B64.encode(bytes),
     }
 }
@@ -176,22 +178,22 @@ pub(crate) enum BinaryFormat {
     Video(&'static str),
 }
 
-fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
+fn sniff_zip_mime(bytes: &[u8]) -> Option<&'static str> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut od_kind = None;
     for i in 0..archive.len().min(MAX_OFFICE_ZIP_ENTRIES) {
         let Ok(entry) = archive.by_index(i) else { continue };
         match entry.name() {
-            "word/document.xml" => return Some(BinaryFormat::Docx),
-            n if n == "ppt/presentation.xml" || n.starts_with("ppt/slides/slide") => return Some(BinaryFormat::Pptx),
-            "xl/workbook.xml" => return Some(BinaryFormat::Spreadsheet),
+            "word/document.xml" => return Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            n if n == "ppt/presentation.xml" || n.starts_with("ppt/slides/slide") => return Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            "xl/workbook.xml" => return Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             "mimetype" => {
                 let mut mt = String::new();
                 if entry.take(256).read_to_string(&mut mt).is_ok() {
                     if mt.contains("opendocument.spreadsheet") {
-                        od_kind = Some(BinaryFormat::Spreadsheet);
+                        od_kind = Some("application/vnd.oasis.opendocument.spreadsheet");
                     } else if mt.contains("opendocument.text") {
-                        od_kind = Some(BinaryFormat::RichDocument);
+                        od_kind = Some("application/vnd.oasis.opendocument.text");
                     }
                 }
             }
@@ -201,9 +203,27 @@ fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
     od_kind
 }
 
+/// Type hint only. The package may have no supported embedded images.
+pub fn supports_office_images(name: &str, mime: &str) -> bool {
+    let ext = Path::new(name).extension().and_then(|s| s.to_str());
+    matches!(
+        sniff_binary_format(&[], ext, Some(mime)),
+        Some(BinaryFormat::Docx | BinaryFormat::Pptx | BinaryFormat::Spreadsheet)
+    )
+}
+
+pub fn needs_content_type(mime: &str) -> bool {
+    matches!(mime, "" | "application/octet-stream" | "application/zip" | "application/x-zip-compressed")
+}
+
 /// Resolve missing upload metadata with the same format detector as `read_file`.
 pub fn attachment_mime(name: &str, declared: &str, bytes: &[u8]) -> String {
     let mime = declared.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if is_zip_magic(bytes) && needs_content_type(&mime) {
+        return sniff_zip_mime(bytes).map(str::to_owned).unwrap_or_else(|| {
+            if mime.is_empty() { "application/octet-stream".to_owned() } else { mime }
+        });
+    }
     if !mime.is_empty() && mime != "application/octet-stream" {
         return mime;
     }
@@ -224,7 +244,7 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     if bytes.starts_with(b"%PDF-") { return Some(BinaryFormat::Pdf); }
     if bytes.starts_with(b"{\\rtf") { return Some(BinaryFormat::RichDocument); }
     if is_zip_magic(bytes) {
-        if let Some(kind) = sniff_zip_kind(bytes) { return Some(kind); }
+        if let Some(mime) = sniff_zip_mime(bytes) { return format_from_mime(mime); }
     }
     if let Some(kind) = nola_types::media::image_mime(bytes) { return Some(BinaryFormat::Image(kind)); }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") { return Some(BinaryFormat::Audio("wav")); }
@@ -274,7 +294,11 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     }
 
     // 3. MIME hint
-    let mime = mime_hint?.split(';').next()?.trim().to_ascii_lowercase();
+    format_from_mime(mime_hint?)
+}
+
+fn format_from_mime(mime: &str) -> Option<BinaryFormat> {
+    let mime = mime.split(';').next()?.trim().to_ascii_lowercase();
     match mime.as_str() {
         "application/pdf" => Some(BinaryFormat::Pdf),
         "application/docx" => Some(BinaryFormat::Docx),
@@ -322,11 +346,11 @@ pub(crate) fn read_with_options(
             Err(err) => return Some(err),
         }
     };
-    if image.is_some() && (search.is_some() || !matches!(fmt, BinaryFormat::Pptx | BinaryFormat::Docx)) {
-        return Some(err_res("invalid_arguments", "Use image_index only for DOCX/PPTX without query"));
+    if image.is_some() && (search.is_some() || !matches!(fmt, BinaryFormat::Pptx | BinaryFormat::Docx | BinaryFormat::Spreadsheet)) {
+        return Some(err_res("invalid_arguments", "Use image_index only for DOCX/PPTX/XLSX without query"));
     }
     Some(match fmt {
-        BinaryFormat::Spreadsheet => read_spreadsheet(path, max_rows),
+        BinaryFormat::Spreadsheet => read_spreadsheet(path, max_rows, image),
         BinaryFormat::Docx => read_office_doc(path, OfficeDocKind::Docx, None, search, image),
         BinaryFormat::Pptx => read_office_doc(path, OfficeDocKind::Pptx, page, search, image),
         BinaryFormat::Ppt => read_office_doc(path, OfficeDocKind::Ppt, page, search, None),
@@ -484,12 +508,14 @@ pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtractio
     let ext = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
     let mime = mime.split(';').next().unwrap_or_default().trim();
     let mut partial = false;
+    // Default assets exclude Word headers/footers and never insert markers in real text.
+    let mut body = office::Assets::default();
     let (format, content) = match sniff_binary_format(bytes, Some(&ext), Some(mime)) {
         Some(BinaryFormat::Pdf) => return extract_pdf_text_from_bytes(bytes),
-        Some(BinaryFormat::Docx) => ("docx", extract_docx_text_from_bytes(bytes).ok()),
+        Some(BinaryFormat::Docx) => ("docx", extract_word(bytes, &mut body, MAX_DOCUMENT_CHARS).ok()),
         Some(BinaryFormat::Ppt) => ("ppt", office::legacy_slides(bytes, None).ok()),
-        Some(BinaryFormat::Pptx) => ("pptx", extract_pptx_text_from_bytes(bytes).ok()),
-        Some(BinaryFormat::Spreadsheet) => ("spreadsheet", extract_spreadsheet_text_from_bytes(bytes, 500, &mut partial).ok()),
+        Some(BinaryFormat::Pptx) => ("pptx", extract_slides(bytes, None, &mut body, MAX_DOCUMENT_CHARS, &mut partial).ok()),
+        Some(BinaryFormat::Spreadsheet) => ("spreadsheet", extract_spreadsheet_text_from_bytes(bytes, 500, &mut partial, &mut body).ok()),
         Some(BinaryFormat::RichDocument) => ("rich_text", extract_rich_document_text_from_bytes(name, bytes).ok()),
         Some(BinaryFormat::Image(_) | BinaryFormat::Audio(_) | BinaryFormat::Video(_)) => return DocumentExtraction::empty("media"),
         None => {
@@ -503,10 +529,16 @@ pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtractio
             }
         }
     };
+    let can_list_images = !partial && content.as_ref().is_some_and(|s| s.trim().is_empty());
     let content = content.filter(|s| !s.trim().is_empty()).or_else(|| {
         if !matches!(format, "docx" | "pptx" | "spreadsheet" | "rich_text") { return None; }
         partial = true;
         recover_office_parts(bytes, format, 500)
+    }).or_else(|| {
+        if !can_list_images { return None; }
+        let (directory, limited) = body.image_directory(bytes, format)?;
+        partial = limited;
+        Some(directory)
     });
     let Some(mut text) = content else {
         return DocumentExtraction { format, ..DocumentExtraction::empty("unreadable") };
@@ -562,12 +594,14 @@ pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 
 fn extract_word(bytes: &[u8], assets: &mut office::Assets, limit: usize) -> Result<String, String> {
     let xml = read_zip_xml_entry(bytes, "docx", "word/document.xml", "word/document.xml")?;
+    let tail = assets.word_parts(bytes, &xml);
     let mut reader = XmlReader::from_str(&xml);
     reader.config_mut().trim_text(false);
 
     let (mut out, mut current_row_cells, mut current_cell_buf, mut current_para_buf) =
         (String::new(), Vec::<String>::new(), String::new(), String::new());
     let (mut in_cell, mut span, mut heading, mut in_text) = (false, 1usize, 0usize, false);
+    let mut section = String::new();
 
     let mut remaining = limit + 1;
     let mut push_capped = |dst: &mut String, s: &str| {
@@ -579,6 +613,11 @@ fn extract_word(bytes: &[u8], assets: &mut office::Assets, limit: usize) -> Resu
 
     loop {
         match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) if matches!(e.local_name().as_ref(), b"blip" | b"imagedata") => {
+                if let Some(index) = assets.inline_image(&e, &section) {
+                    current_para_buf.push_str(&format!("[Embedded image {index}]"));
+                }
+            }
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 b"tr" => current_row_cells.clear(),
                 b"tc" => { span = 1; in_cell = true; current_cell_buf.clear(); }
@@ -625,6 +664,7 @@ fn extract_word(bytes: &[u8], assets: &mut office::Assets, limit: usize) -> Resu
                     } else if !trimmed.is_empty() {
                         if !out.is_empty() { push_capped(&mut out, "\n"); }
                         if heading > 0 {
+                            section = trimmed.chars().take(96).collect();
                             push_capped(&mut out, &"#".repeat(heading));
                             push_capped(&mut out, " ");
                         }
@@ -655,15 +695,8 @@ fn extract_word(bytes: &[u8], assets: &mut office::Assets, limit: usize) -> Resu
             _ => {}
         }
     }
-    if let Ok(mut archive) = open_office_zip(bytes, "docx") {
-        let mut part = |path: &str, budget: u64| {
-            let entry = archive.by_name(path).ok()?;
-            String::from_utf8(read_zip_entry_bounded(entry, budget, path).ok()?).ok()
-        };
-        if let Some(rels) = part("word/_rels/document.xml.rels", MAX_OFFICE_XML_ENTRY_BYTES) {
-            let description = assets.describe("word/document.xml", &xml, &rels, &mut part);
-            push_capped(&mut out, &description);
-        }
+    if let Some(description) = tail {
+        push_capped(&mut out, &description);
     }
     Ok(out)
 }
@@ -672,13 +705,21 @@ fn slide_index_from_path(name: &str, prefix: &str) -> Option<usize> {
     name.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()
 }
 
-fn extract_xml_paragraphs(xml: &str, require_t: bool, err_label: &str) -> Result<String, String> {
+fn extract_xml_paragraphs(xml: &str, require_t: bool, err_label: &str) -> Result<(String, bool), String> {
     let mut reader = XmlReader::from_str(xml);
     reader.config_mut().trim_text(false);
     let (mut out, mut para, mut in_para, mut in_text) = (String::new(), String::new(), false, false);
     let (mut row, mut cell) = (Vec::<String>::new(), None::<String>);
+    // quick-xml can reach EOF inside a truncated element without an error.
+    let mut depth = 0usize;
     loop {
-        match reader.read_event() {
+        let event = reader.read_event();
+        match &event {
+            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        match event {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 b"tr" if require_t => row.clear(),
                 b"tc" if require_t => cell = Some(String::new()),
@@ -727,7 +768,7 @@ fn extract_xml_paragraphs(xml: &str, require_t: bool, err_label: &str) -> Result
             _ => {}
         }
     }
-    Ok(out)
+    Ok((out, depth != 0))
 }
 
 fn xml_attr(e: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Option<String> {
@@ -766,7 +807,7 @@ fn package_relations(xml: &str, base: &str, kind: &str) -> Vec<(String, String)>
     result
 }
 
-fn ordered_slides(xml: &str, rels: &str) -> Vec<String> {
+fn ordered_slides(xml: &str, rels: &str, partial: &mut bool) -> Vec<Option<String>> {
     let mut targets: HashMap<_, _> = package_relations(rels, "ppt", "slide").into_iter().collect();
     let (mut order, mut reader, mut in_list) = (Vec::new(), XmlReader::from_str(xml), false);
     loop {
@@ -775,15 +816,18 @@ fn ordered_slides(xml: &str, rels: &str) -> Vec<String> {
             Ok(Event::End(e)) if e.local_name().as_ref() == b"sldIdLst" => break,
             Ok(Event::Empty(e) | Event::Start(e)) if in_list && e.local_name().as_ref() == b"sldId" => {
                 let id = e.attributes().flatten().find(|a| a.key.prefix().is_some() && a.key.local_name().as_ref() == b"id");
-                let Some(path) = id.as_ref().and_then(|a| std::str::from_utf8(&a.value).ok()).and_then(|id| targets.remove(id)) else {
-                    return Vec::new();
-                };
+                // Keep a hole for an unresolved relationship. Physical ZIP names do
+                // not encode display order after slides have been rearranged.
+                let path = id.as_ref().and_then(|a| std::str::from_utf8(&a.value).ok()).and_then(|id| targets.remove(id));
                 if order.len() >= MAX_OFFICE_ZIP_ENTRIES {
                     return Vec::new();
                 }
                 order.push(path);
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) | Err(_) => {
+                *partial = true;
+                break;
+            }
             _ => {}
         }
     }
@@ -791,10 +835,12 @@ fn ordered_slides(xml: &str, rels: &str) -> Vec<String> {
 }
 
 pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    extract_slides(bytes, None, &mut office::Assets::default(), MAX_DOCUMENT_CHARS)
+    extract_slides(bytes, None, &mut office::Assets::default(), MAX_DOCUMENT_CHARS, &mut false)
 }
 
-fn extract_slides(bytes: &[u8], page: Option<usize>, assets: &mut office::Assets, limit: usize) -> Result<String, String> {
+fn extract_slides(
+    bytes: &[u8], page: Option<usize>, assets: &mut office::Assets, limit: usize, partial: &mut bool,
+) -> Result<String, String> {
     let mut archive = open_office_zip(bytes, "pptx")?;
     let mut fallback: Vec<_> = archive
         .file_names()
@@ -807,48 +853,77 @@ fn extract_slides(bytes: &[u8], page: Option<usize>, assets: &mut office::Assets
             Err(zip::result::ZipError::FileNotFound) => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let data = read_zip_entry_bounded(entry, remaining.min(MAX_OFFICE_XML_ENTRY_BYTES), name)?;
+        let budget = remaining.min(MAX_OFFICE_XML_ENTRY_BYTES);
+        let declared = entry.size();
+        let data = read_zip_entry_bounded(entry, budget, name).inspect_err(|_| {
+            // A CRC/decompression failure may already have consumed the entire
+            // allowance. Oversized entries are rejected before any bytes are read.
+            if declared <= budget { remaining -= budget; }
+        })?;
         remaining -= data.len() as u64;
         String::from_utf8(data).map(Some).map_err(|e| e.to_string())
     };
     let mut slides = match (read_part("ppt/presentation.xml")?, read_part("ppt/_rels/presentation.xml.rels")?) {
-        (Some(xml), Some(rels)) => ordered_slides(&xml, &rels),
+        (Some(xml), Some(rels)) => ordered_slides(&xml, &rels, partial),
         _ => Vec::new(),
     };
-    if slides.is_empty() {
+    if slides.iter().all(Option::is_none) {
+        *partial = true;
         fallback.sort_by_key(|(i, _)| *i);
-        slides = fallback.into_iter().map(|(_, path)| path).collect();
+        slides = fallback.into_iter().map(|(_, path)| Some(path)).collect();
     }
     if page.is_some_and(|p| p == 0 || p > slides.len()) {
         return Err(format!("Requested slide outside presentation ({} slides)", slides.len()));
     }
     let (mut sections, mut chars) = (Vec::new(), 0usize);
+    let mut image_only_slide = false;
     for (i, path) in slides.iter().enumerate() {
         let position = i + 1;
         if page.is_some_and(|p| p != position) {
             continue;
         }
-        let xml = read_part(path)?.ok_or_else(|| format!("Missing {path}"))?;
-        let mut body = extract_xml_paragraphs(&xml, true, "presentation XML")?;
-        let (dir, file) = path.rsplit_once('/').ok_or("Invalid slide path")?;
-        let notes = match read_part(&format!("{dir}/_rels/{file}.rels"))? {
-            Some(rels) => {
-                body.push_str(&assets.describe(path, &xml, &rels, |p, budget| {
-                    read_part(p).ok().flatten().filter(|s| s.len() as u64 <= budget)
-                }));
-                package_relations(&rels, dir, "notesSlide").into_iter().next().map(|(_, name)| name)
+        let slide = (|| {
+            let path = path.as_deref().ok_or_else(|| format!("Missing ppt/presentation.xml#sldIdLst/sldId[{position}]"))?;
+            let xml = read_part(path)?.ok_or_else(|| format!("Missing {path}"))?;
+            let (body, incomplete) = extract_xml_paragraphs(&xml, true, "presentation XML")?;
+            *partial |= incomplete;
+            Ok::<_, String>((path, xml, body))
+        })();
+        let (path, xml, mut body) = match slide {
+            Ok(parts) => parts,
+            Err(_) if page.is_none() => {
+                *partial = true;
+                continue;
             }
-            None => None,
+            Err(error) => return Err(error),
         };
+        let (dir, file) = path.rsplit_once('/').ok_or("Invalid slide path")?;
+        let images_before = assets.image_count();
+        let rels = read_part(&format!("{dir}/_rels/{file}.rels")).unwrap_or_else(|_| {
+            *partial = true;
+            None
+        });
+        let notes = rels.and_then(|rels| {
+            body.push_str(&assets.describe(path, Some(position), &xml, &rels, |p, budget| {
+                read_part(p).ok().flatten().filter(|s| s.len() as u64 <= budget)
+            }));
+            package_relations(&rels, dir, "notesSlide").into_iter().next().map(|(_, name)| name)
+        });
         let mut has_text = !body.trim().is_empty();
+        // Image-only pages must not pass as a complete text extraction.
+        image_only_slide |= !has_text && assets.image_count() > images_before;
         let mut block = format!("[Slide {position}]\n{}", body.trim());
         if let Some(notes_path) = notes {
-            if let Some(notes_xml) = read_part(&notes_path)? {
-                let text = extract_xml_paragraphs(&notes_xml, true, "speaker notes")?;
+            let notes_text = read_part(&notes_path).ok().flatten()
+                .and_then(|xml| extract_xml_paragraphs(&xml, true, "speaker notes").ok());
+            if let Some((text, incomplete)) = notes_text {
+                *partial |= incomplete;
                 if !text.trim().is_empty() {
                     has_text = true;
                     block.push_str(&format!("\n[Slide {position} Notes]\n{}", text.trim()));
                 }
+            } else {
+                *partial = true;
             }
         }
         if has_text {
@@ -857,17 +932,18 @@ fn extract_slides(bytes: &[u8], page: Option<usize>, assets: &mut office::Assets
             if chars > limit { break; }
         }
     }
-    if sections.is_empty() {
+    if sections.is_empty() && assets.image_count() == 0 {
         return Err("No extractable slide text".into());
     }
+    *partial |= image_only_slide && !sections.is_empty();
     let mut text = sections.join("\n\n");
-    truncate_text(&mut text, limit + 1);
+    *partial |= truncate_text(&mut text, limit);
     Ok(text)
 }
 
 fn extract_odt_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let xml = read_zip_xml_entry(bytes, "odt", "content.xml", "odt content.xml")?;
-    let trimmed: String = extract_xml_paragraphs(&xml, false, "odt content.xml")?.trim().chars().take(MAX_DOCUMENT_CHARS).collect();
+    let trimmed: String = extract_xml_paragraphs(&xml, false, "odt content.xml")?.0.trim().chars().take(MAX_DOCUMENT_CHARS).collect();
     if trimmed.is_empty() {
         return Err("odt does not contain extractable text".into());
     }
@@ -1010,10 +1086,11 @@ fn read_office_doc(
         Err(err) => return err,
     };
     let mut assets = office::Assets::for_tool();
+    let mut partial = false;
     let limit = if search.is_some() { MAX_OFFICE_XML_ENTRY_BYTES as usize } else { MAX_DOCUMENT_CHARS };
     let extracted = match kind {
         OfficeDocKind::Docx => extract_word(&bytes, &mut assets, limit),
-        OfficeDocKind::Pptx => extract_slides(&bytes, page, &mut assets, limit),
+        OfficeDocKind::Pptx => extract_slides(&bytes, page, &mut assets, limit, &mut partial),
         OfficeDocKind::Ppt => office::legacy_slides(&bytes, page),
         OfficeDocKind::RichDocument => {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("document");
@@ -1038,7 +1115,10 @@ fn read_office_doc(
     };
     if let Some(search) = search {
         let bound = if matches!(kind, OfficeDocKind::Docx | OfficeDocKind::Pptx) { limit } else { MAX_DOCUMENT_CHARS };
-        return search.office(&text, fmt, text.chars().count() > bound);
+        return search.office(&text, fmt, partial || text.chars().count() > bound);
+    }
+    if partial {
+        return recovered_document(path, fmt, text);
     }
     match kind {
         OfficeDocKind::Docx => {
@@ -1084,31 +1164,24 @@ fn prepare_pdf_for_text(mut doc: lopdf::Document) -> lopdf::Document {
     doc
 }
 
-fn pdf_page_text(doc: &lopdf::Document, page: u32, damaged: &mut Vec<u32>) -> String {
-    let chunks = doc.extract_text_chunks(&[page]);
-    if chunks.iter().any(Result::is_err) {
-        damaged.push(page);
-    }
-    chunks.into_iter().flatten().collect()
-}
-
 fn extract_pdf_text_from_bytes(bytes: &[u8]) -> DocumentExtraction {
-    let (mut partial, mut pages, mut count, mut damaged) = (false, BTreeMap::new(), 0usize, Vec::new());
+    let (mut partial, mut pages, mut count) = (false, BTreeMap::new(), 0usize);
     if let Ok(doc) = lopdf::Document::load_mem(bytes).map(prepare_pdf_for_text) {
-        count = doc.get_pages().len();
+        let ids = doc.get_pages();
+        count = ids.len();
         let mut remaining = MAX_DOCUMENT_CHARS + 1;
-        for pn in 1..=count.min(MAX_PDF_ATTACHMENT_PAGES) as u32 {
-            let mut text = pdf_page_text(&doc, pn, &mut damaged);
-            partial |= truncate_text(&mut text, remaining);
-            remaining = remaining.saturating_sub(text.chars().count());
-            pages.insert(pn, text);
+        for (pn, id) in ids.into_iter().take(MAX_PDF_ATTACHMENT_PAGES) {
+            let mut page = pdf_pages::PageText::extract(&doc, pn, id);
+            partial |= truncate_text(&mut page.text, remaining);
+            remaining = remaining.saturating_sub(page.text.chars().count());
+            pages.insert(pn, page);
             if remaining == 0 {
                 partial = true;
                 break;
             }
         }
     }
-    if !damaged.is_empty() || pages.is_empty() || pages.values().any(|s| pdf_needs_repair(s)) {
+    if pages.is_empty() || pages.values().any(pdf_pages::PageText::needs_fallback) {
         let tmp = std::env::temp_dir().join(format!("nola-pdf-extract-{}.pdf", nola_types::new_id()));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1125,17 +1198,14 @@ fn extract_pdf_text_from_bytes(bytes: &[u8]) -> DocumentExtraction {
             if let Some((total, recovered)) = fallback {
                 count = count.max(total);
                 for (pn, text) in recovered {
-                    let old = pages.entry(pn).or_default();
-                    if prefer_pdf_replacement(old, &text, damaged.contains(&pn)) {
-                        *old = text;
-                    }
+                    pages.entry(pn).or_default().repair(text);
                 }
             }
         }
     }
     pdf_pages::PdfPages {
         pages: (1..=count.min(MAX_PDF_ATTACHMENT_PAGES) as u32)
-            .map(|pn| pages.remove(&pn).unwrap_or_default())
+            .map(|pn| pages.remove(&pn).unwrap_or_default().text)
             .collect(),
         limited: partial || count > MAX_PDF_ATTACHMENT_PAGES,
     }
@@ -1257,6 +1327,7 @@ struct SheetPreview {
     total_rows: usize,
     total_cols: usize,
     rows: Vec<Vec<String>>,
+    images: Vec<Value>,
 }
 
 fn spreadsheet_preview(bytes: &[u8], max_rows: usize) -> Result<Vec<SheetPreview>, String> {
@@ -1309,14 +1380,20 @@ fn spreadsheet_preview(bytes: &[u8], max_rows: usize) -> Result<Vec<SheetPreview
             }
         }
         truncated |= rows.len() < total_rows || rows.iter().any(|row| row.len() < total_cols);
-        sheets.push(SheetPreview { origin: bounds.map(|(start, _)| start), truncated, name, total_rows, total_cols, rows });
+        sheets.push(SheetPreview { origin: bounds.map(|(start, _)| start), truncated, name, total_rows, total_cols, rows, images: Vec::new() });
     }
     Ok(sheets)
 }
 
-fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize, partial: &mut bool) -> Result<String, String> {
+fn extract_spreadsheet_text_from_bytes(
+    bytes: &[u8], max_rows: usize, partial: &mut bool, assets: &mut office::Assets,
+) -> Result<String, String> {
     let mut out = String::new();
-    for sheet in spreadsheet_preview(bytes, max_rows)? {
+    let mut sheets = spreadsheet_preview(bytes, max_rows)?;
+    if !sheets.iter().any(|s| s.rows.iter().flatten().any(|v| !v.trim().is_empty())) {
+        assets.workbook_images(bytes, &mut sheets);
+    }
+    for sheet in sheets {
         *partial |= sheet.truncated;
         if !sheet.rows.iter().flatten().any(|c| !c.trim().is_empty()) {
             continue;
@@ -1351,26 +1428,44 @@ fn recovered_document(path: &Path, format: &str, text: String) -> ToolExecutionR
     )
 }
 
-fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
+fn read_spreadsheet(path: &Path, max_rows: usize, image: Option<usize>) -> ToolExecutionResult {
     let bytes = match read_binary_document_bytes(path, "spreadsheet_read_error", "spreadsheet") {
         Ok(b) => b,
         Err(err) => return err,
     };
-    let sheets = match spreadsheet_preview(&bytes, max_rows) {
-        Ok(sheets) if sheets.iter().any(|s| s.rows.iter().flatten().any(|v| !v.trim().is_empty())) => sheets,
+    let mut preview = spreadsheet_preview(&bytes, max_rows);
+    let mut assets = office::Assets::for_tool();
+    if let Ok(sheets) = &mut preview {
+        if is_zip_magic(&bytes) {
+            assets.workbook_images(&bytes, sheets);
+        }
+        if let Some(index) = image {
+            return assets.image(&bytes, index);
+        }
+    }
+    let sheets = match preview {
+        Ok(sheets) if assets.image_count() != 0 || sheets.iter().any(|s| s.rows.iter().flatten().any(|v| !v.trim().is_empty())) => sheets,
         result => {
-            if let Some(text) = recover_office_parts(&bytes, "spreadsheet", max_rows) {
-                return recovered_document(path, "spreadsheet", text);
+            if image.is_none() {
+                if let Some(text) = recover_office_parts(&bytes, "spreadsheet", max_rows) {
+                    return recovered_document(path, "spreadsheet", text);
+                }
             }
             return err_res("spreadsheet_read_error", result.err().unwrap_or_default());
         }
     };
     let sheets_out: Vec<_> = sheets
         .iter()
-        .map(|s| json!({
-            "name": s.name, "total_rows": s.total_rows, "total_cols": s.total_cols,
-            "origin": s.origin.map(|(r, c)| cell_address(r, c)), "truncated": s.truncated, "preview_rows": s.rows
-        }))
+        .map(|s| {
+            let mut sheet = json!({
+                "name": s.name, "total_rows": s.total_rows, "total_cols": s.total_cols,
+                "origin": s.origin.map(|(r, c)| cell_address(r, c)), "truncated": s.truncated, "preview_rows": s.rows
+            });
+            if !s.images.is_empty() {
+                sheet["images"] = json!(s.images);
+            }
+            sheet
+        })
         .collect();
     ToolExecutionResult::ok_structured(
         json!({"path": path.display().to_string(), "format": "spreadsheet", "sheets": sheets_out}),
@@ -1378,61 +1473,18 @@ fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
     )
 }
 
-fn filter_pdf_fallback_pages(fallback_pages: Vec<(u32, String)>, page: Option<usize>) -> (Vec<u32>, Vec<Value>) {
-    let filtered: Vec<(u32, String)> = match page {
-        Some(p) => fallback_pages.into_iter().filter(|(pn, _)| *pn as usize == p).collect(),
-        None => fallback_pages.into_iter().take(10).collect(),
-    };
-    let nums = filtered.iter().map(|(pn, _)| *pn).collect();
-    let extracted = filtered.into_iter().map(|(pn, text)| json!({"page": pn, "text": text.trim()})).collect();
-    (nums, extracted)
-}
-
 fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
-    if let Err(err) = check_binary_document_size(path, "pdf_read_error", "pdf") {
-        return err;
-    }
-    let (first, max_p) = (page.unwrap_or(1), page.unwrap_or(10));
-    let invalid_page = |total| err_res("pdf_read_error", format!("Requested page {first} outside PDF ({total} pages)"));
-    let mut damaged = Vec::new();
-    let (mut total_pages, page_numbers, mut pages_text) = match lopdf::Document::load(path).map(prepare_pdf_for_text) {
-        Ok(doc) => {
-            let total = doc.get_pages().len();
-            let nums: Vec<u32> = match page {
-                Some(p) if p >= 1 && p <= total => vec![p as u32],
-                Some(_) => return invalid_page(total),
-                None => (1..=(total.min(10) as u32)).collect(),
-            };
-            let extracted = nums
-                .iter()
-                .map(|pn| json!({"page": pn, "text": pdf_page_text(&doc, *pn, &mut damaged).trim()}))
-                .collect();
-            (total, nums, extracted)
-        }
-        Err(e) => match extract_pdf_pages_fallback(path, first, max_p) {
-            Some((total, fallback_pages)) => {
-                if first > total { return invalid_page(total); }
-                let (nums, extracted) = filter_pdf_fallback_pages(fallback_pages, page);
-                (total, nums, extracted)
-            }
-            None => return err_res("pdf_read_error", format!("failed to parse PDF: {e}")),
-        },
+    let (first, last) = (page.unwrap_or(1), page.unwrap_or(10));
+    let mut pages_text = Vec::new();
+    let mut page_numbers = Vec::new();
+    let total_pages = match pdf_pages::visit(path, first, last, |pn, text, _| {
+        page_numbers.push(pn);
+        pages_text.push(json!({"page": pn, "text": text}));
+        true
+    }) {
+        Ok(total) => total,
+        Err(err) => return err,
     };
-
-    let needs_fallback = !damaged.is_empty()
-        || pages_text.iter().any(|item| pdf_needs_repair(item.get("text").and_then(Value::as_str).unwrap_or("")));
-    if needs_fallback {
-        if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, first, max_p) {
-            total_pages = total.max(total_pages);
-            for (pn, item) in page_numbers.iter().zip(&mut pages_text) {
-                if let Some((_, candidate)) = fallback_pages.iter().find(|(n, _)| n == pn) {
-                    if prefer_pdf_replacement(item["text"].as_str().unwrap_or(""), candidate, damaged.contains(pn)) {
-                        item["text"] = json!(candidate);
-                    }
-                }
-            }
-        }
-    }
 
     let total_extracted_chars: usize = pages_text
         .iter()
@@ -1462,6 +1514,10 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
 }
 
 fn try_render_pdf_page_png(path: &Path, page: usize) -> Option<MediaAttachment> {
+    #[cfg(target_os = "macos")]
+    if let Some(bytes) = pdf_pages::render_png(path, page) {
+        return Some(make_media_attachment("image/png", format!("page_{page}.png"), &bytes));
+    }
     let prefix = std::env::temp_dir()
         .join(format!("nola-pdf-{}-p{page}", nola_types::new_id()))
         .to_string_lossy()

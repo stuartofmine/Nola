@@ -20,7 +20,7 @@ use crate::file_pipeline::{
     byte_offset_to_line, canonicalize_nearest_ancestor, check_workspace_boundary, clip_read_line,
     coverage_err_to_result, ensure_regular_file, err_res, find_unique_edit_span,
     lock_paths_sorted, looks_binary, path_within_workspace, read_regular_file_bounded, req_str,
-    resolve_path, BoundedReadError, FileCoverageError, FileMutationPipeline, ToolResult,
+    resolve_path, resolve_read_path, BoundedReadError, FileCoverageError, FileMutationPipeline, ToolResult,
     MAX_READ_TEXT_BYTES,
 };
 use crate::{ToolContext, ToolHandler};
@@ -746,8 +746,10 @@ impl ToolHandler for FileOutlineTool {
             return err_res("missing_param", "missing required 'path'");
         };
         let max_entries = args.get("max_entries").and_then(Value::as_u64).unwrap_or(200).clamp(1, 1_000) as usize;
-        let path = resolve_path(&ctx.workspace_root, raw_path);
-        if !path.exists() { return err_res("not_found", format!("file does not exist: {}", path.display())); }
+        let path = match resolve_read_path(ctx, raw_path) {
+            Ok(path) => path,
+            Err(e) => return e,
+        };
         let bytes = match read_regular_capped(&path, MAX_CODE_TOOL_FILE_BYTES, "file_outline") {
             Ok(b) => b,
             Err(e) => return e,
@@ -843,41 +845,44 @@ impl ToolHandler for ReadManyFilesTool {
         let mut results = Vec::new();
         let mut total_budget_bytes = 48 * 1024usize;
         for p in paths.iter().filter_map(Value::as_str).take(20) {
-            let full = resolve_path(&ctx.workspace_root, p);
-            let meta = match ensure_regular_file(&full) {
-                Ok(m) => m,
-                Err(e) => { results.push(json!({"path": p, "error": e})); continue; }
+            let full = match resolve_read_path(ctx, p) {
+                Ok(path) => path,
+                Err(e) => { results.push(json!({"path": p, "error": e.payload.ui_summary()})); continue; }
             };
-            if meta.len() > MAX_READ_MANY_FILE_BYTES {
-                results.push(json!({"path": p, "error": "file exceeds 4 MiB read_many_files limit"}));
-                continue;
+            let bytes = match read_regular_file_bounded(&full, MAX_READ_MANY_FILE_BYTES) {
+                Ok((_, bytes)) => bytes,
+                Err(e) => { results.push(json!({"path": p, "error": e.into_message()})); continue; }
+            };
+            if looks_binary(&bytes) { results.push(json!({"path": p, "error": "binary file skipped"})); continue; }
+            let sha = sha256_hex(&bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let (mut rendered, mut budget_hit) = (Vec::new(), false);
+            for (i, l) in lines.iter().take(max_lines).enumerate() {
+                let formatted = format!("{}: {}", i + 1, clip_read_line(l));
+                if formatted.len() + 1 > total_budget_bytes { budget_hit = true; break; }
+                total_budget_bytes = total_budget_bytes.saturating_sub(formatted.len() + 1);
+                rendered.push(formatted);
             }
-            match fs::read(&full) {
-                Ok(bytes) => {
-                    if looks_binary(&bytes) { results.push(json!({"path": p, "error": "binary file skipped"})); continue; }
-                    let sha = sha256_hex(&bytes);
-                    let text = String::from_utf8_lossy(&bytes);
-                    let lines: Vec<&str> = text.lines().collect();
-                    let (mut rendered, mut budget_hit) = (Vec::new(), false);
-                    for (i, l) in lines.iter().take(max_lines).enumerate() {
-                        let formatted = format!("{}: {}", i + 1, clip_read_line(l));
-                        if formatted.len() + 1 > total_budget_bytes { budget_hit = true; break; }
-                        total_budget_bytes = total_budget_bytes.saturating_sub(formatted.len() + 1);
-                        rendered.push(formatted);
-                    }
-                    let truncated = budget_hit || lines.len() > max_lines;
-                    ctx.file_state.record_line_range(&full, sha.clone(), 1, rendered.len().max(1), !truncated);
-                    results.push(json!({
-                        "path": full.display().to_string(), "sha256": sha,
-                        "total_lines": lines.len(), "truncated": truncated, "content": rendered.join("\n")
-                    }));
-                    if budget_hit { break; }
-                }
-                Err(e) => results.push(json!({"path": p, "error": e.to_string()})),
-            }
+            let truncated = budget_hit || lines.len() > max_lines;
+            if budget_hit && rendered.is_empty() { break; }
+            ctx.file_state.record_line_range(&full, sha.clone(), 1, rendered.len().max(1), !truncated);
+            results.push(json!({
+                "path": full.display().to_string(), "sha256": sha,
+                "total_lines": lines.len(), "truncated": truncated, "content": rendered.join("\n")
+            }));
+            if budget_hit { break; }
         }
         let count = results.len();
-        ToolExecutionResult::ok_structured(json!({"count": count, "files": results}), format!("Read {count} file(s)"))
+        let read = results.iter().filter(|item| item.get("content").is_some()).count();
+        let label = [
+            "Files read", "已读取文件", "已讀取檔案", "読み込んだファイル", "읽은 파일", "Gelesene Dateien",
+            "Archivos leídos", "Fichiers lus", "Файлов прочитано", "Arquivos lidos", "الملفات المقروءة",
+            "File letti", "पढ़ी गई फ़ाइलें", "Berkas yang dibaca",
+        ][nola_types::locale::text_column(ctx.locale)];
+        let mut output = ToolExecutionResult::ok_structured(json!({"count": count, "files": results}), format!("{label} {read}/{count}"));
+        output.is_error = read == 0 && count > 0;
+        output
     }
 }
 
@@ -911,10 +916,12 @@ impl ToolHandler for NotebookTool {
             return err_res("missing_param", "missing 'path'");
         };
         let action = args.get("action").and_then(Value::as_str).unwrap_or("read");
-        let path = resolve_path(&ctx.workspace_root, raw_path);
+        let path = match resolve_read_path(ctx, raw_path) {
+            Ok(path) => path,
+            Err(e) => return e,
+        };
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
-        if !path.exists() { return err_res("not_found", format!("notebook does not exist: {}", path.display())); }
         let raw_bytes = match read_regular_capped(&path, MAX_CODE_TOOL_FILE_BYTES, "notebook") {
             Ok(b) => b,
             Err(e) => return e,
@@ -1021,10 +1028,10 @@ impl ToolHandler for RepoMapTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let base = args.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-            .map(|p| resolve_path(&ctx.workspace_root, p))
-            .unwrap_or_else(|| ctx.workspace_root.clone());
-        if !base.exists() { return err_res("not_found", format!("path does not exist: {}", base.display())); }
+        let base = match crate::search::resolve_search_base(ctx, &args) {
+            Ok(base) => base,
+            Err(e) => return e,
+        };
         let query = args.get("query").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
         let max_symbols = args.get("max_symbols").and_then(Value::as_u64).unwrap_or(200).clamp(1, 1000) as usize;
 
@@ -1036,12 +1043,12 @@ impl ToolHandler for RepoMapTool {
         let (mut grouped, mut total_count, mut truncated) = (BTreeMap::<String, Vec<String>>::new(), 0usize, false);
         'outer: for dent in workspace_walker(&base).flatten() {
             if !dent.file_type().is_some_and(|t| t.is_file()) { continue; }
-            if dent.metadata().map_or(true, |m| m.len() > 1024 * 1024) { continue; }
             let ext = dent.path().extension().and_then(|s| s.to_str()).unwrap_or("");
             if !matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "swift" | "kt" | "java" | "c" | "cpp" | "h") {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(dent.path()) else { continue };
+            let Ok((_, bytes)) = read_regular_file_bounded(dent.path(), 1024 * 1024) else { continue };
+            let Ok(text) = std::str::from_utf8(&bytes) else { continue };
             let rel = dent.path().strip_prefix(&ctx.workspace_root).unwrap_or(dent.path()).display().to_string();
             for (i, line) in text.lines().enumerate() {
                 if let Some(caps) = sym_re.captures(line) {

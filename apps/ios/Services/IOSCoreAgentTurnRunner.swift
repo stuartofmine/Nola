@@ -47,15 +47,15 @@ nonisolated enum IOSCoreAgentTurnRunner {
             case .anthropic: "anthropic"
             case .gemini: "gemini"
             }
+            var capabilities: [String: Any] = config.executionCapabilities.coreCapabilities
+            if let field = config.executionCapabilities.chatOutputTokenField?.explicitKey {
+                capabilities["chatOutputTokenField"] = field
+            }
             var route: [String: Any] = [
                 "protocol": protocolName, "endpoint": config.baseURL.absoluteString,
                 "model": config.model, "max_output_tokens": config.maxCompletionTokens,
                 "context_window": preparedModel.parameters.maxContextLength,
-                "capabilities": [
-                    "toolCalls": config.executionCapabilities.toolCalls, "imageInput": config.executionCapabilities.imageInput,
-                    "reasoning": config.executionCapabilities.reasoning, "samplingParameters": config.executionCapabilities.samplingParameters,
-                    "streamReasoning": true,
-                ],
+                "capabilities": capabilities,
             ]
             if profile.chatGPTPlan == nil { route["api_key"] = config.apiKey }
             if config.executionCapabilities.samplingParameters {
@@ -132,39 +132,6 @@ nonisolated enum IOSCoreAgentTurnRunner {
         return try outcome.get()
     }
 
-    static func buildMediaPayloads(attachments: [ModelInput.Attachment], userContentJSON: String?) -> [[String: Any]] {
-        var result: [[String: Any]] = []
-        var seenKeys = Set<String>()
-        func appendMedia(base64: String, mimeType: String, filename: String) {
-            let trimmedBase64 = base64.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedBase64.isEmpty else { return }
-            let resolvedMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalMime = resolvedMime.isEmpty ? "image/jpeg" : resolvedMime
-            let resolvedName = filename.trimmingCharacters(in: .whitespacesAndNewlines)
-            let finalName = resolvedName.isEmpty ? "attachment_\(result.count)" : resolvedName
-            guard seenKeys.insert("\(finalName)|\(finalMime)|\(trimmedBase64.prefix(64))|\(trimmedBase64.count)").inserted else { return }
-            result.append(["bytes_base64": trimmedBase64, "mime_type": finalMime, "filename": finalName])
-        }
-        for a in attachments { appendMedia(base64: a.base64Data, mimeType: a.mimeType, filename: a.name) }
-        if let rawJSON = userContentJSON?.trimmingCharacters(in: .whitespacesAndNewlines), !rawJSON.isEmpty,
-           let data = rawJSON.data(using: .utf8),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            for key in ["media", "attachments", "nola.attachments", "attachmentsJSON"] {
-                let items: [[String: Any]]? = (root[key] as? [[String: Any]])
-                    ?? (root[key] as? String).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
-                guard let items else { continue }
-                for (idx, item) in items.enumerated() {
-                    appendMedia(
-                        base64: (item["bytes_base64"] as? String) ?? (item["base64Data"] as? String) ?? (item["base64"] as? String) ?? (item["data"] as? String) ?? "",
-                        mimeType: (item["mime_type"] as? String) ?? (item["mimeType"] as? String) ?? "image/jpeg",
-                        filename: (item["filename"] as? String) ?? (item["name"] as? String) ?? "attachment_\(idx)"
-                    )
-                }
-            }
-        }
-        return result
-    }
-
     static func buildSystemBlocks(from contextComponents: [AgentCoreContextComponent]) -> [[String: Any]] {
         contextComponents.enumerated().compactMap { idx, component in
             let text: String
@@ -186,7 +153,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         userMessageID: String, assistantMessageID: String, prompt: String,
         userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
         queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil, systemPrompt: String,
-        media: [[String: Any]] = [], documents: [[String: String]] = [], systemBlocks: [[String: Any]] = [],
+        attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: Any]] = [],
         route: [String: Any], deviceTools: [[String: Any]],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
         permissionProfile: String? = nil, localModelClient: LLMClient?, hostExecutor: IOSAgentHostExecutor,
@@ -215,8 +182,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
             req["automation_lease"] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(automationLease))
         }
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { req["system_prompt"] = systemPrompt }
-        if !documents.isEmpty { req["attachments"] = documents }
-        if !media.isEmpty { req["media"] = media }
+        // Preserve the composer order, including duplicate names, in the event and model input.
+        if !attachments.isEmpty { req["attachments"] = attachments.map(\.corePayload) }
         if !systemBlocks.isEmpty { req["system_blocks"] = systemBlocks }
 
         try Task.checkCancellation()

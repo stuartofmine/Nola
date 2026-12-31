@@ -42,6 +42,10 @@ export interface WorkerInviteResponse {
         allowed_caps: string[];
     };
     tls: {host?: string; port: number; fingerprint: string};
+    expires_at_sec?: number;
+    address?: string;
+    local_only?: boolean;
+    worker_command?: string;
 }
 
 export function validPairing(row: WorkerPairing): boolean {

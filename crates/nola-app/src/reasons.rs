@@ -31,8 +31,140 @@ const PAUSED: [&str; 14] = [
     "Bot ini dijeda. Aktifkan untuk melanjutkan obrolan.",
 ];
 
+// Both a dropped connection and a missing terminal event interrupt the reply.
+// Keep transport and framing details in the canonical error's debug_detail.
+const STREAM_INTERRUPTED: [&str; 14] = [
+    "The reply was interrupted. Check your connection and try again.",
+    "回复中断，请检查网络连接后重试。",
+    "回覆中斷，請檢查網路連線後再試。",
+    "応答が途中で途切れました。ネットワーク接続を確認し、もう一度お試しください。",
+    "답변이 중간에 끊겼습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
+    "Die Antwort wurde unterbrochen. Prüfe deine Internetverbindung und versuche es erneut.",
+    "La respuesta se interrumpió. Comprueba tu conexión y vuelve a intentarlo.",
+    "La réponse a été interrompue. Vérifiez votre connexion et réessayez.",
+    "Получение ответа прервалось. Проверьте подключение к сети и повторите попытку.",
+    "A resposta foi interrompida. Verifique sua conexão e tente novamente.",
+    "انقطع الرد. تحقّق من اتصالك بالإنترنت وحاول مرة أخرى.",
+    "La risposta si è interrotta. Controlla la connessione e riprova.",
+    "जवाब बीच में रुक गया। अपना इंटरनेट कनेक्शन जाँचें और फिर से कोशिश करें।",
+    "Balasan terputus. Periksa koneksi internet Anda dan coba lagi.",
+];
+
+pub(crate) const ALREADY_SENT: &str = "This message was already sent.";
+
+pub(crate) fn admission_conflict(error: &nola_store::StoreError, locale: TuiLocale) -> Option<String> {
+    match error {
+        nola_store::StoreError::Conflict(code) if code == ALREADY_SENT => Some(locale.pick([
+            ALREADY_SENT, "这条消息已经发送。", "這則訊息已傳送。", "このメッセージは送信済みです。",
+            "이미 보낸 메시지입니다.", "Diese Nachricht wurde bereits gesendet.", "Este mensaje ya se envió.",
+            "Ce message a déjà été envoyé.", "Это сообщение уже отправлено.", "Esta mensagem já foi enviada.",
+            "أُرسلت هذه الرسالة من قبل.", "Questo messaggio è già stato inviato.",
+            "यह संदेश पहले ही भेजा जा चुका है।", "Pesan ini sudah dikirim.",
+        ]).to_owned()),
+        nola_store::StoreError::Conflict(code) if matches!(code.as_str(), "submission_conflict" | "revision_conflict") =>
+            Some(submission_conflict(locale)),
+        _ => None,
+    }
+}
+
+pub(crate) fn submission_conflict(locale: TuiLocale) -> String {
+    locale.pick([
+        "The message no longer matches this conversation. Reopen the conversation and check the message before sending.",
+        "消息与当前会话不匹配。请重新打开会话，核对消息后再发送。",
+        "訊息與目前的對話不符。請重新開啟對話，確認訊息後再傳送。",
+        "このメッセージは現在の会話と一致しません。会話を開き直し、内容を確認してから送信してください。",
+        "메시지가 현재 대화와 일치하지 않습니다. 대화를 다시 열고 메시지를 확인한 후 보내세요.",
+        "Die Nachricht passt nicht mehr zu diesem Chat. Öffne den Chat erneut und prüfe die Nachricht vor dem Senden.",
+        "El mensaje ya no coincide con esta conversación. Vuelve a abrirla y revisa el mensaje antes de enviarlo.",
+        "Le message ne correspond plus à cette conversation. Rouvrez-la et vérifiez le message avant de l’envoyer.",
+        "Сообщение не соответствует текущему чату. Откройте чат заново и проверьте сообщение перед отправкой.",
+        "A mensagem não corresponde mais a esta conversa. Abra a conversa novamente e confira a mensagem antes de enviar.",
+        "لا تتطابق الرسالة مع المحادثة الحالية. أعد فتح المحادثة وتحقق من الرسالة قبل إرسالها.",
+        "Il messaggio non corrisponde più a questa conversazione. Riaprila e controlla il messaggio prima di inviarlo.",
+        "संदेश इस बातचीत से मेल नहीं खाता। बातचीत दोबारा खोलें और भेजने से पहले संदेश जाँच लें।",
+        "Pesan tidak sesuai dengan percakapan ini. Buka kembali percakapan dan periksa pesan sebelum mengirimnya.",
+    ]).to_owned()
+}
+
 /// Reasons as Core writes them, with the words around one inserted name, path or number.
 const REASONS: &[(&str, [&str; 14])] = &[
+    (crate::verify_runtime::model::FILE_SCOPE, [
+        crate::verify_runtime::model::FILE_SCOPE,
+        "请在快照中选择普通 UTF-8 文本文件，最多 16 个，合计不超过 48 KiB。",
+        "請從快照選取一般 UTF-8 文字檔，最多 16 個，合計不得超過 48 KiB。",
+        "スナップショット内の通常の UTF-8 テキストファイルを 16 個以内、合計 48 KiB 以内で選んでください。",
+        "스냅샷에서 일반 UTF-8 텍스트 파일을 최대 16개, 총 48 KiB 이내로 선택하세요.",
+        "Wähle im Snapshot bis zu 16 reguläre UTF-8-Textdateien mit insgesamt höchstens 48 KiB aus.",
+        "Selecciona hasta 16 archivos de texto UTF-8 normales de la instantánea, con un máximo total de 48 KiB.",
+        "Sélectionnez jusqu’à 16 fichiers texte UTF-8 ordinaires dans l’instantané, pour un total de 48 Kio au maximum.",
+        "Выберите в снимке до 16 обычных текстовых файлов UTF-8 общим размером не более 48 КиБ.",
+        "Selecione até 16 arquivos de texto UTF-8 comuns no snapshot, com tamanho total de até 48 KiB.",
+        "اختر من اللقطة ما يصل إلى 16 ملفًا نصيًا عاديًا بترميز UTF-8، بحجم إجمالي لا يتجاوز 48 KiB.",
+        "Seleziona fino a 16 file di testo UTF-8 normali nell’istantanea, per un totale massimo di 48 KiB.",
+        "स्नैपशॉट से अधिकतम 16 सामान्य UTF-8 टेक्स्ट फ़ाइलें चुनें। कुल आकार 48 KiB से अधिक न हो।",
+        "Pilih hingga 16 berkas teks UTF-8 biasa dari snapshot dengan ukuran total maksimal 48 KiB.",
+    ]),
+    (crate::verify_runtime::model::INVALID_SCOPE, [
+        crate::verify_runtime::model::INVALID_SCOPE,
+        "请填写不超过 8192 字节的审查目标，并仅选择允许访问的文件。",
+        "請輸入不超過 8192 位元組的審查目標，並只選取允許存取的檔案。",
+        "レビューの目的を 8192 バイト以内で入力し、許可されたファイルのみ選択してください。",
+        "검토 목표를 8192바이트 이내로 입력하고 허용된 파일만 선택하세요.",
+        "Gib ein Prüfziel mit höchstens 8192 Byte an und wähle nur zulässige Dateien aus.",
+        "Indica un objetivo de revisión de hasta 8192 bytes y selecciona solo los archivos permitidos.",
+        "Indiquez un objectif de vérification de 8192 octets maximum et sélectionnez uniquement les fichiers autorisés.",
+        "Укажите цель проверки размером до 8192 байт и выберите только разрешённые файлы.",
+        "Informe um objetivo de revisão de até 8192 bytes e selecione apenas os arquivos permitidos.",
+        "حدّد هدف المراجعة بما لا يتجاوز 8192 بايت، واختر الملفات المسموح بها فقط.",
+        "Indica un obiettivo di revisione di massimo 8192 byte e seleziona solo i file consentiti.",
+        "समीक्षा का लक्ष्य 8192 बाइट तक रखें और केवल अनुमत फ़ाइलें चुनें।",
+        "Masukkan tujuan peninjauan hingga 8192 byte dan pilih hanya berkas yang diizinkan.",
+    ]),
+    (crate::conversation_resources::UNAVAILABLE, [
+        crate::conversation_resources::UNAVAILABLE,
+        "此附件在当前会话中已不可用。", "此附件在目前的對話中已無法使用。",
+        "この会話ではこの添付ファイルを利用できなくなりました。",
+        "이 대화에서는 더 이상 이 첨부 파일을 사용할 수 없습니다.",
+        "Dieser Anhang ist in diesem Chat nicht mehr verfügbar.",
+        "Este archivo adjunto ya no está disponible en esta conversación.",
+        "Cette pièce jointe n’est plus disponible dans cette conversation.",
+        "Это вложение больше недоступно в этом чате.",
+        "Este anexo não está mais disponível nesta conversa.",
+        "لم يعد هذا المرفق متاحًا في هذه المحادثة.",
+        "Questo allegato non è più disponibile in questa conversazione.",
+        "इस बातचीत में यह अटैचमेंट अब उपलब्ध नहीं है।",
+        "Lampiran ini sudah tidak tersedia dalam percakapan ini.",
+    ]),
+    (crate::turn_attachments::INVALID_UPLOAD, [
+        crate::turn_attachments::INVALID_UPLOAD,
+        "附件无效或过大，请重新选择文件。", "附件無效或過大，請重新選取檔案。",
+        "添付ファイルが無効か大きすぎます。ファイルを選び直してください。",
+        "첨부 파일이 올바르지 않거나 너무 큽니다. 파일을 다시 선택하세요.",
+        "Der Anhang ist ungültig oder zu groß. Wähle die Datei erneut aus.",
+        "El adjunto no es válido o es demasiado grande. Vuelve a elegir el archivo.",
+        "La pièce jointe est invalide ou trop volumineuse. Sélectionnez de nouveau le fichier.",
+        "Вложение повреждено или слишком велико. Выберите файл заново.",
+        "O anexo é inválido ou muito grande. Selecione o arquivo novamente.",
+        "المرفق غير صالح أو حجمه كبير جدًا. اختر الملف مجددًا.",
+        "L’allegato non è valido o è troppo grande. Seleziona di nuovo il file.",
+        "अटैचमेंट अमान्य या बहुत बड़ा है। फ़ाइल फिर से चुनें।",
+        "Lampiran tidak valid atau terlalu besar. Pilih kembali berkasnya.",
+    ]),
+    (crate::turn_attachments::STAGING_FAILED, [
+        crate::turn_attachments::STAGING_FAILED,
+        "无法保存附件，请检查工作区文件夹及其权限。", "無法儲存附件，請檢查工作區資料夾及其權限。",
+        "添付ファイルを保存できません。ワークスペースのフォルダとアクセス権を確認してください。",
+        "첨부 파일을 저장할 수 없습니다. 작업 공간 폴더와 권한을 확인하세요.",
+        "Der Anhang konnte nicht gespeichert werden. Prüfe den Arbeitsordner und seine Berechtigungen.",
+        "No se pudo guardar el adjunto. Revisa la carpeta del espacio de trabajo y sus permisos.",
+        "Impossible d’enregistrer la pièce jointe. Vérifiez le dossier de l’espace de travail et ses autorisations.",
+        "Не удалось сохранить вложение. Проверьте папку рабочей области и права доступа к ней.",
+        "Não foi possível salvar o anexo. Verifique a pasta do espaço de trabalho e suas permissões.",
+        "تعذّر حفظ المرفق. تحقق من مجلد مساحة العمل وأذوناته.",
+        "Impossibile salvare l’allegato. Controlla la cartella dell’area di lavoro e le relative autorizzazioni.",
+        "अटैचमेंट सहेजा नहीं जा सका। कार्यक्षेत्र का फ़ोल्डर और उसकी अनुमतियाँ जाँचें।",
+        "Tidak dapat menyimpan lampiran. Periksa folder ruang kerja dan izinnya.",
+    ]),
     ("Nola was closed while this task was running. Send a follow-up to continue it.", [
         "Nola was closed while this task was running. Continue it to pick up the work.",
         "任务运行时 Nola 被关闭。点“继续”可接着完成。", "任務執行時 Nola 被關閉。點「繼續」可接著完成。",
@@ -242,6 +374,24 @@ const REASONS: &[(&str, [&str; 14])] = &[
     ]),
     ("exit code {}", ["exit code {}", "退出码 {}", "結束代碼 {}", "終了コード {}", "종료 코드 {}", "Exit-Code {}", "código de salida {}", "code de sortie {}", "код выхода {}", "código de saída {}", "رمز الخروج {}", "codice di uscita {}", "एग्ज़िट कोड {}", "kode keluar {}"]),
     ("signal {}", ["signal {}", "信号 {}", "訊號 {}", "シグナル {}", "시그널 {}", "Signal {}", "señal {}", "signal {}", "сигнал {}", "sinal {}", "إشارة {}", "segnale {}", "सिग्नल {}", "sinyal {}"]),
+    // The HTTP reason below translates its detail recursively. Match the
+    // provider's fixed sentences before its final suggestion is truncated.
+    ("On this model, function tools conflict with the requested 'reasoning_effort' in Chat Completions. To disable reasoning in Chat, set 'reasoning_effort' to 'none'.{}", [
+        "This model can’t use tools with the selected reasoning effort in Chat Completions. Set reasoning effort to none, or check whether Responses supports both.",
+        "此模型在 Chat Completions 中无法以当前推理强度使用工具。可关闭推理（none），或确认 Responses 是否支持这一组合。",
+        "此模型在 Chat Completions 中無法以目前的推理強度使用工具。可關閉推理（none），或確認 Responses 是否支援此組合。",
+        "このモデルの Chat Completions では、現在の推論強度でツールを使えません。推論強度を「なし」にするか、Responses で併用できるか確認してください。",
+        "이 모델의 Chat Completions에서는 현재 추론 강도로 도구를 사용할 수 없습니다. 추론 강도를 ‘없음’으로 설정하거나 Responses에서 둘을 함께 사용할 수 있는지 확인하세요.",
+        "Dieses Modell kann in Chat Completions bei der gewählten Denkintensität keine Tools verwenden. Deaktiviere das Schlussfolgern oder prüfe, ob Responses beides unterstützt.",
+        "Este modelo no puede usar herramientas con el nivel de razonamiento elegido en Chat Completions. Desactiva el razonamiento o comprueba si Responses admite ambos.",
+        "Dans Chat Completions, ce modèle ne peut pas utiliser d’outils avec le niveau de raisonnement choisi. Désactivez le raisonnement ou vérifiez si Responses permet de combiner les deux.",
+        "В Chat Completions эта модель не может использовать инструменты при выбранном уровне рассуждений. Отключите рассуждения или проверьте, поддерживает ли Responses такое сочетание.",
+        "Este modelo não pode usar ferramentas com o nível de raciocínio selecionado em Chat Completions. Desative o raciocínio ou confira se Responses permite combinar os dois.",
+        "لا يمكن لهذا النموذج استخدام الأدوات مع مستوى الاستدلال المحدد في Chat Completions. عطّل الاستدلال أو تحقّق مما إذا كانت Responses تدعم الجمع بينهما.",
+        "In Chat Completions questo modello non può usare strumenti con il livello di ragionamento scelto. Disattiva il ragionamento o verifica se Responses consente di combinare entrambi.",
+        "Chat Completions में यह मॉडल चुने गए तर्क स्तर के साथ टूल का उपयोग नहीं कर सकता। तर्क बंद करें या जाँचें कि Responses में दोनों का एक साथ उपयोग हो सकता है या नहीं।",
+        "Di Chat Completions, model ini tidak dapat menggunakan alat dengan tingkat penalaran yang dipilih. Nonaktifkan penalaran atau periksa apakah Responses mendukung keduanya sekaligus.",
+    ]),
     ("Provider returned HTTP {}: {}", [
         "Provider returned HTTP {}: {}", "模型服务返回 HTTP {}：{}", "模型服務傳回 HTTP {}：{}", "モデルサービスが HTTP {} を返しました：{}", "모델 서비스가 HTTP {}을(를) 반환했습니다: {}",
         "Der Anbieter meldet HTTP {}: {}", "El proveedor devolvió HTTP {}: {}", "Le fournisseur a renvoyé HTTP {} : {}", "Поставщик вернул HTTP {}: {}", "O provedor retornou HTTP {}: {}", "أرجع المزوّد HTTP {}: {}", "Il provider ha restituito HTTP {}: {}", "प्रदाता ने HTTP {} लौटाया: {}", "Penyedia mengembalikan HTTP {}: {}",
@@ -263,9 +413,8 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Connexion au fournisseur du modèle impossible : {}. Vérifiez le réseau, le proxy et l’adresse.", "Не удалось подключиться к поставщику модели: {}. Проверьте сеть, прокси и адрес.", "Não foi possível conectar ao provedor do modelo: {}. Verifique a rede, o proxy e o endereço.", "تعذر الاتصال بمزوّد النموذج: {}. تحقق من الشبكة والوكيل والعنوان.", "Impossibile connettersi al provider del modello: {}. Controlla rete, proxy e indirizzo.", "मॉडल प्रदाता से कनेक्ट नहीं हो सका: {}। नेटवर्क, प्रॉक्सी और पता जाँचें।", "Tidak dapat terhubung ke penyedia model: {}. Periksa jaringan, proksi, dan alamatnya.",
     ]),
     ("Network error: {}", ["Network error: {}", "网络错误：{}", "網路錯誤：{}", "ネットワークエラー：{}", "네트워크 오류: {}", "Netzwerkfehler: {}", "Error de red: {}", "Erreur réseau : {}", "Ошибка сети: {}", "Erro de rede: {}", "خطأ في الشبكة: {}", "Errore di rete: {}", "नेटवर्क त्रुटि: {}", "Kesalahan jaringan: {}"]),
-    ("Stream I/O error: {}", [
-        "The connection broke off: {}", "连接中断：{}", "連線中斷：{}", "接続が切れました：{}", "연결이 끊어졌습니다: {}", "Die Verbindung brach ab: {}", "La conexión se interrumpió: {}", "La connexion a été interrompue : {}", "Соединение прервано: {}", "A conexão caiu: {}", "انقطع الاتصال: {}", "Connessione interrotta: {}", "कनेक्शन टूट गया: {}", "Koneksi terputus: {}",
-    ]),
+    ("Stream I/O error: {}", STREAM_INTERRUPTED),
+    ("Provider stream error: {} SSE stream ended prematurely without {}", STREAM_INTERRUPTED),
     ("Provider stream error: {}", [
         "The model provider reported an error: {}", "模型服务返回错误：{}", "模型服務傳回錯誤：{}", "モデルサービスがエラーを返しました：{}", "모델 서비스가 오류를 반환했습니다: {}",
         "Der Modellanbieter meldet einen Fehler: {}", "El proveedor del modelo devolvió un error: {}", "Le fournisseur du modèle a signalé une erreur : {}", "Поставщик модели сообщил об ошибке: {}", "O provedor do modelo relatou um erro: {}", "أبلغ موفر النموذج عن خطأ: {}", "Il provider del modello ha segnalato un errore: {}", "मॉडल प्रदाता ने त्रुटि रिपोर्ट की: {}", "Penyedia model melaporkan kesalahan: {}",
@@ -419,6 +568,14 @@ pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
         }
         Some(shown)
     }).unwrap_or_else(|| text.to_owned())
+}
+
+/// Earlier workers stored their own translation in the run. Only convert
+/// exact catalog messages when the original reason is no longer available.
+pub(crate) fn worker_failure(text: &str, locale: TuiLocale) -> String {
+    REASONS.iter().find(|(_, rows)| rows.contains(&text))
+        .map(|(_, rows)| locale.pick(*rows).to_owned())
+        .unwrap_or_else(|| explain(text, locale))
 }
 
 /// What stands in the places of `{}` when `text` was written with this pattern.

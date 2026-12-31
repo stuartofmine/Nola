@@ -14,7 +14,7 @@ use nola_store::{Store, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, AgentRoom, CapabilityDomain, ExpertPeer, FrozenSystemBlock, HostCapabilities,
-    ModelRouteConfig, ToolExecutionResult, ToolSpec,
+    MediaAttachment, ModelRouteConfig, ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
 
@@ -579,6 +579,7 @@ struct ExpertTurnContext<'a> {
     hooks: &'a HookRunner,
     room: &'a AgentRoom,
     room_ws: &'a Path,
+    media: &'a [MediaAttachment],
     cancel: &'a Arc<AtomicBool>,
 }
 
@@ -599,11 +600,9 @@ fn execute_single_expert_turn(
     user_message: &str,
 ) -> Value {
     let mut route = turn_ctx.base_route.clone();
-    let room_workspace = resolve_room_workspace(turn_ctx.suite, turn_ctx.room)
-        .unwrap_or_else(|_| turn_ctx.suite.workspace_root.clone());
     let caller = match nola_engine::expert_executor::resolve_execution_target_for_owner(
         Some(&turn_ctx.room.session_id), turn_ctx.caller, &turn_ctx.suite.store, &mut route, None, Some(settings),
-        expert.model_override.as_deref(), None, &room_workspace, turn_ctx.policy.network_allowed, false,
+        expert.model_override.as_deref(), None, turn_ctx.room_ws, turn_ctx.policy.network_allowed, false,
     ) {
         Ok(target) => target.caller,
         Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
@@ -703,7 +702,7 @@ fn execute_single_expert_turn(
         "reply_attribution": attribution,
         "content": ""
     });
-    match engine.run(&ctx, user_message, cfg, |_| {}) {
+    match engine.run_with_media(&ctx, user_message, turn_ctx.media.to_vec(), cfg, |_| {}) {
         Ok(result) => {
             reply["status"] = json!(if result.cancelled { "cancelled" } else if result.stop_reason.is_some() || result.final_text.is_empty() { "incomplete" } else { "completed" });
             reply["content"] = json!(result.final_text);
@@ -718,6 +717,13 @@ fn execute_single_expert_turn(
 
 /// Real multi-expert AgentRoom router & turn executor.
 pub struct RoomRuntime;
+
+/// An addressed room message can use mentions. A chat selection is already
+/// resolved and its attachments must never change the recipients.
+pub enum RoomInput<'a> {
+    Addressed { text: &'a str, to: Option<&'a str> },
+    Selected { text: &'a str, expert_ids: &'a [String], media: &'a [MediaAttachment] },
+}
 
 fn resolve_room_workspace(suite: &ModulesSuite, room: &AgentRoom) -> Result<PathBuf, String> {
     let raw = room.workspace_root.trim();
@@ -847,6 +853,22 @@ impl RoomRuntime {
         parallel: bool,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<Value>, String> {
+        Self::deliver(suite, caller, base_route, policy, room_id, RoomInput::Addressed {
+            text: user_message, to: target_recipient,
+        }, parallel, cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver(
+        suite: &Arc<ModulesSuite>,
+        caller: Arc<dyn ModelCaller>,
+        base_route: ModelRouteConfig,
+        policy: EffectivePolicy,
+        room_id: &str,
+        input: RoomInput<'_>,
+        parallel: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<Value>, String> {
         let room = suite
             .get_record::<AgentRoom>(KIND_ROOM, room_id)
             .map_err(|e| e.to_string())?
@@ -855,8 +877,27 @@ impl RoomRuntime {
         let room_ws = room_ws_buf.as_path();
 
         let scoped_experts = list_active_room_experts(&suite.store, &room);
-        let selected = select_room_experts(scoped_experts, user_message, target_recipient)
-            .map_err(|e| format!("room '{}': {e}", room.name))?;
+        let (user_message, media, target_recipient, selected) = match input {
+            RoomInput::Addressed { text, to } => {
+                let selected = select_room_experts(scoped_experts, text, to)
+                    .map_err(|e| format!("room '{}': {e}", room.name))?;
+                (text, &[][..], to, selected)
+            }
+            RoomInput::Selected { text, expert_ids, media } => {
+                // Preserve the user's order and fail before starting any worker
+                // if a selected expert was deactivated in the meantime.
+                let mut active: BTreeMap<_, _> = scoped_experts.into_iter()
+                    .map(|expert| (expert.id.clone(), expert)).collect();
+                let selected = expert_ids.iter().map(|id| {
+                    active.remove(id).ok_or_else(|| format!("no expert in room matched recipient '{id}'"))
+                }).collect::<Result<Vec<_>, _>>()?;
+                if selected.is_empty() {
+                    return Err("room has no participating experts".into());
+                }
+                let target = (selected.len() == 1).then(|| expert_ids[0].as_str());
+                (text, media, target, selected)
+            }
+        };
 
         let selected = selected.iter().map(|expert| {
             nola_engine::subagents::find_callable_expert(&suite.store, &expert.id)?
@@ -868,7 +909,7 @@ impl RoomRuntime {
             "room_user_message",
             json!({
                 "room_id": room.id,
-                "text": user_message,
+                "text": nola_types::data_tier::prompt_without_attachments(user_message),
                 "target_recipient": target_recipient,
                 "parallel": parallel && selected.len() > 1
             }),
@@ -890,6 +931,7 @@ impl RoomRuntime {
             hooks: &hooks,
             room: &room,
             room_ws,
+            media,
             cancel: &cancel,
         };
 

@@ -450,6 +450,13 @@ internal fun ChatScreen(
         setShowConversations(true)
         viewModel.loadConversations()
     }
+    fun returnFromHandoff() {
+        dismissNavigationKeyboard()
+        // Explicit "Return to computer" must always release the handoff lease, including in dualPane.
+        viewModel.continuity.leave()
+        setShowConversations(true)
+        viewModel.loadConversations()
+    }
     fun chooseComputerConversation() {
         dismissNavigationKeyboard()
         preferredComputer = null
@@ -487,7 +494,7 @@ internal fun ChatScreen(
             setShowConversations(false)
         }
     }
-    if (!showConversations && (handoff == null || handoff.blocked)) {
+    if (!dualPane && !showConversations && (handoff == null || handoff.blocked)) {
         HandoffShield(handoff, ::returnToDirectory) {
             chooseComputerConversation()
             preferredComputer = handoff?.sourceHostId
@@ -613,7 +620,8 @@ internal fun ChatScreen(
     // the authoritative content when the asynchronous Host binding becomes available.
     var inspector by rememberSaveable(state.conversationId) { mutableStateOf<ConversationInspector?>(null) }
     var initialGoalObjective by rememberSaveable(state.conversationId) { mutableStateOf("") }
-    var inspectorPreview by remember(state.conversationId) { mutableStateOf<AndroidInlinePreviewRequest?>(null) }
+    val attachmentOwner = ChatViewModel.HostConversationTarget(state)
+    var inspectorPreview by remember(attachmentOwner) { mutableStateOf<AndroidInlinePreviewRequest?>(null) }
     val showMoreSettings = inspector == ConversationInspector.Settings
     var showContextSheet by rememberSaveable { mutableStateOf(ContextDisplayMode.Context) }
     var showContextSheetOpen by rememberSaveable(state.conversationId, state.executionHostBinding) { mutableStateOf(false) }
@@ -760,6 +768,21 @@ internal fun ChatScreen(
     val mentionsVisible = mentionFocused && mentionQuery != null && mentionDismissed != inputText &&
         (' ' !in mentionQuery || mentionCandidates.isNotEmpty())
     val context = LocalContext.current
+    var pendingOriginal by remember(attachmentOwner, inspector) { mutableStateOf<OriginalRequest?>(null) }
+    val openOriginal: (OriginalRequest) -> Unit = { pendingOriginal = it }
+    LaunchedEffect(attachmentOwner, inspector, pendingOriginal) {
+        val request = pendingOriginal ?: return@LaunchedEffect
+        try {
+            inspectorPreview = viewModel.openOriginal(attachmentOwner, request.message, request.part)
+            inspector = ConversationInspector.Resources
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(context, R.string.chat_attachment_open_failed, android.widget.Toast.LENGTH_SHORT).show()
+        } finally {
+            if (pendingOriginal == request) pendingOriginal = null
+        }
+    }
     var commandError by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val permissionWords = rememberPermissionStrings()
     var slashCommandOutput by remember(composerDraft) { mutableStateOf<CommandDisplay?>(null) }
@@ -820,21 +843,7 @@ internal fun ChatScreen(
                 trimmed,
                 inlineMentions = mentions,
                 messageMeta = attachmentMessageMeta(trimmed, attachments),
-                attachments = attachments.map { attachment ->
-                    val attachmentText = when {
-                        attachment.base64Data != null -> null
-                        attachment.content.isNotBlank() -> attachment.content
-                        !attachment.stagedPath.isNullOrBlank() ->
-                            "[Attached file: ${attachment.name} (${attachment.mimeType}, ${attachment.sizeLabel}) at ${attachment.stagedPath}]"
-                        else -> ""
-                    }
-                    com.nola.domain.model.ModelAttachment(
-                        name = attachment.name,
-                        mimeType = attachment.mimeType,
-                        base64Data = attachment.base64Data.orEmpty(),
-                        text = attachmentText,
-                    )
-                },
+                attachments = attachments,
             )
             // The editor is empty from here. Its saved draft goes only after submission
             // CAS succeeds; a conflict puts it back.
@@ -1352,6 +1361,7 @@ internal fun ChatScreen(
                     )
                     inspector == ConversationInspector.Resources -> ConversationResourcesPanel(
                         state = state, onClose = { inspectorPreview = null; inspector = null },
+                        onOpenOriginal = openOriginal, openingId = pendingOriginal?.part?.attachmentId,
                         selectedPreview = inspectorPreview, onSelectPreview = { inspectorPreview = it },
                     )
                     showMoreSettings -> ChatMoreSettingsScreen(
@@ -1882,7 +1892,7 @@ internal fun ChatScreen(
         if (handoff?.held == true) {
             HandoffBanner(displayComputerName) {
                 returningChat = continuity.owns(state.conversationId.orEmpty())
-                returnToDirectory()
+                returnFromHandoff()
             }
         } else if (isWebHostModel && !disconnected) {
             val hostName = displayComputerName ?: stringResource(R.string.models_web_host)
@@ -2098,6 +2108,8 @@ internal fun ChatScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalReplyViewportHeight provides maxHeight,
+                LocalOpenOriginal provides openOriginal,
+                LocalOpeningId provides pendingOriginal?.part?.attachmentId,
                 LocalAndroidAttachmentPreview provides { req ->
                     inspectorPreview = req
                     inspector = ConversationInspector.Resources
@@ -2125,11 +2137,10 @@ internal fun ChatScreen(
             },
             onRegenerateAssistantMessage = if (state.expertContextOwner == null && state.taskChildOwner == null) { assistantMsg ->
                 val idx = state.messages.indexOfFirst { it.id == assistantMsg.id }
+                // Never skip over an attachment-only question to regenerate an earlier turn.
                 val precedingUser = if (idx > 0) {
-                    state.messages.subList(0, idx).lastOrNull { it.role == ChatRole.user && it.text.isNotBlank() }
-                } else {
-                    state.messages.lastOrNull { it.role == ChatRole.user && it.text.isNotBlank() }
-                }
+                    state.messages.subList(0, idx).lastOrNull { it.role == ChatRole.user }
+                } else null
                 if (precedingUser != null) {
                     viewModel.regenerateFromUserMessage(precedingUser)
                 }
@@ -2183,6 +2194,10 @@ internal fun ChatScreen(
                         if (!composerDraft.hasComposerContent && retryMessage?.meta?.get("nola.canonicalMessageID") != null &&
                             state.currentModel?.source != ModelInfo.ModelSource.WebHost) {
                             viewModel.beginMessageEdit(retryMessage)
+                        } else if (!composerDraft.hasComposerContent && retryMessage != null &&
+                            state.currentModel?.source == ModelInfo.ModelSource.WebHost && retryMessage.userAttachments().isNotEmpty()) {
+                            v2EditTargetId = retryMessage.id
+                            v2EditDraft = visibleMessageDisplayText(retryMessage)
                         } else {
                             composerDraft.restoreRetryTextIfEmpty(retryMessage?.text)
                             focusComposer()
@@ -2684,7 +2699,14 @@ internal fun ChatScreen(
                         .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 )
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    activeChatPane()
+                    if (handoff == null || handoff.blocked) {
+                        HandoffShield(handoff, ::returnFromHandoff) {
+                            chooseComputerConversation()
+                            preferredComputer = handoff?.sourceHostId
+                        }
+                    } else {
+                        activeChatPane()
+                    }
                 }
             }
         }
@@ -3626,19 +3648,20 @@ private fun unescapeAttachmentPayloadField(value: String): String = buildString(
     }
 }
 
+internal data class OriginalRequest(val message: ConversationMessage, val part: ConversationProjectionV1.Part.Attachment)
+
+private val LocalOpeningId = androidx.compose.runtime.compositionLocalOf<String?> { null }
+private val LocalOpenOriginal = androidx.compose.runtime.staticCompositionLocalOf<((OriginalRequest) -> Unit)?> { null }
+
 internal data class MessageAttachment(
     val name: String,
     val type: String,
     val sizeBytes: Int,
     val uri: String,
-    val mimeType: String
+    val mimeType: String,
+    val original: ConversationProjectionV1.Part.Attachment? = null,
 ) {
-    val sizeLabel: String
-        get() = when {
-            sizeBytes < 1024 -> "$sizeBytes B"
-            sizeBytes < 1024 * 1024 -> "%.1f KB".format(sizeBytes / 1024.0)
-            else -> "%.1f MB".format(sizeBytes / (1024.0 * 1024.0))
-        }
+    val sizeLabel: String get() = attachmentSizeLabel(sizeBytes)
 }
 
 internal fun decodeMessageAttachments(meta: Map<String, String>?): List<MessageAttachment> {
@@ -4488,8 +4511,9 @@ fun MessageBubble(
     val hasCanonicalSources = message.canonicalParts.any {
         it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation || it is ConversationProjectionV1.Part.Attachment
     }
-    val attachments = remember(message.role, message.meta) {
-        if (isUser) decodeMessageAttachments(message.meta) else emptyList()
+    val openOriginal = LocalOpenOriginal.current
+    val attachments = remember(message.id, message.role, message.meta, message.canonicalParts) {
+        message.userAttachments()
     }
     val archivedAnswerSources = remember(message.role, message.meta) {
         if (isUser) emptyList() else decodeAnswerSourcesFromMeta(message.meta)
@@ -4613,7 +4637,11 @@ fun MessageBubble(
                 Row(
                     Modifier.widthIn(max = 420.dp).padding(top = 6.dp).clip(RoundedCornerShape(NolaRadius.md))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f))
-                        .clickable {
+                        .clickable(enabled = attachment.original == null || openOriginal != null) {
+                            if (attachment.original != null) {
+                                openOriginal?.invoke(OriginalRequest(message, attachment.original))
+                                return@clickable
+                            }
                             runCatching {
                                 val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(attachment.uri), attachment.mimeType); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                                 context.startActivity(Intent.createChooser(intent, attachment.name))
@@ -4622,7 +4650,11 @@ fun MessageBubble(
                         .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Icon(if (attachment.mimeType.startsWith("image/")) NolaIcons.Image else NolaIcons.File, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    if (attachment.original != null && LocalOpeningId.current == attachment.original.attachmentId) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(if (attachment.mimeType.startsWith("image/")) NolaIcons.Image else NolaIcons.File, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(attachment.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOf(attachment.type, attachment.sizeLabel).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

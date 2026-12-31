@@ -110,7 +110,10 @@ export class ChatHandoff {
             this.read?.abort();
             if (!visible) void this.returnFromChat();
         } else if (this.available !== false && !this.lost) {
-            if (this.suspended && this.scope && this.scope.transport === relayTransportRevision() && !this.busy && !this.locked) {
+            // Only mask/inert while re-checking an actively locked conversation; never blur
+            // or dismiss the keyboard on ordinary local chats or an already-held handoff lease.
+            if (this.suspended && this.scope && this.scope.transport === relayTransportRevision()
+                && !this.busy && this.locked && !this.owned) {
                 this.checking = true;
             }
             this.suspended = false;

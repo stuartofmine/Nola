@@ -7,6 +7,7 @@
 //! HTTP 400 fallback into a single Rust Core implementation shared by all platforms.
 
 use crate::json_args::JsonValueExt;
+use crate::tui::i18n::TuiLocale;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -32,10 +33,11 @@ pub struct CoreLlmStream {
 impl CoreLlmStream {
     /// Start a remote LLM streaming turn from a canonical JSON specification.
     pub fn start(req_json: &Value, store: &nola_store::Store) -> Result<Self, String> {
-        let parsed = parse_stream_request(req_json, store).map_err(|reason| {
-            crate::reasons::explain(&reason, crate::tui::i18n::TuiLocale::from_lang_str(req_json.str_or(&["locale"], crate::tui::tool_locale(None))))
-        })?;
-        let client = LlmClient::new(parsed.timeout_secs)
+        let locale = TuiLocale::from_env_or_override(req_json.str_any(&["locale"]), None);
+        let parsed = parse_stream_request(req_json, store)
+            .map_err(|reason| crate::reasons::explain(&reason, locale))?;
+        let client = crate::config::shared_llm_client(parsed.timeout_secs)
+            .map(|client| client.with_chat_limit_scope(store.instance_id()))
             .map_err(|e| format!("failed to initialize Core LlmClient: {e}"))?;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -44,7 +46,7 @@ impl CoreLlmStream {
         let worker = std::thread::Builder::new()
             .name("nola-core-llm-stream".into())
             .spawn(move || {
-                run_stream_worker(client, parsed, worker_cancel, tx);
+                run_stream_worker(client, parsed, locale, worker_cancel, tx);
             })
             .map_err(|e| format!("failed to spawn Core LLM stream worker: {e}"))?;
 
@@ -86,11 +88,6 @@ struct ParsedStreamRequest {
     generation: GenerationParams,
     stream: bool,
     timeout_secs: u64,
-}
-
-fn is_image_mime(mime: &str) -> bool {
-    let lower = mime.trim().to_ascii_lowercase();
-    lower.starts_with("image/")
 }
 
 fn parse_data_url_image(url: &str, idx: usize) -> Option<MediaAttachment> {
@@ -226,10 +223,11 @@ pub(crate) fn native_route(
     let protocol = ModelProtocol::parse(protocol_str)
         .ok_or_else(|| format!("unsupported wire protocol '{protocol_str}'"))?;
 
-    let explicit_caps: Option<ModelCapabilities> = obj
+    let declaration = obj
         .get("capabilities")
         .or_else(|| obj.get("execution_capabilities"))
-        .filter(|v| !v.is_null())
+        .filter(|v| !v.is_null());
+    let explicit_caps: Option<ModelCapabilities> = declaration
         .map(|v| serde_json::from_value(v.clone()))
         .transpose().map_err(|e| format!("invalid model capabilities: {e}"))?;
 
@@ -281,6 +279,14 @@ pub(crate) fn native_route(
     let mut capabilities = explicit_caps
         .unwrap_or_else(|| crate::model_catalog::infer_model_capabilities(model, None));
     capabilities.sampling_parameters = sampling_parameters;
+    capabilities.sampling_requires_no_reasoning = declaration
+        .and_then(|c| c.bool_any(&["samplingRequiresNoReasoning", "sampling_requires_no_reasoning"]))
+        .unwrap_or_else(|| declaration.is_none() && !local
+            && crate::model_catalog::conditional_sampling_default(protocol, capabilities.reasoning, sampling_parameters));
+    // ModelCapabilities skips this runtime-only override during deserialization.
+    capabilities.chat_output_token_field = declaration
+        .and_then(|c| c.val_any(&["chatOutputTokenField", "chat_output_token_field"]))
+        .and_then(|field| serde_json::from_value(field.clone()).ok());
     let mut headers = std::collections::BTreeMap::new();
     if let Some(hobj) = obj.get("headers").and_then(Value::as_object) {
         for (k, v) in hobj {
@@ -482,21 +488,20 @@ fn parse_stream_request(req: &Value, store: &nola_store::Store) -> Result<Parsed
     // Direct streams have no tool executor. Inline documents rather than
     // handing the provider a read_file reference it cannot resolve.
     if let Some(atts) = obj.arr_any(&["attachments"]).filter(|items| !items.is_empty()) {
-        let input = TurnAttachments::prepare(Vec::new(), atts, &|mime| nola_llm::takes_media(&route, mime), false);
+        let input = TurnAttachments::prepare(Vec::new(), atts, Some(&route), false);
         if let Some(HistoryMessage::User { content, media }) = history
             .iter_mut()
             .rev()
             .find(|m| matches!(m, HistoryMessage::User { .. }))
         {
-            *content = input.render(content, None);
-            for item in input.media {
+            let (rendered, files) = input.finish(content, None);
+            *content = rendered;
+            for item in files {
                 push_unique_media(media, item);
             }
         } else {
-            history.push(HistoryMessage::User {
-                content: input.render("", None),
-                media: input.media,
-            });
+            let (content, media) = input.finish("", None);
+            history.push(HistoryMessage::User { content, media });
         }
     }
 
@@ -607,77 +612,6 @@ fn extract_text_and_media(val: Option<&Value>) -> (String, Vec<MediaAttachment>)
     }
 }
 
-fn strip_image_media_from_request(req: &mut StructuredModelRequest, model: &str) -> bool {
-    let mut stripped_any = false;
-    for msg in &mut req.history {
-        match msg {
-            HistoryMessage::User { content, media } => {
-                let mut dropped_names = Vec::new();
-                media.retain(|att| {
-                    if is_image_mime(&att.mime_type) {
-                        dropped_names.push(att.filename.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if !dropped_names.is_empty() {
-                    stripped_any = true;
-                    let note = format!(
-                        "[Media omitted: provider rejected image input for model '{}' ({})]",
-                        model,
-                        dropped_names.join(", ")
-                    );
-                    if !content.is_empty() {
-                        content.push('\n');
-                    }
-                    content.push_str(&note);
-                }
-            }
-            HistoryMessage::Tool { payload, media, .. } => {
-                let mut dropped_names = Vec::new();
-                media.retain(|att| {
-                    if is_image_mime(&att.mime_type) {
-                        dropped_names.push(att.filename.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if !dropped_names.is_empty() {
-                    stripped_any = true;
-                    let note = format!(
-                        "Omitted image(s) ({}) because provider rejected image input for model '{}'",
-                        dropped_names.join(", "),
-                        model
-                    );
-                    let cur = std::mem::replace(payload, ToolModelPayload::text(""));
-                    *payload = match cur {
-                        ToolModelPayload::Structured {
-                            mut model_data,
-                            ui_summary,
-                        } => {
-                            if let Some(map) = model_data.as_object_mut() {
-                                map.insert("media_omitted".into(), json!([note]));
-                            }
-                            ToolModelPayload::structured(model_data, ui_summary)
-                        }
-                        ToolModelPayload::Text(mut t) => {
-                            if !t.is_empty() {
-                                t.push('\n');
-                            }
-                            t.push_str(&format!("[{note}]"));
-                            ToolModelPayload::text(t)
-                        }
-                    };
-                }
-            }
-            HistoryMessage::Assistant { .. } => {}
-        }
-    }
-    stripped_any
-}
-
 fn stop_reason_str(sr: ModelStopReason) -> &'static str {
     match sr {
         ModelStopReason::Stop => "stop",
@@ -690,6 +624,7 @@ fn stop_reason_str(sr: ModelStopReason) -> &'static str {
 fn run_stream_worker(
     client: LlmClient,
     mut parsed: ParsedStreamRequest,
+    locale: TuiLocale,
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<Value>,
 ) {
@@ -862,7 +797,7 @@ fn run_stream_worker(
                 if !retried_image_fallback
                     && parsed.route.capabilities.image_input
                     && is_image_input_unsupported_error(&err)
-                    && strip_image_media_from_request(&mut parsed.request, &parsed.route.model) =>
+                    && nola_llm::request_has_image_media(&parsed.request) =>
             {
                 parsed.route.capabilities.image_input = false;
                 retried_image_fallback = true;
@@ -880,6 +815,9 @@ fn run_stream_worker(
                 break;
             }
             Err(err) => {
+                // Keep the native ABI's codes and retry policy. Only the display
+                // message follows the same canonical path as an agent turn.
+                let error = crate::reasons::told(&err, locale);
                 let (code, status_code, retryable) = match &err {
                     LlmError::Status { status, .. } => (
                         "provider_http_error",
@@ -896,12 +834,18 @@ fn run_stream_worker(
                     LlmError::Io(_) => ("network_error", Value::Null, true),
                     LlmError::Json(_) => ("wire_error", Value::Null, false),
                 };
+                // Direct inference has no conversation log. Never print a provider
+                // body or endpoint, which can contain user data or credentials.
+                if std::env::var("NOLA_DEBUG").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+                    eprintln!("[Nola] {} stream: {} ({code}, HTTP {status_code}, retryable={retryable})",
+                        parsed.route.protocol.as_str(), error.code);
+                }
                 let _ = tx.send(json!({
                     "kind": "error",
                     "code": code,
                     "status_code": status_code,
                     "retryable": retryable,
-                    "message": err.to_string(),
+                    "message": error.user_message,
                 }));
                 break;
             }

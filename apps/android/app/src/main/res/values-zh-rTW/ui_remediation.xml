@@ -25,7 +25,7 @@
     <string name="conversations_search_title">搜尋對話標題</string>
     <string name="activity_title">活動與結果</string>
     <string name="activity_all">全部</string>
-    <string name="activity_agent">Agent</string>
+    <string name="activity_agent">代理程式</string>
     <string name="activity_needs_response">待回應</string>
     <string name="activity_read_failed">無法載入活動，請重試。</string>
     <string name="activity_empty">尚無執行記錄。</string>

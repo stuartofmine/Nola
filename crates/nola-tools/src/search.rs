@@ -13,7 +13,7 @@ use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, To
 use regex::RegexBuilder;
 use serde_json::{json, Value};
 
-use crate::file_pipeline::{err_res, req_str, resolve_path};
+use crate::file_pipeline::{check_workspace_boundary, err_res, req_str, resolve_read_path};
 use crate::{ToolContext, ToolHandler};
 
 const MAX_GREP_LINE_CHARS: usize = 300;
@@ -35,18 +35,9 @@ fn clip_grep_line(line: &str) -> String {
     }
 }
 
-fn resolve_search_base(ctx: &ToolContext, args: &Value) -> Result<PathBuf, ToolExecutionResult> {
-    let base = args
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|p| resolve_path(&ctx.workspace_root, p))
-        .unwrap_or_else(|| ctx.workspace_root.clone());
-    if !base.exists() {
-        return Err(err_res("not_found", format!("path does not exist: {}", base.display())));
-    }
-    Ok(base)
+pub(crate) fn resolve_search_base(ctx: &ToolContext, args: &Value) -> Result<PathBuf, ToolExecutionResult> {
+    let path = args.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    resolve_read_path(ctx, path.unwrap_or("."))
 }
 
 fn build_search_walker(base: &Path, max_depth: Option<usize>, single_file_override: bool) -> ignore::Walk {
@@ -241,6 +232,11 @@ impl ToolHandler for GlobTool {
             .map(|p| base.join(p))
             .filter(|p| p.is_dir())
             .map_or_else(|| (base.clone(), false), |p| (p, true));
+        if bypass_gitignore && crate::path_within_workspace(&ctx.workspace_root, &base) {
+            if let Err(err) = check_workspace_boundary(ctx, &walk_root, "workspace_escape", "glob root") {
+                return err;
+            }
+        }
         for dent in build_search_walker_with_ignore(&walk_root, None, false, bypass_gitignore).flatten() {
             if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return cancelled_result("glob search");

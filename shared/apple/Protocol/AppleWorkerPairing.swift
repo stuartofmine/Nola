@@ -54,10 +54,8 @@ nonisolated struct AppleWorkerInvitation: Identifiable, Sendable {
     let code: String
     let fingerprint: String
     let deadline: Date
-
-    var localOnly: Bool {
-        address.hasPrefix("127.") || address.hasPrefix("[::1]:") || address.hasPrefix("0.0.0.0:") || address.hasPrefix("[::]:")
-    }
+    let workerCommand: String
+    let localOnly: Bool
 }
 
 nonisolated enum AppleWorkerPairingAPI {
@@ -89,6 +87,9 @@ nonisolated enum AppleWorkerPairingAPI {
         let record: Record
         let code: String
         let tls: Listener
+        let expires_at_sec: TimeInterval?
+        let local_only: Bool?
+        let worker_command: String?
     }
 
     static func list(_ client: AppleRemoteHostEndpoint) async throws -> [AppleWorkerAccess] {
@@ -101,7 +102,7 @@ nonisolated enum AppleWorkerPairingAPI {
     }
 
     static func issue(_ client: AppleRemoteHostEndpoint, target: AppleWorkerTarget) async throws -> AppleWorkerInvitation {
-        let deadline = Date.now.addingTimeInterval(300)
+        let fallbackDeadline = Date.now.addingTimeInterval(300)
         let data = try await AppleRemoteHostHTTP.sendDecodable(
             Issue.self, endpoint: client, url: client.url(path: "verify/tokens"), method: "POST", timeout: 20,
             jsonBody: [
@@ -109,6 +110,7 @@ nonisolated enum AppleWorkerPairingAPI {
                 "model_source": target.modelSource, "node_id": target.name, "os": target.os, "allowed_caps": [target.capability]
             ], encryptBody: true
         )
+        let deadline = data.expires_at_sec.map { Date(timeIntervalSince1970: $0) } ?? fallbackDeadline
         let access = AppleWorkerAccess(
             token_id: data.record.token_id, node_id: data.record.node_id, os: data.record.os,
             source: data.record.secure_source, bound: false
@@ -128,9 +130,15 @@ nonisolated enum AppleWorkerPairingAPI {
         } else if IPv4Address(host) == nil {
             throw URLError(.badServerResponse)
         }
+        let resolvedAddress = "\(host):\(data.tls.port)"
+        let localOnly = (data.local_only == true)
+            || resolvedAddress.hasPrefix("127.") || resolvedAddress.hasPrefix("[::1]:")
+            || resolvedAddress.hasPrefix("0.0.0.0:") || resolvedAddress.hasPrefix("[::]:")
+        let command = data.worker_command ?? "nola worker --pair \(resolvedAddress) --model-source \(target.modelSource)"
         return AppleWorkerInvitation(
-            access: access, target: target, address: "\(host):\(data.tls.port)",
-            code: data.code, fingerprint: data.tls.fingerprint, deadline: deadline
+            access: access, target: target, address: resolvedAddress,
+            code: data.code, fingerprint: data.tls.fingerprint, deadline: deadline,
+            workerCommand: command, localOnly: localOnly
         )
     }
 

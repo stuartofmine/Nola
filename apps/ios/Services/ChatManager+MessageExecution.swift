@@ -768,7 +768,6 @@ extension ChatManager {
         defer { Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: canonicalConversationID) } }
 
         let systemPrompt = promptComposition?.rendered ?? PromptTemplates.agentIdentity
-        let mediaPayloads = IOSCoreAgentTurnRunner.buildMediaPayloads(attachments: attachments, userContentJSON: userContentJSON)
         let systemBlocks = IOSCoreAgentTurnRunner.buildSystemBlocks(from: contextComponents)
         let route = IOSCoreAgentTurnRunner.buildRoutePayload(preparedModel: preparedModel, enableThinking: showThinking)
         let deviceTools = IOSCoreAgentTurnRunner.buildDeviceToolSchemas()
@@ -923,8 +922,8 @@ extension ChatManager {
                 runtime: applicationStore, conversationID: canonicalConversationID, runID: canonicalIdentity.submissionID,
                 userMessageID: canonicalIdentity.userMessageID, assistantMessageID: canonicalIdentity.assistantMessageID,
                 prompt: input, userContentJSON: userContentJSON, goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
-                automationLease: automationLease, systemPrompt: systemPrompt, media: mediaPayloads,
-                documents: attachments.filter { $0.text != nil }.map(\.corePayload), systemBlocks: systemBlocks,
+                automationLease: automationLease, systemPrompt: systemPrompt,
+                attachments: attachments, systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
                 dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName),
                 permissionProfile: permissionProfileOverride, localModelClient: localClient, hostExecutor: agentCoreHostExecutor,

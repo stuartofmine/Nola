@@ -14,7 +14,7 @@ use nola_types::{
 use serde_json::Value;
 
 use crate::adapter::{
-    collect_request_media, finalize_response, parse_tool_arguments, LlmError, ProtocolMediaLimits,
+    collect_request_media, parse_tool_arguments, LlmError, ProtocolMediaLimits, ResponseTextMode,
 };
 use crate::sse::{ReasoningProgressGuard, SseReader};
 
@@ -229,10 +229,19 @@ pub(crate) enum SseFrame {
 pub(crate) fn for_each_sse_frame(
     reader: &mut dyn BufRead,
     cancel: Option<Arc<AtomicBool>>,
+    handler: impl FnMut(SseFrame) -> Result<(), LlmError>,
+) -> Result<(), LlmError> {
+    read_sse_frames(reader, cancel, false, handler)
+}
+
+pub(crate) fn read_sse_frames(
+    reader: &mut dyn BufRead,
+    cancel: Option<Arc<AtomicBool>>,
+    require_separator: bool,
     mut handler: impl FnMut(SseFrame) -> Result<(), LlmError>,
 ) -> Result<(), LlmError> {
     let mut sse = SseReader::new(reader).with_cancel(cancel);
-    while let Some(ev) = sse.next_event()? {
+    while let Some(ev) = sse.read_event(require_separator)? {
         let trimmed = ev.data.trim();
         if trimmed.is_empty() {
             continue;
@@ -265,13 +274,19 @@ pub(crate) struct SseResponseAccumulator {
     pub stop_reason: ModelStopReason,
     pub usage: TokenUsage,
     pub saw_terminal: bool,
+    text_mode: ResponseTextMode,
     reasoning_guard: ReasoningProgressGuard,
     tool_call_filter: crate::adapter::InlineToolCallStreamFilter,
 }
 
 impl SseResponseAccumulator {
     pub(crate) fn new() -> Self {
+        Self::with_text_mode(ResponseTextMode::Inline)
+    }
+
+    pub(crate) fn with_text_mode(text_mode: ResponseTextMode) -> Self {
         Self {
+            text_mode,
             response_id: None,
             response_model: None,
             content: String::new(),
@@ -303,6 +318,10 @@ impl SseResponseAccumulator {
     ) -> Result<(), LlmError> {
         if !text.is_empty() {
             self.content.push_str(text);
+            if self.text_mode == ResponseTextMode::Structured {
+                on_delta(ModelStreamDelta::Text(text.to_owned()));
+                return Ok(());
+            }
             for seg in self.tool_call_filter.push_segments(text) {
                 match seg {
                     crate::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
@@ -363,15 +382,15 @@ impl SseResponseAccumulator {
         tool_calls: Vec<ModelToolCall>,
         continuation: Option<ProviderContinuation>,
     ) -> NormalizedModelResponse {
-        finalize_response(
-            self.response_id,
-            self.response_model,
-            self.content,
-            non_empty_string(self.reasoning),
+        self.text_mode.finalize(NormalizedModelResponse {
+            response_id: self.response_id,
+            response_model: self.response_model,
+            content: self.content,
+            reasoning: non_empty_string(self.reasoning),
             tool_calls,
-            self.stop_reason,
-            self.usage,
+            stop_reason: self.stop_reason,
+            usage: self.usage,
             continuation,
-        )
+        })
     }
 }

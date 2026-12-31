@@ -877,7 +877,7 @@ final class MacAutomationStore {
             conversationID: claim.identity.conversationID, submissionID: claim.identity.submissionID,
             userMessageID: claim.identity.userMessageID, assistantMessageID: claim.identity.assistantMessageID,
             prompt: claim.executionSpec.prompt, contextComponents: sourceComponents(for: automation, claim: claim),
-            projectURL: URL(fileURLWithPath: automation.workspacePath, isDirectory: true), attachmentURLs: [],
+            projectURL: URL(fileURLWithPath: automation.workspacePath, isDirectory: true),
             modelID: provider.model, modelProfileID: provider.profileID,
             siwcProfile: provider.siwcProfile, endpoint: provider.baseURL.absoluteString, apiKey: provider.apiKey,
             contextWindowTokens: provider.contextWindowTokens, reasoningConfiguration: provider.reasoning,

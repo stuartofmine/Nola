@@ -81,10 +81,7 @@ struct MacCommandPaletteView: View {
                                 paletteRow(
                                     index: index,
                                     symbol: "bubble.left",
-                                    title: MacConversationTitlePolicy.displayTitle(
-                                        conversation.title,
-                                        conversationID: conversation.id
-                                    ),
+                                    title: conversation.displayTitle,
                                     detail: conversation.preview,
                                     shortcut: nil
                                 ) {
@@ -166,7 +163,7 @@ struct MacCommandPaletteView: View {
     private var matchingConversations: [MacConversation] {
         guard !normalizedQuery.isEmpty else { return Array(model.conversations.prefix(5)) }
         return model.conversations.filter {
-            $0.title.localizedCaseInsensitiveContains(normalizedQuery)
+            $0.displayTitle.localizedCaseInsensitiveContains(normalizedQuery)
                 || $0.preview.localizedCaseInsensitiveContains(normalizedQuery)
         }
     }

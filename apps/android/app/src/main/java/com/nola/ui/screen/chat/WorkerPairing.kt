@@ -61,6 +61,7 @@ internal fun WorkerPairingContent(
     var readFailed by remember { mutableStateOf(false) }
     var actionFailed by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
+    var retryPending by remember(target) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var removing by remember { mutableStateOf<WorkerAccess?>(null) }
     val request = draft.resolved(records.orEmpty(), invite)
@@ -71,9 +72,11 @@ internal fun WorkerPairingContent(
         val current = revision
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive && revision == current) {
+                val retry = retryPending
+                retryPending = false
                 checking = true
                 try {
-                    val next = withTimeout(12_000) { viewModel.workerAccess(target) }
+                    val next = withTimeout(12_000) { viewModel.workerAccess(target, retry = retry) }
                     ensureActive()
                     if (revision != current) return@repeatOnLifecycle
                     readFailed = false
@@ -152,7 +155,7 @@ internal fun WorkerPairingContent(
         if (busy) {
             CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
         } else {
-            IconButton(onClick = { revision++ }, enabled = !checking) {
+            IconButton(onClick = { retryPending = true; revision++ }, enabled = !checking) {
                 Icon(NolaIcons.Refresh, contentDescription = workerCopy("refresh"))
             }
         }

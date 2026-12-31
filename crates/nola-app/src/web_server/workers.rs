@@ -12,11 +12,11 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::verify_runtime::{
-    DEFAULT_VERIFY_BATCH_BUDGET_USD,
+    ControlDispatch,
     pairing, pair_code::Invite, prepare_scoped_worker_token,
     apply_audited_worker_patch, authenticate_worker_token, cancel_selected_run, complete_worker_job,
-    create_verify_run, decide_verify_approval, dispatch_selected_run, get_verify_run_snapshot,
-    issue_scoped_worker_token, try_list_verify_runs_json, parse_control_specs, pull_worker_job_scoped,
+    create_verify_run, decide_verify_approval, dispatch_selected_run, verify_run_for_reader,
+    issue_scoped_worker_token, try_list_verify_runs_json, pull_worker_job_scoped,
     record_worker_blob, renew_worker_job, resolve_run_blob_path, try_summarize_nodes_json,
     verify_worker_bundle_access, CreateVerifyRunInput,
     VerifySelection, VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
@@ -57,6 +57,7 @@ fn respond_verify_result_api(
             let _ = respond_api_json(req, 200, &val, crypto_tok);
         }
         Err((code, message)) => {
+            let message = crate::reasons::explain(&message, super::reader_locale(&req));
             let _ = respond_api_json(
                 req,
                 map_verify_err(code),
@@ -292,13 +293,14 @@ fn dispatch_authenticated_worker_route(
 }
 
 fn respond_verify_result(req: Request, res: Result<Value, (&'static str, String)>) {
-    match res {
-        Ok(value) => {
-            let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
-            let _ = super::auth::respond_api_json_with_headers(req, 200, &value, vec![no_store], None);
-        }
-        Err(err) => respond_verify_result_api(req, Err(err), None),
-    }
+    // This response goes to the runner. Keep its allowlisted reasons stable
+    // until the worker has checked them and can present them to the reader.
+    let (status, value) = match res {
+        Ok(value) => (200, value),
+        Err((code, message)) => (map_verify_err(code), json!({"ok":false,"error":code,"message":message})),
+    };
+    let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
+    let _ = super::auth::respond_api_json_with_headers(req, status, &value, vec![no_store], None);
 }
 
 pub(super) fn handle_verify_control_route(
@@ -338,23 +340,48 @@ pub(super) fn handle_verify_control_route(
             let node_id = body["node_id"].as_str().unwrap_or("");
             let os = body["os"].as_str().unwrap_or("");
             let caps = str_vec(&body["allowed_caps"]);
-            let secure=body.get("runner_protocol").is_some() || body.get("model_source").is_some();
-            let source=body["model_source"].as_str();
-            let res=(||{
-                let info=if secure {
-                    if body["runner_protocol"]!= (if source==Some("delegated"){3}else{2}) || !matches!(source,Some("worker"|"host"|"delegated")){
-                        return Err(("invalid_params","Unsupported pairing protocol".into()));
+            let secure = body.get("runner_protocol").is_some() || body.get("model_source").is_some();
+            let source = body["model_source"].as_str();
+            let res = (|| {
+                let expected_proto = if source == Some("delegated") { 3 } else { 2 };
+                let info = if secure {
+                    let proto_ok = body.get("runner_protocol").is_none()
+                        || body["runner_protocol"] == expected_proto;
+                    if !proto_ok || !matches!(source, Some("worker" | "host" | "delegated")) {
+                        return Err(("invalid_params", "Unsupported pairing protocol".into()));
                     }
-                    if !req.secure() && !req.remote_addr().is_some_and(|addr|addr.ip().is_loopback()) && crypto_tok.is_none(){
-                        return Err(("worker_token_scope_denied","Pair on the host or over an encrypted control connection".into()));
+                    if !req.secure() && !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback()) && crypto_tok.is_none() {
+                        return Err(("worker_token_scope_denied", "Pair on the host or over an encrypted control connection".into()));
                     }
-                    tls.start(store).map_err(|_|("internal_error","Worker TLS unavailable".into()))?
-                }else{Value::Null};
+                    tls.start(store).map_err(|_| ("internal_error", "Worker TLS unavailable".into()))?
+                } else { Value::Null };
                 let mut data = if secure && body["pairing_method"] == "code_v1" {
                     let (token, record) = prepare_scoped_worker_token(node_id, os, caps, source.map(str::to_owned))?;
                     let invite = Invite::new(token, info["certificate"].as_str().unwrap_or_default(), record.clone())
                         .ok_or(("internal_error", "Pairing unavailable".to_string()))?;
-                    let data = json!({"ok": true, "code": invite.code(), "record": record});
+                    let expires_at_sec = (nola_types::now_ms() / 1000) + 300;
+                    let tls_host = info["host"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let tls_port = info["port"].as_u64().unwrap_or(0);
+                    let address = tls_host.filter(|_| tls_port > 0).map(|h| {
+                        let bare = h.trim_start_matches('[').trim_end_matches(']');
+                        if bare.contains(':') { format!("[{bare}]:{tls_port}") } else { format!("{bare}:{tls_port}") }
+                    });
+                    let local_only = match address.as_deref() {
+                        Some(a) => a.starts_with("127.") || a.starts_with("[::1]:") || a.starts_with("0.0.0.0:") || a.starts_with("[::]:"),
+                        None => tls.is_loopback(),
+                    };
+                    let worker_command = address.as_deref().zip(source).map(|(addr, src)| {
+                        format!("nola worker --pair {addr} --model-source {src}")
+                    });
+                    let mut data = json!({
+                        "ok": true,
+                        "code": invite.code(),
+                        "record": record,
+                        "expires_at_sec": expires_at_sec,
+                        "local_only": local_only,
+                    });
+                    if let Some(addr) = address { data["address"] = json!(addr); }
+                    if let Some(cmd) = worker_command { data["worker_command"] = json!(cmd); }
                     let mut slot = tls.invite.lock().map_err(|_| ("internal_error", "Pairing unavailable".to_string()))?;
                     if let Some(old) = slot.as_ref() {
                         old.retire(store)?;
@@ -365,7 +392,7 @@ pub(super) fn handle_verify_control_route(
                     let (token, record) = issue_scoped_worker_token(store, node_id, os, caps, source.map(str::to_owned))?;
                     json!({"ok": true, "token": token, "record": record})
                 };
-                if secure{data["tls"]=info;}
+                if secure { data["tls"] = info; }
                 Ok(data)
             })();
             respond_verify_result_api(req, res, crypto_tok);
@@ -385,10 +412,11 @@ pub(super) fn handle_verify_control_route(
                         (k == "conversation_id").then(|| percent_decode_path(v))
                     })
                 });
-            respond_verify_result_api(req, try_list_verify_runs_json(store, conv.as_deref()), crypto_tok);
+            let runs = try_list_verify_runs_json(store, conv.as_deref(), super::reader_locale(&req));
+            respond_verify_result_api(req, runs, crypto_tok);
         }
         (Method::Post, "/api/verify/runs") => {
-            let specs = match parse_control_specs(body) {
+            let dispatch = match ControlDispatch::parse(body) {
                 Ok(s) => s,
                 Err(e) => {
                     respond_verify_result_api(req, Err(e), crypto_tok);
@@ -422,11 +450,11 @@ pub(super) fn handle_verify_control_route(
                     .to_string(),
                 repo_root,
                 sandbox_path,
-                specs,
-                current_depth: body["current_depth"].as_u64().unwrap_or(0) as u8,
-                max_depth: body["max_depth"].as_u64().unwrap_or(1) as u8,
-                remaining_budget_usd: body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
-                lockfile_hash: body["lockfile_hash"].as_str().map(ToString::to_string),
+                specs: dispatch.specs,
+                current_depth: dispatch.current_depth,
+                max_depth: dispatch.max_depth,
+                remaining_budget_usd: dispatch.remaining_budget_usd,
+                lockfile_hash: dispatch.lockfile_hash,
             };
             let res = create_verify_run(store, input).map(|(run, jobs)| {
                 relay_bridge.notify_verify_dispatch(&run.run_id, run.epoch);
@@ -436,7 +464,8 @@ pub(super) fn handle_verify_control_route(
         }
         (Method::Get, p) if p.starts_with("/api/verify/runs/") && !p[17..].contains('/') => {
             let run_id = percent_decode_path(p.trim_start_matches("/api/verify/runs/"));
-            respond_verify_result_api(req, get_verify_run_snapshot(store, &run_id), crypto_tok);
+            let run = verify_run_for_reader(store, &run_id, super::reader_locale(&req));
+            respond_verify_result_api(req, run, crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/verify/runs/") && p.ends_with("/dispatch") => {
             let run_id = percent_decode_path(
@@ -444,7 +473,7 @@ pub(super) fn handle_verify_control_route(
                     .trim_end_matches("/dispatch")
                     .trim_matches('/'),
             );
-            let specs = match parse_control_specs(body) {
+            let dispatch = match ControlDispatch::parse(body) {
                 Ok(s) => s,
                 Err(e) => {
                     respond_verify_result_api(req, Err(e), crypto_tok);
@@ -454,11 +483,7 @@ pub(super) fn handle_verify_control_route(
             let res = dispatch_selected_run(
                 store,
                 VerifySelection { id: &run_id, fields: &body },
-                specs,
-                body["current_depth"].as_u64().unwrap_or(0) as u8,
-                body["max_depth"].as_u64().unwrap_or(1) as u8,
-                body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
-                body["lockfile_hash"].as_str().map(ToString::to_string),
+                dispatch,
             )
             .map(|(run, jobs)| {
                 relay_bridge.notify_verify_dispatch(&run.run_id, run.epoch);

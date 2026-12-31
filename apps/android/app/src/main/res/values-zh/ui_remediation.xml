@@ -25,7 +25,7 @@
     <string name="conversations_search_title">搜索会话标题</string>
     <string name="activity_title">活动与结果</string>
     <string name="activity_all">全部</string>
-    <string name="activity_agent">Agent</string>
+    <string name="activity_agent">智能体</string>
     <string name="activity_needs_response">待回应</string>
     <string name="activity_read_failed">无法读取活动，请重试。</string>
     <string name="activity_empty">还没有执行记录。</string>

@@ -90,8 +90,12 @@ struct ModelsView: View {
     @State private var modelsReloadGeneration = 0
     @State private var detailTarget: ModelInfo? = nil
     @State private var parameterTarget: ModelInfo? = nil
-    @State private var protocolTarget: ModelInfo? = nil
-    @State private var refreshCatalogOnOpen = false
+    private struct ProtocolTarget: Identifiable {
+        let model: ModelInfo
+        let refreshOnOpen: Bool
+        var id: String { model.id }
+    }
+    @State private var protocolTarget: ProtocolTarget?
     @State private var capabilityTarget: ModelInfo? = nil
     @State private var modelTestTarget: ModelInfo? = nil
     @State private var deleteTarget: ModelInfo? = nil
@@ -138,7 +142,7 @@ struct ModelsView: View {
                 items: IOSModelSetupSection.displayOrder, selected: sourceTab,
                 title: { $0.title }, identifier: { "model.setup.source.\($0.rawValue)" }, select: changeSource
             )
-            .disabled(hostIsConnecting)
+            .disabled(hostIsConnecting || apiDraft.saving)
             .frame(maxWidth: DesignTokens.pageMaxWidth)
             .padding(.horizontal, horizontalSizeClass == .regular ? DesignTokens.spacing_xl : DesignTokens.spacing_lg)
             .padding(.top, DesignTokens.spacing_sm)
@@ -202,6 +206,7 @@ struct ModelsView: View {
                         else if ownsNavigationStack { Text(L10n.close) }
                         else { Image(systemName: "chevron.backward").accessibilityLabel(L10n.back) }
                     }
+                    .disabled(apiDraft.saving)
                     .accessibilityIdentifier(hostIsConnecting ? "model.web_host.cancel_verification" : "model.setup.close")
                 }
             }
@@ -289,7 +294,7 @@ struct ModelsView: View {
     }
 
     private func changeSource(to section: IOSModelSetupSection) {
-        guard !hostIsConnecting, sourceTab != section else { return }
+        guard !hostIsConnecting, !apiDraft.saving, sourceTab != section else { return }
         if sourceTab == .host && hostHasDraft {
             pendingSource = section
             confirmsDiscard = true
@@ -300,12 +305,10 @@ struct ModelsView: View {
 
     private var providerForm: some View {
         IOSModelSetupForm(service: IOSModelConnectionService(application: container.applicationRuntime), draft: $apiDraft) { model in
-            container.chatManager.selectModel(model, persistAsDefault: false)
             addingProvider = false
             showsConfiguredModels = true
             statusMessage = mLoc("model.setup.saved", "Saved and set as default · not tested")
-            reloadModels()
-            onConfigured?(model)
+            applyCommittedModel(model, reload: true)
         }
     }
 
@@ -341,10 +344,10 @@ struct ModelsView: View {
             }
         }
         .sheet(item: $parameterTarget) { model in NavigationStack { ModelParametersView(modelID: model.id, displayName: model.name, isLocal: model.isLocal) } }
-        .sheet(item: $protocolTarget) { model in
+        .sheet(item: $protocolTarget) { target in
             NavigationStack {
-                IOSModelProtocolEditor(model: model, service: IOSModelConnectionService(application: container.applicationRuntime), refreshOnOpen: refreshCatalogOnOpen) { configured in
-                    container.chatManager.selectModel(configured); reloadModels(); onConfigured?(configured)
+                IOSModelProtocolEditor(model: target.model, service: IOSModelConnectionService(application: container.applicationRuntime), refreshOnOpen: target.refreshOnOpen) { configured in
+                    applyCommittedModel(configured, reload: true)
                 }
             }
         }
@@ -352,7 +355,7 @@ struct ModelsView: View {
             NavigationStack {
                 IOSModelExecutionCapabilitiesView(model: model) { capabilities in
                     let updated = try ModelSelectionManager.updateExecutionCapabilities(for: model, to: capabilities)
-                    if isSelected(model) { container.chatManager.selectModel(updated); selectedModel = updated }
+                    if isSelected(model) { updateActiveModel(updated) }
                     reloadModels()
                 }
             }
@@ -430,6 +433,7 @@ struct ModelsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                .disabled(apiDraft.saving)
                 .accessibilityIdentifier("model.connection.add")
                 .accessibilityValue(addingProvider ? Text("Expanded") : Text("Collapsed"))
 
@@ -602,6 +606,7 @@ struct ModelsView: View {
                         Text(mLoc("model.center.use", "Use")).font(.subheadline.weight(.semibold)).padding(.horizontal, 16).padding(.vertical, 8)
                     }
                     .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
+                    .accessibilityIdentifier("model.use." + model.id)
                 }
 
                 if model.isLocal, let runtimeModel = resolveLocalModel(model) {
@@ -637,9 +642,9 @@ struct ModelsView: View {
                             Button { capabilityTarget = model } label: { Label(mLoc("model.center.execution_capabilities", "Capabilities"), systemImage: "checkmark.shield") }
                                 .accessibilityIdentifier("model.capabilities.\(model.id)")
                             if [.chatCompletions, .responses, .anthropic, .gemini].contains(model.wireProtocol) {
-                                Button { refreshCatalogOnOpen = true; protocolTarget = model } label: { Label(NSLocalizedString("model.chatgpt.refresh", comment: ""), systemImage: "arrow.clockwise") }
+                                Button { protocolTarget = ProtocolTarget(model: model, refreshOnOpen: true) } label: { Label(NSLocalizedString("model.chatgpt.refresh", comment: ""), systemImage: "arrow.clockwise") }
                                     .accessibilityIdentifier("model.refresh.\(model.id)")
-                                Button { refreshCatalogOnOpen = false; protocolTarget = model } label: { Label(NSLocalizedString("model.connections.protocol", comment: "Protocol"), systemImage: "arrow.triangle.branch") }
+                                Button { protocolTarget = ProtocolTarget(model: model, refreshOnOpen: false) } label: { Label(NSLocalizedString("model.connections.protocol", comment: "Protocol"), systemImage: "arrow.triangle.branch") }
                                     .accessibilityIdentifier("model.protocol.\(model.id)")
                             }
                             Divider()
@@ -714,7 +719,7 @@ struct ModelsView: View {
             await reloadModelsAsync()
             if !deleted, let current = selectedModel, affected.contains(current.id),
                let updated = models.first(where: { $0.id == current.id }) {
-                container.chatManager.selectModel(updated, persistAsDefault: false)
+                updateActiveModel(updated)
             }
         }
     }
@@ -768,6 +773,20 @@ struct ModelsView: View {
         }
     }
 
+    private func updateActiveModel(_ model: ModelInfo) {
+        container.chatManager.selectModel(model, persistAsDefault: false)
+        selectedModel = model
+        IOSModelsViewCache.selectedModel = model
+    }
+
+    /// Core has committed the default. Only update the open views and their owner.
+    private func applyCommittedModel(_ model: ModelInfo, reload: Bool = false) {
+        updateActiveModel(model)
+        if !model.isLocal && !model.isWebBackend { detailTarget = nil }
+        if reload { reloadModels() }
+        onConfigured?(model)
+    }
+
     private func select(_ model: ModelInfo) {
         if model.isWebBackend, (model.baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false || model.resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false) {
             sourceTab = .host; return
@@ -777,8 +796,7 @@ struct ModelsView: View {
             runtimeErrorTitle = mLoc("model.center.selection_error.title", "Could not select model")
             runtimeError = error.localizedDescription; return
         }
-        container.chatManager.selectModel(model, persistAsDefault: false)
-        selectedModel = model; IOSModelsViewCache.selectedModel = model; onConfigured?(model)
+        applyCommittedModel(model)
         guard sourceTab == .service else { statusMessage = nil; return }
         statusMessage = model.isLocal
             ? mFmt("model.center.local_selected_format", "%@ selected. Start it when you are ready to run locally.", model.name)
@@ -859,8 +877,45 @@ nonisolated enum IOSHostConnectionDraftPolicy {
     }
 }
 
+/// Reusable paired-host status summary row shared between Connections and Chat Settings.
+struct IOSPairedHostSummaryRow: View {
+    let displayName: String
+    let transportTitle: String
+    let verified: Bool
+    let verifiedLabel: String
+    let unverifiedLabel: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: verified ? "desktopcomputer.and.macbook" : "exclamationmark.triangle")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
+                .frame(width: 38, height: 38)
+                .background(
+                    (verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(displayName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(transportTitle).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Label(
+                verified ? verifiedLabel : unverifiedLabel,
+                systemImage: verified ? "checkmark.shield.fill" : "exclamationmark.shield"
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct WebHostConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var hostActionError: String?
 
@@ -880,7 +935,8 @@ struct WebHostConfigurationView: View {
     @StateObject private var lanBrowser = AppleLanHostBrowser()
     @State private var showLanDiscovery = false
     @State private var showingPairingMethods = false
-    @State private var manualExpanded = false
+    @State private var savedHostURLBeforeAdd: String?
+    @State private var manualExpanded = true
     @State private var hostURL: String
     @State private var hasEditedHostURL = false
     @State private var accessToken: String
@@ -917,7 +973,11 @@ struct WebHostConfigurationView: View {
         tokenFocused = field == .token
     }
 
-    private var hasDraft: Bool { pendingInvitation != nil || hostURL != (existingModel?.baseURL ?? "") || !accessToken.isEmpty }
+    private var hasDraft: Bool {
+        pendingInvitation != nil
+            || (hasEditedHostURL && hostURL != (savedHostURLBeforeAdd ?? existingModel?.baseURL ?? ""))
+            || !accessToken.isEmpty
+    }
     @State private var confirmsDiscard = false
     @State private var connectionTask: Task<Void, Never>?
     @State private var errorMessage: String?
@@ -947,7 +1007,7 @@ struct WebHostConfigurationView: View {
         self.onDraftChanged = onDraftChanged
         self.onVerificationChanged = onVerificationChanged
         _hostURL = State(initialValue: existingModel?.baseURL ?? "")
-        _manualExpanded = State(initialValue: !embedded && existingModel?.baseURL?.isEmpty == false)
+        _manualExpanded = State(initialValue: true)
         _accessToken = State(initialValue: "")
     }
 
@@ -979,6 +1039,7 @@ struct WebHostConfigurationView: View {
             return
         }
         showingPairingMethods = false
+        savedHostURLBeforeAdd = nil
         hostURL = selected.baseURLString
         manualExpanded = false
         importedSetup = nil
@@ -1323,49 +1384,90 @@ struct WebHostConfigurationView: View {
 
     private var showsConnectionAction: Bool { manualExpanded || savedRelay != nil }
 
+    @ViewBuilder
+    private func peerMethodHeader(
+        icon: String,
+        title: String,
+        badge: String,
+        description: String,
+        accent: Color,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                Text(verbatim: title)
+                    .font(.headline)
+                    .foregroundStyle(DesignTokens.contentColor)
+                Spacer(minLength: 4)
+                Text(verbatim: badge)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(accent.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
+            }
+            Text(verbatim: description)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private func directLanInputs(paired: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            validationError
+            IOSComputerAddressField(
+                address: Binding(get: { hostURL }, set: { value in
+                    guard hostURL != value, !isConnecting, pendingInvitation == nil else { return }
+                    hasEditedHostURL = true
+                    accessToken = ""
+                    importedSetup = nil
+                    hostURL = value
+                    errorMessage = nil
+                }),
+                focused: $addressFocused,
+                receiveSetup: receiveSetup,
+                onSubmit: { focusConnectionField(.token) }
+            )
+            .frame(minHeight: 44)
+            .privacySensitive()
+            Divider()
+            // Verification owns an immutable copy until it completes. Empty
+            // the secure control while it is still mounted, before a successful
+            // pairing removes it. A retry restores the user's original input.
+            let tokenLabel = mLoc("model.web_host.token", "Access token")
+            SecureField(tokenLabel, text: Binding(
+                get: { isConnecting ? "" : accessToken }, set: { value in
+                    guard !isConnecting else { return }
+                    if value.contains("#") && value.contains("psk=") { receiveSetup(value) }
+                    else { accessToken = value }
+                }
+            ), prompt: .nolaFieldPrompt(tokenLabel))
+                .textContentType(.oneTimeCode).focused($tokenFocused).submitLabel(.go)
+                .onSubmit { if pendingInvitation == nil { connect() } }
+                .keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .accessibilityIdentifier("model.web_host.token_field").frame(minHeight: 44)
+        }.disabled(isConnecting)
+        if paired {
+            Text("model.web_host.saved_token_hint").font(.subheadline).foregroundStyle(.primary)
+        }
+    }
+
     private func manualConnection(paired: Bool) -> some View {
         DisclosureGroup(isExpanded: $manualExpanded) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("model.web_host.setup.lan")
-                    .font(.subheadline).foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 8)
-                validationError
-                IOSComputerAddressField(
-                    address: Binding(get: { hostURL }, set: { value in
-                        guard hostURL != value, !isConnecting, pendingInvitation == nil else { return }
-                        hasEditedHostURL = true
-                        accessToken = ""
-                        importedSetup = nil
-                        hostURL = value
-                        errorMessage = nil
-                    }),
-                    focused: $addressFocused,
-                    receiveSetup: receiveSetup,
-                    onSubmit: { focusConnectionField(.token) }
-                )
-                .frame(minHeight: 44)
-                .privacySensitive()
-                Divider()
-                // Verification owns an immutable copy until it completes. Empty
-                // the secure control while it is still mounted, before a successful
-                // pairing removes it. A retry restores the user's original input.
-                let tokenLabel = mLoc("model.web_host.token", "Access token")
-                SecureField(tokenLabel, text: Binding(
-                    get: { isConnecting ? "" : accessToken }, set: { value in
-                        guard !isConnecting else { return }
-                        if value.contains("#") && value.contains("psk=") { receiveSetup(value) }
-                        else { accessToken = value }
-                    }
-                ), prompt: .nolaFieldPrompt(tokenLabel))
-                    .textContentType(.oneTimeCode).focused($tokenFocused).submitLabel(.go)
-                    .onSubmit { if pendingInvitation == nil { connect() } }
-                    .keyboardType(.asciiCapable).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("model.web_host.token_field").frame(minHeight: 44)
-            }.disabled(isConnecting)
-            if paired {
-                Text("model.web_host.saved_token_hint").font(.subheadline).foregroundStyle(.primary)
-            }
+            Text("model.web_host.setup.lan")
+                .font(.subheadline).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 8)
+            directLanInputs(paired: paired)
         } label: {
             HStack(spacing: DesignTokens.spacing_md) {
                 Image(systemName: "keyboard").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
@@ -1384,7 +1486,28 @@ struct WebHostConfigurationView: View {
             focusConnectionField(nil)
             lanBrowser.stop()
             showLanDiscovery = false
-            withAnimation(DesignTokens.revealAnimation) { showingPairingMethods.toggle() }
+            withAnimation(DesignTokens.revealAnimation) {
+                if showingPairingMethods {
+                    showingPairingMethods = false
+                    if let saved = savedHostURLBeforeAdd {
+                        hostURL = saved
+                        savedHostURLBeforeAdd = nil
+                    }
+                    hasEditedHostURL = false
+                    accessToken = ""
+                    importedSetup = nil
+                    errorMessage = nil
+                } else {
+                    savedHostURLBeforeAdd = hostURL
+                    hostURL = ""
+                    hasEditedHostURL = false
+                    accessToken = ""
+                    importedSetup = nil
+                    errorMessage = nil
+                    manualExpanded = true
+                    showingPairingMethods = true
+                }
+            }
         } label: {
             HStack(spacing: DesignTokens.spacing_md) {
                 Image(systemName: showingPairingMethods ? "chevron.backward" : "plus")
@@ -1472,6 +1595,7 @@ struct WebHostConfigurationView: View {
     }
 
     @ViewBuilder private func connectionSections(pairedURL: URL?) -> some View {
+        let relayText = AppleRelayText(locale)
         let hasComputer = !rosterProfiles.isEmpty || pairedURL != nil
         let addingComputer = !hasComputer || showingPairingMethods
         let recheckInOverview = embedded && !addingComputer && pairedURL != nil && !manualExpanded && accessToken.isEmpty
@@ -1494,48 +1618,97 @@ struct WebHostConfigurationView: View {
             header: { Text(mLoc("model.host.roster.previous_section", "Other paired computers")) }
         }
 
-        Section {
-            if hasComputer { pairingModeControl.id(ConnectionRow.computers) }
-            if addingComputer {
-                IOSMobilePairingInput(showHandoffGuide: !hasComputer, onRead: review)
-            } else if recheckInOverview {
-                connectButton(paired: true, inOverview: true)
+        if hasComputer && !addingComputer {
+            Section {
+                pairingModeControl.id(ConnectionRow.computers)
+                if recheckInOverview {
+                    connectButton(paired: true, inOverview: true)
+                }
             }
         }
 
-        if addingComputer || canEditAddress || errorMessage?.isEmpty == false || (isConnecting && !recheckInOverview) {
+        if addingComputer {
+            // Peer Card 1: Cross-network Encrypted Relay (QR scan / photo / paste link)
             Section {
-                if addingComputer {
-                    discoverRow
-                    if presentsPasteControl { pasteSetupRow }
-                }
-                if showingPairingMethods && hasComputer {
-                    Button {
-                        // Only manual setup needs a new address. Closing the
-                        // chooser must preserve the existing connection.
-                        showingPairingMethods = false
-                        lanBrowser.stop()
-                        showLanDiscovery = false
-                        if !hasEditedHostURL && accessToken.isEmpty {
-                            hostURL = ""
-                            importedSetup = nil
-                            hasEditedHostURL = true
-                            errorMessage = nil
-                        }
-                        manualExpanded = true
-                        focusConnectionField(.url)
-                    } label: {
-                        HStack(spacing: DesignTokens.spacing_md) {
-                            Image(systemName: "keyboard").frame(width: DesignTokens.spacing_xl).accessibilityHidden(true)
-                            Text("model.web_host.setup")
-                        }
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
-                        .contentShape(Rectangle())
+                if hasComputer { pairingModeControl.id(ConnectionRow.computers) }
+                peerMethodHeader(
+                    icon: "lock.shield",
+                    title: relayText("connections.share.mobile.relayTitle"),
+                    badge: relayText("connections.share.mobile.relayBadge"),
+                    description: relayText("connections.share.mobile.relayDesc"),
+                    accent: DesignTokens.primaryColor,
+                    identifier: "model.host.peer.relay"
+                )
+                IOSMobilePairingInput(showHandoffGuide: !hasComputer, onRead: review)
+                if presentsPasteControl { pasteSetupRow }
+            }
+
+            // Peer Card 2: Same-Wi-Fi Direct LAN (expanded by default — zero relay, zero quota)
+            Section {
+                peerMethodHeader(
+                    icon: "wifi",
+                    title: relayText("connections.share.mobile.lanPeerTitle"),
+                    badge: relayText("connections.share.mobile.lanPeerBadge"),
+                    description: relayText("connections.share.mobile.lanPeerDesc"),
+                    accent: DesignTokens.successColor,
+                    identifier: "model.host.peer.lan"
+                )
+                discoverRow
+                if showLanDiscovery {
+                    if let lanError = lanBrowser.lastError, !lanError.isEmpty {
+                        Label(lanError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
                     }
-                    .buttonStyle(.nolaTactileControl)
-                    .accessibilityIdentifier("model.host.add_direct")
-                } else if canEditAddress {
+                    if lanBrowser.hosts.isEmpty {
+                        if lanBrowser.lastError?.isEmpty != false {
+                            Text(lanBrowser.isSearching
+                                 ? mLoc("model.host.lan.searching_hint", "Looking for computers with sharing turned on in Nola…")
+                                 : mLoc("model.host.lan.none_found", "No computers found. Check that both devices are on the same network or paste a pairing link below."))
+                                .font(.subheadline).foregroundStyle(.primary)
+                        }
+                    } else {
+                        ForEach(lanBrowser.hosts) { discovered in
+                            Button {
+                                hostURL = discovered.origin.absoluteString; hasEditedHostURL = true; accessToken = ""; importedSetup = nil
+                                errorMessage = nil
+                                lanBrowser.stop()
+                                showLanDiscovery = false
+                                manualExpanded = true
+                                focusConnectionField(.token)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "desktopcomputer").foregroundStyle(DesignTokens.primaryColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(discovered.displayName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                        Text(discovered.origin.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if discovered.tailcatAvailable {
+                                        Text(mLoc("model.host.transport.tailcat", "Tailcat")).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
+                                    }
+                                    Text(mLoc("model.host.lan.select", "Use")).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                                }
+                            }.accessibilityIdentifier("model.host.lan.item.\(discovered.id)")
+                        }
+                    }
+                }
+                directLanInputs(paired: pairedURL != nil).id(ConnectionRow.setup)
+            } footer: {
+                if isConnecting { Text("model.web_host.checking.detail").accessibilityIdentifier("model.web_host.checking") }
+                else if pairedURL == nil && errorMessage?.isEmpty != false {
+                    Text(mLoc("model.web_host.connection.footer", "Nola verifies the computer before saving the token in this device’s Keychain."))
+                }
+            }
+
+            if embedded {
+                Section {
+                    connectButton(paired: pairedURL != nil, prominent: true)
+                }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+        } else if canEditAddress || errorMessage?.isEmpty == false || (isConnecting && !recheckInOverview) {
+            Section {
+                if canEditAddress {
                     manualConnection(paired: pairedURL != nil).id(ConnectionRow.setup)
                 }
                 if !manualExpanded || !canEditAddress { validationError }
@@ -1545,51 +1718,12 @@ struct WebHostConfigurationView: View {
                     Text(mLoc("model.web_host.connection.footer", "Nola verifies the computer before saving the token in this device’s Keychain."))
                 }
             }
-        }
 
-        if showLanDiscovery {
-            Section {
-                if let lanError = lanBrowser.lastError, !lanError.isEmpty {
-                    Label(lanError, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
-                }
-                if lanBrowser.hosts.isEmpty {
-                    if lanBrowser.lastError?.isEmpty != false {
-                        Text(lanBrowser.isSearching ? mLoc("model.host.lan.searching_hint", "Looking for computers with sharing turned on in Nola…") : mLoc("model.host.lan.none_found", "No computers found. Check that both devices are on the same network or paste a pairing link below.")).font(.subheadline).foregroundStyle(.primary)
-                    }
-                } else {
-                    ForEach(lanBrowser.hosts) { discovered in
-                        Button {
-                            hostURL = discovered.origin.absoluteString; hasEditedHostURL = true; accessToken = ""; importedSetup = nil
-                            errorMessage = nil
-                            lanBrowser.stop()
-                            showLanDiscovery = false
-                            showingPairingMethods = false
-                            manualExpanded = true
-                            focusConnectionField(.token)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "desktopcomputer").foregroundStyle(DesignTokens.primaryColor)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(discovered.displayName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                    Text(discovered.origin.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer(minLength: 4)
-                                if discovered.tailcatAvailable {
-                                    Text(mLoc("model.host.transport.tailcat", "Tailcat")).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
-                                }
-                                Text(mLoc("model.host.lan.select", "Use")).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                            }
-                        }.accessibilityIdentifier("model.host.lan.item.\(discovered.id)")
-                    }
-                }
-            } header: { Text(mLoc("model.host.lan.section_title", "Computers on this network")) }
-        }
-
-        if embedded && !showingPairingMethods && !recheckInOverview && (showsConnectionAction || pairedURL != nil) {
-            Section {
-                connectButton(paired: pairedURL != nil, prominent: pairedURL == nil || !accessToken.isEmpty)
-            }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            if embedded && !recheckInOverview && (showsConnectionAction || pairedURL != nil) {
+                Section {
+                    connectButton(paired: pairedURL != nil, prominent: pairedURL == nil || !accessToken.isEmpty)
+                }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
         }
 
         if !showingPairingMethods, let pairedHost, pairedURL != nil {
@@ -1673,7 +1807,7 @@ struct WebHostConfigurationView: View {
                     }
                     .accessibilityIdentifier(isConnecting ? "model.web_host.cancel_verification" : "model.web_host.close")
                 }
-                if pendingInvitation == nil && !showingPairingMethods && (showsConnectionAction || pairedURL != nil) {
+                if pendingInvitation == nil && (showsConnectionAction || showingPairingMethods || pairedURL != nil) {
                     ToolbarItem(placement: .confirmationAction) { connectButton(paired: pairedURL != nil) }
                 }
             }
@@ -1727,8 +1861,9 @@ struct WebHostConfigurationView: View {
                 if let current = IOSHostConnectionDraftPolicy.endpoint(hostURL), AppleHostConnectionSetup.sameEndpoint(current, url) {
                     focusConnectionField(nil)
                     hostURL = ""
+                    savedHostURLBeforeAdd = nil
                     hasEditedHostURL = false
-                    manualExpanded = false
+                    manualExpanded = true
                 }
                 errorMessage = nil
             }
@@ -1761,7 +1896,8 @@ struct WebHostConfigurationView: View {
                         importedSetup = nil
                         accessToken = ""
                         hostURL = ""
-                        manualExpanded = false
+                        savedHostURLBeforeAdd = nil
+                        manualExpanded = true
                     }
                 }
                 removeTarget = nil
@@ -1833,10 +1969,24 @@ struct WebHostConfigurationView: View {
         }
     }
 
+    private enum VerificationStep: String {
+        case relay, access, models, save
+
+        var relayFailureMessage: String {
+            switch self {
+            case .relay: return String(localized: "model.web_host.scan.failed")
+            case .access: return String(localized: "model.web_host.scan.access_failed")
+            case .models: return String(localized: "model.web_host.scan.models_failed")
+            case .save: return String(localized: "model.web_host.error.pairing")
+            }
+        }
+    }
+
     private func connect() {
         guard !isConnecting else { return }
         errorMessage = nil; verifiedAddress = nil
         let invitation = pendingInvitation
+        let usesRelay = invitation != nil || savedRelay != nil
         let setup = invitation == nil ? importedSetup : nil
         let directURL: URL?
         let directToken: String
@@ -1867,6 +2017,8 @@ struct WebHostConfigurationView: View {
         let submittedAddress = hostURL, submittedToken = accessToken, attempt = UUID()
         verificationID = attempt
         connectionTask = Task { @MainActor in
+            let started = ProcessInfo.processInfo.systemUptime
+            var step = VerificationStep.relay
             var provisionalTunnel: NolaRelayTunnelEndpoint?
             defer {
                 if let provisionalTunnel { NolaRelayClientTransport.finishVerification(provisionalTunnel, committed: false) }
@@ -1894,11 +2046,15 @@ struct WebHostConfigurationView: View {
                     setup.flatMap { AppleHostConnectionSetup.sameOrigin($0.origin, endpoint) ? $0.hostID : nil }
                         ?? ModelSelectionManager.pairedWebHostIdentity(for: endpoint)
                 }
+                step = .access
                 let probeStart = CFAbsoluteTimeGetCurrent()
                 try await WebAgentProvider.validateToken(baseURL: probeURL, token: token, pinnedCertificateSHA256: nil, expectedHostID: draftHostID)
                 try Task.checkCancellation()
                 let probeMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
-                let settings = try await WebAgentProvider.fetchHostAgentSettings(baseURL: probeURL, token: token, pinnedCertificateSHA256: nil, modelsOnly: true, expectedHostID: draftHostID)
+                step = .models
+                let settings = try await WebAgentProvider.fetchHostAgentSettings(
+                    baseURL: probeURL, token: token, modelsOnly: true, expectedHostID: draftHostID, retry: true
+                )
                 try Task.checkCancellation()
                 guard settings.host_identity?.permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion,
                       let identity = settings.host_identity?.id.trimmingCharacters(in: .whitespacesAndNewlines), !identity.isEmpty else {
@@ -1906,6 +2062,7 @@ struct WebHostConfigurationView: View {
                 }
                 if let setup, AppleHostConnectionSetup.sameOrigin(setup.origin, url), setup.hostID != identity { throw WebHostPairingFailure.identityChanged }
                 guard verificationID == attempt, hostURL == submittedAddress, accessToken == submittedToken else { return }
+                step = .save
                 try ModelSelectionManager.saveVerifiedHostPairing(identity, token: token, for: url, invitation: invitation?.value)
                 if let tunnel = provisionalTunnel {
                     NolaRelayClientTransport.finishVerification(tunnel, committed: true)
@@ -1927,17 +2084,23 @@ struct WebHostConfigurationView: View {
                 if !embedded { dismiss() }
             } catch {
                 guard !Task.isCancelled else { return }
-                if (invitation != nil || savedRelay != nil) && !(error is WebHostPairingFailure) {
+                if usesRelay {
+                    // Error descriptions can include the invitation URL. Record only
+                    // the phase, elapsed time and error type, even in detailed logs.
                     Logger.shared.log(
                         .warn,
                         "ModelsView",
                         "Relay host verification failed",
-                        metadata: ["errorType": String(describing: type(of: error)), "detail": error.localizedDescription]
+                        metadata: [
+                            "phase": step.rawValue,
+                            "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                            "errorType": String(describing: type(of: error)),
+                            "code": String((error as NSError).code)
+                        ]
                     )
-                    errorMessage = String(localized: "model.web_host.scan.failed")
-                } else {
-                    errorMessage = webHostPairingErrorMessage(error)
                 }
+                errorMessage = usesRelay && !(error is WebHostPairingFailure)
+                    ? step.relayFailureMessage : webHostPairingErrorMessage(error)
             }
         }
         onVerificationChanged(connectionTask)

@@ -30,6 +30,7 @@ use nola_modules::a2ui::{
     UiSurfaceRevisionRef,
 };
 use nola_modules::automations_messaging::handle_inbound_webhook_turn_with_secret;
+use nola_modules::im_gateway::ImIngress;
 use nola_modules::{
     cancel_managed_engine_setup,
     current_engine_setup_status, effective_mcp_servers,
@@ -124,28 +125,6 @@ fn hdr(name: &[u8], value: &[u8]) -> Header { Header::from_bytes(name, value).un
 
 fn query_flag(query: &str, key: &str) -> bool { parse_query_str(query, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) }
 
-const MAX_CONCURRENT_WEBHOOK_TURNS: usize = 16;
-static ACTIVE_WEBHOOK_TURNS: AtomicUsize = AtomicUsize::new(0);
-
-struct WebhookTurnGuard;
-
-impl WebhookTurnGuard {
-    fn try_acquire() -> Option<Self> {
-        let mut cur = ACTIVE_WEBHOOK_TURNS.load(Ordering::Acquire);
-        loop {
-            if cur >= MAX_CONCURRENT_WEBHOOK_TURNS { return None; }
-            match ACTIVE_WEBHOOK_TURNS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Some(Self),
-                Err(next) => cur = next,
-            }
-        }
-    }
-}
-
-impl Drop for WebhookTurnGuard {
-    fn drop(&mut self) { ACTIVE_WEBHOOK_TURNS.fetch_sub(1, Ordering::AcqRel); }
-}
-
 fn is_mobile_bot_client(req: &Request, is_relay_ingress: bool) -> bool {
     is_relay_ingress
         || header_value(req, "x-nola-mobile-auth").is_some()
@@ -226,7 +205,6 @@ use activity::*;
 use attachments::*;
 use auth::*;
 use chat_sse::*;
-pub(crate) use chat_sse::stage_binary_attachments_for_turn;
 
 use gateway::*;
 use helpers::*;
@@ -936,8 +914,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 && fields.keys().all(|k| matches!(k.as_str(), "draft_text" | "draft_attachments" | "draft_experts"))
                 && ["draft_attachments", "draft_experts"].iter().all(|k| fields.get(*k).is_none_or(Value::is_array))
         });
+    let conversation_route = path.strip_prefix("/api/chat/conversations/")
+        .map(|rest| rest.split_once('/').unwrap_or((rest, "")));
+    let chunk = conversation_route.filter(|_| method == Method::Post)
+        .and_then(|(_, suffix)| suffix.strip_prefix("resources/")?.strip_suffix("/chunk"))
+        .filter(|id| !id.is_empty() && !id.contains('/'));
     let _read_cache_invalidator = ReadCacheInvalidator(
-        (!minimal_draft_patch && !matches!(method, Method::Get | Method::Head | Method::Options)).then(|| store.instance_id()),
+        (!minimal_draft_patch && chunk.is_none() && !matches!(method, Method::Get | Method::Head | Method::Options))
+            .then(|| store.instance_id()),
     );
 
     let reply = |request, status, payload: &Value| { let _ = respond_api_json(request, status, payload, crypto_tok); };
@@ -1032,18 +1016,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             return reply_err_msg(req, code_http_status(code), code, msg, crypto_tok);
         }
     }
-    if let Some(rest) = path.strip_prefix("/api/chat/conversations/") {
-        let (encoded, suffix) = rest.split_once('/').unwrap_or((rest, ""));
+    if let Some((encoded, suffix)) = conversation_route {
         let id = percent_decode_path(encoded);
         if id.trim().is_empty() { return reply_err(req, 404, "not_found", crypto_tok); }
-        if matches!(suffix, "handoff" | "transcript" | "side-question" | "side-question/promote") {
-            if body.str_non_empty(&["expected_host_id"]).is_some_and(|v| v != host_id)
-                || parse_query_str(query, "expected_host_id").is_some_and(|v| v != *host_id) {
-                return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+        let reference = matches!(suffix, "handoff" | "transcript" | "side-question" | "side-question/promote");
+        let resource = suffix == "resources" || suffix.starts_with("resources/");
+        if reference || resource || (method == Method::Get && matches!(suffix, "tasks" | "tasks/events")) {
+            for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                if matches!(key.as_ref(), "expected_host_id" | "expected_source_store_epoch") {
+                    if let Err(code) = crate::web_api::check_expected_source(&store, &json!({(key.as_ref()): value})) {
+                        return reply_err(req, code_http_status(code), code, crypto_tok);
+                    }
+                }
             }
-            if body.str_non_empty(&["expected_source_store_epoch"]).is_some_and(|v| v != ensure_source_store_epoch(&store)) {
-                return reply_err(req, 409, "source_store_epoch_mismatch", crypto_tok);
+            // Encrypted downloads are read-only even during a handoff. The
+            // shared daemon command validates the body on every chunk.
+            if let Some(encoded_resource) = chunk {
+                let resource = percent_decode_path(encoded_resource);
+                if !body.is_object()
+                    || body.get("conversation_id").is_some_and(|v| !v.as_str().is_some_and(|s| nola_types::same_session_id(s, &id)))
+                    || body.get("resource_id").is_some_and(|v| v != &resource)
+                {
+                    return reply_err(req, 400, "invalid_argument", crypto_tok);
+                }
+                let mut args = body;
+                args["conversation_id"] = json!(id);
+                args["resource_id"] = json!(resource);
+                args["locale"] = json!(reader_locale(&req).code());
+                return core_command(req, "read_conversation_resource_chunk", args);
             }
+            if let Err(code) = crate::web_api::check_expected_source(&store, &body) {
+                return reply_err(req, code_http_status(code), code, crypto_tok);
+            }
+        }
+        if reference {
             if encoded.is_empty() { return reply_err(req, 400, "invalid_argument", crypto_tok); }
             let reference = |request, kind, args: Value| {
                 match dispatch_daemon_err_msg(&store, &suite, kind, &args) {
@@ -1089,19 +1095,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
     }
 
-    if method == Method::Get && path.starts_with("/api/chat/conversations/")
-        && (path.ends_with("/tasks") || path.ends_with("/tasks/events"))
-    {
-        if parse_query_str(query, "expected_host_id").is_some_and(|expected| expected != *host_id) {
-            return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
-        }
-        if parse_query_str(query, "expected_source_store_epoch")
-            .is_some_and(|expected| expected.is_empty() || expected != ensure_source_store_epoch(&store))
-        {
-            return reply_err(req, 409, "source_store_epoch_mismatch", crypto_tok);
-        }
-    }
-
     match (method.clone(), path) {
         // --- Health, Session, Auth & Software Update ---
         (Method::Get, "/api/health") => reply(req, 200, &json!({
@@ -1135,6 +1128,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let live = state.relay_bridge.live_health_json();
             match crate::relay::cmd_relay_status(&store, Some(live)) {
                 Ok(mut val) => {
+                    val["traffic"] = state.relay_bridge.live_traffic_json();
                     val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
                     val["via_relay"] = json!(is_relay_ingress);
                     reply_ok(req, &val, crypto_tok);
@@ -1150,9 +1144,59 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 reply_err(req, 403, "relay_admin_local_only", crypto_tok);
             } else {
-                match crate::relay::account_link_proof(&store) {
+                let mode = body.get("mode").and_then(Value::as_str);
+                let return_url = body.get("return_url").and_then(Value::as_str);
+                match crate::relay::account_link_proof(&store, mode, return_url) {
                     Ok(value) => reply_ok(req, &value, crypto_tok),
                     Err(_) => reply_err(req, 500, "internal_error", crypto_tok),
+                }
+            }
+        }
+        (Method::Post, "/api/relay/account-link/complete") => {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                let nonce = body.get("nonce").and_then(Value::as_str);
+                let label = body.get("account_label").and_then(Value::as_str);
+                match crate::relay::confirm_account_link(&store, nonce, label) {
+                    Ok(_) => {
+                        let live = state.relay_bridge.live_health_json();
+                        match crate::relay::cmd_relay_status(&store, Some(live)) {
+                            Ok(mut val) => {
+                                val["traffic"] = state.relay_bridge.live_traffic_json();
+                                val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
+                                val["via_relay"] = json!(is_relay_ingress);
+                                reply_ok(req, &val, crypto_tok);
+                            }
+                            Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
+                        }
+                    }
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
+                }
+            }
+        }
+        (Method::Post, "/api/relay/account-link/clear") => {
+            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
+            {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                match crate::relay::clear_account_link(&store) {
+                    Ok(()) => {
+                        let live = state.relay_bridge.live_health_json();
+                        match crate::relay::cmd_relay_status(&store, Some(live)) {
+                            Ok(mut val) => {
+                                val["traffic"] = state.relay_bridge.live_traffic_json();
+                                val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
+                                val["via_relay"] = json!(is_relay_ingress);
+                                reply_ok(req, &val, crypto_tok);
+                            }
+                            Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
+                        }
+                    }
+                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
                 }
             }
         }
@@ -1166,6 +1210,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(mut val) => {
                         let _ = state.relay_bridge.reconcile();
                         val["relay_health"] = json!(state.relay_bridge.live_health_json());
+                        val["traffic"] = state.relay_bridge.live_traffic_json();
                         reply_ok(req, &val, crypto_tok);
                     }
                     Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
@@ -2889,14 +2934,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") => {
             let conv_id = conv_path_id(p, "/resources");
-            use crate::conversation_resources::{metadata, upload, Upload};
-            match upload(&store, &conv_id, &body, Upload::Binary) {
+            use crate::conversation_resources::{metadata, upload, UploadFailure};
+            match upload(&store, &conv_id, &body) {
                 Ok(record) => {
                     let id = record.str_or(&["resource_id"], "").to_owned();
                     let meta = resource_preview(&conv_id, metadata(record, &conv_id, &id));
                     reply_ok(req, &meta, crypto_tok)
                 }
-                Err(msg) => reply_err_msg(req, 400, "invalid_resource", msg, crypto_tok),
+                Err(error) => {
+                    use crate::turn_attachments::{INVALID_UPLOAD, STAGING_FAILED};
+                    let (status, code, reason) = match error {
+                        UploadFailure::Invalid => (400, "invalid_resource", INVALID_UPLOAD),
+                        UploadFailure::Reserved => (409, "invalid_resource", INVALID_UPLOAD),
+                        UploadFailure::Storage => (500, "storage_error", STAGING_FAILED),
+                    };
+                    let reason = crate::reasons::explain(reason, reader_locale(&req));
+                    reply_err_msg(req, status, code, reason, crypto_tok)
+                }
             }
         }
         (Method::Get | Method::Head, p) if p.starts_with("/api/chat/conversations/") && p.contains("/resources/") => {
@@ -3046,11 +3100,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             for field in ["title", "selectedModelId", "selectedModelSource", "isPinned", "isArchived"] {
                 if let Some(value) = body.get(field) { patch[field] = value.clone(); }
             }
-            match crate::runtime_state::configure_session(&store, conversation_runtime, &id, &patch, None) {
+            // A title PATCH compares the title revision. Passing expectedRevision in
+            // the configuration patch would compare the independent configurationRevision.
+            let mut rename = None;
+            if method == Method::Patch && patch["title"].is_string() {
+                let mut expected = None;
+                for value in ["expectedRevision", "expected_revision"].iter().filter_map(|key| body.get(*key)) {
+                    let Some(revision) = value.as_u64().filter(|v| *v > 0) else {
+                        return reply_err(req, 400, "invalid_argument", crypto_tok);
+                    };
+                    if expected.is_some_and(|prior| prior != revision) {
+                        return reply_err(req, 400, "invalid_argument", crypto_tok);
+                    }
+                    expected = Some(revision);
+                }
+                rename = Some(crate::runtime_state::TitleEdit {
+                    source: "manual", owner: None, expected, updated_at_ms: None, receipt: None,
+                });
+            }
+            match crate::runtime_state::configure_with_settings(
+                &store, conversation_runtime, &id, &patch, None, None, rename.as_mut(),
+            ) {
                 Ok((sess, _)) => {
-                    let conv = session_to_conversation_json(&store, &sess);
+                    let mut conv = session_to_conversation_json(&store, &sess);
+                    // A later rename may already have advanced the projected metadata.
+                    if let Some((_, revision)) = rename.and_then(|edit| edit.receipt) {
+                        conv["revision"] = json!(revision);
+                    }
                     let payload = if method == Method::Post { wrap_paired_result(&store, host_id, &body, conv) } else { conv };
                     reply_ok(req, &payload, crypto_tok);
+                }
+                Err(("revision_conflict", detail)) => {
+                    let mut conflict = serde_json::from_str::<Value>(&detail).unwrap_or_else(|_| json!({}));
+                    conflict["error"] = json!("revision_conflict");
+                    let _ = respond_api_json(req, 409, &conflict, crypto_tok);
                 }
                 Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
             }
@@ -3308,7 +3391,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Model Connections, Real Probe, Import & Gateway ---
-        (Method::Get, "/api/model-connections") => reply_ok(req, &build_model_connections_inventory(&store, &suite), crypto_tok),
+        (Method::Get, "/api/model-connections") => reply_model_connections(req, &store, &suite, crypto_tok),
         (Method::Post, "/api/model-connections") => {
             let cmd_type = body.str_or(&["type"], "");
             if matches!(cmd_type, "configure_connection_models" | "set_connection_capability_override") {
@@ -3343,7 +3426,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
             sync_web_model_profiles_cache(&store);
-            reply_ok(req, &build_model_connections_inventory(&store, &suite), crypto_tok);
+            reply_model_connections(req, &store, &suite, crypto_tok);
         }
         (Method::Post, "/api/model-connections/probe") => {
             let probe_res = run_real_model_connection_probe(&store, &suite, &body);
@@ -3357,58 +3440,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             reply(req, status, &probe_res);
         }
-        (Method::Post, "/api/model-endpoints/discover") => {
-            let base_url = body.str_non_empty(&["base_url", "baseURL", "endpoint"]).unwrap_or("");
-            let wire_protocol = body.str_non_empty(&["wire_protocol", "wireProtocol", "protocol"]).unwrap_or("chat_completions");
-            let mut api_key = body.str_non_empty(&["api_key", "apiKey"]).unwrap_or("").to_string();
-            let mut headers = std::collections::BTreeMap::new();
-            if let Some(ep_id) = body.str_non_empty(&["endpoint_id", "endpointId", "connection_id"]) {
-                let cfg = load_active_config(&store);
-                if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
-                    let same_origin = url::Url::parse(&conn.endpoint).ok().map(|u| u.origin())
-                        == url::Url::parse(base_url).ok().map(|u| u.origin());
-                    if same_origin {
-                        if api_key.is_empty() {
-                            api_key = crate::config::resolve_connection_api_key(conn).unwrap_or_default();
-                        }
-                        headers = conn.headers.clone();
-                    }
-                }
-            }
-            if let Some(hobj) = body.get("headers").and_then(Value::as_object) {
-                for (k, v) in hobj {
-                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        let key = k.trim();
-                        if !key.is_empty() { headers.insert(key.to_string(), s.to_string()); }
-                    }
-                }
-            }
-            match crate::model_catalog::discover_provider_models_catalog_with_headers(base_url, wire_protocol, &api_key, &headers) {
-                Ok(rows) => reply(req, 200, &json!({
-                    "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
-                    "catalog": rows,
-                })),
-                Err(err) => {
-                    let status = if err.contains("empty") || err.contains("invalid") { 400 } else { 502 };
-                    reply(req, status, &json!({"ok": false, "error": "model_discovery_failed", "message": err}));
-                }
-            }
-        }
+        (Method::Post, "/api/model-endpoints/discover") => reply_model_discovery(req, &store, &body, None, crypto_tok),
         (Method::Post, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/discover") => {
-            let ep_id = strip_id(p, "/api/model-endpoints/", "/discover");
-            let cfg = load_active_config(&store);
-            if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
-                match crate::model_control::discovery::discover(conn, false) {
-                    Ok((_, rows)) => reply(req, 200, &json!({
-                        "models": rows.iter().map(|row| &row["model_id"]).collect::<Vec<_>>(),
-                        "catalog": rows,
-                    })),
-                    Err(err) => {
-                        let status = if err.contains("empty") || err.contains("invalid") { 400 } else { 502 };
-                        reply(req, status, &json!({"ok": false, "error": "model_discovery_failed", "message": err}));
-                    }
-                }
-            } else { reply_err(req, 404, "endpoint_not_found", crypto_tok); }
+            let id = strip_id(p, "/api/model-endpoints/", "/discover");
+            reply_model_discovery(req, &store, &body, Some(&id), crypto_tok);
         }
         (Method::Get, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/credential") => {
             match build_endpoint_credential_response(&store, &strip_id(p, "/api/model-endpoints/", "/credential")) {
@@ -4481,6 +4516,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             match parse_inbound_webhook_payload(ch.str_or(&["kind"], "webhook"), &body) {
                 Ok(parsed) => {
+                    // A busy worker must not leave an accepted event in the channel history.
+                    let start = if let Ok(mut route) = resolve_model_route(&load_active_config(&store)) {
+                        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+                        let (store, root, id) = (store.clone(), suite.workspace_root.clone(), id.clone());
+                        let secret = (!expected_secret.trim().is_empty()).then_some(expected_secret);
+                        match ImIngress::Webhook.prepare(move |()| {
+                            handle_inbound_webhook_turn_with_secret(&store, route, &root, &id, &body, secret.as_deref()).map(drop)
+                        }) {
+                            Ok(Some(start)) => Some(start),
+                            Ok(None) => {
+                                let _ = respond_json(req, 429, &json!({"error": "too_many_requests"}));
+                                return;
+                            }
+                            Err(_) => return reply_err(req, 503, "service_unavailable", crypto_tok),
+                        }
+                    } else { None };
                     // Delivery metadata must never replace current channel settings or
                     // bring a deleted channel back when another request wins the race.
                     let received = store.with_write_tx(|tx| {
@@ -4501,19 +4552,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         Ok(false) => return reply_err(req, 409, "conflict", crypto_tok),
                         Err(_) => return reply_err(req, 500, "storage_error", crypto_tok),
                     }
-                    let turn_scheduled = if let Ok(mut route) = resolve_model_route(&load_active_config(&store)) {
-                        crate::config::ensure_fresh_route_credentials(&store, &mut route);
-                        let Some(turn_guard) = WebhookTurnGuard::try_acquire() else {
-                            let _ = respond_json(req, 429, &json!({"error": "too_many_requests"}));
-                            return;
-                        };
-                        let (store_bg, ws_bg, id_bg, body_bg) = (store.clone(), suite.workspace_root.clone(), id.clone(), body.clone());
-                        let secret_bg = (!expected_secret.trim().is_empty()).then(|| expected_secret.clone());
-                        std::thread::Builder::new().name(format!("nola-webhook-{}", id_bg.chars().take(8).collect::<String>())).spawn(move || {
-                                let _guard = turn_guard;
-                                let _ = handle_inbound_webhook_turn_with_secret(&store_bg, route, &ws_bg, &id_bg, &body_bg, secret_bg.as_deref());
-                            }).is_ok()
-                    } else { false };
+                    let turn_scheduled = start.is_some();
+                    if let Some(start) = start {
+                        if start.send(()).is_err() { return reply_err(req, 503, "service_unavailable", crypto_tok); }
+                    }
                     let _ = respond_json(req, 200, &json!({"ok": true, "event": parsed, "turnScheduled": turn_scheduled}));
                 }
                 Err(e) => { let _ = respond_json(req, 400, &json!({"error": e})); }

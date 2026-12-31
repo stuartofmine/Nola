@@ -94,6 +94,7 @@ struct MacExtensionsCenterView: View {
         let refresh: Int
     }
     @State private var refreshVersion = 0
+    @State private var retryHost = false
     @State private var showsRefreshProgress = false
     @StateObject private var catalog: MacExtensionsCatalogLoader
     private var items: [MacExtensionItem] { catalog.items }
@@ -140,9 +141,9 @@ struct MacExtensionsCenterView: View {
         let requestedKinds = Set(kinds)
         _catalog = StateObject(wrappedValue: catalog ?? MacExtensionsCatalogLoader(
             local: { try await MacExtensionsService.shared.localExtensions(workspaceURL: $0, store: store, kinds: requestedKinds) },
-            host: {
+            host: { retry in
                 guard await remoteHost.isConfigured() else { return nil }
-                return try await remoteHost.fetchExtensions()
+                return try await remoteHost.fetchExtensions(retry: retry)
             },
             removedSkills: { requestedKinds.contains(.skill) ? try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) : false },
             kinds: requestedKinds,
@@ -233,7 +234,7 @@ struct MacExtensionsCenterView: View {
                         }.macToolbarIcon().help(chromeConnectionDescription)
                             .accessibilityLabel(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension")).accessibilityValue(chromeConnectionDescription)
                     }
-                    Button(action: refresh) { refreshIcon }
+                    Button(action: refreshManually) { refreshIcon }
                         .macToolbarIcon().disabled(catalog.isRefreshing)
                         .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
                         .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
@@ -392,7 +393,7 @@ struct MacExtensionsCenterView: View {
     }
 
     private var toolbarRefreshButton: some View {
-        Button(action: refresh) {
+        Button(action: refreshManually) {
             refreshIcon
                 .font(.system(size: 12, weight: .medium))
                 .frame(width: 24, height: 24)
@@ -489,7 +490,7 @@ struct MacExtensionsCenterView: View {
     @ViewBuilder private var emptyCatalog: some View {
         if let errorMessage = catalog.errorMessage {
             MacEmptyState("mac.extensions.error.title", verbatimDescription: errorMessage, symbol: "exclamationmark.circle") {
-                Button(String(localized: "Retry"), action: refresh)
+                Button(String(localized: "Retry"), action: refreshManually)
             }
         } else if sourceFilter == .connectedHost && catalog.hostConfigured != true {
             MacEmptyState("mac.extensions.host.missing", description: "mac.extensions.empty.host", symbol: "desktopcomputer") {
@@ -512,11 +513,18 @@ struct MacExtensionsCenterView: View {
         }
     }
 
+    private func refreshManually() {
+        retryHost = true
+        refresh()
+    }
+
     private func refresh() { refreshVersion &+= 1 }
 
     private func load() async {
+        let retry = retryHost
+        retryHost = false
         await catalog.load(includeLocal: sourceFilter != .connectedHost,
-                           includeHost: sourceFilter != .thisMac, workspaceURL: workspaceURL)
+                           includeHost: sourceFilter != .thisMac, workspaceURL: workspaceURL, retry: retry)
         guard !Task.isCancelled, !catalog.isRefreshing, catalog.errorMessage == nil else { return }
         if let selectedID, !filteredItems.contains(where: { $0.id == selectedID }) {
             self.selectedID = nil

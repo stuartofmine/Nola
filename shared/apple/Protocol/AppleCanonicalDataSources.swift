@@ -223,6 +223,17 @@ nonisolated struct AppleCanonicalDataSourceValidation: Codable, Equatable, Senda
     }
 }
 
+/// Built-in connector preset served from Rust Core (`data_source.list_presets`).
+nonisolated struct AppleConnectorPreset: Decodable, Equatable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let kind: String
+    let host: String
+    let mailbox: String
+    let authType: String?
+    let helpUrl: String?
+}
+
 /// One use of a source, as Core lists it.
 nonisolated struct AppleDataSourceUse: Decodable, Equatable, Identifiable, Sendable {
     let id, sourceID, sourceTitle, consumer: String

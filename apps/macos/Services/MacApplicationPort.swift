@@ -256,12 +256,6 @@ nonisolated struct MacConversationExportRange: Decodable, Sendable {
 
 typealias MacCanonicalConversationMessage = AppleCanonicalConversationMessage
 
-nonisolated enum MacConversationTitleSource: String, Codable {
-    case automatic
-    case firstMessage = "first_message"
-    case user
-}
-
 typealias MacCanonicalConversation = AppleCanonicalConversation
 
 /// Versioned, UI-neutral conversation projection materialized by the Rust
@@ -1231,9 +1225,9 @@ nonisolated final class MacApplicationPort:
         return try AppleApplicationJSONCodec.decodeListResponse(response, wrapperKeys: ["conversations", "sessions", "items", "records"])
     }
 
-    func renameConversation(_ conversationID: String, title: String, source: MacConversationTitleSource = .user, expectedRevision: UInt64? = nil, updatedAtMs: Int64) throws -> Bool {
+    func renameConversation(_ conversationID: String, title: String, expectedRevision: UInt64? = nil, updatedAtMs: Int64) throws -> Bool {
         try executeBool(rpc("rename_conversation", [
-            "conversation_id": conversationID, "title": title, "title_source": source, "updated_at_ms": updatedAtMs
+            "conversation_id": conversationID, "title": title, "title_source": "user", "updated_at_ms": updatedAtMs
         ]), expectedRevision: expectedRevision)
     }
 

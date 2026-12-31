@@ -224,14 +224,22 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         view.onPasteFailure = onPasteFailure
         view.existingAttachmentNames = existingAttachmentNames
         if view.isEditable != isEditable && !view.isFirstResponder { view.isEditable = isEditable }
-        guard view.window != nil, (isEditable && focus.wrappedValue) != view.isFirstResponder else { return }
+        let requestedFocus = isEditable && focus.wrappedValue
+        let previousFocus = context.coordinator.lastSyncedFocus
+        context.coordinator.lastSyncedFocus = requestedFocus
+        // Avoid dismissing an active keyboard simply because UIKit began editing before SwiftUI
+        // flushed `focus.wrappedValue = true` asynchronously; only resign when `isEditable` turns
+        // false or `focus` explicitly transitions from `true` to `false`.
+        let shouldResign = view.isFirstResponder && (!isEditable || (previousFocus && !requestedFocus))
+        let shouldFocus = !view.isFirstResponder && requestedFocus
+        guard view.window != nil, shouldResign || shouldFocus else { return }
         DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
             guard let view, let coordinator, view.window != nil, view.delegate === coordinator else { return }
             let current = coordinator.parent
             let wantsFocus = current.isEditable && current.focus.wrappedValue
-            if !wantsFocus && view.isFirstResponder { view.resignFirstResponder() }
+            if shouldResign && !wantsFocus && view.isFirstResponder { view.resignFirstResponder() }
             if view.isEditable != current.isEditable { view.isEditable = current.isEditable }
-            if wantsFocus && !view.isFirstResponder { view.becomeFirstResponder() }
+            if shouldFocus && wantsFocus && !view.isFirstResponder { view.becomeFirstResponder() }
         }
     }
 
@@ -269,6 +277,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
 
         var previousSelection: NSRange?
         var lastCaret: UUID?
+        var lastSyncedFocus = false
         var styledText: String?
         var styledMentions: [AppleDraftMention] = []
         var undoHistory = AppleMentionUndoHistory()
@@ -352,6 +361,7 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
     let sizeBytes: Int
     let extractedContent: String
     let isImage: Bool
+    let document: AppleAttachmentDocument?
     let imageBase64Data: String?
     let imageMimeType: String?
     let extractionLabel: String
@@ -360,12 +370,12 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
 
     init(
         id: UUID = UUID(), name: String, typeLabel: String, sizeBytes: Int, extractedContent: String,
-        isImage: Bool = false, imageBase64Data: String? = nil, imageMimeType: String? = nil,
+        isImage: Bool = false, document: AppleAttachmentDocument? = nil, imageBase64Data: String? = nil, imageMimeType: String? = nil,
         extractionLabel: String = NSLocalizedString("chat.attachment.extraction.local_text", value: "Local text", comment: "Local text extraction method label"),
         contentDigest: String = UUID().uuidString, importWarning: String? = nil
     ) {
         self.id = id; self.name = name; self.typeLabel = typeLabel; self.sizeBytes = sizeBytes
-        self.extractedContent = extractedContent; self.isImage = isImage
+        self.extractedContent = extractedContent; self.isImage = isImage; self.document = document
         self.imageBase64Data = imageBase64Data; self.imageMimeType = imageMimeType
         self.extractionLabel = extractionLabel; self.contentDigest = contentDigest; self.importWarning = importWarning
     }
@@ -397,9 +407,18 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
         attachments.map(\.displayLine).joined(separator: "\n")
     }
 
-    static func modelAttachments(for attachments: [ChatAttachmentDraft]) -> [ModelInput.Attachment] {
-        attachments.compactMap { attachment in
+    static func modelAttachments(for attachments: [ChatAttachmentDraft]) throws -> [ModelInput.Attachment] {
+        try attachments.map { attachment in
+            try Task.checkCancellation()
             if !attachment.isImage {
+                // A v2 draft saved before document type tracking may still own a PDF.
+                let legacyPDF = attachment.name.lowercased().hasSuffix(".pdf") && attachment.localURL != nil
+                if let document = attachment.document ?? (legacyPDF ? .pdf : nil) {
+                    guard let url = attachment.localURL else { throw AppleAttachmentPipelineError.unavailable }
+                    let data = try ChatAttachmentStorage.cachedFile(url, size: Int64(attachment.sizeBytes), digest: attachment.contentDigest)
+                    return ModelInput.Attachment(name: attachment.name, mimeType: document.mimeType,
+                        base64Data: try document.original(data, text: attachment.extractedContent) ?? "", text: attachment.extractedContent)
+                }
                 let mimeType: String
                 if attachment.extractedContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     mimeType = UTType(filenameExtension: URL(fileURLWithPath: attachment.name).pathExtension.lowercased())?.preferredMIMEType ?? "application/octet-stream"
@@ -408,7 +427,7 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
                 }
                 return ModelInput.Attachment(name: attachment.name, mimeType: mimeType, base64Data: "", text: attachment.extractedContent)
             }
-            guard let base64Data = attachment.imageBase64Data, let mimeType = attachment.imageMimeType else { return nil }
+            guard let base64Data = attachment.imageBase64Data, let mimeType = attachment.imageMimeType else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
             return ModelInput.Attachment(name: attachment.name, mimeType: mimeType, base64Data: base64Data)
         }
     }

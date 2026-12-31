@@ -517,6 +517,7 @@ pub fn attach_screenshot_media_from_output(
                 filename: "desktop_screenshot.png".into(),
                 sha256: sha256_hex(&bytes),
                 raw_bytes_len: bytes.len(),
+                document: None,
                 bytes_base64: B64.encode(&bytes),
             });
         }
@@ -855,6 +856,7 @@ impl ToolHandler for ComputerTool {
                             filename: "desktop_screenshot.png".into(),
                             sha256: sha256_hex(&bytes),
                             raw_bytes_len: bytes.len(),
+                            document: None,
                             bytes_base64: B64.encode(&bytes),
                         });
                     }

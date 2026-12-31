@@ -101,6 +101,7 @@ nonisolated struct MacConversationDraftRecord: Codable, Sendable {
         let method: String
         let byteCount: Int64
         let ready: Bool
+        var digest: String? = nil
     }
     let conversationID: String
     let text: String

@@ -398,17 +398,29 @@ struct IOSComputerAddressField: UIViewRepresentable {
 
     func updateUIView(_ field: AddressField, context: Context) {
         context.coordinator.parent = self
-        field.isEnabled = context.environment.isEnabled
+        let enabled = context.environment.isEnabled
+        field.isEnabled = enabled
         if field.markedTextRange == nil, field.text != address, !field.isFirstResponder || !focused {
             field.text = address
         }
-        field.focusOnAttach = focused && field.window == nil
-        if focused && !field.isFirstResponder && field.window != nil { field.becomeFirstResponder() }
-        if !focused && field.isFirstResponder { field.resignFirstResponder() }
+        let requestedFocus = enabled && focused
+        let previousFocus = context.coordinator.lastSyncedFocus
+        context.coordinator.lastSyncedFocus = requestedFocus
+        field.focusOnAttach = requestedFocus && field.window == nil
+        let shouldResign = field.isFirstResponder && (!enabled || (previousFocus && !requestedFocus))
+        let shouldFocus = !field.isFirstResponder && requestedFocus
+        guard field.window != nil, shouldResign || shouldFocus else { return }
+        DispatchQueue.main.async { [weak field, weak coordinator = context.coordinator] in
+            guard let field, let coordinator, field.window != nil, field.delegate === coordinator else { return }
+            let wantsFocus = field.isEnabled && coordinator.parent.focused
+            if shouldResign && !wantsFocus && field.isFirstResponder { field.resignFirstResponder() }
+            if shouldFocus && wantsFocus && !field.isFirstResponder { field.becomeFirstResponder() }
+        }
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: IOSComputerAddressField
+        var lastSyncedFocus = false
         init(_ parent: IOSComputerAddressField) { self.parent = parent }
 
         private func accept(_ replacement: String) -> Bool {

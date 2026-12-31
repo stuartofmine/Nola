@@ -224,7 +224,7 @@ final class MacConversationContinuity {
     func export(_ conversation: MacConversation, model: MacWorkspaceModel, locale: Locale) {
         let owner = conversation.id
         guard conversation.isPersisted, !locked(owner), !showingExport else { return }
-        export(owner: owner, title: conversation.title, source: model.continuitySource(for: owner), locale: locale) {
+        export(owner: owner, title: conversation.displayTitle, source: model.continuitySource(for: owner), locale: locale) {
             [weak model] error in model?.conversationOperationError = error
         }
     }
@@ -339,22 +339,12 @@ struct MacSideQuestionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
-    @State private var prompt = ""
-    @State private var answer = ""
-    @State private var problem: String?
-    @State private var asking = false
-    @State private var promoting = false
-    @State private var copied = false
-    @State private var started = false
-    @State private var request: Task<Void, Never>?
+    @State private var controller = AppleSideQuestionController()
     @FocusState private var focused: Bool
-
-    private var canSubmit: Bool {
-        !asking && !promoting && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 
     var body: some View {
         let text = AppleContinuityText(locale)
+        let problemText = controller.failureKey.map { text($0) }
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "bubble.left.and.text.bubble.right")
@@ -400,13 +390,13 @@ struct MacSideQuestionSheet: View {
 
             // Composer-style input card with always-available inline send/re-ask button
             VStack(alignment: .leading, spacing: 8) {
-                TextField(text("sidePrompt"), text: $prompt, axis: .vertical)
+                TextField(text("sidePrompt"), text: $controller.prompt, axis: .vertical)
                     .font(.system(size: 14))
                     .lineLimit(2...5)
                     .textFieldStyle(.plain)
                     .focusEffectDisabled()
                     .focused($focused)
-                    .disabled(asking || promoting)
+                    .disabled(controller.asking || controller.promoting)
                     .onSubmit { submit() }
                     .accessibilityIdentifier("chat.sideQuestion.input")
 
@@ -415,11 +405,11 @@ struct MacSideQuestionSheet: View {
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                     Spacer()
-                    let submitTitle = problem == nil ? text("ask") : text("retry")
+                    let submitTitle = problemText == nil ? text("ask") : text("retry")
                     Button {
                         submit()
                     } label: {
-                        if asking {
+                        if controller.asking {
                             ProgressView().controlSize(.small)
                                 .frame(width: 16, height: 16)
                         } else {
@@ -435,7 +425,7 @@ struct MacSideQuestionSheet: View {
                     .buttonStyle(.nolaProminent)
                     .controlSize(.small)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!canSubmit)
+                    .disabled(!controller.canSubmit)
                     .accessibilityLabel(submitTitle)
                     .accessibilityIdentifier("chat.sideQuestion.submit")
                 }
@@ -453,13 +443,13 @@ struct MacSideQuestionSheet: View {
             )
             .animation(.easeOut(duration: 0.14), value: focused)
 
-            if let problem {
+            if let problemText {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(MacDesignColor.warning)
                         .padding(.top, 1)
-                    Text(problem)
+                    Text(problemText)
                         .font(.system(size: 13))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -479,7 +469,7 @@ struct MacSideQuestionSheet: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if asking || !answer.isEmpty {
+            if controller.asking || !controller.answer.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         Text(verbatim: "n")
@@ -491,14 +481,14 @@ struct MacSideQuestionSheet: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
                         Spacer()
-                        if !answer.isEmpty && !asking {
+                        if !controller.answer.isEmpty && !controller.asking {
                             Button {
                                 NSPasteboard.general.clearContents()
-                                copied = NSPasteboard.general.setString(answer, forType: .string)
+                                controller.copied = NSPasteboard.general.setString(controller.answer, forType: .string)
                             } label: {
                                 Label(
-                                    copied ? text("copiedAnswer") : text("copyAnswer"),
-                                    systemImage: copied ? "checkmark" : "doc.on.doc"
+                                    controller.copied ? text("copiedAnswer") : text("copyAnswer"),
+                                    systemImage: controller.copied ? "checkmark" : "doc.on.doc"
                                 )
                                 .font(.system(size: 11.5, weight: .medium))
                                 .contentTransition(.symbolEffect(.replace))
@@ -514,12 +504,12 @@ struct MacSideQuestionSheet: View {
 
                     Rectangle().fill(MacDesignColor.hairline).frame(height: 1)
 
-                    if asking {
+                    if controller.asking {
                         MacSideQuestionThinkingSkeleton(label: text("asking"))
                             .transition(.opacity)
                     } else {
                         ScrollView {
-                            MacMarkdownView(markdown: answer, isStreaming: false, animatesAppends: false)
+                            MacMarkdownView(markdown: controller.answer, isStreaming: false, animatesAppends: false)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(14)
                                 .accessibilityIdentifier("chat.sideQuestion.answer")
@@ -537,7 +527,7 @@ struct MacSideQuestionSheet: View {
             }
 
             HStack(spacing: 10) {
-                if promoting {
+                if controller.promoting {
                     ProgressView().controlSize(.small)
                     Text(text("promoting"))
                         .font(.system(size: 12.5))
@@ -545,8 +535,8 @@ struct MacSideQuestionSheet: View {
                         .transition(.opacity)
                 } else {
                     Label(
-                        answer.isEmpty ? text("sidePromoteHint") : text("sideNotSaved"),
-                        systemImage: answer.isEmpty ? "sparkles" : "eye.slash"
+                        controller.answer.isEmpty ? text("sidePromoteHint") : text("sideNotSaved"),
+                        systemImage: controller.answer.isEmpty ? "sparkles" : "eye.slash"
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -555,7 +545,7 @@ struct MacSideQuestionSheet: View {
                     .contentTransition(.opacity)
                 }
                 Spacer(minLength: 8)
-                if !answer.isEmpty && !asking {
+                if !controller.answer.isEmpty && !controller.asking {
                     Button {
                         promoteToConversation()
                     } label: {
@@ -563,7 +553,7 @@ struct MacSideQuestionSheet: View {
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .buttonStyle(.nolaProminent)
-                    .disabled(promoting)
+                    .disabled(!controller.canPromote)
                     .accessibilityIdentifier("chat.sideQuestion.promote")
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
                 }
@@ -573,63 +563,46 @@ struct MacSideQuestionSheet: View {
         .frame(minWidth: 500, idealWidth: 540, maxWidth: 560)
         .foregroundStyle(.primary)
         .background(MacDesignColor.canvas)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: asking)
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: answer.isEmpty)
-        .animation(.easeOut(duration: 0.20), value: problem)
-        .animation(.easeOut(duration: 0.18), value: promoting)
-        .animation(.easeOut(duration: 0.16), value: copied)
-        .task(id: copied) {
-            guard copied else { return }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: controller.asking)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: controller.answer.isEmpty)
+        .animation(.easeOut(duration: 0.20), value: controller.failureKey)
+        .animation(.easeOut(duration: 0.18), value: controller.promoting)
+        .animation(.easeOut(duration: 0.16), value: controller.copied)
+        .task(id: controller.copied) {
+            guard controller.copied else { return }
             try? await Task.sleep(for: .seconds(1.6))
-            copied = false
+            controller.copied = false
         }
         .onAppear {
-            guard !started else { return }
-            started = true
-            prompt = item.prompt
-            if item.prompt.isEmpty { focused = true } else { submit() }
+            controller.start(
+                initial: item.prompt,
+                onNeedsFocus: { focused = true },
+                ask: { try await item.source.ask($0, owner: item.owner, locale: locale.identifier) },
+                mapError: { _, fallback in fallback },
+                onAnswered: item.answered
+            )
         }
-        .onDisappear { request?.cancel() }
+        .onDisappear { controller.cancel() }
     }
 
     private func submit() {
-        let value = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, !asking, !promoting else { return }
-        focused = false
-        asking = true
-        problem = nil
-        copied = false
-        answer = ""
-        request = Task {
-            defer { asking = false }
-            do {
-                let result = try await item.source.ask(value, owner: item.owner, locale: locale.identifier)
-                try Task.checkCancellation()
-                answer = result
-                item.answered?()
-            } catch {
-                if !Task.isCancelled { problem = AppleContinuityText(locale)("answerFailed") }
-            }
-        }
+        controller.submit(
+            ask: { try await item.source.ask($0, owner: item.owner, locale: locale.identifier) },
+            mapError: { _, fallback in fallback },
+            onAnswered: item.answered,
+            onBeforeSubmit: { focused = false }
+        )
     }
 
     private func promoteToConversation() {
-        let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty, !a.isEmpty, !asking, !promoting else { return }
-        promoting = true
-        problem = nil
-        request = Task {
-            defer { promoting = false }
-            do {
-                let promoted = try await item.source.promote(question: q, answer: a, owner: item.owner, locale: locale.identifier)
-                try Task.checkCancellation()
+        controller.promote(
+            run: { try await item.source.promote(question: $0, answer: $1, owner: item.owner, locale: locale.identifier).conversation_id },
+            mapError: { _, fallback in fallback },
+            onSuccess: { conversationID in
                 dismiss()
-                item.onPromoted?(promoted.conversation_id)
-            } catch {
-                if !Task.isCancelled { problem = AppleContinuityText(locale)("promoteFailed") }
+                item.onPromoted?(conversationID)
             }
-        }
+        )
     }
 }
 

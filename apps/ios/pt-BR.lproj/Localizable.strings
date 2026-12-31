@@ -852,6 +852,8 @@
 "model.web_host.scan.choose_another" = "Usar outro código";
 "model.web_host.scan.trust" = "Compare este ID com o exibido no computador. Conecte-se apenas se coincidirem e você confiar nesse computador.";
 "model.web_host.scan.failed" = "Não foi possível conectar. Verifique se ambos os dispositivos estão online. Se o convite expirou ou foi revogado, abra Conexões no Nola no computador, permita que outros dispositivos o controlem e gere um novo código móvel para escanear.";
+"model.web_host.scan.access_failed" = "Não foi possível verificar o acesso. Mantenha o Nola aberto no computador e tente novamente.";
+"model.web_host.scan.models_failed" = "Acesso verificado, mas não foi possível carregar as configurações dos modelos do computador. Tente novamente.";
 "model.web_host.title" = "Conectar ao Nola em um computador";
 "model.web_host.url" = "Link de pareamento ou endereço do computador";
 "model.web_host.token" = "Token de acesso";

@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import { connectionHref } from '../lib/connectionRoutes';
     import { onCoreChange } from '../lib/changes';
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, ApiError } from '../lib/api';
@@ -354,7 +355,7 @@
     </div>
 {/snippet}
 {#snippet pageActions()}
-    <PageAction icon={conceptIcons.computers} href="/connections?section=sharing&target=worker" data-testid="automations-open-device-tasks" label={t($locale, 'verifyRuntime.deviceSetup')} />
+    <PageAction icon={conceptIcons.computers} href={connectionHref('workerPairing')} data-testid="automations-open-device-tasks" label={t($locale, 'verifyRuntime.deviceSetup')} />
     {#if actions.length > 0}<PageAction primary label={t($locale, 'automation.create')} data-testid="automation-create" disabled={busy || creating} onclick={() => openEditor()} />{/if}
 {/snippet}
 <ConfirmationDialog bind:this={confirmation} />

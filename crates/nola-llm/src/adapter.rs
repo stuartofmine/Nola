@@ -828,30 +828,72 @@ impl InlineToolCallStreamFilter {
 
 #[allow(clippy::too_many_arguments)]
 pub fn finalize_response(
-    response_id: Option<String>, response_model: Option<String>, mut content: String,
-    mut reasoning: Option<String>, mut tool_calls: Vec<ModelToolCall>,
-    mut stop_reason: ModelStopReason, usage: TokenUsage, continuation: Option<ProviderContinuation>,
+    response_id: Option<String>, response_model: Option<String>, content: String,
+    reasoning: Option<String>, tool_calls: Vec<ModelToolCall>,
+    stop_reason: ModelStopReason, usage: TokenUsage, continuation: Option<ProviderContinuation>,
 ) -> NormalizedModelResponse {
-    let (without_think, inline_reasoning) = extract_inline_thinking(&content);
-    if let Some(ir) = inline_reasoning {
-        content = without_think;
-        match reasoning.as_mut() {
-            Some(existing) if !existing.is_empty() => { existing.push('\n'); existing.push_str(&ir); }
-            _ => reasoning = Some(ir),
+    ResponseTextMode::Inline.finalize(NormalizedModelResponse {
+        response_id, response_model, content, reasoning, tool_calls, stop_reason, usage, continuation,
+    })
+}
+
+pub(crate) fn is_gpt6(model: &str) -> bool {
+    model == "gpt-6" || model.starts_with("gpt-6-") || model.starts_with("gpt-6.")
+}
+
+pub(crate) fn is_openai_api(endpoint: &url::Url) -> bool {
+    endpoint.host_str().is_some_and(|host| host.trim_end_matches('.') == "api.openai.com")
+}
+
+/// OpenAI sends calls and reasoning separately. Treating examples in its text
+/// as inline control tags can execute a tool the provider never requested.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResponseTextMode {
+    Inline,
+    Structured,
+}
+
+impl ResponseTextMode {
+    pub(crate) fn for_openai(route: &ModelRouteConfig) -> Self {
+        // A relay can carry the same structured GPT-6 stream on another host.
+        if route.protocol == ModelProtocol::SiwcResponses
+            || is_gpt6(&route.model)
+            || url::Url::parse(&route.endpoint).as_ref().is_ok_and(is_openai_api)
+        {
+            Self::Structured
+        } else {
+            // Compatible servers can still use inline thinking and tool formats.
+            Self::Inline
         }
     }
-    if !allows_tool_calls(stop_reason) {
-        tool_calls.clear();
-    } else {
-        if tool_calls.is_empty() {
-            let (cleaned, extracted) = extract_inline_tool_calls(&content);
-            if !extracted.is_empty() { content = cleaned; tool_calls = extracted; }
+
+    pub(crate) fn finalize(self, mut response: NormalizedModelResponse) -> NormalizedModelResponse {
+        let allow_calls = allows_tool_calls(response.stop_reason);
+        if self == Self::Inline {
+            let (text, thought) = extract_inline_thinking(&response.content);
+            if let Some(thought) = thought {
+                response.content = text;
+                let reasoning = response.reasoning.get_or_insert_with(String::new);
+                if !reasoning.is_empty() {
+                    reasoning.push('\n');
+                }
+                reasoning.push_str(&thought);
+            }
+            if allow_calls && response.tool_calls.is_empty() {
+                let (text, calls) = extract_inline_tool_calls(&response.content);
+                if !calls.is_empty() {
+                    response.content = text;
+                    response.tool_calls = calls;
+                }
+            }
         }
-        if !tool_calls.is_empty() { stop_reason = ModelStopReason::ToolCalls; }
-    }
-    NormalizedModelResponse {
-        response_id, response_model, content, reasoning: reasoning.filter(|r| !r.is_empty()),
-        tool_calls, stop_reason, usage, continuation,
+        if !allow_calls {
+            response.tool_calls.clear();
+        } else if !response.tool_calls.is_empty() {
+            response.stop_reason = ModelStopReason::ToolCalls;
+        }
+        response.reasoning = response.reasoning.filter(|r| !r.is_empty());
+        response
     }
 }
 

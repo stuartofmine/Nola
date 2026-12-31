@@ -547,6 +547,7 @@ fn preflight_and_bundle_snapshot(
     sandbox_path: &Path,
     bundle_path: &Path,
     include_dirty_worktree: bool,
+    specs: &[SubtaskDispatchSpec],
 ) -> Result<String, (&'static str, String)> {
     // A bundle includes the entire repository, even when git -C points into
     // a subfolder. Do not widen the project displayed in the confirmation.
@@ -607,6 +608,7 @@ fn preflight_and_bundle_snapshot(
         return Err(("dirty_workspace", "Commit changes or provide an isolated sandbox before verification".into()));
     }
     if porcelain.trim().is_empty() {
+        model::validate_inputs(sandbox_path, &head_oid, specs).map_err(|e| ("spawn_gate_rejected", e))?;
         run_git(sandbox_path, &["bundle", "create", &bundle_str, "HEAD"])
             .map_err(|e| ("git_error", e))?;
         let bundled = run_git(sandbox_path, &["bundle", "list-heads", &bundle_str, "HEAD"])
@@ -641,13 +643,15 @@ fn preflight_and_bundle_snapshot(
         )?
         .trim()
         .to_string();
-        run_git(sandbox_path, &["update-ref", &tmp_ref, &snap_oid])?;
-        run_git(sandbox_path, &["bundle", "create", &bundle_str, &tmp_ref])?;
         Ok(snap_oid)
     })();
-    let _ = run_git(sandbox_path, &["update-ref", "-d", &tmp_ref]);
     let _ = fs::remove_file(&tmp_index);
-    snapshot_result.map_err(|e| ("git_error", e))
+    let snap_oid = snapshot_result.map_err(|e| ("git_error", e))?;
+    model::validate_inputs(sandbox_path, &snap_oid, specs).map_err(|e| ("spawn_gate_rejected", e))?;
+    run_git(sandbox_path, &["update-ref", &tmp_ref, &snap_oid]).map_err(|e| ("git_error", e))?;
+    let bundle = run_git(sandbox_path, &["bundle", "create", &bundle_str, &tmp_ref]);
+    let _ = run_git(sandbox_path, &["update-ref", "-d", &tmp_ref, &snap_oid]);
+    bundle.map(|_| snap_oid).map_err(|e| ("git_error", e))
 }
 
 #[derive(Debug, Clone)]
@@ -695,7 +699,7 @@ fn create_run(
         let online_caps = validated_capabilities(store, &input.specs, &batch)?;
         let cluster = ClusterGateSnapshot {
             current_depth: input.current_depth,
-            max_depth: input.max_depth.max(1),
+            max_depth: input.max_depth,
             remaining_budget_usd: input.remaining_budget_usd,
             online_caps,
         };
@@ -710,7 +714,7 @@ fn create_run(
         .join(format!("epoch-{epoch}.bundle"));
     let needs_git = batch.requires_snapshot(&input.specs);
     let snapshot_oid = if needs_git {
-        preflight_and_bundle_snapshot(&sandbox_path, &bundle_path, sandbox_path != repo_root)?
+        preflight_and_bundle_snapshot(&sandbox_path, &bundle_path, sandbox_path != repo_root, &input.specs)?
     } else { String::new() };
 
     let phase = if input.specs.is_empty() {
@@ -772,12 +776,9 @@ impl VerifySelection<'_> {
 pub(crate) fn dispatch_selected_run(
     store: &Store,
     selection: VerifySelection<'_>,
-    specs: Vec<SubtaskDispatchSpec>,
-    current_depth: u8,
-    max_depth: u8,
-    remaining_budget_usd: f64,
-    lockfile_hash: Option<String>,
+    dispatch: ControlDispatch,
 ) -> Result<(VerifyRunRecord, Vec<VerifyJobRecord>), (&'static str, String)> {
+    let ControlDispatch { specs, current_depth, max_depth, remaining_budget_usd, lockfile_hash } = dispatch;
     let guard = verify_mutation_guard();
     let run = load_run(store, selection.id)?;
     selection.validate(&run)?;
@@ -790,7 +791,7 @@ pub(crate) fn dispatch_selected_run(
     let _sandbox_guard = (run.repo_root != run.sandbox_path).then_some(guard);
     let cluster = ClusterGateSnapshot {
         current_depth,
-        max_depth: max_depth.max(1),
+        max_depth,
         remaining_budget_usd,
         online_caps: validated_capabilities(store, &specs, &batch)?,
     };
@@ -823,7 +824,7 @@ fn dispatch_from_record(
         .join(format!("epoch-{}-{}.bundle", run.epoch, new_id()));
     if batch.requires_snapshot(&specs) {
         run.snapshot_oid = preflight_and_bundle_snapshot(
-            Path::new(&run.sandbox_path), &path, run.sandbox_path != run.repo_root,
+            Path::new(&run.sandbox_path), &path, run.sandbox_path != run.repo_root, &specs,
         )?;
         run.bundle_path = path.to_string_lossy().into_owned();
     } else {
@@ -1550,15 +1551,31 @@ fn records_for_runs<T: serde::de::DeserializeOwned>(
 }
 
 fn sort_jobs(jobs: &mut [VerifyJobRecord]) {
-    jobs.sort_unstable_by(|a, b| a.updated_at_ms.cmp(&b.updated_at_ms).then_with(|| a.job_id.cmp(&b.job_id)));
+    // Lease renewals and completions change updated_at_ms independently.
+    // A live board must keep the same rows in place while workers run.
+    jobs.sort_unstable_by(|a, b| {
+        (a.epoch, a.verify_check_number, &a.subtask_id, &a.job_id)
+            .cmp(&(b.epoch, b.verify_check_number, &b.subtask_id, &b.job_id))
+    });
+}
+
+fn present_jobs(jobs: &mut [VerifyJobRecord], locale: crate::tui::i18n::TuiLocale) {
+    sort_jobs(jobs);
+    for job in jobs {
+        // Only a runner failure uses -1. Keep command output and model replies verbatim.
+        if job.status == "failed" && job.exit_code == Some(-1) {
+            job.summary = crate::reasons::worker_failure(&job.summary, locale);
+        }
+    }
 }
 
 pub fn list_verify_runs_json(store: &Store, conversation_id: Option<&str>) -> Value {
-    try_list_verify_runs_json(store, conversation_id).unwrap_or_else(error_json)
+    try_list_verify_runs_json(store, conversation_id, crate::tui::i18n::TuiLocale::detect())
+        .unwrap_or_else(error_json)
 }
 
 pub(crate) fn try_list_verify_runs_json(
-    store: &Store, conversation_id: Option<&str>,
+    store: &Store, conversation_id: Option<&str>, locale: crate::tui::i18n::TuiLocale,
 ) -> Result<Value, (&'static str, String)> {
     let (mut runs, jobs, approvals) = store.with_read_snapshot(|view| {
         let runs = match conversation_id.map(str::trim) {
@@ -1583,7 +1600,7 @@ pub(crate) fn try_list_verify_runs_json(
     }
     let items: Vec<_> = runs.into_iter().map(|run| {
         let mut jobs = by_run.remove(&run.run_id).unwrap_or_default();
-        sort_jobs(&mut jobs);
+        present_jobs(&mut jobs, locale);
         let approvals = decisions.remove(&run.run_id).unwrap_or_default();
         json!({ "run": run, "jobs": jobs, "approvals": approvals })
     }).collect();
@@ -1591,6 +1608,12 @@ pub(crate) fn try_list_verify_runs_json(
 }
 
 pub fn get_verify_run_snapshot(store: &Store, run_id: &str) -> Result<Value, (&'static str, String)> {
+    verify_run_for_reader(store, run_id, crate::tui::i18n::TuiLocale::detect())
+}
+
+pub(crate) fn verify_run_for_reader(
+    store: &Store, run_id: &str, locale: crate::tui::i18n::TuiLocale,
+) -> Result<Value, (&'static str, String)> {
     let (run, mut jobs, approvals) = store.with_read_snapshot(|view| {
         let Some(run) = view.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, run_id)? else {
             return Ok(None);
@@ -1601,7 +1624,7 @@ pub fn get_verify_run_snapshot(store: &Store, run_id: &str) -> Result<Value, (&'
         Ok(Some((run, jobs, approvals)))
     }).map_err(storage_error)?
         .ok_or_else(|| ("not_found", format!("verify run '{run_id}' not found")))?;
-    sort_jobs(&mut jobs);
+    present_jobs(&mut jobs, locale);
     Ok(json!({ "ok": true, "run": run, "jobs": jobs, "approvals": approvals }))
 }
 
@@ -1733,9 +1756,36 @@ fn list_jobs_for_run(store: &Store, run_id: &str) -> Result<Vec<VerifyJobRecord>
     Ok(jobs)
 }
 
-pub(crate) fn parse_control_specs(body: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'static str, String)> {
-    reject_unresolved_assignment(body)?;
-    parse_dispatch_specs(&body["specs"])
+/// The two control endpoints must use identical admission limits. Defaults
+/// apply only to omitted values, never to malformed or overflowing limits.
+#[derive(Deserialize)]
+pub(crate) struct ControlDispatch {
+    #[serde(skip)]
+    pub specs: Vec<SubtaskDispatchSpec>,
+    #[serde(default)]
+    pub current_depth: u8,
+    #[serde(default = "default_verify_depth")]
+    pub max_depth: u8,
+    #[serde(default = "default_verify_budget")]
+    pub remaining_budget_usd: f64,
+    pub lockfile_hash: Option<String>,
+}
+
+fn default_verify_depth() -> u8 { 1 }
+fn default_verify_budget() -> f64 { DEFAULT_VERIFY_BATCH_BUDGET_USD }
+
+impl ControlDispatch {
+    pub fn parse(body: &Value) -> Result<Self, (&'static str, String)> {
+        reject_unresolved_assignment(body)?;
+        let mut dispatch = Self::deserialize(body).map_err(|e| ("invalid_params", e.to_string()))?;
+        if !dispatch.remaining_budget_usd.is_finite() || dispatch.remaining_budget_usd < 0.0 {
+            return Err(("invalid_params", "remaining_budget_usd".into()));
+        }
+        if let Some(specs) = body.get("specs") {
+            dispatch.specs = parse_dispatch_specs(specs)?;
+        }
+        Ok(dispatch)
+    }
 }
 
 fn reject_unresolved_assignment(value: &Value) -> Result<(), (&'static str, String)> {
@@ -1748,9 +1798,7 @@ fn reject_unresolved_assignment(value: &Value) -> Result<(), (&'static str, Stri
 }
 
 pub fn parse_dispatch_specs(val: &Value) -> Result<Vec<SubtaskDispatchSpec>, (&'static str, String)> {
-    let Some(arr) = val.as_array() else {
-        return Ok(Vec::new());
-    };
+    let arr = val.as_array().ok_or_else(|| ("invalid_params", "specs".to_owned()))?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         reject_unresolved_assignment(item)?;

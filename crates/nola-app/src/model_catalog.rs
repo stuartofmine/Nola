@@ -3,14 +3,17 @@
 //! default execution capability policy shared across all Nola platforms.
 
 use crate::json_args::JsonValueExt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
 
-use nola_types::ModelCapabilities;
+use nola_types::{ModelCapabilities, ModelProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+const DEFAULT_EFFORTS: [&str; 4] = ["none", "low", "medium", "high"];
 
 pub(crate) fn wire_protocol(raw: &str) -> &'static str {
     model_protocol(raw).as_str()
@@ -23,42 +26,43 @@ pub(crate) fn model_protocol(raw: &str) -> nola_types::ModelProtocol {
     nola_types::ModelProtocol::parse(raw).unwrap_or(nola_types::ModelProtocol::OpenAiChat)
 }
 
+// Model declarations arrive from the catalog, the profile editor and probe
+// overrides. Apply aliases and dependent flags in the same order on all paths.
+pub(crate) fn apply_execution_flags(caps: &mut ModelCapabilities, flags: &Value) {
+    caps.tool_calls = flags.bool_any(&["toolCalls", "tool_calls"]).unwrap_or(caps.tool_calls);
+    caps.image_input = flags.bool_any(&["imageInput", "image_input"]).unwrap_or(caps.image_input);
+    caps.image_generation = flags.bool_any(&["imageGeneration", "image_generation"]).unwrap_or(caps.image_generation);
+    caps.video_generation = flags.bool_any(&["videoGeneration", "video_generation"]).unwrap_or(caps.video_generation);
+    caps.native_pdf_input = flags.bool_any(&["nativePdfInput", "native_pdf_input"]).unwrap_or(caps.native_pdf_input);
+    caps.reasoning = flags.bool_any(&["reasoning"]).unwrap_or(caps.reasoning);
+    caps.stream_reasoning = caps.reasoning;
+    caps.sampling_parameters = flags.bool_any(&["samplingParameters", "sampling_parameters"]).unwrap_or(caps.sampling_parameters);
+    caps.sampling_requires_no_reasoning = caps.sampling_parameters && caps.reasoning
+        && flags.bool_any(&["samplingRequiresNoReasoning", "sampling_requires_no_reasoning"]) == Some(true);
+    caps.chat_output_token_field = flags.val_any(&["chatOutputTokenField", "chat_output_token_field"])
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+}
+
 pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &str) -> Value {
-    let inferred = infer_model_capabilities(model_id, None);
-    let Some(obj) = raw.and_then(Value::as_object) else {
-        return json!({
-            "toolCalls": inferred.tool_calls, "imageInput": inferred.image_input,
-            "imageGeneration": inferred.image_generation, "image_generation": inferred.image_generation,
-            "videoGeneration": inferred.video_generation, "video_generation": inferred.video_generation,
-            "reasoning": inferred.reasoning, "samplingParameters": inferred.sampling_parameters,
-            "chatOutputTokenField": "auto"
-        });
-    };
-    let tool_calls = obj.bool_any(&["toolCalls", "tool_calls"]).unwrap_or(inferred.tool_calls);
-    let image_input = obj.bool_any(&["imageInput", "image_input"]).unwrap_or(inferred.image_input);
-    let image_gen = obj.bool_any(&["imageGeneration", "image_generation"]).unwrap_or(inferred.image_generation);
-    let video_gen = obj.bool_any(&["videoGeneration", "video_generation"]).unwrap_or(inferred.video_generation);
-    let reasoning = obj.bool_any(&["reasoning"]).unwrap_or(inferred.reasoning);
-    let sampling = obj.bool_any(&["samplingParameters", "sampling_parameters"]).unwrap_or(inferred.sampling_parameters);
-    let mut out = serde_json::Map::from_iter([
-        ("toolCalls".into(), json!(tool_calls)),
-        ("imageInput".into(), json!(image_input)),
-        ("imageGeneration".into(), json!(image_gen)),
-        ("image_generation".into(), json!(image_gen)),
-        ("videoGeneration".into(), json!(video_gen)),
-        ("video_generation".into(), json!(video_gen)),
-        ("reasoning".into(), json!(reasoning)),
-        ("samplingParameters".into(), json!(sampling)),
-    ]);
-    if obj.bool_any(&["samplingRequiresNoReasoning", "sampling_requires_no_reasoning"]).unwrap_or(false) && sampling && reasoning {
-        out.insert("samplingRequiresNoReasoning".into(), json!(true));
+    let mut caps = infer_model_capabilities(model_id, None);
+    let flags = raw.filter(|v| v.is_object());
+    if let Some(value) = flags { apply_execution_flags(&mut caps, value); }
+    let mut out = json!({
+        "toolCalls": caps.tool_calls, "imageInput": caps.image_input,
+        "imageGeneration": caps.image_generation, "image_generation": caps.image_generation,
+        "videoGeneration": caps.video_generation, "video_generation": caps.video_generation,
+        "reasoning": caps.reasoning, "samplingParameters": caps.sampling_parameters,
+    });
+    if flags.and_then(|v| v.bool_any(&["nativePdfInput", "native_pdf_input"])).is_some() {
+        out["nativePdfInput"] = json!(caps.native_pdf_input);
     }
-    if let Some(field) = obj.str_any(&["chatOutputTokenField", "chat_output_token_field"])
-        .filter(|f| matches!(*f, "auto" | "max_tokens" | "max_completion_tokens"))
-    {
-        out.insert("chatOutputTokenField".into(), json!(field));
+    if caps.sampling_requires_no_reasoning { out["samplingRequiresNoReasoning"] = json!(true); }
+    if let Some(field) = caps.chat_output_token_field {
+        out["chatOutputTokenField"] = json!(field);
+    } else if flags.is_none_or(|v| v.str_any(&["chatOutputTokenField", "chat_output_token_field"]) == Some("auto")) {
+        out["chatOutputTokenField"] = json!("auto");
     }
-    Value::Object(out)
+    out
 }
 
 /// File-declared connections keep only their assessment data in the database.
@@ -160,7 +164,12 @@ impl<'a> ProfileIndex<'a> {
         let raw = self.assessments.get(&(protocol, model)).copied()
             .and_then(|v| v.get("user_override")).filter(|v| v.is_object())
             .or_else(|| entry.get("execution_capabilities"));
-        let execution = normalize_execution_capabilities(raw, model);
+        let mut execution = normalize_execution_capabilities(raw, model);
+        if execution.get("nativePdfInput").is_none() {
+            if let Some(pdf) = catalog_pdf_input(entry) {
+                execution["nativePdfInput"] = json!(pdf);
+            }
+        }
         let reasoning = (execution["reasoning"] == true).then(|| {
             let responses = matches!(protocol, "responses" | "siwc_responses");
             if let Some(budgets) = entry.get("thinking_budgets").filter(|v| v.is_array() && !responses) {
@@ -170,7 +179,7 @@ impl<'a> ProfileIndex<'a> {
                 .filter_map(Value::as_str)
                 .filter(|s| matches!(*s, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
                 .collect();
-            if efforts.is_empty() { efforts = vec!["none", "low", "medium", "high"]; }
+            if efforts.is_empty() { efforts.extend(DEFAULT_EFFORTS); }
             json!({"control": "effort", "efforts": efforts, "responses": responses})
         });
         ProfileCatalog { entry, execution, reasoning }
@@ -322,6 +331,21 @@ fn collect_str_array(val: Option<&Value>, lowercase: bool) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn pdf_modality(value: &str) -> bool {
+    value.eq_ignore_ascii_case("pdf") || value.eq_ignore_ascii_case("application/pdf")
+}
+
+/// An explicit override (including false) wins over the provider's list of inputs.
+fn catalog_pdf_input(entry: &Value) -> Option<bool> {
+    entry["execution_capabilities"].bool_any(&["nativePdfInput", "native_pdf_input"])
+        .or_else(|| entry.arr_any(&["modalities"])?.iter().filter_map(Value::as_str).any(pdf_modality).then_some(true))
+}
+
+pub(crate) fn model_accepts_pdf(endpoint: &str, model: &str, allow_net: bool) -> bool {
+    lookup_for_resolution(endpoint, model, allow_net)
+        .is_some_and(|m| m.pdf_override.unwrap_or_else(|| m.modalities.iter().any(|kind| pdf_modality(kind))))
+}
+
 fn build_execution_capabilities(
     modalities: &[String],
     reasoning_supported: Option<bool>,
@@ -339,7 +363,7 @@ fn build_execution_capabilities(
     let image_input = modalities.is_empty() || modalities.iter().any(|m| m.eq_ignore_ascii_case("image"));
     let img_gen = image_generation.unwrap_or(false);
     let vid_gen = video_generation.unwrap_or(false);
-    json!({
+    let mut capabilities = json!({
         "toolCalls": tool_calls.unwrap_or(true),
         "imageInput": image_input,
         "imageGeneration": img_gen,
@@ -348,7 +372,11 @@ fn build_execution_capabilities(
         "video_generation": vid_gen,
         "reasoning": reasoning_supported.unwrap_or(!reasoning_levels.is_empty()),
         "samplingParameters": sampling_parameters.unwrap_or(false),
-    })
+    });
+    if modalities.iter().any(|kind| pdf_modality(kind)) {
+        capabilities["nativePdfInput"] = json!(true);
+    }
+    capabilities
 }
 
 /// Parse OpenAI / Anthropic / OpenRouter / llama.cpp `/models` JSON into canonical Core catalog entries.
@@ -399,7 +427,8 @@ pub fn parse_provider_models_catalog(raw_json: &[u8], wire_protocol: &str) -> Re
 
         let modalities = collect_str_array(
             entry.pointer("/modalities/input")
-                .or_else(|| entry.get("modalities"))
+                .or_else(|| entry.get("input_modalities"))
+                .or_else(|| entry.get("modalities").filter(|v| v.is_array()))
                 .or_else(|| architecture.and_then(|a| a.get("input_modalities"))),
             false,
         );
@@ -419,7 +448,7 @@ pub fn parse_provider_models_catalog(raw_json: &[u8], wire_protocol: &str) -> Re
             ].iter().find_map(|p| parse_bool(entry.pointer(p))))
             .or(supports_reasoning_param.then_some(true));
         if reasoning_levels.is_empty() && (supports_reasoning_param || reasoning_supported == Some(true)) {
-            reasoning_levels = vec!["none".into(), "low".into(), "medium".into(), "high".into()];
+            reasoning_levels = DEFAULT_EFFORTS.map(str::to_owned).to_vec();
         }
         let sampling_parameters = parse_bool(entry.get("temperature"))
             .or_else(|| (!supported_params.is_empty()).then(|| supported_params.contains(&"temperature")));
@@ -450,10 +479,17 @@ pub fn parse_provider_models_catalog(raw_json: &[u8], wire_protocol: &str) -> Re
                 output_modalities = vec!["image".into()];
             }
         }
-        let exec_caps = build_execution_capabilities(
+        let mut exec_caps = build_execution_capabilities(
             &modalities, reasoning_supported, &reasoning_levels,
             tool_calls, sampling_parameters, image_generation.then_some(true), video_generation.then_some(true),
         );
+        if let Some(pdf) = entry.bool_any(&["nativePdfInput", "native_pdf_input"])
+            .or_else(|| entry["capabilities"].bool_any(&["nativePdfInput", "native_pdf_input"]))
+            .or_else(|| entry["execution_capabilities"].bool_any(&["nativePdfInput", "native_pdf_input"]))
+        {
+            if exec_caps.is_null() { exec_caps = normalize_execution_capabilities(None, id); }
+            exec_caps["nativePdfInput"] = json!(pdf);
+        }
         out.push(json!({
             "model_id": id, "display_name": display_name, "protocol": wire_protocol,
             "context_window": context_window, "output_limit": output_limit,
@@ -517,12 +553,12 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
 
         let mut levels = collect_str_array(m.get("reasoning_levels"), false);
         if supports_reasoning == Some(true) && levels.is_empty() {
-            levels = vec!["none".into(), "low".into(), "medium".into(), "high".into()];
+            levels = DEFAULT_EFFORTS.map(str::to_owned).to_vec();
             m.insert("reasoning_levels".into(), json!(levels));
         }
 
         let existing_caps = m.get("execution_capabilities").and_then(Value::as_object);
-        let new_caps = build_execution_capabilities(
+        let mut new_caps = build_execution_capabilities(
             &modalities,
             merge_opt_bool(existing_caps.and_then(|c| c.get("reasoning")).and_then(Value::as_bool), supports_reasoning),
             &levels,
@@ -531,21 +567,25 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
             existing_caps.and_then(|c| c.get("imageGeneration").or_else(|| c.get("image_generation"))).and_then(Value::as_bool),
             existing_caps.and_then(|c| c.get("videoGeneration").or_else(|| c.get("video_generation"))).and_then(Value::as_bool),
         );
+        if let Some(pdf) = existing_caps.and_then(|c| c.get("nativePdfInput")) {
+            new_caps["nativePdfInput"] = pdf.clone();
+        }
         if !new_caps.is_null() { m.insert("execution_capabilities".into(), new_caps); }
     }
 }
 
+pub(crate) fn remote_endpoint_url(raw: &str) -> Option<url::Url> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()).then_some(url)
+}
+
 /// Core-owned remote model endpoint URL admission & classification shared across all clients.
 pub fn validate_remote_endpoint_url(raw: &str) -> Value {
-    let invalid = || json!({"valid": false, "normalized": Value::Null, "is_loopback": false, "is_lan": false});
     let trimmed = raw.trim();
-    let Ok(parsed) = url::Url::parse(trimmed) else { return invalid() };
-    let valid = matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty())
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.fragment().is_none();
-    if !valid { return invalid(); }
+    if remote_endpoint_url(trimmed).is_none() {
+        return json!({"valid": false, "normalized": Value::Null, "is_loopback": false, "is_lan": false});
+    }
     let normalized = trimmed.trim_end_matches('/').to_string();
     json!({
         "valid": true,
@@ -565,15 +605,13 @@ pub fn discover_provider_models_catalog(
 pub fn discover_provider_models_catalog_with_headers(
     endpoint: &str, wire_protocol: &str, api_key: &str, headers: &BTreeMap<String, String>,
 ) -> Result<Vec<Value>, String> {
-    let validated = validate_remote_endpoint_url(endpoint);
-    if validated["valid"] != true { return Err("invalid remote endpoint URL".into()); }
-    let base = validated["normalized"].as_str().unwrap_or(endpoint).trim_end_matches('/');
-    let (_, mut models) = crate::model_control::discovery::fetch_with_headers(base, wire_protocol, api_key, headers)?;
-    enrich_catalog_with_known_metadata(&mut models, endpoint, true);
-    Ok(models)
+    crate::model_control::discovery::fetch_with_headers(endpoint, wire_protocol, api_key, headers, true)
+        .map(|(_, models)| models)
 }
 
 const MODELS_DEV_API_URL: &str = "https://models.dev/api.json";
+const METADATA_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_REGISTRY_BYTES: u64 = 24 * 1024 * 1024;
 const METADATA_CACHE_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
 const METADATA_NEGATIVE_COOLDOWN_MS: i64 = 5 * 60 * 1_000;
 
@@ -590,6 +628,10 @@ pub struct KnownModelMetadata {
     pub reasoning_levels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modalities: Vec<String>,
+    /// An explicit provider flag is local to this endpoint's live observation.
+    /// Do not copy it into the shared offline registry.
+    #[serde(skip)]
+    pub pdf_override: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -609,13 +651,16 @@ struct RuntimeMetadataCache {
     fetched_at_ms: i64,
     last_failed_fetch_ms: i64,
     loaded_disk: bool,
+    refreshing: bool,
     models: BTreeMap<String, KnownModelMetadata>,
+    observed: VecDeque<(String, HashMap<String, KnownModelMetadata>)>,
 }
 
-static MODEL_METADATA_CACHE: OnceLock<RwLock<RuntimeMetadataCache>> = OnceLock::new();
+static METADATA_READY: Condvar = Condvar::new();
+static MODEL_METADATA_CACHE: LazyLock<Mutex<RuntimeMetadataCache>> = LazyLock::new(Mutex::default);
 
-fn metadata_cache() -> &'static RwLock<RuntimeMetadataCache> {
-    MODEL_METADATA_CACHE.get_or_init(|| RwLock::new(RuntimeMetadataCache::default()))
+fn metadata_cache() -> std::sync::MutexGuard<'static, RuntimeMetadataCache> {
+    MODEL_METADATA_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn provider_priority_rank(provider: &str) -> u8 {
@@ -691,6 +736,7 @@ pub fn parse_models_dev_registry(raw_json: &[u8]) -> Result<BTreeMap<String, Kno
                 reasoning: parse_bool(entry.get("reasoning")),
                 reasoning_levels: Vec::new(),
                 modalities: collect_str_array(entry.pointer("/modalities/input"), true),
+                pdf_override: None,
                 tool_calls: parse_bool(entry.get("tool_call")),
                 sampling_parameters: parse_bool(entry.get("temperature")),
                 image_generation: output_has_image.then_some(true),
@@ -727,6 +773,7 @@ pub fn parse_codex_models_cache(raw_json: &[u8]) -> Result<BTreeMap<String, Know
             reasoning: (!reasoning_levels.is_empty()).then_some(true),
             reasoning_levels,
             modalities: collect_str_array(entry.get("input_modalities"), true),
+            pdf_override: None,
             tool_calls: Some(true),
             sampling_parameters: None,
             image_generation: is_image_generation_model_id(slug).then_some(true),
@@ -738,8 +785,40 @@ pub fn parse_codex_models_cache(raw_json: &[u8]) -> Result<BTreeMap<String, Know
     Ok(out)
 }
 
+// Embedded clients (notably Android) can start without a writable HOME.
+// Only the public provider registry is persisted. Endpoint observations stay in memory.
+static EMBEDDED_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn bind_embedded_cache(directory: &std::path::Path) {
+    if directory.is_absolute() && (cfg!(target_os = "android") || !crate::config::default_home_dir().is_absolute()) {
+        let _ = EMBEDDED_CACHE_DIR.set(directory.join("cache"));
+    }
+}
+
 fn registry_cache_path() -> PathBuf {
-    crate::config::default_home_dir().join("cache").join("model_metadata_registry.json")
+    EMBEDDED_CACHE_DIR.get().cloned().unwrap_or_else(|| crate::config::default_home_dir().join("cache"))
+        .join("model_metadata_registry.json")
+}
+
+fn read_cache(path: PathBuf, max: u64) -> Option<Vec<u8>> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > max { return None; }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path).ok()?.take(max + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
+}
+
+fn persist_registry(registry: PersistedMetadataRegistry) -> std::io::Result<()> {
+    let path = registry_cache_path();
+    let dir = path.parent().expect("cache file has a directory");
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut writer = std::io::BufWriter::new(tmp.as_file_mut());
+    serde_json::to_writer(&mut writer, &registry)?;
+    writer.flush()?;
+    drop(writer);
+    tmp.persist(path)?;
+    Ok(())
 }
 
 fn codex_models_cache_path() -> Option<PathBuf> {
@@ -750,21 +829,18 @@ fn codex_models_cache_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn merge_metadata(existing: &mut KnownModelMetadata, overlay: KnownModelMetadata) {
-    if existing.context_window.is_none() { existing.context_window = overlay.context_window; }
-    if existing.output_limit.is_none() { existing.output_limit = overlay.output_limit; }
-    if overlay.reasoning.is_some() { existing.reasoning = overlay.reasoning; }
-    if !overlay.reasoning_levels.is_empty() { existing.reasoning_levels = overlay.reasoning_levels; }
-    if !overlay.modalities.is_empty() { existing.modalities = overlay.modalities; }
-    if existing.tool_calls.is_none() { existing.tool_calls = overlay.tool_calls; }
-    if existing.sampling_parameters.is_none() { existing.sampling_parameters = overlay.sampling_parameters; }
-    if existing.image_generation.is_none() { existing.image_generation = overlay.image_generation; }
-}
-
-fn merge_metadata_entries(dest: &mut BTreeMap<String, KnownModelMetadata>, entries: BTreeMap<String, KnownModelMetadata>) {
-    for (k, v) in entries {
-        dest.entry(k).and_modify(|existing| merge_metadata(existing, v.clone())).or_insert(v);
-    }
+// Explicit endpoint metadata wins over the registry. Codex supplies effort
+// levels and modalities but only fills gaps in registry limits and flags.
+fn merge_metadata(model: &mut KnownModelMetadata, overlay: KnownModelMetadata, from_endpoint: bool) {
+    if from_endpoint { model.pdf_override = overlay.pdf_override; }
+    if from_endpoint || model.context_window.is_none() { model.context_window = overlay.context_window.or(model.context_window); }
+    if from_endpoint || model.output_limit.is_none() { model.output_limit = overlay.output_limit.or(model.output_limit); }
+    if from_endpoint || model.tool_calls.is_none() { model.tool_calls = overlay.tool_calls.or(model.tool_calls); }
+    if from_endpoint || model.sampling_parameters.is_none() { model.sampling_parameters = overlay.sampling_parameters.or(model.sampling_parameters); }
+    if from_endpoint || model.image_generation.is_none() { model.image_generation = overlay.image_generation.or(model.image_generation); }
+    model.reasoning = overlay.reasoning.or(model.reasoning);
+    if !overlay.reasoning_levels.is_empty() { model.reasoning_levels = overlay.reasoning_levels; }
+    if !overlay.modalities.is_empty() { model.modalities = overlay.modalities; }
 }
 
 fn metadata_network_allowed() -> bool {
@@ -772,67 +848,79 @@ fn metadata_network_allowed() -> bool {
     !cfg!(test) && !env_true("NOLA_OFFLINE") && !env_true("NOLA_DISABLE_MODELS_DEV")
 }
 
-fn fetch_models_dev_registry_live(timeout_secs: u64) -> Option<BTreeMap<String, KnownModelMetadata>> {
+fn fetch_models_dev_registry_live() -> Option<BTreeMap<String, KnownModelMetadata>> {
     let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(timeout_secs.min(3)))
-        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(METADATA_TIMEOUT)
         .user_agent("Nola/2.0").build().ok()?;
-    let resp = client.get(MODELS_DEV_API_URL).send().ok()?;
-    if !resp.status().is_success() { return None; }
-    let bytes = resp.bytes().ok()?;
-    (bytes.len() <= 24 * 1024 * 1024).then(|| parse_models_dev_registry(&bytes).ok()).flatten()
+    // Limit both the transfer and the decoded body. Keep compression local to
+    // this public registry so API clients and streaming transports are unaffected.
+    let resp = client.get(MODELS_DEV_API_URL).header(reqwest::header::ACCEPT_ENCODING, "gzip").send().ok()?;
+    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > MAX_REGISTRY_BYTES) { return None; }
+    let compressed = resp.headers().get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    let mut body = resp.take(MAX_REGISTRY_BYTES + 1);
+    let mut bytes = Vec::new();
+    if compressed {
+        flate2::read::GzDecoder::new(body).take(MAX_REGISTRY_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    } else {
+        body.read_to_end(&mut bytes).ok()?;
+    }
+    if bytes.len() as u64 > MAX_REGISTRY_BYTES { return None; }
+    parse_models_dev_registry(&bytes).ok()
 }
 
 fn overlay_codex_cache(models: &mut BTreeMap<String, KnownModelMetadata>) {
-    let Some(bytes) = codex_models_cache_path().and_then(|p| std::fs::read(&p).ok()) else { return };
-    if bytes.len() <= 16 * 1024 * 1024 {
-        if let Ok(codex_entries) = parse_codex_models_cache(&bytes) {
-            merge_metadata_entries(models, codex_entries);
+    let Some(bytes) = codex_models_cache_path().and_then(|p| read_cache(p, 16 * 1024 * 1024)) else { return };
+    if let Ok(codex_entries) = parse_codex_models_cache(&bytes) {
+        for (id, meta) in codex_entries {
+            merge_metadata(models.entry(id).or_default(), meta, false);
         }
     }
 }
 
-fn ensure_metadata_cache_loaded(allow_network_refresh: bool, timeout_secs: u64) {
+pub(crate) fn ensure_metadata_cache_loaded(allow_network_refresh: bool) {
     let now = nola_types::now_ms();
-    let needs_refresh = {
-        let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut guard = metadata_cache();
         if !guard.loaded_disk {
             guard.loaded_disk = true;
-            if let Ok(bytes) = std::fs::read(registry_cache_path()) {
+            if let Some(bytes) = read_cache(registry_cache_path(), MAX_REGISTRY_BYTES) {
                 if let Ok(persisted) = serde_json::from_slice::<PersistedMetadataRegistry>(&bytes) {
                     guard.fetched_at_ms = persisted.fetched_at_ms;
-                    merge_metadata_entries(&mut guard.models, persisted.models);
+                    guard.models = persisted.models;
                 }
             }
             overlay_codex_cache(&mut guard.models);
         }
         let stale = guard.fetched_at_ms <= 0 || now.saturating_sub(guard.fetched_at_ms) >= METADATA_CACHE_TTL_MS;
         let in_cooldown = guard.last_failed_fetch_ms > 0 && now.saturating_sub(guard.last_failed_fetch_ms) < METADATA_NEGATIVE_COOLDOWN_MS;
-        allow_network_refresh && metadata_network_allowed() && stale && !in_cooldown
-    };
-    if !needs_refresh { return; }
-
-    static REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-    if REFRESH_IN_FLIGHT.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return;
+        if !allow_network_refresh || !stale || in_cooldown || guard.refreshing || !metadata_network_allowed() { return; }
+        guard.refreshing = true;
     }
+    // Dropped even when the OS fails to create a refresh thread.
+    struct Refresh;
+    impl Drop for Refresh {
+        fn drop(&mut self) {
+            metadata_cache().refreshing = false;
+            METADATA_READY.notify_all();
+        }
+    }
+    let refresh = Refresh;
     let _ = std::thread::Builder::new().name("nola-model-catalog-refresh".into()).spawn(move || {
-        struct Guard;
-        impl Drop for Guard { fn drop(&mut self) { REFRESH_IN_FLIGHT.store(false, Ordering::Release); } }
-        let _guard = Guard;
-        if let Some(mut fetched) = fetch_models_dev_registry_live(timeout_secs) {
-            let cache_path = registry_cache_path();
-            if let Some(parent) = cache_path.parent() { let _ = std::fs::create_dir_all(parent); }
-            if let Ok(serialized) = serde_json::to_vec(&PersistedMetadataRegistry { fetched_at_ms: now, models: fetched.clone() }) {
-                let tmp = cache_path.with_extension("json.tmp");
-                if std::fs::write(&tmp, &serialized).is_ok() { let _ = std::fs::rename(&tmp, &cache_path); }
+        let _refresh = refresh;
+        if let Some(models) = fetch_models_dev_registry_live().filter(|m| !m.is_empty()) {
+            let mut available = models.clone();
+            overlay_codex_cache(&mut available);
+            {
+                let mut guard = metadata_cache();
+                guard.fetched_at_ms = now;
+                guard.models = available;
             }
-            overlay_codex_cache(&mut fetched);
-            let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
-            guard.fetched_at_ms = now;
-            merge_metadata_entries(&mut guard.models, fetched);
+            METADATA_READY.notify_all();
+            let _ = persist_registry(PersistedMetadataRegistry { fetched_at_ms: now, models });
         } else {
-            metadata_cache().write().unwrap_or_else(|e| e.into_inner()).last_failed_fetch_ms = now;
+            metadata_cache().last_failed_fetch_ms = now;
         }
     });
 }
@@ -867,8 +955,15 @@ pub fn lookup_metadata_in_map(
 pub fn lookup_known_model_metadata(
     endpoint: &str, model_id: &str, allow_network_refresh: bool,
 ) -> Option<KnownModelMetadata> {
-    ensure_metadata_cache_loaded(allow_network_refresh, 3);
-    lookup_metadata_in_map(&metadata_cache().read().unwrap_or_else(|e| e.into_inner()).models, endpoint, model_id)
+    ensure_metadata_cache_loaded(allow_network_refresh);
+    let cache = metadata_cache();
+    let mut known = lookup_metadata_in_map(&cache.models, endpoint, model_id);
+    if let Some(observed) = cache.observed.iter().find(|(url, _)| url == endpoint.trim_end_matches('/'))
+        .and_then(|(_, rows)| rows.get(model_id))
+    {
+        merge_metadata(known.get_or_insert_with(Default::default), observed.clone(), true);
+    }
+    known
 }
 
 fn lookup_for_resolution(endpoint: &str, model_id: &str, allow_network_refresh: bool) -> Option<KnownModelMetadata> {
@@ -901,6 +996,13 @@ pub fn resolve_sampling_parameters_capability(
     lookup_for_resolution(endpoint, model_id, allow_network_refresh)
         .and_then(|m| m.sampling_parameters)
         .unwrap_or(has_explicit_sampling_value)
+}
+
+// A registry advertising both temperature and reasoning does not guarantee
+// that they work together. Only infer this restriction for registry defaults.
+// A provider declaration or a saved user override owns its own policy.
+pub(crate) fn conditional_sampling_default(protocol: ModelProtocol, reasoning: bool, sampling: bool) -> bool {
+    reasoning && sampling && matches!(protocol, ModelProtocol::OpenAiChat | ModelProtocol::OpenAiResponses | ModelProtocol::SiwcResponses)
 }
 
 /// Resolve whether reasoning (and its supported effort levels) should be enabled on a route.
@@ -940,9 +1042,9 @@ pub fn resolve_model_output_limit(
 }
 
 pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {
-    if entries.is_empty() { return; }
-    let provider_prefix = infer_provider_from_endpoint(endpoint);
-    let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
+    // A custom server's model ID is not a registry alias. Replace its previous
+    // observations and never apply its declarations to a different server.
+    let mut observed = HashMap::new();
     for entry in entries {
         let Some(model_id) = entry.str_non_empty(&["model_id", "id"]) else { continue };
         let exec_caps = entry.get("execution_capabilities");
@@ -955,20 +1057,19 @@ pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {
             reasoning,
             reasoning_levels,
             modalities: collect_str_array(entry.get("modalities"), true),
+            pdf_override: exec_caps.and_then(|v| v.bool_any(&["nativePdfInput", "native_pdf_input"])),
             tool_calls: exec_caps.and_then(|c| parse_bool(c.get("toolCalls"))),
             sampling_parameters: exec_caps.and_then(|c| parse_bool(c.get("samplingParameters"))),
             image_generation: exec_caps.and_then(|c| parse_bool(c.get("imageGeneration").or_else(|| c.get("image_generation")))),
         };
-        let id_lower = model_id.to_ascii_lowercase();
-        let bare = id_lower.rsplit_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| id_lower.clone());
-        let mut keys = vec![id_lower.clone()];
-        if let Some(prov) = provider_prefix { keys.push(format!("{prov}/{id_lower}")); }
-        if bare != id_lower { keys.push(bare); }
-        for key in keys {
-            guard.models.entry(key)
-                .and_modify(|existing| merge_metadata(existing, meta.clone()))
-                .or_insert_with(|| meta.clone());
-        }
+        if meta != KnownModelMetadata::default() { observed.insert(model_id.to_owned(), meta); }
+    }
+    let url = endpoint.trim_end_matches('/');
+    let mut cache = metadata_cache();
+    cache.observed.retain(|(key, _)| key != url);
+    if !observed.is_empty() {
+        cache.observed.push_front((url.to_owned(), observed));
+        cache.observed.truncate(8);
     }
 }
 
@@ -993,10 +1094,21 @@ pub fn enrich_catalog_entries_from_map(
                 obj.insert("reasoning_levels".into(), json!(meta.reasoning_levels));
             }
             if obj.get("execution_capabilities").is_none_or(Value::is_null) {
-                let caps = build_execution_capabilities(
-                    &meta.modalities, meta.reasoning, &meta.reasoning_levels,
+                let mut caps = build_execution_capabilities(
+                    &collect_str_array(obj.get("modalities"), true), meta.reasoning, &meta.reasoning_levels,
                     meta.tool_calls, meta.sampling_parameters, meta.image_generation, None,
                 );
+                let protocol = model_protocol(obj.str_or(&["protocol"], ""));
+                if caps["reasoning"] == true && obj.arr_any(&["reasoning_levels"]).is_none_or(Vec::is_empty) {
+                    obj.insert("reasoning_levels".into(), json!(DEFAULT_EFFORTS));
+                }
+                if conditional_sampling_default(protocol, caps["reasoning"] == true, caps["samplingParameters"] == true) {
+                    if obj.arr_any(&["reasoning_levels"]).is_some_and(|levels| levels.iter().any(|level| level == "none")) {
+                        caps["samplingRequiresNoReasoning"] = json!(true);
+                    } else {
+                        caps["samplingParameters"] = json!(false);
+                    }
+                }
                 if !caps.is_null() { obj.insert("execution_capabilities".into(), caps); }
             }
         }
@@ -1009,6 +1121,13 @@ pub fn enrich_catalog_entries_from_map(
                 "samplingParameters": inferred.sampling_parameters,
             }));
         }
+        // Some discovery replies provide partial execution flags and leave
+        // the input list to the registry. Never overwrite an explicit false.
+        if let Some(pdf) = catalog_pdf_input(entry) {
+            if let Some(flags) = entry.get_mut("execution_capabilities").and_then(Value::as_object_mut) {
+                flags.insert("nativePdfInput".into(), json!(pdf));
+            }
+        }
     }
 }
 
@@ -1016,8 +1135,18 @@ pub fn enrich_catalog_entries_from_map(
 pub fn enrich_catalog_with_known_metadata(
     models: &mut [Value], endpoint: &str, allow_network_refresh: bool,
 ) {
-    ensure_metadata_cache_loaded(allow_network_refresh, 6);
-    enrich_catalog_entries_from_map(models, endpoint, &metadata_cache().read().unwrap_or_else(|e| e.into_inner()).models);
+    ensure_metadata_cache_loaded(allow_network_refresh);
+    let mut cache = metadata_cache();
+    // A short independent timer used to let the first save persist placeholder
+    // limits on phones. Join the in-flight refresh within its network budget.
+    // Chat, cached lookups, offline discovery and complete catalogs never wait.
+    if allow_network_refresh && cache.refreshing && cache.fetched_at_ms == 0
+        && models.iter().any(|m| m["execution_capabilities"].is_null() || m["context_window"].is_null() || m["output_limit"].is_null())
+    {
+        cache = METADATA_READY.wait_timeout_while(cache, METADATA_TIMEOUT,
+            |c| c.refreshing && c.fetched_at_ms == 0).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    enrich_catalog_entries_from_map(models, endpoint, &cache.models);
 }
 
 /// Core-owned canonical error classification.

@@ -211,6 +211,7 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
             .map_err(|e| format!("invalid UTF-8 database path: {e}"))?;
         let db_path = PathBuf::from(path_str);
         let store = Store::open(&db_path).map_err(|e| format!("failed to open store: {e}"))?;
+        if let Some(directory) = db_path.parent() { crate::model_catalog::bind_embedded_cache(directory); }
         let vault_path = crate::config::default_vault_path(&db_path);
         crate::config::bind_store_vault_path(&store, &vault_path)
             .map_err(|e| format!("failed to bind store vault path: {e}"))?;
@@ -1273,6 +1274,11 @@ ffi_json_fn!(nola_core_model_catalog_discover_json, |req| {
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_validate_remote_endpoint_url_json(url_ptr: *const u8, url_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| to_owned_c_string(crate::model_catalog::validate_remote_endpoint_url(unsafe { parse_utf8_slice(url_ptr, url_len) }).to_string()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_parse_connection_input_json(raw_ptr: *const u8, raw_len: usize) -> *mut c_char {
+    ffi_catch_cstr(|| to_owned_c_string(crate::relay::parse_connection_input(unsafe { parse_utf8_slice(raw_ptr, raw_len) }).to_string()))
 }
 
 ffi_json_fn!(nola_core_context_budget_json, |req| {

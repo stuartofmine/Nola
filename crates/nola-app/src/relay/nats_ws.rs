@@ -200,6 +200,8 @@ pub enum NatsEvent {
 
 pub struct NatsWsClient {
     stream: WsTransport,
+    ws_frame: Vec<u8>,
+    ws_fragments: Option<Vec<u8>>,
     nats_buf: Vec<u8>,
     next_sid: u64,
 }
@@ -354,6 +356,8 @@ impl NatsWsClient {
 
         let mut client = Self {
             stream,
+            ws_frame: Vec::with_capacity(4096),
+            ws_fragments: None,
             nats_buf: Vec::with_capacity(4096),
             next_sid: 1,
         };
@@ -517,90 +521,97 @@ impl NatsWsClient {
             .map_err(|e| format!("ws send failed: {e}"))
     }
 
-    /// Reads one complete WebSocket message into `self.nats_buf`.
-    /// Returns `Ok(false)` on read timeout.
-    fn pump_one_ws_frame(&mut self) -> Result<bool, String> {
-        let mut assembled = Vec::new();
-        let mut started = false;
-        loop {
-            let mut hdr = [0u8; 2];
-            match self.stream.read_exact(&mut hdr) {
-                Ok(()) => {}
-                Err(e)
-                    if !started
-                        && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
-                {
-                    return Ok(false);
-                }
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Err("ws_closed".into());
-                }
-                Err(e) => return Err(format!("ws read header failed: {e}")),
+    // The socket timeout is a polling interval, not a frame deadline. Unlike
+    // read_exact, read_to_end keeps every byte read before a timeout. Limit the
+    // reader to the current field so a new poll can resume at any byte boundary.
+    fn read_ws_through(&mut self, end: usize) -> Result<bool, String> {
+        if self.ws_frame.len() >= end {
+            return Ok(true);
+        }
+        let remaining = end - self.ws_frame.len();
+        let mut field = (&mut self.stream).take(remaining as u64);
+        match field.read_to_end(&mut self.ws_frame) {
+            Ok(n) if n == remaining => Ok(true),
+            Ok(_) => Err("ws_closed".into()),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                Ok(false)
             }
-            let (fin, opcode, masked) = ((hdr[0] & 0x80) != 0, hdr[0] & 0x0F, (hdr[1] & 0x80) != 0);
-            let len = match (hdr[1] & 0x7F) as u64 {
-                126 => {
-                    let mut ext = [0u8; 2];
-                    self.stream
-                        .read_exact(&mut ext)
-                        .map_err(|e| format!("ws read len16: {e}"))?;
-                    u16::from_be_bytes(ext) as u64
-                }
-                127 => {
-                    let mut ext = [0u8; 8];
-                    self.stream
-                        .read_exact(&mut ext)
-                        .map_err(|e| format!("ws read len64: {e}"))?;
-                    u64::from_be_bytes(ext)
-                }
-                n => n,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err("ws_closed".into()),
+            Err(e) => Err(format!("ws read failed: {e}")),
+        }
+    }
+
+    /// Expose only complete WebSocket messages to the NATS parser, even when a
+    /// poll ends between continuation frames or an intervening ping/pong.
+    fn pump_one_ws_frame(&mut self) -> Result<bool, String> {
+        loop {
+            if !self.read_ws_through(2)? {
+                return Ok(false);
+            }
+            let fin = self.ws_frame[0] & 0x80 != 0;
+            let opcode = self.ws_frame[0] & 0x0f;
+            let masked = self.ws_frame[1] & 0x80 != 0;
+            let len_tag = self.ws_frame[1] & 0x7f;
+            let len_end = match len_tag {
+                126 => 4,
+                127 => 10,
+                _ => 2,
+            };
+            let header = len_end + if masked { 4 } else { 0 };
+            if !self.read_ws_through(header)? {
+                return Ok(false);
+            }
+            let len = match len_tag {
+                126 => u16::from_be_bytes(self.ws_frame[2..4].try_into().unwrap()) as u64,
+                127 => u64::from_be_bytes(self.ws_frame[2..10].try_into().unwrap()),
+                n => u64::from(n),
             };
             if len > MAX_WS_PAYLOAD_BYTES as u64 {
                 return Err(format!("ws frame exceeds limit: {len}"));
             }
-            let mut mask = [0u8; 4];
-            if masked {
-                self.stream
-                    .read_exact(&mut mask)
-                    .map_err(|e| format!("ws read mask: {e}"))?;
+            if opcode >= 0x8 && (!fin || len > 125) {
+                return Err("invalid ws control frame".into());
             }
-            let mut payload = vec![0u8; len as usize];
-            if len > 0 {
-                self.stream
-                    .read_exact(&mut payload)
-                    .map_err(|e| format!("ws read payload: {e}"))?;
-                if masked {
-                    for (i, b) in payload.iter_mut().enumerate() {
-                        *b ^= mask[i % 4];
-                    }
+            if !self.read_ws_through(header + len as usize)? {
+                return Ok(false);
+            }
+            let (head, payload) = self.ws_frame.split_at_mut(header);
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= head[len_end + i % 4];
                 }
             }
             match opcode {
                 0x8 => return Err("ws_closed".into()),
                 0x9 => {
-                    self.send_ws_frame(0xA, &payload)?;
-                    if !started {
-                        continue;
-                    }
+                    let pong = payload.to_vec();
+                    self.send_ws_frame(0xA, &pong)?;
                 }
-                0xA => {
-                    if !started {
-                        continue;
-                    }
-                }
-                0x0 | 0x1 | 0x2 => {
-                    started = true;
-                    assembled.extend_from_slice(&payload);
-                    if assembled.len() > MAX_WS_PAYLOAD_BYTES {
-                        return Err("ws fragmented message exceeds limit".into());
+                0xA => {}
+                0x0 if self.ws_fragments.is_none() => return Err("unexpected ws continuation".into()),
+                0x1 | 0x2 if self.ws_fragments.is_some() => return Err("missing ws continuation".into()),
+                0x0..=0x2 => {
+                    if fin && self.ws_fragments.is_none() {
+                        self.nats_buf.extend_from_slice(payload);
+                    } else {
+                        let parts = self.ws_fragments.get_or_insert_with(Vec::new);
+                        if parts.len() + payload.len() > MAX_WS_PAYLOAD_BYTES {
+                            return Err("ws fragmented message exceeds limit".into());
+                        }
+                        parts.extend_from_slice(payload);
+                        if fin {
+                            self.nats_buf.append(parts);
+                            self.ws_fragments = None;
+                        }
                     }
                     if fin {
-                        self.nats_buf.extend_from_slice(&assembled);
+                        self.ws_frame.clear();
                         return Ok(true);
                     }
                 }
-                _ => {}
+                _ => return Err("unsupported ws opcode".into()),
             }
+            self.ws_frame.clear();
         }
     }
 }

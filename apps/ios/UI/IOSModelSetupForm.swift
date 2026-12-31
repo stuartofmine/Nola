@@ -19,6 +19,11 @@ struct IOSModelSetupDraft {
     var name = ""
     var wire = "chat_completions"
     var savedModel: ModelInfo?
+    // A collapsed form can be released and rebuilt before the user saves.
+    // Keep the exact Core entries with the ID, including their limits and capabilities.
+    var discoveredModels: [AppleModelCatalogDiscovery.Model] = []
+    var saving = false
+    var error: String?
 
     var hasChanges: Bool {
         !endpoint.isEmpty || !secret.isEmpty || !modelID.isEmpty || !name.isEmpty
@@ -37,6 +42,51 @@ private extension ModelWireProtocol {
     }
 }
 
+/// Choosing a catalog entry only changes the draft. The parent commits it on Save and use.
+private struct IOSModelCatalogList: View {
+    let models: [AppleModelCatalogDiscovery.Model]
+    let selectedID: String
+    let choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? models : models.filter {
+            $0.id.localizedCaseInsensitiveContains(query) || $0.displayName.localizedCaseInsensitiveContains(query)
+        }
+        List(matches, id: \.id) { model in
+            let selected = selectedID == model.id
+            Button {
+                choose(model.id)
+                dismiss()
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: model.displayName).foregroundStyle(DesignTokens.contentColor)
+                        if model.displayName != model.id {
+                            Text(verbatim: model.id).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("model.catalog.option.\(model.id)")
+        }
+        .listStyle(.plain)
+        .overlay { if matches.isEmpty { ContentUnavailableView.search(text: query) } }
+        .navigationTitle("model.picker.title")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "model.picker.search")
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+    }
+}
+
 struct IOSModelSetupForm: View {
     let service: IOSModelConnectionService
     @Binding var draft: IOSModelSetupDraft
@@ -47,9 +97,8 @@ struct IOSModelSetupForm: View {
     @State private var showsAdvanced = false
     @State private var showSecret = false
     @State private var clearedDraftKey = false
-    @State private var error: String?
-    @State private var busy = false
-    @State private var discoveredModels: [AppleModelCatalogDiscovery.Model] = []
+    private var busy: Bool { draft.saving }
+    @State private var choosingModel = false
     @State private var discoveryTask: Task<Void, Never>?
     @State private var discovering = false
     @State private var discoveryAttempt: UUID?
@@ -134,11 +183,11 @@ struct IOSModelSetupForm: View {
     private func clearSuggestedModel() {
         if draft.modelFromList { draft.modelID = "" }
         cancelDiscovery()
-        discoveredModels = []
+        draft.discoveredModels = []
     }
 
     private func applyPreset(_ preset: AppleModelProviderPreset) {
-        error = nil
+        draft.error = nil
         let previous = selectedPreset
         // Keep the whole form scrollable while the user reviews a preset.
         focusedField = nil
@@ -251,43 +300,21 @@ struct IOSModelSetupForm: View {
                     }
                 }
 
-                if !discoveredModels.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(String.localizedStringWithFormat(String(localized: "model.setup.found_count"), Int64(discoveredModels.count)))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(discoveredModels, id: \.id) { item in
-                                    let isPicked = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == item.id
-                                    Button {
-                                        draft.pickModel(item.id)
-                                    } label: {
-                                        Text(item.displayName)
-                                            .font(.footnote.weight(isPicked ? .semibold : .medium))
-                                            .foregroundStyle(isPicked ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 34)
-                                            .background(
-                                                isPicked
-                                                    ? (colorScheme == .dark ? Color.white.opacity(0.15) : DesignTokens.surfaceColor)
-                                                    : (colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.rowFillColor),
-                                                in: Capsule()
-                                            )
-                                            .overlay(
-                                                Capsule().strokeBorder(
-                                                    isPicked ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
-                                                    lineWidth: isPicked ? 1.2 : 0.75
-                                                )
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
+                if !draft.discoveredModels.isEmpty {
+                    Button {
+                        focusedField = nil
+                        choosingModel = true
+                    } label: {
+                        HStack {
+                            Text(String.localizedStringWithFormat(String(localized: "model.setup.found_count"), Int64(draft.discoveredModels.count)))
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(.footnote)
                         }
-                        .accessibilityIdentifier("model.setup.discovered")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
+                    .disabled(discovering || busy || draft.savedModel != nil)
+                    .accessibilityIdentifier("model.setup.discovered")
                 } else if let suggested = selectedPreset?.suggestedModels, !suggested.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(String(localized: "model.setup.suggestions"))
@@ -319,6 +346,7 @@ struct IOSModelSetupForm: View {
                                             )
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(busy || draft.savedModel != nil)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -364,13 +392,13 @@ struct IOSModelSetupForm: View {
                     .frame(minHeight: 44)
             }
             .disclosureGroupStyle(NolaRowDisclosureStyle(toggleIdentifier: "model.setup.advanced"))
-            if let error {
+            if let error = draft.error {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(error).font(.callout).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled).accessibilityIdentifier("model.setup.error")
                     if draft.savedModel != nil {
                         Button {
                             draft.savedModel = nil
-                            self.error = nil
+                            draft.error = nil
                         } label: {
                             Text(NSLocalizedString("model.setup.start_over_edit", value: "Start Over / Edit", comment: "Reset locked setup form after save error"))
                                 .font(.footnote.weight(.medium))
@@ -395,7 +423,16 @@ struct IOSModelSetupForm: View {
             .accessibilityIdentifier("model.setup.save")
         }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
-        .onChange(of: discoveryRoute) { _, _ in cancelDiscovery(); discoveredModels = [] }
+        .navigationDestination(isPresented: $choosingModel) {
+            IOSModelCatalogList(models: draft.discoveredModels, selectedID: draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                draft.pickModel($0)
+            }
+        }
+        .onChange(of: discoveryRoute) { _, _ in
+            cancelDiscovery()
+            choosingModel = false
+            draft.discoveredModels = []
+        }
         .task(id: presetAttempt) {
             guard presets.isEmpty else { return }
             presetLoadFailed = false
@@ -431,11 +468,11 @@ struct IOSModelSetupForm: View {
         guard let url = URLComponents(string: address), let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme), url.host != nil, url.user == nil,
               url.password == nil, url.query == nil, url.fragment == nil else {
-            error = IOSModelConnectionInputError.invalidEndpoint.localizedDescription
+            draft.error = IOSModelConnectionInputError.invalidEndpoint.localizedDescription
             return
         }
         let route = discoveryRoute, token = UUID()
-        error = nil; discovering = true; discoveryAttempt = token
+        draft.error = nil; discovering = true; discoveryAttempt = token
         discoveryTask = Task { @MainActor in
             defer {
                 if discoveryAttempt == token { discovering = false; discoveryTask = nil; discoveryAttempt = nil }
@@ -443,12 +480,15 @@ struct IOSModelSetupForm: View {
             do {
                 let result = try await service.discover(endpoint: address, wireProtocol: route[2], secret: route[1], name: route[3])
                 guard !Task.isCancelled, discoveryAttempt == token, discoveryRoute == route else { return }
-                discoveredModels = result
-                if !result.isEmpty { clearedDraftKey = false }
-                if result.isEmpty { error = NSLocalizedString("model.setup.discovery_empty", value: "No models were returned. You can enter a model ID manually.", comment: "Empty discovery") }
+                draft.discoveredModels = result
+                if !result.isEmpty {
+                    clearedDraftKey = false
+                    choosingModel = true
+                }
+                if result.isEmpty { draft.error = NSLocalizedString("model.setup.discovery_empty", value: "No models were returned. You can enter a model ID manually.", comment: "Empty discovery") }
             } catch {
                 guard !Task.isCancelled, discoveryAttempt == token, discoveryRoute == route else { return }
-                self.error = error.localizedDescription + " " + NSLocalizedString("model.setup.discovery_manual", value: "You can still enter the model ID manually and save.", comment: "Manual configuration after discovery failure")
+                draft.error = error.localizedDescription + " " + NSLocalizedString("model.setup.discovery_manual", value: "You can still enter the model ID manually and save.", comment: "Manual configuration after discovery failure")
             }
         }
     }
@@ -457,7 +497,7 @@ struct IOSModelSetupForm: View {
         guard !saveDisabled else { return }
         cancelDiscovery()
         focusedField = nil
-        busy = true; error = nil
+        draft.saving = true; draft.error = nil
         let service = self.service
         let savedModel = draft.savedModel
         let name = draft.name
@@ -466,9 +506,9 @@ struct IOSModelSetupForm: View {
         let secret = draft.secret
         let modelID = draft.modelID
         let trimmedModelID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchedDiscovered = discoveredModels.first { $0.id == trimmedModelID }
+        let matchedDiscovered = draft.discoveredModels.first { $0.id == trimmedModelID }
         Task { @MainActor in
-            defer { busy = false }
+            defer { draft.saving = false }
             await Task.yield()
             do {
                 // If setting the default was rejected, retry that exact saved model instead
@@ -501,10 +541,9 @@ struct IOSModelSetupForm: View {
                     draft.savedModel = configured
                 }
                 try ModelSelectionManager.commitSelectedModel(model, using: service.application)
-                draft.secret = ""
                 draft = IOSModelSetupDraft()
                 onSaved(model)
-            } catch { self.error = error.localizedDescription }
+            } catch { draft.error = error.localizedDescription }
         }
     }
 }
@@ -722,6 +761,7 @@ struct IOSModelProtocolEditor: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .disabled(saving || refreshing)
                 .accessibilityIdentifier("model.protocol.selection")
             } footer: {
                 Text(NSLocalizedString("model.protocol.guidance", value: "For tools with reasoning, choose Responses if your service supports it. Some Chat Completions models require reasoning to be disabled explicitly.", comment: "API protocol compatibility guidance"))
@@ -737,12 +777,18 @@ struct IOSModelProtocolEditor: View {
                         }
                     }.disabled(saving || refreshing)
                     if !options.isEmpty {
-                        Picker(NSLocalizedString("model.setup.discovered", comment: ""), selection: $selectedID) {
-                            Text(model.effectiveUpstreamModelId).tag("")
-                            ForEach(options.filter { $0.id != model.effectiveUpstreamModelId }, id: \.id) {
-                                Text($0.displayName).tag($0.id)
+                        let current = model.effectiveUpstreamModelId
+                        NavigationLink {
+                            let entries = options.contains(where: { $0.id == current })
+                                ? options : [.init(id: current)] + options
+                            IOSModelCatalogList(models: entries, selectedID: selectedID.isEmpty ? current : selectedID) {
+                                selectedID = $0 == current ? "" : $0
                             }
-                        }.disabled(saving || refreshing)
+                        } label: {
+                            LabeledContent("model.setup.discovered", value: selectedID.isEmpty ? current : selectedID)
+                        }
+                        .disabled(saving || refreshing)
+                        .accessibilityIdentifier("model.protocol.discovered")
                     }
                 }
             }
@@ -775,6 +821,7 @@ struct IOSModelProtocolEditor: View {
         .task { if refreshOnOpen && options.isEmpty { await refreshCatalog() } }
         .nolaGroupedSurface()
         .navigationTitle(NSLocalizedString("model.connections.protocol", comment: "Protocol"))
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
+        .interactiveDismissDisabled(saving)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() }.disabled(saving) } }
     }
 }

@@ -592,6 +592,7 @@ struct AppleExpertResendEditor: View {
             MacComposerTextEditor(text: textBinding, conversationID: draft.sourceMessageID, focused: $focus,
                 onPasteAttachments: { false }, onDropAttachments: { _ in false }, onSubmit: onSubmit, submitsReturn: false,
                 mentionCommand: handle, mentionEditor: hooks, editorAccessibilityIdentifier: "mac-message-edit-text")
+                .focused($focus)
             #elseif os(iOS)
             ChatPasteAwareEditor(text: textBinding, isEditable: true, focus: $focus,
                 onPasteFiles: { _ in }, onPasteFailure: { _ in }, minimumHeight: 180, mentionsVisible: query != nil,

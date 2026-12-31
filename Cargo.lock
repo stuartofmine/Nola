@@ -1993,6 +1993,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rpassword",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

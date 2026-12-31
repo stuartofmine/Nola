@@ -1,6 +1,6 @@
 import { findExternalAgent } from './externalAgents';
 import { isRelayTransportActive } from './relayTransport';
-import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
+import { conversationResourceUrl, parseConversationResource, MAX_CHAT_FILE_BYTES } from './chatResources';
 import { get } from 'svelte/store';
 import { t, locale } from './i18n';
 import { dispatchSummary, type DispatchSummary } from './dispatch';
@@ -195,6 +195,7 @@ export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
 export interface V2Attachment {
     id?: string;
     name: string;
+    byteCount?: number;
     mimeType: string;
     text?: string;
     dataUrl?: string;
@@ -228,10 +229,12 @@ export function parseV2Attachments(raw: unknown): V2Attachment[] {
     return mapObjList(raw, obj => {
         const id = pickStr(obj, 'resourceId', 'resource_id', 'id', 'artifact_id', 'attachment_id'), path = pickStr(obj, 'path'), uri = pickStr(obj, 'uri');
         const url = sanitizeAttachmentUrl(pickStr(obj, 'url')), dataUrl = sanitizeAttachmentDataUrl(pickStr(obj, 'dataUrl', 'data_url'));
+        const byteCount = firstNum(obj.byteCount, obj.sizeBytes, obj.size_bytes);
         const text = typeof obj.text === 'string' ? obj.text : undefined;
         return {
             name: pickStr(obj, 'name', 'filename', 'title') ?? 'attachment',
             mimeType: pickStr(obj, 'mimeType', 'mime_type') ?? 'application/octet-stream',
+            ...(byteCount !== undefined && byteCount > 0 ? { byteCount } : {}),
             ...(id ? { id } : {}), ...(text !== undefined ? { text } : {}), ...(dataUrl ? { dataUrl } : {}),
             ...(path ? { path } : {}), ...(url ? { url } : {}), ...(uri ? { uri } : {}),
         };
@@ -862,8 +865,8 @@ interface PdfPlan {
 export async function parseV2Attachment(
     payload: { filename: string; mimeType: string; dataBase64: string; operation?: 'merge_pdf_pages' },
     signal?: AbortSignal,
-): Promise<{ status?: string; text: string; extracted: boolean; truncated: boolean; ocrPages: number[]; pdfPlan?: PdfPlan }> {
-    const res = await postJson<{ status?: string; text?: string; content?: string; extracted?: boolean; truncated?: boolean; ocr_pages?: number[]; pdf_plan?: PdfPlan }>(
+): Promise<{ format?: string; status?: string; text: string; extracted: boolean; truncated: boolean; ocrPages: number[]; pdfPlan?: PdfPlan }> {
+    const res = await postJson<{ format?: string; status?: string; text?: string; content?: string; extracted?: boolean; truncated?: boolean; ocr_pages?: number[]; pdf_plan?: PdfPlan }>(
         '/api/attachments/parse',
         { filename: payload.filename, mimeType: payload.mimeType, dataBase64: payload.dataBase64, operation: payload.operation },
         signal,
@@ -873,6 +876,7 @@ export async function parseV2Attachment(
         ? res.ocr_pages.filter(page => Number.isInteger(page) && page > 0 && page <= MAX_PDF_ATTACHMENT_PAGES)
         : [];
     return {
+        format: typeof res.format === 'string' ? res.format : undefined,
         status: typeof res.status === 'string' ? res.status : undefined,
         text,
         extracted: res.extracted !== false && text.trim().length > 0,
@@ -1357,7 +1361,7 @@ export async function listV2ConversationArtifacts(conversationId: string, signal
                 artifact.mimeType = type;
                 artifact.downloadUrl = url;
                 if (type === 'application/pdf') {
-                    if (resource.byteCount > MAX_PDF_BYTES || file) artifact.resourceUnavailable = true;
+                    if (resource.byteCount > MAX_CHAT_FILE_BYTES || file) artifact.resourceUnavailable = true;
                     else artifact.pdfUrl = url;
                 } else if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)) {
                     artifact.imageUrl = url;

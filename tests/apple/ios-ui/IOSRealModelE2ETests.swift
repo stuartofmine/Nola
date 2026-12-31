@@ -898,12 +898,15 @@ final class IOSRealModelE2ETests: XCTestCase {
     }
 
     private func openManualHostForm(in app: XCUIApplication) {
-        let manual = app.buttons["model.web_host.manual"].firstMatch
-        XCTAssertTrue(manual.waitForExistence(timeout: 8))
         let address = app.textFields["model.web_host.url_field"].firstMatch
-        XCTAssertFalse(address.exists)
-        for _ in 0..<3 where !manual.isHittable { app.swipeUp() }
-        manual.tap()
+        if !address.waitForExistence(timeout: 5) {
+            let manual = app.buttons["model.web_host.manual"].firstMatch
+            if manual.waitForExistence(timeout: 4) {
+                for _ in 0..<3 where !manual.isHittable { app.swipeUp() }
+                manual.tap()
+            }
+        }
+        for _ in 0..<3 where !address.isHittable { app.swipeUp() }
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         XCTAssertTrue(app.secureTextFields["model.web_host.token_field"].firstMatch.waitForExistence(timeout: 5))
     }
@@ -921,7 +924,10 @@ final class IOSRealModelE2ETests: XCTestCase {
         let back = app.buttons["model.host.add_close"].firstMatch
         XCTAssertTrue(back.isHittable)
         XCTAssertEqual(back.label, "返回已配对的电脑")
-        XCTAssertTrue(app.buttons["model.host.add_direct"].firstMatch.isHittable)
+        // Peer-level LAN direct card is expanded immediately without an extra click.
+        let address = app.textFields["model.web_host.url_field"].firstMatch
+        for _ in 0..<3 where !address.isHittable { app.swipeUp() }
+        XCTAssertTrue(address.waitForExistence(timeout: 5) && address.isHittable)
     }
 
     @MainActor
@@ -1007,7 +1013,6 @@ final class IOSRealModelE2ETests: XCTestCase {
             // Existing pairings can survive a previous interrupted test. Add
             // the isolated host without editing or removing a saved address.
             openAdditionalPairingMethods(in: app)
-            app.buttons["model.host.add_direct"].firstMatch.tap()
             let field = app.textFields["model.web_host.url_field"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 5) && field.isHittable)
         } else {
@@ -1108,9 +1113,9 @@ final class IOSRealModelE2ETests: XCTestCase {
             let guide = app.staticTexts["model.web_host.first_steps"].firstMatch
             XCTAssertTrue(guide.waitForExistence(timeout: 6))
             XCTAssertTrue(guide.label.contains("控制本机") && guide.label.contains("二维码"))
-            XCTAssertTrue(app.buttons["model.web_host.manual"].firstMatch.waitForExistence(timeout: 5))
-            XCTAssertFalse(address.exists)
-            XCTAssertFalse(connect.exists)
+            // Peer-level LAN direct fields are visible by default alongside relay QR pairing.
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            XCTAssertTrue(connect.waitForExistence(timeout: 5))
         }
         func verifyConnection() {
             let failure = app.descendants(matching: .any)["model.web_host.validation_error"].firstMatch
@@ -1209,7 +1214,6 @@ final class IOSRealModelE2ETests: XCTestCase {
             waitForSockets("reconnected")
             let add = app.buttons["model.host.add_host"].firstMatch
             openAdditionalPairingMethods(in: app)
-            app.buttons["model.host.add_direct"].firstMatch.tap()
             XCTAssertTrue(address.waitForExistence(timeout: 5) && address.isHittable)
             let origin = "http://127.0.0.1:\(port)"
             address.typeText(origin)
@@ -2990,11 +2994,6 @@ final class IOSRealModelE2ETests: XCTestCase {
             pasteSecret(config.apiKey, into: keyField, in: app)
         }
 
-        let modelField = app.textFields["model.setup.modelID"]
-        XCTAssertTrue(modelField.waitForExistence(timeout: 5))
-        modelField.tap()
-        modelField.typeText(config.model + "\n")
-
         if config.wire == "responses" {
             let advanced = app.buttons["Advanced settings"].firstMatch
             for _ in 0..<5 where !advanced.isHittable { app.swipeUp() }
@@ -3005,6 +3004,47 @@ final class IOSRealModelE2ETests: XCTestCase {
             XCTAssertTrue(picker.isHittable)
             picker.tap()
             app.buttons["Responses"].firstMatch.tap()
+        }
+        let modelField = app.textFields["model.setup.modelID"]
+        XCTAssertTrue(modelField.waitForExistence(timeout: 5))
+        if ProcessInfo.processInfo.environment["NOLA_REAL_LLM_DISCOVER"] == "1" {
+            let discover = app.buttons["model.setup.discover"]
+            for _ in 0..<5 where !discover.isHittable { app.swipeDown() }
+            XCTAssertTrue(discover.isHittable)
+            discover.tap()
+            let search = app.searchFields.firstMatch
+            let option = app.buttons["model.catalog.option.\(config.model)"]
+            for attempt in 0..<2 {
+                if attempt == 1 {
+                    // Closing and rebuilding the form must retain the discovered entry,
+                    // without requesting the catalog a second time.
+                    let toggle = app.buttons["model.connection.add"]
+                    for _ in 0..<5 where !toggle.isHittable { app.swipeDown() }
+                    XCTAssertTrue(toggle.isHittable)
+                    toggle.tap()
+                    XCTAssertTrue(endpointField.waitForNonExistence(timeout: 5))
+                    openAPIProviderEditor(in: app)
+                    let available = app.buttons["model.setup.discovered"]
+                    XCTAssertTrue(available.waitForExistence(timeout: 5))
+                    for _ in 0..<5 where !available.isHittable { app.swipeUp() }
+                    XCTAssertEqual(modelField.value as? String, config.model)
+                    saveEvidenceScreenshot("ios-catalog-draft-restored.png")
+                    available.tap()
+                }
+                XCTAssertTrue(search.waitForExistence(timeout: 20), "The catalog should open on discovery and on demand")
+                search.tap()
+                search.typeText(config.model)
+                XCTAssertTrue(option.waitForExistence(timeout: 5))
+                XCTAssertEqual(option.isSelected, attempt == 1)
+                saveEvidenceScreenshot("ios-catalog-\(attempt).png")
+                option.tap()
+                XCTAssertTrue(search.waitForNonExistence(timeout: 5), "Selecting a model must return to the editor")
+                XCTAssertEqual(modelField.value as? String, config.model)
+            }
+            saveEvidenceScreenshot("ios-catalog-return.png")
+        } else {
+            modelField.tap()
+            modelField.typeText(config.model + "\n")
         }
         let saveButton = app.buttons["model.setup.save"]
         for _ in 0..<5 where !saveButton.isHittable { app.swipeUp() }
@@ -3017,7 +3057,55 @@ final class IOSRealModelE2ETests: XCTestCase {
             XCTFail(error.exists ? error.label : "Configured real model did not confirm save")
             return
         }
+        XCTAssertTrue(endpointField.waitForNonExistence(timeout: 5), "Save and use must close the endpoint editor")
         saveEvidenceScreenshot("ios-01-models.png")
+
+        if let alternate = ProcessInfo.processInfo.environment["NOLA_REAL_LLM_ALTERNATE_MODEL"],
+           !alternate.isEmpty, alternate != config.model {
+            // Configure a second catalog entry on this endpoint, then use the original
+            // before sending any messages. Both success paths should end the edit.
+            func reveal(_ button: XCUIElement) {
+                for _ in 0..<4 where !button.exists || !button.isHittable { app.swipeUp() }
+                XCTAssertTrue(button.exists && button.isHittable)
+            }
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'model.row.'"))
+            let original = rows.firstMatch
+            reveal(original)
+            let id = String(original.identifier.dropFirst("model.row.".count))
+            original.tap()
+            let actions = app.buttons["model.actions." + id]
+            reveal(actions)
+            actions.tap()
+            let refresh = app.buttons["model.refresh." + id]
+            XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+            refresh.tap()
+            let choose = app.buttons["model.protocol.discovered"]
+            XCTAssertTrue(choose.waitForExistence(timeout: 25))
+            choose.tap()
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            search.tap()
+            search.typeText(alternate)
+            let option = app.buttons["model.catalog.option." + alternate]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+            let apply = app.buttons["model.protocol.save"]
+            XCTAssertTrue(apply.isEnabled)
+            saveEvidenceScreenshot("ios-catalog-existing.png")
+            apply.tap()
+            XCTAssertTrue(apply.waitForNonExistence(timeout: 12))
+            XCTAssertTrue(actions.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(rows.count, 2)
+            let originalRow = app.buttons["model.row." + id]
+            reveal(originalRow)
+            originalRow.tap()
+            let use = app.buttons["model.use." + id]
+            reveal(use)
+            use.tap()
+            XCTAssertTrue(actions.waitForNonExistence(timeout: 5))
+            saveEvidenceScreenshot("ios-catalog-used.png")
+        }
 
         if let sourceURL = config.sampleSourceURL {
             tapRootTab("information", in: app)
@@ -3299,7 +3387,10 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertFalse(assistantText(containing: "OK_IOS_REAL_MODEL").exists)
         XCTAssertFalse(assistantText(containing: "OK_IOS_AFTER_STOP").exists)
         XCTAssertEqual(editButtons.count, 1)
-        XCTAssertEqual(conversationTitle.label, originalHeader, "Editing the first turn must preserve the existing conversation title")
+        // The first visible question owns the automatic title. Its replacement
+        // must be visible after relaunch, without leaking the superseded text.
+        XCTAssertTrue(conversationTitle.label.contains("OK_IOS_EDITED_ROOT"), conversationTitle.label)
+        XCTAssertFalse(conversationTitle.label.contains("1+1"), conversationTitle.label)
         saveEvidenceScreenshot("ios-edited-root-relaunched.png")
 
         // Return to conversation list before traversing tabs

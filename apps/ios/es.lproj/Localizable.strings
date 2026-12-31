@@ -945,6 +945,8 @@
 "model.web_host.scan.choose_another" = "Usar otro código";
 "model.web_host.scan.trust" = "Compara este ID con el que aparece en el ordenador. Conecta solo si coinciden y confías en ese ordenador.";
 "model.web_host.scan.failed" = "No se pudo conectar. Comprueba la red en ambos dispositivos. Si la invitación ha caducado o se ha anulado, abre «Conexiones» en Nola en el ordenador, permite que otros dispositivos lo controlen y genera un nuevo QR para escanear.";
+"model.web_host.scan.access_failed" = "No se pudo verificar el acceso. Deja Nola abierta en el ordenador e inténtalo de nuevo.";
+"model.web_host.scan.models_failed" = "Se verificó el acceso, pero no se pudieron cargar los ajustes de los modelos del ordenador. Inténtalo de nuevo.";
 "model.web_host.title" = "Conectar con Nola en un ordenador";
 "chat.permission.hybrid.run_format" = "Ejecutar %@ en este dispositivo";
 "chat.tool_activity.running_format" = "%d en ejecución";

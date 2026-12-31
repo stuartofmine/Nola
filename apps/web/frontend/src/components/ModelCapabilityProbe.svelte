@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { importExecutionCapabilities } from '../lib/modelProfiles';
     import { protocolTitle } from '../lib/modelEndpoints';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -14,17 +15,8 @@
     const credentialBinding = $derived(snapshot.probe_credential_bindings?.[model.protocol]);
     const verified = $derived(assessment?.evidence?.text_generation === true &&
         assessment.evidence.account_revision === accountRevision && assessment.evidence.credential_binding === credentialBinding);
-    const defaults: ExecutionCapabilities = {toolCalls:true,imageInput:true,imageGeneration:false,videoGeneration:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'};
-    let override = $state({...defaults});
-    $effect(() => {
-        const saved = assessment?.user_override as (ExecutionCapabilities & { image_generation?: boolean; video_generation?: boolean }) | null | undefined;
-        override = {
-            ...defaults,
-            ...saved,
-            imageGeneration: saved?.imageGeneration ?? saved?.image_generation ?? defaults.imageGeneration,
-            videoGeneration: saved?.videoGeneration ?? saved?.video_generation ?? defaults.videoGeneration,
-        };
-    });
+    let override = $state(importExecutionCapabilities());
+    $effect(() => { override = importExecutionCapabilities(assessment?.user_override); });
     $effect(() => {
         if ((!override.reasoning || !override.samplingParameters) && override.samplingRequiresNoReasoning) {
             override.samplingRequiresNoReasoning = false;

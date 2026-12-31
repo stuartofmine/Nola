@@ -14,7 +14,7 @@ export interface ConversationPdfResource extends ConversationResource {
 }
 
 const sha256 = /^[0-9a-f]{64}$/i;
-export const MAX_PDF_BYTES = 8 * 1024 * 1024;
+export const MAX_CHAT_FILE_BYTES = 20 * 1024 * 1024;
 
 export function conversationResourcesUrl(conversationId: string): string {
     return `${conversationUrl(conversationId)}/resources`;

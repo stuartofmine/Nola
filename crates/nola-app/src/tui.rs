@@ -52,12 +52,12 @@ use nola_modules::{
 };
 use nola_store::{Store, Vault};
 use nola_tools::{
-    extract_document_text_from_bytes, SandboxMode, ToolContext, ToolRegistry,
+    binary_docs, SandboxMode, ToolContext, ToolRegistry,
 };
 use nola_types::commands::{find_slash_command, slash_commands, SlashCommand, TERMINAL};
 use nola_types::{
     new_id, now_ms, sha256_hex, ExpertPeer, GoalStatus,
-    HistoryMessage, HostCapabilities, MediaAttachment,
+    HistoryMessage, HostCapabilities,
     ModelProtocol, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionProfile,
     Session, StructuredModelRequest, TokenUsage, ToolModelPayload,
     reveal::reveal_step,
@@ -664,13 +664,6 @@ fn fit_screen_rows(
     ScreenRows { header, viewport: viewport_min + left, overlay, status, attach, composer }
 }
 
-fn is_generic_session_title(title: &str) -> bool {
-    let t = title.trim();
-    if t.is_empty() || matches!(t, "New Conversation" | "新对话" | "新對話") { return true; }
-    let lower = t.trim_end_matches(['!', '！', '.', '。', '?', '？', '~', '～']).to_ascii_lowercase();
-    matches!(lower.as_str(), "hi" | "hello" | "hey" | "yo" | "test" | "ping" | "你好" | "您好" | "哈喽" | "在吗" | "在嗎" | "测试" | "測試" | "こんにちは" | "안녕")
-}
-
 fn layout_multiline_composer(buffer: &str, cursor: usize, avail: usize, max_visible_rows: usize) -> ComposerLayout {
     let (width, max_rows, clamped_cursor) = (avail.max(4), max_visible_rows.max(1), cursor.min(buffer.len()));
     let (mut all_lines, mut abs_row, mut abs_col, mut placed, mut logical_start) = (Vec::new(), 0, 0, false, 0);
@@ -1053,26 +1046,16 @@ fn sniff_image_mime(filename: &str, bytes: &[u8]) -> Option<&'static str> {
 }
 
 #[derive(Debug, Clone)]
-enum AttachmentKind {
-    Image(MediaAttachment),
-    Document { filename: String, text: String },
-}
-
-#[derive(Debug, Clone)]
 struct PendingAttachment {
     display_name: String,
-    kind: AttachmentKind,
+    file: Value,
 }
 
 impl PendingAttachment {
     fn from_image(filename: String, mime: &str, bytes: &[u8]) -> Self {
-        let display_name = format!("{filename} ({mime}, {} KB)", bytes.len().div_ceil(1024));
         Self {
-            display_name,
-            kind: AttachmentKind::Image(MediaAttachment {
-                mime_type: mime.to_string(), filename, bytes_base64: encode_base64(bytes),
-                sha256: sha256_hex(bytes), raw_bytes_len: bytes.len(),
-            }),
+            display_name: format!("{filename} ({mime}, {} KB)", bytes.len().div_ceil(1024)),
+            file: json!({"name": filename, "mimeType": mime, "dataBase64": encode_base64(bytes)}),
         }
     }
 }
@@ -1098,12 +1081,19 @@ fn load_file_attachment(workspace: &Path, raw_path: &str) -> Result<PendingAttac
     if let Some(mime) = sniff_image_mime(&filename, &bytes) {
         return Ok(PendingAttachment::from_image(filename, mime, &bytes));
     }
-    let extracted = extract_document_text_from_bytes(&filename, "", &bytes).ok_or_else(|| {
-        format!("unsupported binary file '{filename}' (supported: PNG/JPEG/GIF/WEBP images, UTF-8 text, PDF, DOCX, XLSX)")
-    })?;
+    let parsed = binary_docs::parse_document(&filename, "", &bytes);
+    let pdf = parsed.format == "pdf";
+    if parsed.text.trim().is_empty() && !(pdf && !parsed.ocr_pages.is_empty()) {
+        return Err(format!("unsupported binary file '{filename}' (supported: PNG/JPEG/GIF/WEBP images, UTF-8 text, PDF, DOCX, XLSX, PPTX)"));
+    }
+    let mut file = json!({"name": filename, "text": parsed.text});
+    if pdf || binary_docs::supports_office_images(&filename, "") {
+        file["mimeType"] = json!(binary_docs::attachment_mime(&filename, "", &bytes));
+        file["dataBase64"] = Value::String(encode_base64(&bytes));
+    }
     Ok(PendingAttachment {
-        display_name: format!("{filename} ({} chars)", extracted.chars().count()),
-        kind: AttachmentKind::Document { filename, text: extracted },
+        display_name: format!("{filename} ({} KB)", bytes.len().div_ceil(1024)),
+        file,
     })
 }
 
@@ -1864,7 +1854,7 @@ impl TuiApp {
     }
 
     fn refresh_cached_runtime_state(&mut self) -> bool {
-        self.sync_workspace_from_store();
+        let session_changed = self.sync_session_from_store();
         let next_plan = is_plan_mode(&self.store, &self.session_id);
         let next_subagents = self.subagents.list_for_parent(&self.session_id);
         let next_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
@@ -1881,7 +1871,7 @@ impl TuiApp {
         self.cached_todos = next_todos;
         self.cached_bg_jobs_count = next_bg;
         self.last_runtime_sync = Instant::now();
-        self.refresh_dispatched() || changed
+        self.refresh_dispatched() || changed || session_changed
     }
 
     fn upsert_subagent_snapshot(&mut self, snap: SubagentTaskSnapshot) {
@@ -2409,15 +2399,17 @@ impl TuiApp {
         None
     }
 
-    fn sync_workspace_from_store(&mut self) {
-        if let Ok(Some(sess)) = self.store.get_session(&self.session_id) {
-            let persisted = PathBuf::from(&sess.workspace_root);
-            if persisted.is_dir() && persisted != self.workspace {
-                self.workspace = persisted.clone();
-                self.ctx.workspace_root = persisted;
-                self.reload_base_policy(self.permission_profile, self.cached_plan_mode);
-            }
-        }
+    fn sync_session_from_store(&mut self) -> bool {
+        let Ok(Some(sess)) = self.store.get_session(&self.session_id) else { return false };
+        let title = Some(sess.title).filter(|text| !text.trim().is_empty());
+        let changed = title != self.session_title;
+        self.session_title = title;
+        let persisted = PathBuf::from(sess.workspace_root);
+        if persisted == self.workspace || !persisted.is_dir() { return changed; }
+        self.workspace = persisted.clone();
+        self.ctx.workspace_root = persisted;
+        self.reload_base_policy(self.permission_profile, self.cached_plan_mode);
+        true
     }
 
     fn start_turn(&mut self, raw_prompt: String) { self.submit_turn(raw_prompt, None); }
@@ -2478,7 +2470,7 @@ impl TuiApp {
             let Some(r) = self.route_for_send() else { return };
             r
         };
-        self.sync_workspace_from_store();
+        self.sync_session_from_store();
         let turn_policy = match crate::turn_context::resolve_session_turn_policy(
             &self.store, &self.cfg, &self.session_id, None, Some(self.permission_profile), None,
         ) {
@@ -2529,7 +2521,7 @@ impl TuiApp {
             }
         } else { None };
         if let Some((from, latest)) = edit {
-            match crate::daemon::host_run::replace_question(&self.store, &self.session_id, from, latest, json!({"content": raw_prompt})) {
+            match crate::daemon::host_run::commit_question(&self.store, &self.session_id, Some((from, latest)), json!({"content": raw_prompt})) {
                 Ok(true) => {
                     self.cancel_message_edit();
                     self.clear_transcript();
@@ -2564,41 +2556,27 @@ impl TuiApp {
         } else { Vec::new() };
         all_attachments.extend(inline_atts);
 
-        let mut input = crate::turn_attachments::TurnAttachments::default();
-        let (mut media_attachments, mut attached_labels) = (Vec::new(), Vec::new());
-        if agent.is_some() {
-            // An external agent opens pictures from a file.
-            let pictures: Vec<Value> = all_attachments.iter().filter_map(|att| match &att.kind {
-                AttachmentKind::Image(m) => Some(json!({"name": m.filename, "mime_type": m.mime_type, "data_base64": m.bytes_base64})),
-                AttachmentKind::Document { .. } => None,
-            }).collect();
-            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true, &|_| false);
-            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, &|_| false, true);
-        }
-        for att in all_attachments {
-            attached_labels.push(att.display_name.clone());
-            match att.kind {
-                AttachmentKind::Image(m) => if agent.is_none() { media_attachments.push(m) },
-                AttachmentKind::Document { filename, text } => input.add_document(&filename, text),
+        let (attached_labels, mut files): (Vec<_>, Vec<_>) = all_attachments.into_iter()
+            .map(|att| (att.display_name, att.file))
+            .unzip();
+        let input = if agent.is_some() {
+            match crate::turn_attachments::TurnAttachments::in_workspace(&self.workspace, &mut files, None) {
+                Ok(input) => input,
+                Err(reason) => {
+                    self.pending_attachments.extend(attached_labels.into_iter().zip(files)
+                        .map(|(display_name, file)| PendingAttachment { display_name, file }));
+                    return self.push_error(crate::reasons::explain(reason, self.locale));
+                }
             }
-        }
+        } else {
+            crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, Some(&route), true)
+        };
+        drop(files);
 
         let user_header = if attached_labels.is_empty() { "you".into() } else { format!("you [{}]", attached_labels.join(", ")) };
         self.pending_subagent_wakeup = false;
         if show_user_bubble {
             self.push_entry(TranscriptKind::User, user_header, raw_prompt.clone());
-            if self.session_title.as_deref().is_none_or(is_generic_session_title) {
-                if let Some(first_line) = raw_prompt.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                    let next_title = truncate_with_ellipsis(first_line, 48);
-                    self.session_title = Some(next_title.clone());
-                    if let Ok(Some(mut sess)) = self.store.get_session(&self.session_id) {
-                        if is_generic_session_title(&sess.title) && !is_generic_session_title(&next_title) {
-                            sess.title = next_title;
-                            let _ = self.store.upsert_session(&sess);
-                        }
-                    }
-                }
-            }
         }
 
         if let Ok(mut sid) = self.active_turn_session_id.lock() { *sid = self.session_id.clone(); }
@@ -2653,7 +2631,7 @@ impl TuiApp {
 
         self.ctx.locale = self.locale.code();
         let mut ctx = self.ctx.clone();
-        let final_prompt = input.render(&raw_prompt, (agent.is_none() && self.registry.get("read_file").is_some()).then_some(&mut ctx));
+        let (final_prompt, media_attachments) = input.finish(&raw_prompt, (agent.is_none() && self.registry.get("read_file").is_some()).then_some(&mut ctx));
         let rt_conv_id = self.session_id.clone();
         rt.begin_turn(&rt_conv_id, nola_types::new_id(), run_cfg.route.model.clone(), Arc::clone(&self.cancel));
 
@@ -2840,6 +2818,7 @@ impl TuiApp {
             }
         }
         if self.auto_follow { self.scroll_offset = 0; }
+        self.sync_session_from_store();
         self.drain_next_queued_turn(completed, cancelled);
         if !self.running && !cancelled {
             self.notify_user(self.session_title.as_deref().unwrap_or(if completed { "✓" } else { "!" }));
@@ -3036,7 +3015,8 @@ impl TuiApp {
         if cancelled { return; }
         let name = format!("$ {}", truncate_with_ellipsis(command.lines().next().unwrap_or_default(), 40));
         self.pending_attachments.push(PendingAttachment {
-            display_name: name, kind: AttachmentKind::Document { filename: "command-output.txt".into(), text: format!("$ {command}\n{output}") },
+            display_name: name,
+            file: json!({"name": "command-output.txt", "text": format!("$ {command}\n{output}")}),
         });
     }
 
@@ -4556,10 +4536,10 @@ impl TuiApp {
                 } else {
                     self.pending_attachments.push(PendingAttachment {
                         display_name: format!("clipboard.txt ({preview_len} chars)"),
-                        kind: AttachmentKind::Document {
-                            filename: "clipboard.txt".to_string(),
-                            text: text.chars().take(nola_tools::binary_docs::MAX_DOCUMENT_CHARS).collect(),
-                        },
+                        file: json!({
+                            "name": "clipboard.txt",
+                            "text": text.chars().take(binary_docs::MAX_DOCUMENT_CHARS).collect::<String>(),
+                        }),
                     });
                     self.push_system(self.locale.fmt([
                         "Attached pasted clipboard text ({0} chars) to next prompt.", "已将剪贴板文本（{0} 字）作为下条消息附件。", "已將剪貼簿文字（{0} 字）作為下則訊息附件。",

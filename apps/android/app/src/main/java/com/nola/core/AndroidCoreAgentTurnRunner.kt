@@ -52,9 +52,13 @@ internal object AndroidCoreAgentTurnRunner {
             effort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
             putJsonObject("capabilities") {
                 put("toolCalls", cfg.executionCapabilities.toolCalls); put("imageInput", cfg.executionCapabilities.imageInput)
+                cfg.executionCapabilities.nativePdfInput?.let { put("nativePdfInput", it) }
                 put("imageGeneration", cfg.executionCapabilities.imageGeneration); put("videoGeneration", cfg.executionCapabilities.videoGeneration)
                 put("reasoning", cfg.executionCapabilities.reasoning)
-                put("samplingParameters", cfg.executionCapabilities.samplingParameters); put("streamReasoning", true)
+                put("samplingParameters", cfg.executionCapabilities.samplingParameters)
+                put("samplingRequiresNoReasoning", cfg.executionCapabilities.samplingRequiresNoReasoning)
+                cfg.executionCapabilities.chatOutputTokenField.explicitKey?.let { put("chatOutputTokenField", it) }
+                put("streamReasoning", true)
             }
         }
     }
@@ -91,18 +95,6 @@ internal object AndroidCoreAgentTurnRunner {
         for (ref in refs) if (ref.content.isNotBlank()) { if (isNotEmpty()) append("\n\n"); append(ref.content.trim()) }
     }
 
-    fun buildMediaJson(attachments: List<ModelAttachment>): JsonArray = buildJsonArray {
-        val seen = HashSet<String>()
-        for ((index, att) in attachments.withIndex()) {
-            val base64 = att.base64Data.trim()
-            if (base64.isEmpty()) continue
-            val mime = att.mimeType.trim().ifEmpty { "image/png" }; val filename = att.name.trim().ifEmpty { "attachment_$index" }
-            if (seen.add("$filename|$mime|${base64.take(64)}|${base64.length}")) {
-                add(buildJsonObject { put("bytes_base64", base64); put("mime_type", mime); put("filename", filename) })
-            }
-        }
-    }
-
     fun startTurn(
         permissionBroker: AndroidAgentPermissionBroker, dataTools: AndroidConversationDataTools,
         applicationRuntime: AndroidApplicationRuntime, hostExecutor: AndroidAgentHostExecutor,
@@ -113,7 +105,6 @@ internal object AndroidCoreAgentTurnRunner {
         val d = request.canonicalTurn
         val sysPrompt = composeEffectiveSystemPrompt(systemPrompt, turnContextComponents, preparedReferences)
         val modelName = model.model.coreModelName()
-        val mediaJson = buildMediaJson(request.attachments)
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
             put("user_message_id", d.userMessageId); put("assistant_message_id", d.assistantMessageId); put("prompt", request.input)
@@ -123,9 +114,8 @@ internal object AndroidCoreAgentTurnRunner {
             // Core ties the scheduled run to this turn and records its result.
             d.automationLease?.let { put("automation_lease", it.toJson()) }
             if (sysPrompt.isNotBlank()) put("system_prompt", sysPrompt)
-            if (mediaJson.isNotEmpty()) put("media", mediaJson)
-            val docs = request.attachments.documentAttachments()
-            if (docs.isNotEmpty()) put("attachments", docs)
+            // Keep the same upload order as the editor, paired Host and direct model requests.
+            if (request.attachments.isNotEmpty()) put("attachments", request.attachments.coreAttachments())
             put("plan_mode", planMode); put("mobile_safe_builtins", true); put("publish_live_journal", true)
             put("persist_user_message", true)
             put("locale", java.util.Locale.getDefault().toLanguageTag())

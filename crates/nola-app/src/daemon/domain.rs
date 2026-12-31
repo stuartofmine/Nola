@@ -17,7 +17,7 @@ use crate::mcp_control::mcp_snapshot;
 use super::extract_sub_command;
 
 pub(crate) use crate::model_control::connections::{
-    build_connection_snapshot, config_connection_to_canonical_record, normalize_wire_protocol,
+    build_connection_snapshot, connection_records, normalize_wire_protocol,
 };
 
 const SKILL_VISIBILITY: &str = "product_setting:skill.builtin.hidden";
@@ -343,16 +343,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         }
         ("model", "list_connections") => {
             let cfg = crate::config::load_active_config(store);
-            let (mut list, mut seen) = (Vec::new(), HashSet::new());
-            for rec in suite.list_records::<Value>("model_connection").storage_err()? {
-                if let Some(id) = rec.str_any(&["id"]) { seen.insert(id.to_string()); }
-                list.push(build_connection_snapshot(&rec));
-            }
-            for conn in &cfg.llm.connections {
-                if !conn.id.is_empty() && !seen.contains(&conn.id) {
-                    list.push(build_connection_snapshot(&config_connection_to_canonical_record(store, &cfg, conn)));
-                }
-            }
+            let list: Vec<_> = connection_records(store, &cfg).storage_err()?.iter().map(build_connection_snapshot).collect();
             Ok(json!({"connections": list}))
         }
         ("model", "list_accounts") => {

@@ -2,10 +2,12 @@
     import { fade, scale } from 'svelte/transition';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
-    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { originalUrl, type InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { base64StdDecode } from '../lib/relayCrypto';
     import { trapTab } from '../lib/workspaceLayout';
     import { pushToast } from '../lib/toast';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import DocumentPreview from './DocumentPreview.svelte';
 
     let {
         item = null,
@@ -14,6 +16,25 @@
         item?: InspectorPreviewItem | null;
         onclose: () => void;
     } = $props();
+
+    // Draft bytes stay in the tab. Allocate a temporary URL only while the
+    // person is viewing this file, and never serve arbitrary HTML as a page.
+    let draftUrl = $state<string>();
+    let download = $derived(item && (originalUrl(item) || draftUrl));
+    let pdf = $derived(item?.kind === 'pdf' ? item.pdfUrl || draftUrl : undefined);
+    $effect(() => {
+        draftUrl = undefined;
+        if (!item?.draftBase64) return;
+        try {
+            const data = base64StdDecode(item.draftBase64);
+            const type = item.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream';
+            const url = URL.createObjectURL(new Blob([data.buffer as ArrayBuffer], { type }));
+            draftUrl = url;
+            return () => URL.revokeObjectURL(url);
+        } catch {
+            pushToast(t($locale, 'chatResource.previewUnavailable'), 'error');
+        }
+    });
 
     let copied = $state(false);
     let imageDims = $state<{ width: number; height: number } | null>(null);
@@ -101,51 +122,20 @@
                     {/if}
                 </div>
                 <div class="file-preview-actions">
-                    {#if item.kind === 'image' && item.imageUrl}
-                        <a
-                            class="file-preview-pill"
-                            href={item.imageUrl}
-                            download={item.title}
-                            aria-label={t($locale, 'chatResource.downloadFile')}
-                            title={t($locale, 'chatResource.downloadFile')}
-                        >
-                            <PrototypeIcon name="download" size={15} />
-                            <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
-                        </a>
-                    {:else if item.kind === 'video' && item.videoUrl}
-                        <a
-                            class="file-preview-pill"
-                            href={item.videoUrl}
-                            download={item.title}
-                            aria-label={t($locale, 'chatResource.downloadFile')}
-                            title={t($locale, 'chatResource.downloadFile')}
-                        >
-                            <PrototypeIcon name="download" size={15} />
-                            <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
-                        </a>
-                    {:else if item.kind === 'pdf' && item.pdfUrl}
-                        <a
-                            class="file-preview-pill"
-                            href={item.pdfUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={t($locale, 'chatResource.openSeparate')}
-                            title={t($locale, 'chatResource.openSeparate')}
-                        >
+                    {#if pdf}
+                        <a class="file-preview-pill" href={pdf} target="_blank" rel="noopener noreferrer"
+                            aria-label={t($locale, 'chatResource.openSeparate')} title={t($locale, 'chatResource.openSeparate')}>
                             <PrototypeIcon name="external" size={15} />
-                            <span class="sr-only">{t($locale, 'chatResource.openSeparate')}</span>
                         </a>
-                        <a
-                            class="file-preview-pill"
-                            href={item.pdfUrl}
-                            download={item.title}
-                            aria-label={t($locale, 'chatResource.download')}
-                            title={t($locale, 'chatResource.download')}
-                        >
+                    {/if}
+                    {#if download}
+                        {@const label = t($locale, item.kind === 'pdf' ? 'chatResource.download' : 'chatResource.downloadFile')}
+                        <a class="file-preview-pill" href={download} download={item.title}
+                            aria-label={label} title={label}>
                             <PrototypeIcon name="download" size={15} />
-                            <span class="sr-only">{t($locale, 'chatResource.download')}</span>
                         </a>
-                    {:else if item.text || item.path}
+                    {/if}
+                    {#if item.text || item.path}
                         <button
                             type="button"
                             class="file-preview-pill"
@@ -195,14 +185,8 @@
                         <!-- svelte-ignore a11y_media_has_caption -->
                         <video class="file-preview-video" src={item.videoUrl} controls autoplay playsinline preload="metadata"></video>
                     </div>
-                {:else if item.kind === 'pdf' && item.pdfUrl}
-                    <iframe
-                        class="file-preview-pdf-frame"
-                        title={item.title}
-                        src={item.pdfUrl}
-                    ></iframe>
                 {:else}
-                    <pre class="file-preview-text">{item.text ?? item.path ?? ''}</pre>
+                    <DocumentPreview {item} pdfUrl={pdf} />
                 {/if}
             </div>
         </div>
@@ -399,28 +383,9 @@
         border: 1px solid var(--hairline);
     }
 
-    .file-preview-pdf-frame {
-        width: 100%;
-        height: 100%;
-        min-height: 540px;
-        border: none;
-        background: var(--surface-subtle);
-    }
-
-    .file-preview-text {
-        flex: 0 0 auto;
-        margin: 0;
-        padding: 18px 20px;
-        font-size: 0.84rem;
-        line-height: 1.6;
-        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        color: var(--content);
-        white-space: pre-wrap;
-        word-break: break-word;
-        user-select: text;
-    }
-
     @media (max-width: 640px) {
+        .file-preview-header { padding: 8px 10px 8px 14px; gap: 4px; }
+        .file-preview-actions { gap: 2px; }
         .file-preview-backdrop {
             padding: 12px;
         }

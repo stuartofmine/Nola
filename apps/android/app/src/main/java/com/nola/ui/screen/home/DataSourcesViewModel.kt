@@ -8,6 +8,7 @@ import com.nola.data.health.AndroidHealthAvailability
 import com.nola.data.health.AndroidHealthDataSource
 import com.nola.data.health.AndroidHealthPermissionState
 import com.nola.data.health.AndroidHealthSummary
+import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.repository.AndroidDataSourceRepository
 import com.nola.domain.model.CustomDataSourceConfig
@@ -37,6 +38,7 @@ data class DataSourcesUiState(
     val enabledSkillCount: Int = 0,
     val lastSuccessfulReadAt: Instant? = null,
     val customSources: List<CustomDataSourceConfig> = emptyList(),
+    val imapPresets: List<AndroidApplicationRuntime.CoreDataSourcePreset> = emptyList(),
     val recentUsage: List<DataSourceUsageRecord> = emptyList(),
     val validatingSourceId: String? = null,
     val indexingSourceId: String? = null,
@@ -326,6 +328,7 @@ private suspend fun loadDataSourcesSnapshot(
         enabledSkillCount = profile.uploadedSkills.count { it.enabled && it.content.isNotBlank() },
         lastSuccessfulReadAt = listOfNotNull(lastHealthRead, lastSourceRead).maxOrNull(),
         customSources = profile.customDataSources,
+        imapPresets = memoryProfileDataStore.dataSourcePresets().filter { it.kind == "imap" },
         recentUsage = profile.dataSourceUsageRecords.sortedByDescending { it.usedAt }.take(20),
         operationError = refreshResult.exceptionOrNull()?.let { error ->
             error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()

@@ -100,6 +100,24 @@ pub(crate) struct BotIdentity {
 }
 
 impl BotIdentity {
+    /// Resolve the name lazily so ordinary and locked directory entries never fetch chat content.
+    pub(crate) fn display_title(
+        &self, session: &nola_types::Session, meta: &Value, has_messages: bool,
+        first_caption: impl FnOnce() -> Option<String>,
+    ) -> String {
+        let name = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let bot_default = meta["titleSource"] == "bot_default"
+            || (self.id.is_some() && name.is_some_and(|n| session.title.trim().eq_ignore_ascii_case(n)));
+        if bot_default && !nola_engine::conversation_title::manual_title(&Value::Null, meta) {
+            if !has_messages {
+                if let Some(name) = name { return name.to_owned(); }
+            } else if let Some(title) = first_caption().filter(|s| !s.is_empty()) {
+                return title;
+            }
+        }
+        session.title.clone()
+    }
+
     fn from_record(bot: BotRecord) -> Self {
         let filled = |s: &String| !s.trim().is_empty();
         Self {

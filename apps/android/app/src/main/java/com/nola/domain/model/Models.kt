@@ -5,7 +5,6 @@ import com.nola.core.NolaJson
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.redactHostToolText
-import java.net.URI
 import java.time.Instant
 import java.util.UUID
 import kotlinx.serialization.*
@@ -94,9 +93,11 @@ enum class ModelWireProtocol(val wireValue: String) {
 enum class ChatOutputTokenField {
     @SerialName("auto") Auto, @SerialName("max_tokens") MaxTokens, @SerialName("max_completion_tokens") MaxCompletionTokens;
 
-    fun requestKey(baseUrl: String): String = when (this) {
-        MaxTokens -> "max_tokens"; MaxCompletionTokens -> "max_completion_tokens"
-        Auto -> if (runCatching { URI(baseUrl).host?.equals("api.openai.com", true) }.getOrNull() == true) "max_completion_tokens" else "max_tokens"
+    // Only Rust knows which limit a gateway has accepted in automatic mode.
+    val explicitKey: String? get() = when (this) {
+        Auto -> null
+        MaxTokens -> "max_tokens"
+        MaxCompletionTokens -> "max_completion_tokens"
     }
 }
 
@@ -108,6 +109,8 @@ data class ModelExecutionCapabilities(
     @JsonNames("video_generation") val videoGeneration: Boolean = false,
     val reasoning: Boolean = false, val samplingParameters: Boolean = false,
     val samplingRequiresNoReasoning: Boolean = false, val chatOutputTokenField: ChatOutputTokenField = ChatOutputTokenField.Auto,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @JsonNames("native_pdf_input") val nativePdfInput: Boolean? = null,
 )
 
 @Serializable

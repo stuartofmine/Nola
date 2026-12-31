@@ -1859,28 +1859,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         .unwrap_or_else(|| "{}".to_owned());
                     let mut session = row.session;
                     let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, session.created_at_ms);
-                    let is_manual_title = matches!(row.meta.str_any(&["titleSource"]), Some("user" | "manual"));
-                    if !is_manual_title
-                        && row.last_user_message_at_ms.is_some()
-                        && row.meta.str_non_empty(&["botId", "bot_id"]).is_some()
-                        && row.meta.str_non_empty(&["botName", "bot_name"]).is_some_and(|bn| {
-                            let t = session.title.trim();
-                            let b = bn.trim();
-                            !b.is_empty() && (t.eq_ignore_ascii_case(b) || t == b)
-                        })
-                    {
-                        if let Some(topic) = store
-                            .first_user_value(&session.id, |_, p| {
-                                Some(nola_engine::conversation_title::message_title(p))
-                            })
-                            .ok()
-                            .flatten()
-                            .flatten()
-                            .filter(|t| !t.trim().is_empty())
-                        {
-                            session.title = topic;
-                        }
-                    }
+                    session.title = bots.header(store, &row.meta).display_title(
+                        &session, &row.meta, row.last_user_message_at_ms.is_some(),
+                        || store.first_user_value(&session.id, nola_engine::conversation_title::first_caption).ok().flatten(),
+                    );
                     conversations.push(json!({
                         "id": session.id, "title": session.title, "workspace_root": session.workspace_root,
                         "last_user_message_at_ms": row.last_user_message_at_ms,
@@ -2081,6 +2063,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "messages": page_msgs, "has_more": has_more, "next_ordinal": next_ordinal
             }))
         },
+        "read_conversation_resource_chunk" => crate::conversation_resources::read_chunk(store, args),
         "read_conversation_export_range" => {
             let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
             let msg_id = args.req_str(&["message_id"], "invalid_argument", "missing message_id")?;
@@ -3280,42 +3263,94 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         },
         "context" => dispatch_context_command(store, args),
-        "prepare_in_place_resend" => {
+        "prepare_in_place_resend" | "load_prepared_in_place_resend" => {
             let input = args.get("input").unwrap_or(args);
-            let raw_conv_id = pick_str(&[input, args], &["conversation_id", "id"])
-                .ok_or(("invalid_argument", "missing conversation_id".into()))?;
-            let resolved_conv_id = get_session_case_insensitive(store, raw_conv_id).storage_err()?
-                .map(|s| s.id).unwrap_or_else(|| raw_conv_id.to_string());
-            let conv_id = resolved_conv_id.as_str();
-            let op_id = input.str_non_empty(&["operation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-            let boundary = match (input.i64_any(&["from_seq", "truncate_from_seq", "target_seq"]), input.str_any(&["message_id"])) {
-                (Some(seq), _) if seq > 0 => HistoryBoundary::Sequence(seq),
+            let loading = cmd_type == "load_prepared_in_place_resend";
+            let locale = crate::continuity::locale(args.str_non_empty(&["locale"]));
+            // Omitted fields support the legacy lookup by owner or by operation.
+            // A malformed or contradictory field must never broaden a lookup.
+            let mut owner = None;
+            let mut operation = None;
+            for layer in args.get("input").into_iter().chain([args]) {
+                for key in ["conversation_id", "id", "operation_id"] {
+                    if let Some(value) = layer.get(key) {
+                        let id = value.as_str().map(str::trim).filter(|s| !s.is_empty());
+                        let slot = if key == "operation_id" { &mut operation } else { &mut owner };
+                        if id.is_none() || slot.is_some() && *slot != id {
+                            if loading { return Ok(Value::Null); }
+                            return Err(("invalid_argument", crate::reasons::submission_conflict(locale)));
+                        }
+                        *slot = id;
+                    }
+                }
+            }
+            if loading {
+                if owner.is_none() && operation.is_none() {
+                    return Err(("invalid_argument", "missing conversation_id or operation_id".into()));
+                }
+                return store.with_read_snapshot(|view| {
+                    let session = owner.map(|id| crate::runtime_state::session_in_snapshot(view, id)).transpose()?.flatten();
+                    let owner = session.as_ref().map(|s| s.id.as_str()).or(owner);
+                    match view.prepared_edit(owner, operation) {
+                        Ok(saved) => Ok(saved.unwrap_or(Value::Null)),
+                        Err(nola_store::StoreError::Conflict(_)) => Ok(Value::Null),
+                        Err(error) => Err(error),
+                    }
+                }).storage_err();
+            }
+            let raw_conv_id = owner.ok_or(("invalid_argument", "missing conversation_id".into()))?;
+            let session = get_session_case_insensitive(store, raw_conv_id).storage_err()?;
+            let conv_id = session.as_ref().map_or(raw_conv_id, |s| s.id.as_str());
+            let op_id = operation.map(ToString::to_string).unwrap_or_else(new_id);
+            let invalid = || ("invalid_argument", crate::reasons::submission_conflict(locale));
+            let mut sequence = None;
+            for key in ["from_seq", "truncate_from_seq", "target_seq"] {
+                if !input[key].is_null() {
+                    let seq = input[key].as_i64().filter(|n| *n > 0).ok_or_else(invalid)?;
+                    if sequence.replace(seq).is_some_and(|previous| previous != seq) {
+                        return Err(invalid());
+                    }
+                }
+            }
+            let message = input.str_non_empty(&["message_id"]);
+            if (!input["message_id"].is_null() && message.is_none())
+                || (!input["edited_text"].is_null() && !input["edited_text"].is_string())
+            {
+                return Err(invalid());
+            }
+            let boundary = match (sequence, message) {
+                (Some(seq), _) => HistoryBoundary::Sequence(seq),
                 (None, Some(id)) => HistoryBoundary::Message(id),
-                _ => return Err(("invalid_argument", "missing or invalid edit point".into())),
+                _ => return Err(invalid()),
             };
             let prepared = json!({
                 "conversation_id": conv_id, "input": input, "run_id": op_id, "user_message_id": format!("{op_id}:user")
             });
             let mut prepared = store.prepare_edit(conv_id, boundary, &op_id, prepared)
-                .map_err(|e| if e.is_missing_row() { ("not_found", "edited message no longer exists".into()) } else { ("storage_error", e.to_string()) })?;
+                .map_err(|error| {
+                    let code = match error {
+                        nola_store::StoreError::Conflict(ref reason) if reason == "submission_conflict" => "submission_conflict",
+                        nola_store::StoreError::Conflict(_) => "revision_conflict",
+                        error if error.is_missing_row() => "not_found",
+                        error => return ("storage_error", error.to_string()),
+                    };
+                    (code, crate::reasons::submission_conflict(locale))
+                })?;
             // A chat that runs on a computer: the client passes this on, and the computer replaces the same turns.
-            if let Some(turns) = remote_submission::replaced_turns(store, &prepared).storage_err()? { prepared["replacement"] = turns; }
+            if let Some(turns) = store.with_read_snapshot(|view| remote_submission::replaced_turns(view, &prepared)).storage_err()? {
+                prepared["replacement"] = turns;
+            }
             Ok(prepared)
-        },
-        "load_prepared_in_place_resend" => {
-            let op_id = args.str_non_empty(&["operation_id"]);
-            let conv_id = args.str_non_empty(&["conversation_id", "id"]);
-            if let Some(oid) = op_id {
-                if let Some(found) = store.get_kv(&format!("prepared_in_place_resend_op:{oid}")).storage_err()? { return Ok(found); }
-            }
-            if let Some(cid) = conv_id {
-                return Ok(store.get_kv(&format!("prepared_in_place_resend:{cid}")).storage_err()?.unwrap_or(Value::Null));
-            }
-            if op_id.is_some() { Ok(Value::Null) } else { Err(("invalid_argument", "missing conversation_id or operation_id".into())) }
         },
         "load_conversation_source_owner" | "prepare_remote_submission" | "bind_remote_submission_request"
         | "read_remote_submission_intent" | "accept_remote_submission_receipt"
-        | "abandon_prepared_remote_submission" | "adopt_observed_remote_run" => remote_submission::dispatch(store,cmd_type,args),
+        | "abandon_prepared_remote_submission" | "adopt_observed_remote_run" => {
+            remote_submission::dispatch(store, cmd_type, args).map_err(|(code, reason)| {
+                if code == "submission_conflict" {
+                    (code, crate::reasons::submission_conflict(crate::continuity::locale(args.str_non_empty(&["locale"]))))
+                } else { (code, reason) }
+            })
+        },
         "accept_remote_run_context_usage" => dispatch_accept_context_usage_record(store, args),
         "pending_sync_changes" => {
             let scope = args.str_any(&["scope"]).filter(|s| !s.trim().is_empty());

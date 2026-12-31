@@ -20,14 +20,37 @@ export interface RelayDevice {
     worker_node_id?: string | null;
     exp_sec: number;
 }
+export interface RelayAccountStatus {
+    linked: boolean;
+    room_id?: string;
+    linked_at_ms?: number | null;
+    account_label?: string | null;
+    portal_origin?: string;
+    portal_url?: string;
+}
+export interface RelayTrafficStatus {
+    day_utc8?: string;
+    today_tx_bytes: number;
+    today_rx_bytes: number;
+    today_total_bytes: number;
+    session_tx_bytes?: number;
+    session_rx_bytes?: number;
+    official_daily_limit_bytes: number;
+    usage_ratio?: number;
+    severity?: 'normal' | 'warning' | 'critical';
+}
 export interface RelayStatus {
     ok: boolean;
     enabled: boolean;
     room_id: string;
     relays: string[];
+    default_relays?: string[];
+    using_official_relays?: boolean;
     app_url?: string;
     relay_health: {id: string; url: string; connected: boolean; last_error?: string | null}[];
     paired_devices: RelayDevice[];
+    account?: RelayAccountStatus;
+    traffic?: RelayTrafficStatus;
 }
 
 interface PairResponse {
@@ -125,14 +148,22 @@ export async function createMobileInvite(api: Request, room: string): Promise<Mo
 export async function issueLanCode(api: Request, options: {
     node_id: string; os: string; model_source: WorkerPairing['source']; allowed_caps: string[];
 }) {
-    const deadline = Date.now() + 300_000;
+    const fallbackDeadline = Date.now() + 300_000;
     const result = await api<WorkerInviteResponse>('/api/verify/tokens', {
         method: 'POST',
         body: JSON.stringify({...options, pairing_method: 'code_v1', runner_protocol: options.model_source === 'delegated' ? 3 : 2}),
     });
     const invite = verifiedInvite(result, options.node_id, options.os, options.model_source, options.allowed_caps[0]);
+    const deadline = typeof result.expires_at_sec === 'number' && result.expires_at_sec > 0
+        ? result.expires_at_sec * 1000
+        : fallbackDeadline;
     if (deadline <= Date.now()) throw new Error('pairing_unavailable');
-    return {...invite, deadline, code: result.code};
+    return {
+        ...invite,
+        deadline,
+        code: result.code,
+        command: result.worker_command || ('nola worker --pair ' + invite.address + ' --model-source ' + options.model_source),
+    };
 }
 
 export async function createComputerInvite(api: Request, room: string, target: WorkerTarget): Promise<ComputerInvite> {
@@ -140,10 +171,10 @@ export async function createComputerInvite(api: Request, room: string, target: W
     if (!supportsWorkerModel(target.network, source)) throw new Error('pairing_unavailable');
     const options = {os, node_id: name, model_source: source, allowed_caps: [cap]};
     if (target.network === 'lan') {
-        const {entry, address, pin, code, deadline} = await issueLanCode(api, options);
+        const {entry, address, pin, code, deadline, command} = await issueLanCode(api, options);
         return {
             id: entry.token_id, target, expires: deadline, lan: {address, code, pin},
-            command: 'nola worker --pair ' + address + ' --model-source ' + source,
+            command,
         };
     }
     const result = await createRelayInvite(api, room, 'worker', {...options, label: name});

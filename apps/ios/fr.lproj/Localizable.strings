@@ -963,6 +963,8 @@
 "model.web_host.scan.choose_another" = "Utiliser un autre code";
 "model.web_host.scan.trust" = "Comparez ce numéro avec celui affiché sur l’ordinateur. Connectez-vous uniquement si les numéros correspondent et si vous faites confiance à cet ordinateur.";
 "model.web_host.scan.failed" = "Connexion impossible. Vérifiez le réseau des deux appareils. Si l’invitation a expiré ou a été révoquée, ouvrez « Connexions » dans Nola sur l’ordinateur, autorisez le contrôle par d’autres appareils et générez un nouveau code à scanner.";
+"model.web_host.scan.access_failed" = "Impossible de vérifier l’accès. Laissez Nola ouvert sur l’ordinateur et réessayez.";
+"model.web_host.scan.models_failed" = "Accès vérifié, mais impossible de charger les réglages des modèles de l’ordinateur. Réessayez.";
 "model.web_host.title" = "Connexion à Nola sur un ordinateur";
 "chat.permission.hybrid.run_format" = "Exécuter %@ sur cet appareil";
 "chat.tool_activity.running_format" = "%d en cours";

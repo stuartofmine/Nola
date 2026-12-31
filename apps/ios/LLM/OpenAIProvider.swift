@@ -15,19 +15,14 @@ nonisolated public enum ChatOutputTokenField: String, Codable, CaseIterable, Sen
     case maxTokens = "max_tokens"
     case maxCompletionTokens = "max_completion_tokens"
 
-    func requestKey(baseURL: URL) -> String {
-        switch self {
-        case .maxTokens: "max_tokens"
-        case .maxCompletionTokens: "max_completion_tokens"
-        case .auto: baseURL.host?.lowercased() == "api.openai.com" ? "max_completion_tokens" : "max_tokens"
-        }
-    }
+    var explicitKey: String? { self == .auto ? nil : rawValue }
 }
 
 /// Missing model execution metadata never grants optional capabilities.
 nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendable {
     public var toolCalls: Bool = false
     public var imageInput: Bool = false
+    public var nativePdfInput: Bool?
     public var imageGeneration: Bool = false
     public var videoGeneration: Bool = false
     public var reasoning: Bool = false
@@ -36,14 +31,26 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
     public var chatOutputTokenField: ChatOutputTokenField? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case toolCalls, imageInput, imageGeneration, videoGeneration, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField
-        case image_generation, video_generation
+        case toolCalls, imageInput, nativePdfInput, imageGeneration, videoGeneration, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField
+        case image_generation, video_generation, native_pdf_input
+    }
+
+    var coreCapabilities: [String: Bool] {
+        var fields = [
+            "toolCalls": toolCalls, "imageInput": imageInput, "reasoning": reasoning,
+            "samplingParameters": samplingParameters, "samplingRequiresNoReasoning": samplingRequiresNoReasoning,
+            "streamReasoning": true,
+        ]
+        fields["nativePdfInput"] = nativePdfInput
+        return fields
     }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         toolCalls = try fields.decodeIfPresent(Bool.self, forKey: .toolCalls) ?? false
         imageInput = try fields.decodeIfPresent(Bool.self, forKey: .imageInput) ?? false
+        nativePdfInput = try fields.decodeIfPresent(Bool.self, forKey: .nativePdfInput)
+            ?? fields.decodeIfPresent(Bool.self, forKey: .native_pdf_input)
         let imgGenCamel = try fields.decodeIfPresent(Bool.self, forKey: .imageGeneration)
         let imgGenSnake = try fields.decodeIfPresent(Bool.self, forKey: .image_generation)
         imageGeneration = imgGenCamel ?? imgGenSnake ?? false
@@ -62,6 +69,7 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(toolCalls, forKey: .toolCalls)
         try container.encode(imageInput, forKey: .imageInput)
+        try container.encodeIfPresent(nativePdfInput, forKey: .nativePdfInput)
         try container.encode(imageGeneration, forKey: .imageGeneration)
         try container.encode(videoGeneration, forKey: .videoGeneration)
         try container.encode(reasoning, forKey: .reasoning)
@@ -73,6 +81,7 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
     public init(
         toolCalls: Bool = false,
         imageInput: Bool = false,
+        nativePdfInput: Bool? = nil,
         imageGeneration: Bool = false,
         videoGeneration: Bool = false,
         reasoning: Bool = false,
@@ -82,6 +91,7 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
     ) {
         self.toolCalls = toolCalls
         self.imageInput = imageInput
+        self.nativePdfInput = nativePdfInput
         self.imageGeneration = imageGeneration
         self.videoGeneration = videoGeneration
         self.reasoning = reasoning
@@ -264,6 +274,8 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             }
             messages.append(["role": "user", "content": prompt.userContent])
         }
+        var capabilities = config.executionCapabilities.coreCapabilities
+        capabilities["supportsReasoningSummary"] = config.reasoningSummarySupported == true
         var payload: [String: Any] = [
             "protocol": protocolName,
             "endpoint": config.baseURL.absoluteString,
@@ -271,14 +283,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             "max_output_tokens": config.maxCompletionTokens,
             "stream": true,
             "messages": messages,
-            "capabilities": [
-                "toolCalls": config.executionCapabilities.toolCalls,
-                "imageInput": config.executionCapabilities.imageInput,
-                "reasoning": config.executionCapabilities.reasoning,
-                "samplingParameters": config.executionCapabilities.samplingParameters,
-                "streamReasoning": true,
-                "supportsReasoningSummary": config.reasoningSummarySupported == true,
-            ],
+            "capabilities": capabilities,
         ]
         if config.baseURL.scheme == "chatgpt-plan" {
             guard application != nil, config.apiKey.isEmpty else { throw NolaError.llm(.notConfigured) }
@@ -286,8 +291,8 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             payload["api_key"] = config.apiKey
         }
         var generation: [String: Any] = ["enableThinking": enableThinking]
-        if let field = config.executionCapabilities.chatOutputTokenField, field != .auto {
-            generation["chatOutputTokenField"] = field.rawValue
+        if let field = config.executionCapabilities.chatOutputTokenField?.explicitKey {
+            generation["chatOutputTokenField"] = field
         }
         if config.executionCapabilities.samplingParameters {
             generation["seed"] = config.seed
@@ -340,9 +345,6 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             throw NolaError.llm(.invalidInput(reason: "Invalid model generation parameters"))
         }
         let execution = config.executionCapabilities
-        guard !execution.samplingRequiresNoReasoning || config.reasoningSelection?.objectFields?["value"] == .string("none") else {
-            throw NolaError.llm(.invalidInput(reason: "Conditional sampling requires explicit reasoning effort none"))
-        }
         if !execution.samplingParameters && (
             config.temperature != 0.7 || config.topP != 0.9 ||
             config.presencePenalty != 0 || config.frequencyPenalty != 0 ||

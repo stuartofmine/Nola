@@ -76,6 +76,10 @@ impl<'a> SseReader<'a> {
     }
 
     pub fn next_event(&mut self) -> Result<Option<SseEvent>, LlmError> {
+        self.read_event(false)
+    }
+
+    pub(crate) fn read_event(&mut self, require_separator: bool) -> Result<Option<SseEvent>, LlmError> {
         let mut event_name: Option<String> = None;
         let mut data = String::new();
         let mut has_data = false;
@@ -87,6 +91,11 @@ impl<'a> SseReader<'a> {
                 .take(limit)
                 .read_until(b'\n', &mut self.raw_buf)?;
             self.check_cancelled()?;
+            // A closed HTTP body can leave a syntactically complete JSON
+            // line buffered without the blank line that dispatches the event.
+            if n == 0 && require_separator {
+                return Ok(None);
+            }
             let raw = self.raw_buf.strip_suffix(b"\n").unwrap_or(&self.raw_buf);
             let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
             if raw.len() > self.max_line_bytes {

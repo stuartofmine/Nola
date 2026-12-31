@@ -91,21 +91,23 @@ fn push_or_merge_user(messages: &mut Vec<Value>, new_blocks: Vec<Value>) {
 }
 
 fn media_blocks(media: &[MediaAttachment]) -> Vec<Value> {
-    media
-        .iter()
-        .map(|att| {
-            let mime = normalized_media_mime(&att.mime_type);
-            let block_type = if mime == "application/pdf" { "document" } else { "image" };
-            json!({
-                "type": block_type,
-                "source": {
-                    "type": "base64",
-                    "media_type": mime,
-                    "data": att.bytes_base64
-                }
-            })
-        })
-        .collect()
+    let mut parts = Vec::with_capacity(media.len());
+    for att in media {
+        if let Some(caption) = att.image_caption() {
+            parts.push(json!({"type": "text", "text": caption}));
+        }
+        let mime = normalized_media_mime(&att.mime_type);
+        let block_type = if mime == "application/pdf" { "document" } else { "image" };
+        parts.push(json!({
+            "type": block_type,
+            "source": {
+                "type": "base64",
+                "media_type": mime,
+                "data": att.bytes_base64
+            }
+        }));
+    }
+    parts
 }
 
 impl ProviderWireAdapter for AnthropicMessagesAdapter {

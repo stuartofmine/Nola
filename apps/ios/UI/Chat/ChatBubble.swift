@@ -115,6 +115,8 @@ struct ChatBubble: View {
     @State private var showAnswerContextDetails = false
     @State private var showPersonalIntelligence = false
     @State private var previewAttachment: ChatAttachmentPreviewItem?
+    @State private var attachmentRead: Task<Void, Never>?
+    @State private var attachmentError: String?
     @State private var historicalDetail: IOSHistoricalPartRequest?
     @State private var liveSourceReferences: [ChatSourceReference] = []
     // Retain the outgoing detail layout while the disclosure animates closed.
@@ -181,6 +183,9 @@ struct ChatBubble: View {
         .onChange(of: readingKey(""), initial: true) { _, owner in
             toolReaderOwner = owner; toolReaderActivation = UUID(); selectedToolReader = nil
             manualCopy = nil
+            attachmentRead?.cancel()
+            attachmentError = nil
+            previewAttachment = nil
         }
         .onChange(of: message.canonicalParts.map(\.partID), initial: true) { _, ids in
             toolReaderPartIDs = Set(ids)
@@ -208,7 +213,10 @@ struct ChatBubble: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.close) { previewAttachment = nil } } }
             }
         }
-        .onDisappear { copyFeedbackTask?.cancel(); showCopiedHint = false }
+        .onDisappear { copyFeedbackTask?.cancel(); showCopiedHint = false; attachmentRead?.cancel() }
+        .alert(Text("chat.attachment.type.document"), isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
+            Button(L10n.close, role: .cancel) { attachmentError = nil }
+        } message: { Text(verbatim: attachmentError ?? "") }
         .onChange(of: message.id) { _, _ in copyFeedbackTask?.cancel(); showCopiedHint = false }
         .onReceive(NotificationCenter.default.publisher(for: .chatAgentSourceReferencesDidChange)) { notification in
             guard isLatestAssistant, let references = notification.object as? [ChatSourceReference], references != liveSourceReferences else { return }
@@ -432,10 +440,10 @@ struct ChatBubble: View {
                             attachmentCardButton(
                                 name: attachment.name, subtitle: attachment.detailLabel,
                                 iconName: attachment.iconName, iconBoxSize: 28, iconCornerRadius: 7,
-                                maxWidth: 360, trailingIcon: attachment.url == nil ? "exclamationmark.circle" : "chevron.forward",
-                                disabled: attachment.url == nil
+                                maxWidth: 360, trailingIcon: attachment.canOpen ? "chevron.forward" : "exclamationmark.circle",
+                                disabled: !attachment.canOpen
                             ) {
-                                if let url = attachment.url { openAttachmentPreview(url) }
+                                openUserAttachment(attachment)
                             }
                         }
                     }
@@ -497,8 +505,36 @@ struct ChatBubble: View {
     }
 
     private var userAttachments: [ChatMessageAttachment] {
-        ChatAttachmentMessagePayload.decode(from: message.metadata).enumerated().map { index, item in
+        let originals = message.canonicalAttachments.filter(AppleConversationResource.isOriginal)
+        if !originals.isEmpty {
+            return originals.map { ChatMessageAttachment(id: $0.partID, name: $0.name, url: nil, sizeBytes: nil, original: $0) }
+        }
+        return ChatAttachmentMessagePayload.decode(from: message.metadata).enumerated().map { index, item in
             ChatMessageAttachment(id: "\(index):\(item.name)", name: item.name, url: item.url.flatMap(URL.init(string:)), sizeBytes: item.sizeBytes)
+        }
+    }
+
+    private func openUserAttachment(_ item: ChatMessageAttachment) {
+        attachmentRead?.cancel()
+        let owner = readOnlyHistoryOwner ?? conversationID?.uuidString
+        let runtime = container.applicationRuntime
+        attachmentRead = Task { @MainActor in
+            do {
+                guard let owner else { throw IOSApplicationRuntimeError.invalidResponse }
+                let url: URL
+                if let part = item.original {
+                    url = try await container.chatManager.conversationResource(part, conversationID: owner, runtime: runtime).url
+                } else {
+                    guard try runtime.conversationSourceOwner(conversationID: owner) == .local,
+                          let file = item.url, file.isFileURL, file.host?.isEmpty != false,
+                          let owned = ChatAttachmentStorage.existingURL(digest: file.deletingLastPathComponent().lastPathComponent,
+                                                                       filename: item.name),
+                          file.standardizedFileURL == owned.standardizedFileURL else { throw AppleAttachmentPipelineError.unavailable }
+                    url = owned
+                }
+                try Task.checkCancellation()
+                openAttachmentPreview(url)
+            } catch { if !Task.isCancelled { attachmentError = error.localizedDescription } }
         }
     }
 
@@ -1036,6 +1072,8 @@ private struct ChatMessageAttachment: Identifiable {
     let name: String
     let url: URL?
     let sizeBytes: Int64?
+    var original: AppleConversationResource.Part? = nil
+    var canOpen: Bool { original != nil || url != nil }
 
     var iconName: String { ["png", "jpg", "jpeg", "gif", "heic", "webp"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) ? "photo" : "doc.text" }
     var sizeLabel: String? { sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }

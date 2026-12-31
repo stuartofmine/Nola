@@ -30,8 +30,12 @@ internal fun androidHttpModelRoute(config: OpenAiProvider.Config): JsonObject {
     if (plan != null) require(config.apiKey.isEmpty() && config.model == "${plan.account}/${plan.model}")
     return buildJsonObject {
         put("kind", "http"); put("protocol", plan?.protocol ?: config.wireProtocol.wireValue)
-        put("output_token_field", if (config.wireProtocol == ModelWireProtocol.Responses) "max_output_tokens"
-            else config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl))
+        val limit = when (config.wireProtocol) {
+            ModelWireProtocol.Responses -> "max_output_tokens"
+            ModelWireProtocol.ChatCompletions -> config.executionCapabilities.chatOutputTokenField.explicitKey
+            else -> "max_tokens"
+        }
+        limit?.let { put("output_token_field", it) }
         put("provider", if (plan == null) JsonNull else JsonPrimitive("ChatGPT"))
         put("endpoint", endpoint); put("model", plan?.model ?: config.model)
         put("siwc_account", JsonNull)

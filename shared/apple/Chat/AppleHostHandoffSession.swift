@@ -95,7 +95,10 @@ protocol AppleHandoffActions: AnyObject {
     var active: Bool { client != nil && snapshot != nil && !releasing }
     var returnUnconfirmed: Bool { pendingReturn != nil }
     var busy: Bool { snapshot?.activeRunID != nil || sending }
-    var draftInFlight: Bool { pendingVersion == draftVersion }
+    var draftInFlight: Bool {
+        guard let pendingVersion else { return false }
+        return pendingVersion == draftVersion
+    }
     var pending: AppleRuntimePendingInteraction? {
         guard let snapshot, let first = snapshot.pendingInteractions.first,
               AppleRemoteHostAPI.sameOwner(first.conversationID, snapshot.conversationID),

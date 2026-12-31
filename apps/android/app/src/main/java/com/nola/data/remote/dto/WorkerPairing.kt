@@ -58,6 +58,7 @@ internal class WorkerIssue(
     val record: Record,
     val tls: Listener,
     val code: String,
+    @SerialName("expires_at_sec") val expiresAtSec: Long? = null,
 ) {
     @Serializable
     class Record(
@@ -71,7 +72,8 @@ internal class WorkerIssue(
     @Serializable
     class Listener(val host: String? = null, val port: Int, val fingerprint: String)
 
-    fun invitation(origin: String, target: WorkerTarget, deadline: Long): WorkerInvitation {
+    fun invitation(origin: String, target: WorkerTarget, fallbackDeadline: Long): WorkerInvitation {
+        val deadline = expiresAtSec?.takeIf { it > 0 }?.times(1000L) ?: fallbackDeadline
         check(ok && record.id.isNotEmpty() && target.name == record.name && target.modelSource == record.source)
         check(record.os == target.os && record.caps == listOf(target.capability))
         check(code.matches(Regex("[0-9]{8}")) && tls.fingerprint.matches(Regex("[0-9a-fA-F]{64}")))

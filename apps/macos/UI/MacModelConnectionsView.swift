@@ -31,6 +31,31 @@ struct MacModelConnectionsView: View {
         }
     }
 
+    // Keep transient fields with the endpoint being edited. A catalog refresh
+    // may change its revision, but a different address or protocol is a new route.
+    private struct CatalogRoute: Hashable {
+        let id, endpoint: String
+        let protocols: [String]
+
+        init(_ snapshot: MacModelConnectionSnapshot) {
+            id = snapshot.id
+            endpoint = snapshot.document.connection.base_url
+            protocols = snapshot.document.connection.protocols
+        }
+    }
+
+    private struct CatalogEdit {
+        var search = "", manualID = ""
+        var filter = ModelFilter.all
+        var options: String?
+        var overrides: [String: MacModelCapabilityOverrideEditor.Draft] = [:]
+    }
+
+    private func catalogEdit(_ connection: MacModelConnectionSnapshot) -> Binding<CatalogEdit> {
+        let route = CatalogRoute(connection)
+        return Binding(get: { catalogEdits[route] ?? CatalogEdit() }, set: { catalogEdits[route] = $0 })
+    }
+
     private enum SheetTarget: Equatable, Identifiable {
         case api, edit(MacModelConnectionSnapshot), imports, accounts, host, siwc(String?)
         var id: String {
@@ -78,10 +103,7 @@ struct MacModelConnectionsView: View {
     @State private var showsCompactDetail = false
     @State private var hoveredConnectionID: String?
     @State private var search = ""
-    @State private var modelSearch = ""
-    @State private var manualModelID = ""
-    @State private var modelFilter: ModelFilter = .all
-    @State private var expandedModelID: String?
+    @State private var catalogEdits: [CatalogRoute: CatalogEdit] = [:]
     @State private var copiedEndpointID: String?
 
     // Add API sheet form state
@@ -127,6 +149,7 @@ struct MacModelConnectionsView: View {
     // Async execution state
     @State private var busy = false
     @State private var busyAccountIDs: Set<String> = []
+    @State private var savingSelection = false
     @State private var discovering = false
     @State private var localNetworkDenied = false
     @State private var operationTask: Task<Void, Never>?
@@ -175,6 +198,10 @@ struct MacModelConnectionsView: View {
         }
     }
 
+    private var saveSelectionTitle: String {
+        String(localized: "Apply enabled models", table: "ModelCenter")
+    }
+
     private var hasModelChanges: Bool {
         guard let id = selectedConnection?.id else { return false }
         return enabled[id, default: []] != savedEnabled[id, default: []]
@@ -199,6 +226,7 @@ struct MacModelConnectionsView: View {
                 VStack(spacing: 0) {
                     HStack {
                         Button {
+                            guard !savingSelection else { return }
                             if hasModelChanges {
                                 pendingSelectionID = nil
                                 pendingCompactBack = true
@@ -212,6 +240,7 @@ struct MacModelConnectionsView: View {
                         }
                         .buttonStyle(.plain)
                         .macButtonPointer()
+                        .disabled(savingSelection)
                         .accessibilityIdentifier("api-model-back")
                         Spacer()
                     }
@@ -274,6 +303,11 @@ struct MacModelConnectionsView: View {
             isPresented: $confirmsDiscard
         ) {
             Button(String(localized: "Discard changes", table: "ModelCenter"), role: .destructive) {
+                guard !savingSelection else {
+                    pendingSelectionID = nil
+                    pendingCompactBack = false
+                    return
+                }
                 if let id = selectedConnection?.id {
                     enabled[id] = savedEnabled[id, default: []]
                 }
@@ -443,7 +477,7 @@ struct MacModelConnectionsView: View {
             HStack(spacing: 8) {
                 searchField(String(localized: "Search connections", table: "ModelCenter"), text: $search)
                 if busy { ProgressView().controlSize(.small) }
-                Button { reload() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12.5, weight: .medium)) }
+                Button { error = nil; reload() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12.5, weight: .medium)) }
                     .buttonStyle(.borderless)
                     .macButtonPointer()
                     .disabled(busy).help(String(localized: "Refresh connections", table: "ModelCenter"))
@@ -475,7 +509,7 @@ struct MacModelConnectionsView: View {
                         Text(String(localized: "No matching connections", table: "ModelCenter"))
                             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 28)
                     } else {
-                        ForEach(filteredConnections) { sidebarConnectionRow($0) }
+                        ForEach(filteredConnections) { sidebarConnectionRow($0).disabled(savingSelection) }
                     }
                 }.padding(10)
             }
@@ -525,7 +559,11 @@ struct MacModelConnectionsView: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : []).accessibilityIdentifier("model-connection-" + snapshot.id)
         .contextMenu {
             if connection.enabled && connection.source != "nola_chatgpt" {
-                Button { selectedConnectionID = snapshot.id; discoverModels(for: snapshot) } label: {
+                Button {
+                    guard !busy else { return }
+                    selectedConnectionID = snapshot.id
+                    discoverModels(for: snapshot)
+                } label: {
                     Label(snapshot.document.catalog == nil ? String(localized: "Discover models", table: "ModelCenter") : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
                 }
             }
@@ -625,7 +663,8 @@ struct MacModelConnectionsView: View {
         if let error {
             statusBanner(text: error, icon: "exclamationmark.triangle.fill", color: MacDesignColor.danger,
                          selectable: true, showLocalNetworkButton: localNetworkDenied) { self.error = nil }
-        } else if let status {
+        } else if let status, discovering || !busy {
+            // Only offer the next action once the refreshed controls are enabled.
             statusBanner(text: status, icon: discovering ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill",
                          color: discovering ? MacDesignColor.brand : MacDesignColor.success) { self.status = nil }
         }
@@ -730,6 +769,8 @@ struct MacModelConnectionsView: View {
     }
 
     private func catalogSection(_ connection: MacModelConnectionSnapshot) -> some View {
+        let edit = catalogEdit(connection)
+        let modelSearch = edit.wrappedValue.search, modelFilter = edit.wrappedValue.filter
         let allModels = connection.document.catalog?.models ?? [], enabledSet = enabled[connection.id, default: []]
         let filteredModels = allModels.filter { model in
             (modelFilter != .enabled || enabledSet.contains(model.id))
@@ -744,7 +785,7 @@ struct MacModelConnectionsView: View {
                 }
                 Spacer(minLength: 8)
                 if !allModels.isEmpty {
-                    Picker(String(localized: "Filter", table: "ModelCenter"), selection: $modelFilter) {
+                    Picker(String(localized: "Filter", table: "ModelCenter"), selection: edit.filter) {
                         ForEach(ModelFilter.allCases) { Text($0.title).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 148)
                 }
@@ -755,14 +796,14 @@ struct MacModelConnectionsView: View {
             }
             if connection.document.connection.source != "nola_chatgpt" {
                 HStack(spacing: 8) {
-                    TextField(String(localized: "Add model ID manually (e.g. ep-2025..., MiniMax-M2)", table: "ModelCenter"), text: $manualModelID)
+                    TextField(String(localized: "Add model ID manually (e.g. ep-2025..., MiniMax-M2)", table: "ModelCenter"), text: edit.manualID)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("model-connection-manual-model-id")
                         .onSubmit { addManualModel(to: connection) }
                     Button(String(localized: "Add model", table: "ModelCenter")) { addManualModel(to: connection) }
                         .buttonStyle(MacActionButtonStyle())
-                        .disabled(busy || manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(busy || edit.wrappedValue.manualID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("model-connection-add-manual-model")
                 }
             }
@@ -773,7 +814,7 @@ struct MacModelConnectionsView: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading).macPanel()
             } else {
-                searchField(String(localized: "Search models", table: "ModelCenter"), text: $modelSearch, fontSize: 13, hPad: 10, vPad: 7,
+                searchField(String(localized: "Search models", table: "ModelCenter"), text: edit.search, fontSize: 13, hPad: 10, vPad: 7,
                             trailingCount: filteredModels.count != allModels.count ? filteredModels.count : nil)
                 if filteredModels.isEmpty {
                     Text(modelFilter == .enabled ? String(localized: "No enabled models match your filter.", table: "ModelCenter") : String(localized: "No matching models", table: "ModelCenter"))
@@ -781,18 +822,14 @@ struct MacModelConnectionsView: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(filteredModels) { model in
-                            let isExpanded = expandedModelID == model.id
+                            let isExpanded = edit.wrappedValue.options == model.id
                             let hasEvidence = connection.document.capability_assessments?.contains(where: { $0.model_id == model.model_id && $0.protocol == model.protocol && $0.evidence != nil }) ?? false
                             ConnectionModelRow(
                                 model: model, isEnabled: enabledSet.contains(model.id), isExpanded: isExpanded, hasVerifiedEvidence: hasEvidence,
                                 onToggle: { if $0 { enabled[connection.id, default: []].insert(model.id) } else { enabled[connection.id]?.remove(model.id) } },
-                                onToggleExpand: { expandedModelID = isExpanded ? nil : model.id },
+                                onToggleExpand: { edit.wrappedValue.options = isExpanded ? nil : model.id },
                                 expandedContent: {
-                                    if connection.document.connection.source == "nola_chatgpt" {
-                                        MacModelCapabilityOverrideEditor(connection: connection, model: model, service: service, onSave: reload, onError: { error = $0 })
-                                    } else {
-                                        modelActions(connection, model: model)
-                                    }
+                                    modelActions(connection, model: model)
                                 }
                             )
                         }
@@ -803,27 +840,48 @@ struct MacModelConnectionsView: View {
     }
 
     private func addManualModel(to connection: MacModelConnectionSnapshot) {
-        let trimmed = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let edit = catalogEdit(connection)
+        let trimmed = edit.wrappedValue.manualID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let wire = connection.document.connection.protocols.first ?? "chat_completions"
         let key = "\(wire):\(trimmed)"
-        perform {
+        let openOptions = edit.wrappedValue.options
+        let initialDraft = enabled[connection.id, default: []]
+        perform(savingModels: true) {
             let updated = try await Task.detached(priority: .userInitiated) { [service] in
                 try service.addManualModel(connection, modelID: trimmed)
             }.value
-            var nextEnabled = savedEnabled[connection.id, default: []]
-            nextEnabled.insert(key)
-            if let matched = updated.document.catalog?.models.first(where: { $0.model_id.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                nextEnabled.insert(matched.id)
-            }
-            try await Task.detached(priority: .userInitiated) { [service] in
-                try service.enable(updated, modelIDs: nextEnabled)
-            }.value
-            manualModelID = ""
-            enabled[connection.id] = nextEnabled
-            savedEnabled[connection.id] = nextEnabled
-            status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
+            let addedID = updated.document.catalog?.models.first {
+                $0.protocol == wire && $0.model_id.caseInsensitiveCompare(trimmed) == .orderedSame
+            }?.id ?? key
+            let nextEnabled = savedEnabled[connection.id, default: []].union([addedID])
+            try await saveModelSelection(updated, chosen: nextEnabled, openOptions: openOptions,
+                                         addedID: initialDraft.contains(addedID) ? nil : addedID)
+            if edit.wrappedValue.manualID.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed { edit.wrappedValue.manualID = "" }
         }
+    }
+
+    private func saveModelSelection(_ connection: MacModelConnectionSnapshot, chosen: Set<String>,
+                                    openOptions: String?, addedID: String? = nil) async throws {
+        try await Task.detached(priority: .userInitiated) { [service] in
+            try service.enable(connection, modelIDs: chosen)
+        }.value
+        let id = connection.id
+        if let addedID { enabled[id, default: []].insert(addedID) }
+        savedEnabled[id] = chosen
+        let route = CatalogRoute(connection)
+        guard !Task.isCancelled, selectedConnection.map(CatalogRoute.init) == route, !hasModelChanges else { return }
+        var edit = catalogEdits[route] ?? CatalogEdit()
+        guard edit.options == openOptions, openOptions.flatMap({ edit.overrides[$0] }) == nil else { return }
+        edit.options = nil
+        showsCompactDetail = false
+        // A split view keeps its detail pane. Return to the saved selection there,
+        // leaving the full discovery catalog one click away.
+        edit.search = ""
+        edit.filter = chosen.isEmpty ? .all : .enabled
+        catalogEdits[route] = edit
+        if !filteredConnections.contains(where: { $0.id == id }) { search = "" }
+        status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
     }
 
     private func unsavedSelectionFooter(_ connection: MacModelConnectionSnapshot) -> some View {
@@ -835,12 +893,11 @@ struct MacModelConnectionsView: View {
                 Spacer()
                 Button(String(localized: "Revert", table: "ModelCenter")) { enabled[connection.id] = savedEnabled[connection.id, default: []] }
                     .buttonStyle(MacActionButtonStyle()).disabled(busy)
-                Button(String(localized: "Apply enabled models", table: "ModelCenter")) {
+                Button(saveSelectionTitle) {
                     let chosen = enabled[connection.id, default: []]
-                    perform {
-                        try await Task.detached(priority: .userInitiated) { [service] in try service.enable(connection, modelIDs: chosen) }.value
-                        savedEnabled[connection.id] = chosen
-                        status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
+                    let openOptions = catalogEdits[CatalogRoute(connection)]?.options
+                    perform(savingModels: true) {
+                        try await saveModelSelection(connection, chosen: chosen, openOptions: openOptions)
                     }
                 }.buttonStyle(.nolaProminent).disabled(busy).accessibilityIdentifier("model-connection-apply")
             }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
@@ -1128,11 +1185,12 @@ struct MacModelConnectionsView: View {
         editSecret = ""; editClearSecret = false; openSheet(.edit(snapshot))
     }
     private func requestSelectConnection(_ id: String) {
+        guard !savingSelection else { return }
         if id == selectedConnection?.id { showsCompactDetail = true; return }
         if hasModelChanges { pendingSelectionID = id; confirmsDiscard = true } else { selectConnectionImmediately(id) }
     }
     private func selectConnectionImmediately(_ id: String) {
-        selectedConnectionID = id; showsCompactDetail = true; modelSearch = ""; modelFilter = .all; expandedModelID = nil; error = nil; status = nil
+        selectedConnectionID = id; showsCompactDetail = true; error = nil; status = nil
     }
     private func discoverModels(for connection: MacModelConnectionSnapshot) {
         perform { try await loadCatalog(for: connection) }
@@ -1153,7 +1211,8 @@ struct MacModelConnectionsView: View {
         }
         try Task.checkCancellation()
         guard selectedConnectionID == connection.id else { return }
-        status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click Apply.", table: "ModelCenter"), count)
+        catalogEdits[CatalogRoute(connection)]?.filter = .all
+        status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click %@.", table: "ModelCenter"), count, saveSelectionTitle)
     }
     private func toggleEnabled(for connection: MacModelConnectionSnapshot) {
         let wasEnabled = connection.document.connection.enabled
@@ -1290,36 +1349,44 @@ struct MacModelConnectionsView: View {
 
     private func modelActions(_ connection: MacModelConnectionSnapshot,
                               model: MacModelConnectionSnapshot.Model) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let evidence = connection.document.capability_assessments?.first(where: {
-                $0.model_id == model.model_id && $0.protocol == model.protocol
-            })?.evidence {
-                HStack(spacing: 6) {
-                    Label(String(localized: "A previous text test succeeded", table: "ModelCenter"), systemImage: "checkmark.seal.fill")
-                        .font(.callout)
-                        .foregroundStyle(MacDesignColor.success)
-                    Text(Date(timeIntervalSince1970: Double(evidence.observed_at_ms) / 1000), style: .date)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let edit = catalogEdit(connection)
+        return VStack(alignment: .leading, spacing: 10) {
+            if connection.document.connection.source != "nola_chatgpt" {
+                if let evidence = connection.document.capability_assessments?.first(where: {
+                    $0.model_id == model.model_id && $0.protocol == model.protocol
+                })?.evidence {
+                    HStack(spacing: 6) {
+                        Label(String(localized: "A previous text test succeeded", table: "ModelCenter"), systemImage: "checkmark.seal.fill")
+                            .font(.callout)
+                            .foregroundStyle(MacDesignColor.success)
+                        Text(Date(timeIntervalSince1970: Double(evidence.observed_at_ms) / 1000), style: .date)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
-            Button(String(localized: "Test text response…", table: "ModelCenter")) {
-                perform {
-                    let bridge = try service.makeImportBridge()
-                    probeBridge = bridge
-                    do {
-                        probeConfirmation = try await bridge.prepareProbe(snapshot: connection, model: model)
-                    } catch { bridge.cancel(); probeBridge = nil; throw error }
+                Button(String(localized: "Test text response…", table: "ModelCenter")) {
+                    perform {
+                        let bridge = try service.makeImportBridge()
+                        probeBridge = bridge
+                        do {
+                            probeConfirmation = try await bridge.prepareProbe(snapshot: connection, model: model)
+                        } catch { bridge.cancel(); probeBridge = nil; throw error }
+                    }
                 }
+                .buttonStyle(MacActionButtonStyle())
+                .accessibilityIdentifier("model-test-" + model.id)
             }
-            .buttonStyle(MacActionButtonStyle())
             MacModelCapabilityOverrideEditor(
-                connection: connection,
-                model: model,
-                service: service,
-                onSave: { reload() },
-                onError: { error = $0 }
+                connection: connection, model: model, service: service,
+                draft: edit.overrides[model.id], busy: busy,
+                onSave: {
+                    if edit.wrappedValue.options == model.id { edit.wrappedValue.options = nil }
+                    error = nil
+                    reload()
+                },
+                onError: { error = $0; reload() }
             )
+            .id(CatalogRoute(connection))
         }
     }
 
@@ -1593,6 +1660,7 @@ struct MacModelConnectionsView: View {
     }
 
     private func reloadAsync() async {
+        guard !savingSelection else { return }
         reloadGeneration &+= 1
         let generation = reloadGeneration
         do {
@@ -1600,9 +1668,19 @@ struct MacModelConnectionsView: View {
                 try service.loadInventory()
             }.value
             guard !Task.isCancelled, generation == reloadGeneration else { return }
+            enabled = refreshedSelection(connections: inventory.connections, fresh: inventory.enabledByConnection)
+            var retained: [CatalogRoute: CatalogEdit] = [:]
+            for connection in inventory.connections {
+                let route = CatalogRoute(connection)
+                guard var edit = catalogEdits[route] else { continue }
+                let available = Set(connection.document.catalog?.models.map(\.id) ?? [])
+                if let id = edit.options, !available.contains(id) { edit.options = nil }
+                edit.overrides = edit.overrides.filter { available.contains($0.key) }
+                retained[route] = edit
+            }
+            catalogEdits = retained
             connections = inventory.connections
             accounts = inventory.accounts
-            enabled = Self.refreshedSelection(draft: enabled, saved: savedEnabled, fresh: inventory.enabledByConnection)
             savedEnabled = inventory.enabledByConnection
             hasLoadedOnce = true
             MacModelConnectionsCache.latest = .init(
@@ -1614,7 +1692,6 @@ struct MacModelConnectionsView: View {
             if selectedConnectionID == nil || !connections.contains(where: { $0.id == selectedConnectionID }) {
                 selectedConnectionID = connections.first?.id
             }
-            error = nil
             focusRemoteProfileIfNeeded()
         } catch is CancellationError {
             return
@@ -1646,36 +1723,60 @@ struct MacModelConnectionsView: View {
             return
         }
         handledFocusRevision = focusRevision
-        selectedConnectionID = connection.id
-        showsCompactDetail = true
+        selectConnectionImmediately(connection.id)
         if let catalogKey = source["catalogKey"] as? String,
            connection.document.catalog?.models.contains(where: { $0.id == catalogKey }) == true {
-            expandedModelID = catalogKey
+            let route = CatalogRoute(connection)
+            var edit = catalogEdits[route] ?? CatalogEdit()
+            edit.search = ""
+            edit.filter = .all
+            edit.options = catalogKey
+            catalogEdits[route] = edit
         }
     }
 
-    nonisolated static func refreshedSelection(draft: [String: Set<String>], saved: [String: Set<String>],
-                                               fresh: [String: Set<String>]) -> [String: Set<String>] {
-        fresh.mapValues { $0 }.merging(draft.filter { id, value in
-            fresh[id] != nil && value != saved[id, default: []]
-        }) { _, edited in edited }
+    private func refreshedSelection(connections freshConnections: [MacModelConnectionSnapshot],
+                                    fresh: [String: Set<String>]) -> [String: Set<String>] {
+        var result = fresh
+        for connection in freshConnections {
+            let id = connection.id
+            let saved = savedEnabled[id, default: []]
+            let route = connection.document.connection
+            guard let draft = enabled[id], draft != saved,
+                  let previous = connections.first(where: { $0.id == id })?.document.connection,
+                  previous.base_url == route.base_url, previous.protocols == route.protocols,
+                  let catalog = connection.document.catalog else { continue }
+            let additions = draft.subtracting(saved).intersection(catalog.models.map(\.id))
+            result[id, default: []].subtract(saved.subtracting(draft))
+            result[id, default: []].formUnion(additions)
+        }
+        return result
     }
 
-    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
+    private func perform(savingModels: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy, !savingModels || !confirmsDiscard else { return }
+        // Lock discard before scheduling the write. Core may notify us before
+        // enable returns, so defer rebasing until the submitted baseline is known.
+        if savingModels {
+            savingSelection = true
+            reloadGeneration &+= 1
+        }
         busy = true; error = nil; status = nil; localNetworkDenied = false
         operationTask = Task {
             defer { busy = false; operationTask = nil }
             do {
                 try await action()
+                savingSelection = false
                 await reloadAsync()
             } catch {
+                savingSelection = false
                 if Task.isCancelled {
                     await reloadAsync()
                     if status == nil {
                         status = String(localized: "Operation cancelled. Saved state was refreshed for review.", table: "ModelCenter")
                     }
                 } else {
+                    if savingModels { reload() }
                     self.error = error.localizedDescription
                     Logger.shared.log(
                         .error,
@@ -1715,10 +1816,12 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
                         }
                     }
                 }.toggleStyle(.macSwitch)
+                    .accessibilityIdentifier("model-toggle-" + model.id)
                 Spacer(minLength: 8)
                 Button(action: onToggleExpand) { Label(String(localized: "Model options", table: "ModelCenter"), systemImage: "slider.horizontal.3") }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(isExpanded ? MacDesignColor.brand : .secondary)
                     .help(String(localized: "Model options", table: "ModelCenter"))
+                    .accessibilityIdentifier("model-options-" + model.id)
                     .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
             }
             if isExpanded { Divider().opacity(0.5); expandedContent() }
@@ -1740,58 +1843,115 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
 
 private struct MacModelCapabilityOverrideEditor: View {
     let connection: MacModelConnectionSnapshot; let model: MacModelConnectionSnapshot.Model
-    let service: MacModelConnectionService; let onSave: () -> Void; let onError: (String) -> Void
-    @State private var values = Values(); @State private var expanded = false; @State private var declarationError = false
-    private struct Values: Codable {
-        var toolCalls = true, imageInput = true, imageGeneration = false, videoGeneration = false, reasoning = false, samplingParameters = false, samplingRequiresNoReasoning = false
+    let service: MacModelConnectionService
+    @Binding var draft: Draft?
+    let busy: Bool
+    let onSave: () -> Void; let onError: (String) -> Void
+    @State private var expanded = false
+
+    struct Source: Equatable {
+        let userOverride: MacCanonicalJSONValue?
+        let declaration: MacCanonicalJSONValue?
+    }
+
+    struct Draft {
+        let source: Source
+        let values: Values
+    }
+
+    struct Values: Codable, Equatable {
+        var toolCalls = true, imageInput = true, imageGeneration = false, videoGeneration = false
+        var nativePdfInput: Bool?
+        var reasoning = false {
+            didSet { if !reasoning { samplingRequiresNoReasoning = false } }
+        }
+        var samplingParameters = false {
+            didSet { if !samplingParameters { samplingRequiresNoReasoning = false } }
+        }
+        var samplingRequiresNoReasoning = false
+        var canRestrictSampling: Bool { reasoning && samplingParameters }
         var chatOutputTokenField = "auto"
     }
     private var saved: MacCanonicalJSONValue? {
         connection.document.capability_assessments?.first { $0.model_id == model.model_id && $0.protocol == model.protocol }?.user_override
     }
+    private func decode(_ source: Source) throws -> Values {
+        guard let declaration = source.userOverride ?? source.declaration else { return Values() }
+        let d = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: JSONEncoder().encode(declaration))
+        return Values(toolCalls: d.toolCalls, imageInput: d.imageInput,
+                      imageGeneration: d.imageGeneration ?? false, videoGeneration: d.videoGeneration ?? false,
+                      nativePdfInput: d.nativePdfInput, reasoning: d.reasoning, samplingParameters: d.samplingParameters,
+                      samplingRequiresNoReasoning: d.reasoning && d.samplingParameters && d.samplingRequiresNoReasoning,
+                      chatOutputTokenField: d.chatOutputTokenField?.rawValue ?? "auto")
+    }
+
     var body: some View {
-        DisclosureGroup(String(localized: "Explicit capability settings", table: "ModelCenter"), isExpanded: $expanded) {
+        // Only the edited model's declaration and override determine conflicts.
+        // Unrelated revisions still supply the latest CAS revision for saving.
+        let source = Source(userOverride: saved, declaration: model.execution_capabilities)
+        let loaded = Result { try decode(source) }
+        let original = try? loaded.get()
+        let conflict = draft.map { $0.source != source } ?? false
+        let values = Binding<Values>(
+            get: { draft?.values ?? original ?? Values() },
+            set: { edited in
+                guard !conflict, let original else { return }
+                draft = edited == original ? nil : Draft(source: source, values: edited)
+            }
+        )
+        return DisclosureGroup(String(localized: "Explicit capability settings", table: "ModelCenter"), isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(String(localized: "These are your explicit settings, not test results. Saving disables unchecked capabilities. Clear settings to use the source declaration.", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
-                Toggle(String(localized: "Tool calls", table: "ModelCenter"), isOn: $values.toolCalls).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Image input", table: "ModelCenter"), isOn: $values.imageInput).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Image generation", table: "ModelCenter"), isOn: $values.imageGeneration).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Video generation", table: "ModelCenter"), isOn: $values.videoGeneration).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Reasoning", table: "ModelCenter"), isOn: $values.reasoning).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Sampling parameters", table: "ModelCenter"), isOn: $values.samplingParameters).toggleStyle(.macSwitch)
-                Toggle(String(localized: "Sampling requires reasoning disabled", table: "ModelCenter"), isOn: $values.samplingRequiresNoReasoning).toggleStyle(.macSwitch).disabled(!values.samplingParameters)
-                DisclosureGroup(String(localized: "Advanced Overrides", table: "ModelCenter")) {
-                    Picker(String(localized: "Output length parameter", table: "ModelCenter"), selection: $values.chatOutputTokenField) {
-                        Text(String(localized: "Automatic (protocol default)", table: "ModelCenter")).tag("auto")
-                        Text(String(localized: "Legacy limit parameter (max_tokens)", table: "ModelCenter")).tag("max_tokens")
-                        Text(String(localized: "Standard completion limit (max_completion_tokens)", table: "ModelCenter")).tag("max_completion_tokens")
-                    }.padding(.top, 6)
-                }.disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
-                HStack {
-                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) { save(clear: false) }.buttonStyle(.nolaProminent).disabled(declarationError)
-                    Button(String(localized: "Clear settings", table: "ModelCenter")) { save(clear: true) }.buttonStyle(MacActionButtonStyle()).disabled(saved == nil)
+                if conflict {
+                    Text(String(localized: "Another window changed these models. Reload to review the current configuration before saving again.", table: "ModelCenter"))
+                        .font(.callout).foregroundStyle(MacDesignColor.danger)
+                    Button(String(localized: "Reload and Discard Edits", table: "ModelCenter")) { draft = nil }
+                        .buttonStyle(MacActionButtonStyle())
+                } else if case .failure(let error) = loaded {
+                    Text(error.localizedDescription).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
+                Group {
+                    Toggle(String(localized: "Tool calls", table: "ModelCenter"), isOn: values.toolCalls).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Image input", table: "ModelCenter"), isOn: values.imageInput).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Image generation", table: "ModelCenter"), isOn: values.imageGeneration).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Video generation", table: "ModelCenter"), isOn: values.videoGeneration).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Reasoning", table: "ModelCenter"), isOn: values.reasoning).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Sampling parameters", table: "ModelCenter"), isOn: values.samplingParameters).toggleStyle(.macSwitch)
+                    Toggle(String(localized: "Sampling requires reasoning disabled", table: "ModelCenter"), isOn: values.samplingRequiresNoReasoning)
+                        .toggleStyle(.macSwitch).disabled(!values.wrappedValue.canRestrictSampling)
+                    DisclosureGroup(String(localized: "Advanced Overrides", table: "ModelCenter")) {
+                        Picker(String(localized: "Output length parameter", table: "ModelCenter"), selection: values.chatOutputTokenField) {
+                            Text(String(localized: "Automatic (protocol default)", table: "ModelCenter")).tag("auto")
+                            Text(String(localized: "Legacy limit parameter (max_tokens)", table: "ModelCenter")).tag("max_tokens")
+                            Text(String(localized: "Standard completion limit (max_completion_tokens)", table: "ModelCenter")).tag("max_completion_tokens")
+                        }.padding(.top, 6)
+                    }.disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+                }
+                .disabled(conflict || original == nil)
+                HStack {
+                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) {
+                        save(values.wrappedValue)
+                    }.buttonStyle(.nolaProminent).disabled(original == nil)
+                    Button(String(localized: "Clear settings", table: "ModelCenter")) {
+                        save(nil)
+                    }.buttonStyle(MacActionButtonStyle()).disabled(saved == nil)
+                    if draft != nil && !conflict {
+                        Button(String(localized: "Revert", table: "ModelCenter")) { draft = nil }
+                            .buttonStyle(MacActionButtonStyle())
+                    }
+                }
+                .disabled(busy || conflict)
             }.padding(.vertical, 8)
         }
         .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
-        .task(id: connection.revision) {
-            declarationError = false
-            guard let declaration = saved ?? model.execution_capabilities else { values = Values(); return }
-            do {
-                let d = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: JSONEncoder().encode(declaration))
-                values = Values(toolCalls: d.toolCalls, imageInput: d.imageInput,
-                                imageGeneration: d.imageGeneration ?? false, videoGeneration: d.videoGeneration ?? false,
-                                reasoning: d.reasoning,
-                                samplingParameters: d.samplingParameters, samplingRequiresNoReasoning: d.samplingRequiresNoReasoning,
-                                chatOutputTokenField: d.chatOutputTokenField?.rawValue ?? "auto")
-            } catch { declarationError = true; onError(error.localizedDescription) }
-        }
-        .onChange(of: values.samplingParameters) { _, enabled in if !enabled { values.samplingRequiresNoReasoning = false } }
+        .onAppear { if draft != nil { expanded = true } }
     }
-    private func save(clear: Bool) {
+
+    private func save(_ values: Values?) {
         do {
-            let capabilities = clear ? nil : try JSONDecoder().decode(MacCanonicalJSONValue.self, from: JSONEncoder().encode(values))
+            let capabilities = try values.map { try JSONDecoder().decode(MacCanonicalJSONValue.self, from: JSONEncoder().encode($0)) }
             _ = try service.setCapabilityOverride(connection, model: model, capabilities: capabilities)
+            draft = nil
             NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil); onSave()
         } catch { onError(error.localizedDescription) }
     }

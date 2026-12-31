@@ -565,6 +565,22 @@ class AndroidApplicationRuntime(
         }
     }
 
+    @Serializable
+    data class CoreDataSourcePreset(
+        val id: String,
+        val name: String,
+        val kind: String = "imap",
+        val host: String = "",
+        val mailbox: String = "INBOX",
+        val authType: String? = null,
+        val helpUrl: String? = null,
+    )
+
+    fun listDataSourcePresets(): List<CoreDataSourcePreset> =
+        execDomain("data_source", "list_presets").extractJsonArray("presets", "items").map {
+            NolaJson.Default.decodeFromJsonElement(CoreDataSourcePreset.serializer(), it)
+        }
+
     fun listDataSourceUsage(limit: Int = 200): List<DataSourceUsageRecord> =
         execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("items").map {
             NolaJson.Default.decodeFromJsonElement(DataSourceUsageRecord.serializer(), it)
@@ -908,8 +924,6 @@ class AndroidApplicationRuntime(
         exec("read_remote_submission_intent") { put("conversation_id", conversationId) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeRemoteSubmissionIntent)
     fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity) =
         decodeRemoteSubmissionIntent(exec("abandon_prepared_remote_submission") { put("identity", identity.wire()) }.jsonObject)
-    fun readRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, digest: String): JsonObject =
-        exec("read_remote_submission_request") { put("identity", identity.wire()); put("request_digest", digest) }.jsonObject
     fun acceptRemoteSubmissionReceipt(receipt: RemoteSubmissionReceipt) =
         decodeRemoteSubmissionIntent(exec("accept_remote_submission_receipt") { put("receipt", receipt.wire) }.jsonObject)
     fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) { exec("adopt_observed_remote_run") { put("receipt", receipt.wire) } }
@@ -973,15 +987,22 @@ class AndroidApplicationRuntime(
         put("conversation_id", id); put("title_source", "first_message"); put("updated_at_ms", System.currentTimeMillis())
     } != JsonNull
 
-    internal fun updateFirstMessageTitle(id: String, firstMessageId: String, title: String, verifiedHostHistory: Boolean = false): Boolean {
-        val conversation = (if (verifiedHostHistory) loadConversationHeader(id) else loadConversation(id)) ?: return false
-        val source = conversation.settingsJson?.let { json.parseToJsonElement(it).jsonObject.str("titleSource") }
-        val follows = when (source) { "first_message", "automatic" -> true; null -> conversation.title.isBlank(); else -> false }
-        if (!follows || title.isBlank() || title == conversation.title) return false
-        if (!verifiedHostHistory && conversation.messages.firstOrNull { it.role == "user" }?.id != firstMessageId) return false
+    internal fun applyHostHistoryTitle(id: String, title: com.nola.data.remote.api.HostHistoryTitle): Boolean {
+        val conversation = loadConversationHeader(id) ?: return false
+        // A local transcript belongs to Core. Only a direct Host bookmark lacks local user events.
+        if (conversation.lastUserMessageAtMs != null) return refreshFirstMessageTitle(id)
+        val settings = conversation.settingsJson?.let { json.parseToJsonElement(it).jsonObject }
+        val follows = when (settings?.str("titleSource")) {
+            "first_message", "automatic" -> true
+            null -> conversation.title.isBlank()
+            else -> false
+        }
+        if (!follows || title.text.isBlank() || title.firstMessageId.isBlank()) return false
+        if (title.text == conversation.title && settings?.str("titleOwnerMessageId") == title.firstMessageId) return false
         return try {
             mutate("rename_conversation", expectedRevision = conversation.revision) {
-                put("conversation_id", id); put("title", title); put("title_source", "first_message"); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); put("title", title.text); put("title_source", "first_message")
+                put("first_message_id", title.firstMessageId); put("updated_at_ms", System.currentTimeMillis())
             }.extractOkBoolean()
         } catch (_: RevisionConflict) { false }
     }

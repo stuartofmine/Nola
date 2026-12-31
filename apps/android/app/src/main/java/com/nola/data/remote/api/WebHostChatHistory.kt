@@ -2,6 +2,7 @@
 package com.nola.data.remote.api
 
 import com.nola.data.remote.sse.SseEvent
+import com.nola.domain.projection.ConversationProjectionV1.Part.Attachment
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.HostAgentToolEvent
@@ -10,6 +11,9 @@ import com.nola.domain.model.ReplyProgress
 import com.nola.domain.model.encodeAgentTraceProjectionForMeta
 import com.nola.domain.model.encodeHostToolEventsForMeta
 import kotlinx.serialization.json.*
+
+/** The title and its owner both come from the paired Host, never from the composer. */
+data class HostHistoryTitle(val text: String, val firstMessageId: String)
 
 data class WebHostChatHistory(
     val messages: List<ConversationMessage>,
@@ -26,6 +30,7 @@ data class WebHostChatHistory(
     /** What to ask from next time. A Host of an earlier version does not send it. */
     val follow: String? = null,
     val eventCount: Long? = null,
+    val title: HostHistoryTitle? = null,
 ) {
     /** The stored messages read with [earlier] are still those of this answer. */
     fun continues(earlier: WebHostChatHistory): Boolean = active && earlier.active && follow != null &&
@@ -64,7 +69,30 @@ internal fun decodeWebHostChatHistory(
         val tools = (row["toolCalls"] as? JsonArray)?.let(::decodeHostTools).orEmpty()
         val complete = role == ChatRole.assistant && row["status"] == JsonPrimitive("completed") &&
             row["cancelled"] != JsonPrimitive(true)
+        val messageId = row.getValue("id").jsonPrimitive.content
+        val files = (row["attachments"] as? JsonArray).orEmpty()
+        val attachments = if (role != ChatRole.user) emptyList() else {
+            files.mapIndexedNotNull { index, item ->
+                val file = item as? JsonObject ?: return@mapIndexedNotNull null
+                fun field(key: String) = (file[key] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                val id = field("resourceId") ?: return@mapIndexedNotNull null
+                Attachment(
+                    partId = if (index == 0) "$messageId:attachment" else "$messageId:attachment:$index",
+                    revision = 1, attachmentId = id,
+                    name = field("name") ?: field("filename") ?: return@mapIndexedNotNull null,
+                    mimeType = field("mimeType"), uri = field("url") ?: return@mapIndexedNotNull null,
+                )
+            }
+        }
         val meta = buildMap {
+            if (role == ChatRole.user && (files.size != attachments.size ||
+                    (files.isEmpty() && !row["attachment_payload"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()))) {
+                put("nola.attachmentIncomplete", "true")
+            }
+            if (role == ChatRole.user) {
+                put("nola.attachmentHost", hostId)
+                envelope["source_store_epoch"]?.jsonPrimitive?.contentOrNull?.let { put("nola.attachmentEpoch", it) }
+            }
             put("nola.v2Seq", row.getValue("seq").jsonPrimitive.long.toString())
             putAll(encodeAgentTraceProjectionForMeta(row["reasoning"]?.jsonPrimitive?.contentOrNull.orEmpty(), null))
             putAll(encodeHostToolEventsForMeta(tools).orEmpty())
@@ -73,7 +101,7 @@ internal fun decodeWebHostChatHistory(
         val run = (row["run_id"] as? JsonPrimitive)?.takeIf { it.isString && role == ChatRole.assistant }
             ?.content?.takeIf { it.isNotBlank() }
         ConversationMessage(
-            id = row.getValue("id").jsonPrimitive.content, conversationId = localId,
+            id = messageId, conversationId = localId, canonicalParts = attachments,
             role = role,
             text = text, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),

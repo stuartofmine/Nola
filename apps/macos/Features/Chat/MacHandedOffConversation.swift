@@ -82,7 +82,6 @@ struct MacHandedOffConversation: View {
     @State private var session = MacHandoffSession()
     @State private var confirmDiscard = false
     @State private var exportProblem: String?
-    @FocusState private var composing: Bool
 
     private var copy: AppleContinuityText { .init(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
@@ -94,8 +93,8 @@ struct MacHandedOffConversation: View {
             if session.active {
                 header
                 Divider()
-                transcript
-                composer
+                MacHandedOffTranscriptHost(session: session, rowID: row.id)
+                MacHandedOffComposerHost(session: session, rowID: row.id, exportProblem: $exportProblem)
             } else if working {
                 ProgressView(copy(session.releasing ? "releasing" : "takingOver"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -121,7 +120,6 @@ struct MacHandedOffConversation: View {
         .onChange(of: host.stillSelected) { _, valid in
             if !valid { session.end(reason: "hostChanged") }
         }
-        .onChange(of: session.active) { _, active in composing = active }
         .onDisappear { session.end() }
     }
 
@@ -217,10 +215,21 @@ struct MacHandedOffConversation: View {
         }.padding(18)
     }
 
-    private var transcript: some View {
+}
+
+/// Isolated transcript host for macOS handed-off conversations so draft edits never
+/// invalidate or re-layout `MacMessageView` rows on every keystroke.
+private struct MacHandedOffTranscriptHost: View {
+    let session: MacHandoffSession
+    let rowID: String
+    @Environment(\.locale) private var locale
+
+    private var copy: AppleContinuityText { .init(locale) }
+
+    var body: some View {
         let turn = session.snapshot?.liveTurn.flatMap { $0.runID == session.snapshot?.activeRunID ? $0 : nil }
         let live = turn.map(MacHandoffActions.render)
-        return GeometryReader { proxy in
+        GeometryReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if session.before != nil {
@@ -228,7 +237,7 @@ struct MacHandedOffConversation: View {
                             .frame(maxWidth: .infinity).disabled(session.loadingEarlier)
                     }
                     ForEach(session.transcriptRows(live: live)) { message in
-                        MacMessageView(conversationID: row.id, message: message,
+                        MacMessageView(conversationID: rowID, message: message,
                             transcriptWidth: MacChatBubbleLayout.transcriptWidth(availableWidth: proxy.size.width - 40),
                             isStreaming: message.id == live?.id, liveActivities: [], isSearchMatch: false,
                             onSendTaskGuidance: { _, _ in }, onRequestTaskCancellation: { _ in }, canControlTasks: false)
@@ -247,10 +256,26 @@ struct MacHandedOffConversation: View {
             }
         }
     }
+}
 
-    private var composer: some View {
-        @Bindable var session = session
-        return VStack(alignment: .leading, spacing: 10) {
+/// Isolated composer host for macOS handed-off conversations so typing stays strictly local
+/// to the bottom composer bar.
+private struct MacHandedOffComposerHost: View {
+    @Bindable var session: MacHandoffSession
+    let rowID: String
+    @Binding var exportProblem: String?
+    @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var composing: Bool
+
+    private var copy: AppleContinuityText { .init(locale) }
+    private var canSend: Bool {
+        !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !session.draftInFlight && !session.changing && session.warning != "uncertain"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let serverError = session.serverError, !serverError.isEmpty {
                 MacInlineNotice(message: serverError, kind: .failure, dismiss: session.dismissServerError)
                     .accessibilityIdentifier("chat.handoff.serverError")
@@ -272,9 +297,21 @@ struct MacHandedOffConversation: View {
             }
             AppleHandoffQueue(session: session, editing: composing)
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Your message", text: $session.draft, axis: .vertical)
-                    .lineLimit(1...6).textFieldStyle(.plain).focused($composing)
-                    .padding(.vertical, 6).accessibilityIdentifier("chat.handoff.input")
+                MacComposerTextEditor(
+                    text: $session.draft,
+                    conversationID: rowID,
+                    focused: $composing,
+                    onPasteAttachments: { false },
+                    onDropAttachments: { _ in false },
+                    onSubmit: { if canSend { session.send(locale: locale) } },
+                    submitsReturn: true,
+                    editorAccessibilityIdentifier: "chat.handoff.input",
+                    placeholder: String(localized: "Message Nola", locale: locale),
+                    maxHeight: 140,
+                    isDarkOverride: colorScheme == .dark
+                )
+                .focused($composing)
+                .frame(minHeight: 28)
                 if let run = session.snapshot?.activeRunID {
                     Button { session.mutate(stopping: true) { try await $0.stop(run) } } label: {
                         Image(systemName: "stop.fill")
@@ -287,14 +324,14 @@ struct MacHandedOffConversation: View {
                 }
                 .help(send).accessibilityLabel(send).buttonStyle(.nolaProminent)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          session.draftInFlight || session.changing || session.warning == "uncertain")
+                .disabled(!canSend)
                 .accessibilityIdentifier("chat.handoff.send")
             }
             .controlSize(.large).padding(12)
             .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14))
         }
         .padding([.horizontal, .bottom], 16)
+        .onAppear { composing = true }
     }
 }
 

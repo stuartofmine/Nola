@@ -71,11 +71,11 @@
     import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
 
     let {
-        msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningChoice, searchHighlighted = false,
+        msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningChoice, searchHighlighted = false, readOnly = false,
         botIdentity = null, interactionLabel = '',
         expertColor, oncopy, onquote, onrequestEdit, onconfirmEdit, oncancelEdit, onregenerate, onopenAttachment, ontoggleReasoning, onsurfaceInteraction, onsurfaceRefresh,
     }: {
-        msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningChoice?: boolean; searchHighlighted?: boolean;
+        msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningChoice?: boolean; searchHighlighted?: boolean; readOnly?: boolean;
         botIdentity?: { id: string; name: string; avatarColor?: string | null; avatarImage?: string | null } | null;
         interactionLabel?: string;
         expertColor: (expertId?: string, expertName?: string) => string | undefined;
@@ -369,7 +369,7 @@
         <div class="attachment-chips">
             {#each chipAttachments as att, attIdx (attachmentItemKey(msg.id, attIdx, att.id || att.name))}
                 {@const hasImageThumb = (att.mimeType.toLowerCase().startsWith('image/') && Boolean(att.url || att.dataUrl)) || Boolean(att.dataUrl?.startsWith('data:image/'))}
-                <button type="button" class="attachment-chip attachment-chip-btn" class:has-thumb={hasImageThumb} title={att.name} onclick={() => onopenAttachment(att)}>{#if hasImageThumb}<img class="attachment-thumb message-thumb" src={att.dataUrl || att.url} alt={att.name} />{/if}<span>{att.name}</span></button>
+                <button type="button" class="attachment-chip attachment-chip-btn" class:has-thumb={hasImageThumb} title={att.name} onclick={() => onopenAttachment(att)}>{#if hasImageThumb}<img class="attachment-thumb message-thumb" loading="lazy" decoding="async" src={att.dataUrl || att.url} alt={att.name} />{/if}<span>{att.name}</span></button>
             {/each}
         </div>
     {/if}
@@ -493,13 +493,13 @@
         {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
         {#if showBody}
             <button type="button" class="msg-action" data-action="copy" onclick={() => oncopy(msg, answerText)}>{@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}</button>
-            {#if onquote}<button type="button" class="msg-action" data-action="quote" disabled={msg.role !== 'user' && isStreamingMessage} onclick={() => onquote(msg, answerText)}>{@render actionLabel('quote', t($locale, 'chatPage.quote'))}</button>{/if}
+            {#if onquote && !readOnly}<button type="button" class="msg-action" data-action="quote" disabled={msg.role !== 'user' && isStreamingMessage} onclick={() => onquote(msg, answerText)}>{@render actionLabel('quote', t($locale, 'chatPage.quote'))}</button>{/if}
         {/if}
         {#if msg.role === 'user'}
-            <button type="button" class="msg-action" disabled={streaming || sending} onclick={() => onrequestEdit(msgIndex)}>{@render actionLabel('edit', t($locale, 'chatInspector.edit'))}</button>
+            {#if !readOnly}<button type="button" class="msg-action" disabled={streaming || sending} onclick={() => onrequestEdit(msgIndex)}>{@render actionLabel('edit', t($locale, 'chatInspector.edit'))}</button>{/if}
         {:else}
             {#if showBody}<button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} disabled={isStreamingMessage} onclick={() => (showRaw = !showRaw)}>{@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}</button>{/if}
-            <button type="button" class="msg-action" disabled={sending || isStreamingMessage} onclick={() => onregenerate(msgIndex)}>{@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}</button>
+            {#if !readOnly}<button type="button" class="msg-action" disabled={sending || isStreamingMessage} onclick={() => onregenerate(msgIndex)}>{@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}</button>{/if}
         {/if}
     </div>
 </article>

@@ -8,7 +8,7 @@
 <script lang="ts">
     import { flip } from 'svelte/animate';
     import { onMount, tick, untrack } from 'svelte';
-    import { api } from '../lib/api';
+    import { api, ApiError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { textTranscript } from '../lib/conversationTranscript';
     import ChatHandoffLock from './ChatHandoffLock.svelte';
@@ -326,6 +326,7 @@
                 conversations = cachedConversations = result; loadError = ''; loaded = cachedConversationsLoaded = true; cachedConversationsRevision = relayTransportRevision();
                 const selected = result.find(i => i.conversationId === activeId);
                 if (selected) onchange?.({ type: 'refreshed', conversationId: selected.conversationId, conversation: selected });
+                return result;
             }
         } catch (cause) { if (current(captured) && version === loadVersion && !request.signal.aborted) loadError = conversationErrorKey(cause, 'load'); }
         finally { if (!disposed && version === loadVersion) loading = false; }
@@ -375,9 +376,9 @@
         return await mutate('create');
     }
     export async function duplicateConversation() { return await mutate('branch', null); }
-    export async function renameConversationById(id: string, nextTitle: string, expectedRevision?: number): Promise<string | undefined> {
-        const target = conversations.find(i => i.conversationId === id) ?? (active?.conversationId === id ? active : undefined);
-        return !target || metadataLocked ? 'chatConversations.writeFailed' : await mutate('rename', undefined, target, nextTitle, expectedRevision ?? target.revision);
+    export async function renameConversation(target: ChatConversation, nextTitle: string, expectedRevision: number) {
+        if (metadataLocked || editing || target.conversationId !== activeId) return 'chatConversations.writeFailed';
+        return mutate('rename', undefined, target, nextTitle, expectedRevision);
     }
     async function mutate(operation: 'create' | 'rename' | 'delete' | 'branch' | 'truncate', explicitMessageId?: string | null, rowTarget?: ChatConversation, explicitTitle?: string, explicitRevision?: number) {
         const target = rowTarget ?? active;
@@ -387,10 +388,11 @@
         const initialQuery = query;
         const captured = owner();
         if (operation !== 'rename' && (!await discardRename() || !current(captured) || metadataLocked)) return;
-        if (rowTarget && (!['rename', 'delete'].includes(operation) || !conversations.some(i => i.conversationId === rowTarget.conversationId))) return;
+        if (rowTarget && explicitTitle === undefined && (!['rename', 'delete'].includes(operation) || !conversations.some(i => i.conversationId === rowTarget.conversationId))) return;
         const messageId = explicitMessageId === undefined ? selectedMessageId : explicitMessageId;
         if (operation !== 'create' && !target) return;
         if ((operation === 'branch' && !hasMessages) || (operation === 'truncate' && !messageId)) return;
+        const transport = relayTransportRevision();
         const renameExpectedRevision = explicitRevision ?? (editingTarget?.id === target?.conversationId ? editingTarget?.expectedRevision : undefined) ?? target?.revision ?? 0;
         let body: unknown;
         try { body = operation === 'create' ? { permissionProfile: creationPermissionProfile } : operation === 'rename' ? conversationTitleRequest(explicitTitle ?? title, renameExpectedRevision) : operation === 'branch' ? conversationBranchRequest(messageId) : operation === 'truncate' ? conversationTruncateRequest(messageId!) : undefined; }
@@ -408,7 +410,11 @@
             let conversation: ChatConversation | undefined;
             if (['create', 'rename', 'branch'].includes(operation)) conversation = parseChatConversation(operation === 'branch' ? result.conversation : result);
             else if (result.ok !== true) throw new Error();
-            if (operation === 'rename' && conversation!.conversationId !== target!.conversationId) throw new Error();
+            if (operation === 'rename') {
+                if (!current(captured) || transport !== relayTransportRevision()) return;
+                if (conversation!.conversationId !== target!.conversationId) throw new Error();
+                patchConversation(target!.conversationId, { title: conversation!.title, revision: conversation!.revision });
+            }
             if (disposed) return;
             const type = ({ create: 'created', rename: 'renamed', delete: 'deleted', branch: 'branched', truncate: 'truncated' } as const)[operation];
             onchange?.({ type, conversationId: operation === 'create' ? conversation!.conversationId : target!.conversationId, ...(conversation ? { conversation } : {}) });
@@ -428,7 +434,25 @@
                 }
             }
             await refresh();
-        } catch (cause) { if (current(captured)) { const key = conversationErrorKey(cause, operation === 'create' ? 'create' : 'write'); if (operation === 'rename') renameError = key; else error = key; return key; } }
+        } catch (cause) {
+            if (!current(captured) || transport !== relayTransportRevision()) return;
+            if (operation === 'rename' && cause instanceof ApiError && cause.status === 409 && cause.code === 'revision_conflict') {
+                // Never rebase a stale draft onto a new revision on blur or navigation.
+                const rows = await refresh();
+                if (!current(captured) || transport !== relayTransportRevision()) return;
+                const latest = rows?.find(row => row.conversationId === target!.conversationId);
+                if (latest && latest.revision > renameExpectedRevision) {
+                    const sameTitle = latest.title === (explicitTitle ?? title).trim();
+                    if (explicitTitle === undefined) await closeRename();
+                    if (!sameTitle) pushToast(t($locale, 'chatConversations.renameConflict'), 'error');
+                    return;
+                }
+            }
+            const key = conversationErrorKey(cause, operation === 'create' ? 'create' : 'write');
+            if (operation === 'rename') renameError = key;
+            else error = key;
+            return key;
+        }
         finally { if (!disposed) writing = false; }
     }
     function dismissActions(button: HTMLButtonElement) {

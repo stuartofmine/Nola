@@ -341,6 +341,13 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var botReasoningEffort: String? = nil
     var botEnabled: Bool? = nil
 
+    // Only Core names conversations. Localize the empty state without changing the stored title.
+    static func displayTitle(for title: String) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "New Conversation") : title
+    }
+
+    var displayTitle: String { Self.displayTitle(for: title) }
+
     var shelf: AppleConversationShelf {
         get {
             AppleConversationShelf(isPinned: isPinned, isArchived: isArchived ?? false,

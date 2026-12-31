@@ -284,15 +284,13 @@ struct MacChatWorkspaceView: View {
     @State private var worktreeRequest: WorktreeRequest?
     @State private var openPeerTabs: [MacWorkspacePeerTab] = []
     @State private var activePeerTab: MacWorkspacePeerTab?
-    @State private var connectionsSection: MacConnectionsSection = .sharing
-    @State private var connectionsSectionRevision = 0
+    @State private var connectionsNavigation = MacConnectionsNavigation()
     private struct HostChatsRequest: Identifiable {
         let id = UUID()
         let savedHostID: String?
     }
     @State private var hostChatsRequest: HostChatsRequest?
     @State private var verifyTabSession: AppleVerifySession?
-    @State private var lastWorkerPanel: AppleVerifySession?
     @State private var selectingPickerExpertID: String?
     @State private var messageEditSession: MacMessageEditSession?
     @State private var messageEditError: String?
@@ -799,10 +797,7 @@ struct MacChatWorkspaceView: View {
             if isMainChatWindow {
                 let pendingNotificationID = MacNotificationRouter.shared.consumePendingConversationID()
                 openPendingMainChatSessionIfNeeded(fallback: pendingNotificationID)
-                if let pendingTab = MacMainChatNavigationHandoff.consumePendingPeerTab() {
-                    let pendingSection = MacMainChatNavigationHandoff.consumePendingConnectionsSection()
-                    handleIncomingPeerTab(pendingTab, section: pendingSection)
-                }
+                consumePendingPeerRequest()
                 if let pendingSectionRaw = MacMainChatNavigationHandoff.pendingWorkspaceSection,
                    let section = MacWorkspaceSection(rawValue: pendingSectionRaw) {
                     MacMainChatNavigationHandoff.pendingWorkspaceSection = nil
@@ -965,8 +960,7 @@ struct MacChatWorkspaceView: View {
             codeReference = nil
             if let session = verifyTabSession, !workerSessionMatches(session) {
                 verifyTabSession = nil
-                lastWorkerPanel = nil
-                if activePeerTab == .connections || activePeerTab == .deviceTasks {
+                if activePeerTab == .deviceTasks {
                     ensureVerifyTabSession()
                 }
             }
@@ -1015,28 +1009,8 @@ struct MacChatWorkspaceView: View {
 
     var body: some View {
         configuredWorkspace
-        .onReceive(NotificationCenter.default.publisher(for: .nolaMacOpenWorkspacePeerTab)) { notification in
-            guard isMainChatWindow else { return }
-            let userInfo = notification.userInfo
-            let rawTab = userInfo?["tab"] as? String
-            if rawTab == "connections" {
-                let rawSection = (userInfo?["section"] as? String)
-                    ?? MacMainChatNavigationHandoff.consumePendingConnectionsSection()?.rawValue
-                let section = MacConnectionsSection.parse(rawSection)
-                _ = MacMainChatNavigationHandoff.consumePendingPeerTab()
-                _ = MacMainChatNavigationHandoff.consumePendingConnectionsSection()
-                openConnectionsPeerTab(section: section)
-            } else if rawTab == "deviceTasks" {
-                _ = MacMainChatNavigationHandoff.consumePendingPeerTab()
-                openDeviceTasksPeerTab()
-            } else if rawTab == "automation", let cid = userInfo?["conversation_id"] as? String, !cid.isEmpty {
-                let title = (userInfo?["title"] as? String) ?? ""
-                _ = MacMainChatNavigationHandoff.consumePendingPeerTab()
-                openWorkspacePeerTab(.automationConversation(id: cid, title: title))
-            } else if let pending = MacMainChatNavigationHandoff.consumePendingPeerTab() {
-                let section = MacMainChatNavigationHandoff.consumePendingConnectionsSection()
-                handleIncomingPeerTab(pending, section: section)
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacOpenWorkspacePeerTab)) { _ in
+            if isMainChatWindow { consumePendingPeerRequest() }
         }
         .focusedSceneValue(\.nolaMacCommandActions, MacCommandActions(newConversation: navigationActions.newConversation,
                 focusComposer: { navigationActions.navigate(to: .chat, then: { requestComposerFocus() }) },
@@ -1386,7 +1360,7 @@ struct MacChatWorkspaceView: View {
                             } catch { roomWorkspace.directoryError = String(localized: "The expert selection changed. Remove the mention and select the expert again.") }
                         },
                         expertWorkspace: roomWorkspace, modelSetupRequired: modelSetupRequired,
-                        hostNotice: remoteConnectionNotice, checkHost: checkComposerHost,
+                        hostNotice: remoteConnectionNotice, checkHost: { checkComposerHost() },
                         conversationControls: AnyView(MacDispatchHint(model: dispatch) {
                             inspectorNavigation.selectedTab = .task
                             showsInspector = true
@@ -1450,13 +1424,9 @@ struct MacChatWorkspaceView: View {
         switch tab {
         case .connections:
             MacConnectionsWorkspacePage(
-                requestedSection: connectionsSection,
-                sectionRequestRevision: connectionsSectionRevision,
+                navigation: connectionsNavigation,
                 hostConfigurationStore: hostConfigurationStore,
-                onOpenHostChats: { openHostChats(savedHostID: $0) },
-                onSectionChanged: { section in
-                    connectionsSection = section
-                }
+                onOpenHostChats: { openHostChats(savedHostID: $0) }
             )
         case .deviceTasks:
             if let verifyTabSession {
@@ -1466,8 +1436,7 @@ struct MacChatWorkspaceView: View {
                         guard workerSessionMatches(verifyTabSession) else { return nil }
                         return await model.chooseWorkspace()
                     },
-                    isWorkspaceTab: true,
-                    onOpenPairingTab: { openConnectionsPeerTab(section: .workerPairing) }
+                    onOpenPairingTab: { openConnectionsPeerTab(section: .dispatchTasks) }
                 )
             } else {
                 VStack(spacing: 16) {
@@ -1482,9 +1451,9 @@ struct MacChatWorkspaceView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 460)
                     Button {
-                        openConnectionsPeerTab(section: .workerPairing)
+                        openConnectionsPeerTab(section: .dispatchTasks)
                     } label: {
-                        Label(MacConnectionsSection.workerPairing.title(locale: locale), systemImage: MacConnectionsSection.workerPairing.symbol)
+                        Label(MacConnectionsSection.dispatchTasks.title(locale: locale), systemImage: MacConnectionsSection.dispatchTasks.symbol)
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .buttonStyle(.nolaProminent)
@@ -1513,14 +1482,19 @@ struct MacChatWorkspaceView: View {
         }
     }
 
-    private func handleIncomingPeerTab(_ tab: MacWorkspacePeerTab, section: MacConnectionsSection?) {
-        switch tab {
-        case .connections:
-            openConnectionsPeerTab(section: section ?? .sharing)
+    private func consumePendingPeerRequest() {
+        guard let request = MacMainChatNavigationHandoff.consumePendingPeerRequest() else { return }
+        openPeerRequest(request)
+    }
+
+    private func openPeerRequest(_ request: MacWorkspacePeerRequest) {
+        switch request {
+        case .connections(let section):
+            openConnectionsPeerTab(section: section)
         case .deviceTasks:
-            openDeviceTasksPeerTab()
-        case .automationConversation:
-            openWorkspacePeerTab(tab)
+            openWorkspacePeerTab(.deviceTasks)
+        case .automationConversation(let id, let title):
+            openWorkspacePeerTab(.automationConversation(id: id, title: title))
         }
     }
 
@@ -1538,15 +1512,9 @@ struct MacChatWorkspaceView: View {
         hostChatsRequest = HostChatsRequest(savedHostID: savedHostID)
     }
 
-    private func openConnectionsPeerTab(section: MacConnectionsSection = .sharing) {
-        connectionsSection = section
-        connectionsSectionRevision &+= 1
+    private func openConnectionsPeerTab(section: MacConnectionsSection) {
+        connectionsNavigation.section = section
         openWorkspacePeerTab(.connections)
-    }
-
-    private func openDeviceTasksPeerTab() {
-        ensureVerifyTabSession()
-        openWorkspacePeerTab(.deviceTasks)
     }
 
     private func ensureVerifyTabSession() {
@@ -1555,37 +1523,31 @@ struct MacChatWorkspaceView: View {
             verifyTabSession = nil
             return
         }
-        if let previous = lastWorkerPanel, workerSessionMatches(previous),
-           previous.repository == (model.workspaceURL?.macRepositoryPath ?? "") {
-            previous.edit()
-            verifyTabSession = previous
-        } else {
-            let session = AppleVerifySession(
-                client: info.localClient, owner: id,
-                repository: model.workspaceURL?.macRepositoryPath ?? ""
-            )
-            verifyTabSession = session
-            lastWorkerPanel = session
+        let repository = model.workspaceURL?.macRepositoryPath ?? ""
+        if let session = verifyTabSession, workerSessionMatches(session), session.repository == repository {
+            if activePeerTab != .deviceTasks { session.edit() }
+            return
         }
+        verifyTabSession = AppleVerifySession(client: info.localClient, owner: id, repository: repository)
+    }
+
+    private func selectWorkspacePeerTab(_ tab: MacWorkspacePeerTab) {
+        if tab == .deviceTasks { ensureVerifyTabSession() }
+        activePeerTab = tab
     }
 
     private func openWorkspacePeerTab(_ tab: MacWorkspacePeerTab) {
         if selectedSection != .chat {
             navigationActions.navigate(to: .chat)
         }
-        if case .connections = tab {
-            ensureVerifyTabSession()
-        } else if case .deviceTasks = tab {
-            ensureVerifyTabSession()
-        }
         if let existingIndex = openPeerTabs.firstIndex(where: { $0.id == tab.id }) {
             if case .automationConversation(_, let title) = tab, !title.isEmpty {
                 openPeerTabs[existingIndex] = tab
             }
-            activePeerTab = openPeerTabs[existingIndex]
+            selectWorkspacePeerTab(openPeerTabs[existingIndex])
         } else {
             openPeerTabs.append(tab)
-            activePeerTab = tab
+            selectWorkspacePeerTab(tab)
         }
         composerFocusTask?.cancel()
         composerFocused = false
@@ -1600,7 +1562,7 @@ struct MacChatWorkspaceView: View {
                 activePeerTab = nil
                 requestComposerFocus()
             } else {
-                activePeerTab = index > 0 ? openPeerTabs[index - 1] : openPeerTabs.first
+                selectWorkspacePeerTab(openPeerTabs[max(0, index - 1)])
             }
         }
     }
@@ -1651,11 +1613,7 @@ struct MacChatWorkspaceView: View {
                                 activePeerTab = nil
                                 requestComposerFocus()
                             },
-                            onSelectTab: { tab in
-                                if case .connections = tab { ensureVerifyTabSession() }
-                                else if case .deviceTasks = tab { ensureVerifyTabSession() }
-                                activePeerTab = tab
-                            },
+                            onSelectTab: selectWorkspacePeerTab,
                             onCloseTab: closeWorkspacePeerTab,
                             activeConversationControl: { conversationTitleControl }
                         )
@@ -1775,15 +1733,11 @@ struct MacChatWorkspaceView: View {
         MacDeviceActivityButton(
             server: MacManagedNolaServer.shared,
             session: activePeerTab == .deviceTasks ? verifyTabSession : nil,
-            selected: activePeerTab == .deviceTasks
-        ) { receiving in
-            if model.executionHost != .remote, model.selectedConversationID != nil,
-               case .ready = MacManagedNolaServer.shared.state {
-                openDeviceTasksPeerTab()
-            } else {
-                openConnectionsPeerTab(section: receiving ? .workerPairing : model.executionHost == .remote ? .remoteHost : .sharing)
-            }
-        }
+            selected: activePeerTab == .deviceTasks,
+            remoteHost: model.executionHost == .remote,
+            hasConversation: model.selectedConversationID != nil,
+            open: openPeerRequest
+        )
     }
 
     @ViewBuilder
@@ -1926,7 +1880,7 @@ struct MacChatWorkspaceView: View {
             openPluginPage: openPluginPageSummary, togglePluginPagePinned: togglePluginPagePinned,
             refreshPluginPages: { pluginRefresh += 1 },
             isConnectionsSelected: selectedSection == .chat && activePeerTab == .connections,
-            onOpenConnections: { openConnectionsPeerTab(section: connectionsSection) },
+            onOpenConnections: { openWorkspacePeerTab(.connections) },
             onOpenHostChats: { openHostChats() },
             onOpenSettings: { openSettings() }
         )
@@ -2517,12 +2471,12 @@ struct MacChatWorkspaceView: View {
                     Button { model.selectExecutionHost(.local) } label: {
                         Label(MacExecutionHost.local.title, systemImage: model.executionHost == .local ? "checkmark" : "desktopcomputer")
                     }
-                    Button { model.selectExecutionHost(.remote); Task { await refreshRemoteHostConnection() } } label: {
+                    Button { model.selectExecutionHost(.remote); Task { await refreshRemoteHostConnection(retry: true) } } label: {
                         Label(MacExecutionHost.remote.title, systemImage: model.executionHost == .remote ? "checkmark" : "network")
                     }.disabled(!model.canUseRemoteHost)
                     Label(hostConnectionStatusTitle, systemImage: hostConnectionStatusSymbol)
                     if remoteHostConnectionState.isConfigured {
-                        Button { Task { await refreshRemoteHostConnection() } } label: {
+                        Button { Task { await refreshRemoteHostConnection(retry: true) } } label: {
                             Label(macHostText("mac.host.action.retry", "Test Again"), systemImage: "arrow.clockwise")
                         }.disabled({ if case .checking = remoteHostConnectionState { return true }; return false }())
                     }
@@ -2536,7 +2490,7 @@ struct MacChatWorkspaceView: View {
             Button(String(localized: "Conversation model parameters", table: "ModelCenter")) { model.isModelSettingsPresented = true }
                 .disabled(!usesNolaModelBackend || model.selectedModelOption == nil)
             if model.executionHost == .remote && !showsHostInModelMenu {
-                Button { Task { await refreshRemoteHostConnection() } } label: { Label(String(localized: "Refresh"), systemImage: "arrow.clockwise") }
+                Button { Task { await refreshRemoteHostConnection(retry: true) } } label: { Label(String(localized: "Refresh"), systemImage: "arrow.clockwise") }
             }
             if model.executionHost == .local {
                 Button { MacModelCenterNavigationState.shared.showLocalModels(); selectedSection = .models } label: {
@@ -2613,15 +2567,15 @@ struct MacChatWorkspaceView: View {
     private var remoteConnectionNotice: AppleHostConnectionNotice? {
         guard model.executionHost == .remote, case .failed(let reason) = remoteHostConnectionState else { return nil }
         return AppleHostConnectionNotice(reason: reason, checking: recheckingFailedHost,
-            retry: checkComposerHost, settings: { openConnectionsPeerTab(section: .remoteHost) })
+            retry: { checkComposerHost(retry: true) }, settings: { openConnectionsPeerTab(section: .remoteHost) })
     }
 
-    private func checkComposerHost() {
+    private func checkComposerHost(retry: Bool = false) {
         guard model.executionHost == .remote, !recheckingFailedHost, remoteHostConnectionState != .checking else { return }
-        Task { await refreshRemoteHostConnection() }
+        Task { await refreshRemoteHostConnection(retry: retry) }
     }
 
-    private func refreshRemoteHostConnection() async {
+    private func refreshRemoteHostConnection(retry: Bool = false) async {
         remoteHostVerificationRevision &+= 1
         let revision = remoteHostVerificationRevision
         if case .failed = remoteHostConnectionState { recheckingFailedHost = true }
@@ -2637,7 +2591,7 @@ struct MacChatWorkspaceView: View {
         if !recheckingFailedHost { remoteHostConnectionState = .checking }
         model.updateRemoteModelCatalog(nil)
         do {
-            let report = try await remoteHost.testSavedConnection()
+            let report = try await remoteHost.testSavedConnection(retry: retry)
             async let backends = remoteHost.fetchExecutionBackends()
             async let profiles = remoteHost.fetchRemoteModelCatalog()
             let (resolvedBackends, resolvedProfiles) = try await (backends, profiles)
@@ -2710,7 +2664,7 @@ struct MacChatWorkspaceView: View {
                         activeRemoteWorkspaceRoot = host.lastWorkspaceRoot
                         activeRemoteWorkspaceIsScratch = false
                         dismissRemoteHostWorkspacePopovers()
-                        Task { await refreshRemoteHostConnection() }
+                        Task { await refreshRemoteHostConnection(retry: true) }
                     } label: {
                         HStack(spacing: 8) {
                             if isSelected {
@@ -2815,7 +2769,7 @@ struct MacChatWorkspaceView: View {
     private func beginInlineTitle() {
         guard let conversation = model.selectedConversation, conversation.isPersisted else { return }
         editingTitleConversationID = conversation.id
-        inlineTitleDraft = MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id)
+        inlineTitleDraft = conversation.title
         isEditingTitle = true
         Task { @MainActor in
             await Task.yield()
@@ -3066,7 +3020,9 @@ struct MacDeviceActivityButton: View {
     let server: MacManagedNolaServer
     let session: AppleVerifySession?
     let selected: Bool
-    let open: (Bool) -> Void
+    var remoteHost = false
+    var hasConversation = false
+    let open: (MacWorkspacePeerRequest) -> Void
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scene
     @State private var lastHost: AppleVerifyHostInfo?
@@ -3094,7 +3050,17 @@ struct MacDeviceActivityButton: View {
             || (receiving && (worker?.busy ?? 0) > 0)
         let text = AppleWorkerText(locale)
         let status = text(busy ? "activity" : shared ? "sharing" : "hostIdle")
-        Button { open(receiving) } label: {
+        Button {
+            if receiving {
+                open(.connections(.receiveTasks))
+            } else if remoteHost {
+                open(.connections(.remoteHost))
+            } else if hasConversation && info != nil {
+                open(.deviceTasks)
+            } else {
+                open(.connections(.sharing))
+            }
+        } label: {
             AppleCollaborationGlyph(shared: shared, active: busy)
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(Color.accentColor.opacity(shared || busy ? 0.10 : 0)))

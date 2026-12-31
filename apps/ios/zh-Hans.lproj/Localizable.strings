@@ -983,6 +983,8 @@
 "model.web_host.scan.choose_another" = "换个配对码";
 "model.web_host.scan.trust" = "请核对电脑上显示的邀请编号。只有编号一致，且你信任这台电脑时，才点「验证并连接」。";
 "model.web_host.scan.failed" = "无法连接，请检查两台设备的网络。若邀请已过期或被撤销，在电脑的 Nola 中打开「连接」，选择让其他设备控制它，为手机或平板生成新二维码后重扫。";
+"model.web_host.scan.access_failed" = "未能验证访问权限。请保持电脑上的 Nola 运行，然后重试。";
+"model.web_host.scan.models_failed" = "已验证访问权限，但未能读取电脑的模型设置。请重试。";
 "model.web_host.title" = "连接电脑上的 Nola";
 "model.web_host.url" = "配对链接或电脑地址";
 "model.web_host.token" = "访问令牌";

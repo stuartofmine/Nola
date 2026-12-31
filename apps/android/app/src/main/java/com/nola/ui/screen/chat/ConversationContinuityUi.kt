@@ -76,8 +76,6 @@ internal fun rememberConversationLock(
                     throw cancelled
                 } catch (_: Exception) {
                     result = ConversationLock(requiresHandoff = remote, unavailable = true)
-                } finally {
-                    if (result?.held == true) result = null
                 }
             }
         }

@@ -1,3 +1,6 @@
+import { conversationResourceUrl, MAX_CHAT_FILE_BYTES } from './chatResources';
+import type { V2Attachment } from './v2Chat';
+
 export type InspectorPreviewItem = {
     title: string;
     subtitle?: string;
@@ -7,5 +10,49 @@ export type InspectorPreviewItem = {
     imageUrl?: string;
     videoUrl?: string;
     pdfUrl?: string;
+    downloadUrl?: string;
+    draftBase64?: string;
     text?: string;
 };
+
+export function formatFileSize(bytes?: number) {
+    if (!bytes || bytes < 0) return '';
+    return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+export function previewSubtitle(name: string, mime?: string, bytes?: number, path?: string, fallback = '') {
+    const extension = /\.([\da-z]{1,10})$/i.exec(name)?.[1];
+    const type = mime?.split(';')[0].trim().toLowerCase();
+    const format = type === 'application/pdf' ? 'PDF' : extension?.toUpperCase()
+        || type?.match(/^(?:image|video|audio)\/([a-z0-9]{1,10})$/)?.[1].toUpperCase() || fallback;
+    return [format, path, formatFileSize(bytes)].filter(Boolean).join(' · ');
+}
+
+export function attachmentPreview(att: V2Attachment, conversationId?: string): InspectorPreviewItem {
+    const mime = att.mimeType.split(';')[0].trim().toLowerCase();
+    const source = att.url || att.dataUrl;
+    const imageUrl = mime.startsWith('image/') || att.dataUrl?.startsWith('data:image/') ? source : undefined;
+    const videoUrl = mime.startsWith('video/') || att.dataUrl?.startsWith('data:video/') ? source : undefined;
+    // Only the current conversation's indexed original can become an embedded
+    // document. Never navigate an iframe to a URL supplied by a message.
+    let downloadUrl: string | undefined;
+    if (att.url && conversationId && att.id) {
+        try {
+            if (att.url === conversationResourceUrl(conversationId, att.id)) downloadUrl = att.url;
+        } catch { /* A local or legacy attachment can still have readable text. */ }
+    }
+    const draftBase64 = downloadUrl ? undefined : att.dataBase64;
+    const size = att.byteCount ?? (draftBase64 ? Math.floor(draftBase64.length * 3 / 4) : undefined);
+    const pdf = mime === 'application/pdf' && (downloadUrl || draftBase64)
+        && (size ?? 0) <= MAX_CHAT_FILE_BYTES;
+    return {
+        title: att.name, subtitle: previewSubtitle(att.name, mime, size), mimeType: mime,
+        kind: imageUrl ? 'image' : videoUrl ? 'video' : pdf ? 'pdf' : att.text ? 'text' : 'file',
+        imageUrl, videoUrl, pdfUrl: pdf ? downloadUrl : undefined,
+        downloadUrl, draftBase64, text: att.text,
+    };
+}
+
+export function originalUrl(item: InspectorPreviewItem) {
+    return item.downloadUrl || item.pdfUrl || item.imageUrl || item.videoUrl;
+}

@@ -542,6 +542,15 @@ fn main() {
                         classify_new_window(&url, origin.as_ref())
                     };
                     match action {
+                        NewWindowAction::NavigateInApp
+                            if !local_page(&url)
+                                && matches!(
+                                    url.path(),
+                                    "/connections" | "/device-collaboration"
+                                ) =>
+                        {
+                            native::open_workspace(&new_window_handle, url.as_str());
+                        }
                         NewWindowAction::NavigateInApp => {
                             if let Some(window) = new_window_handle.get_webview_window("main") {
                                 let _ = window.navigate(url);

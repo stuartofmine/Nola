@@ -20,7 +20,8 @@ struct MacRunSubmissionSnapshot {
     let remoteTarget: MacRemoteSubmissionTarget?
     var queuedUserCommandID: String? = nil
     var queuedMessageID: String? = nil
-    var canonicalUserMessageID: String? = nil
+    let canonicalUserMessageID: String
+    let replacement: AppleResendReplacement?
     var ownsComposerDraft = true
     var mentions: [AppleDraftMention] = []
 }

@@ -27,10 +27,101 @@ use crypto::{
 use nats_ws::{resolve_default_relays, validate_relay_list, DEFAULT_PUBLIC_RELAYS};
 
 pub const DEFAULT_RELAY_APP_URL: &str = "https://app.nola.top";
+pub const DEFAULT_RELAY_ACCOUNT_PORTAL_ORIGIN: &str = "https://account.nola.top";
+pub const DEFAULT_RELAY_ACCOUNT_PORTAL_URL: &str = "https://account.nola.top/";
+pub const OFFICIAL_RELAY_DAILY_LIMIT_BYTES: u64 = 100_000_000;
 const KV_RELAY_CONFIG: &str = "relay:config:v1";
 const KV_RELAY_DEVICES: &str = "relay:devices:v1";
+const KV_RELAY_ACCOUNT: &str = "relay:account:v1";
+const KV_RELAY_PENDING_LINKS: &str = "relay:pending_links:v1";
+const KV_RELAY_TRAFFIC_DAILY: &str = "relay:traffic_daily:v1";
 const VAULT_RELAY_IDENTITY: &str = "relay:desktop_identity:v1";
 const KV_RELAY_IDENTITY_FALLBACK: &str = "relay:desktop_identity_fallback:v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayAccountBinding {
+    pub room_id: String,
+    pub linked_at_ms: i64,
+    #[serde(default)]
+    pub account_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RelayDailyTraffic {
+    pub day_utc8: String,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+}
+
+/// Computes the current Beijing Time (UTC+8) calendar date string (`YYYY-MM-DD`),
+/// matching `account.nola.top`'s midnight UTC+8 quota reset boundary.
+pub fn utc8_day_key(ts_ms: i64) -> String {
+    let secs = ts_ms.div_euclid(1000).saturating_add(8 * 3600);
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant civil_from_days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+pub fn load_daily_relay_traffic(store: &Store) -> RelayDailyTraffic {
+    let today = utc8_day_key(now_ms());
+    let stored: Option<RelayDailyTraffic> = store
+        .get_kv(KV_RELAY_TRAFFIC_DAILY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok());
+    match stored {
+        Some(t) if t.day_utc8 == today => t,
+        _ => RelayDailyTraffic {
+            day_utc8: today,
+            tx_bytes: 0,
+            rx_bytes: 0,
+        },
+    }
+}
+
+pub fn record_daily_relay_traffic(store: &Store, tx_delta: u64, rx_delta: u64) -> RelayDailyTraffic {
+    let today = utc8_day_key(now_ms());
+    if tx_delta == 0 && rx_delta == 0 {
+        return load_daily_relay_traffic(store);
+    }
+    let updated = store.with_write_tx(|tx| {
+        let existing: Option<RelayDailyTraffic> = tx
+            .get_kv(KV_RELAY_TRAFFIC_DAILY)?
+            .and_then(|v| serde_json::from_value(v).ok());
+        let mut current = match existing {
+            Some(t) if t.day_utc8 == today => t,
+            _ => RelayDailyTraffic {
+                day_utc8: today.clone(),
+                tx_bytes: 0,
+                rx_bytes: 0,
+            },
+        };
+        current.tx_bytes = current.tx_bytes.saturating_add(tx_delta);
+        current.rx_bytes = current.rx_bytes.saturating_add(rx_delta);
+        tx.set_kv(KV_RELAY_TRAFFIC_DAILY, &serde_json::to_value(&current)?)?;
+        Ok(current)
+    });
+    updated.unwrap_or_else(|_| load_daily_relay_traffic(store))
+}
+
+pub fn load_relay_account_binding(store: &Store, current_room_id: &str) -> Option<RelayAccountBinding> {
+    store
+        .get_kv(KV_RELAY_ACCOUNT)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<RelayAccountBinding>(v).ok())
+        .filter(|b| b.room_id == current_room_id)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayConfig {
@@ -246,6 +337,7 @@ pub fn rotate_desktop_identity(store: &Store) -> Result<RelayDesktopIdentity, St
         } else {
             tx.set_kv(KV_RELAY_IDENTITY_FALLBACK, &serde_json::to_value(&fresh)?)?;
         }
+        let _ = tx.set_kv(KV_RELAY_ACCOUNT, &Value::Null);
         devices.clear();
         Ok(())
     }).map_err(|e| e.to_string())?;
@@ -401,17 +493,274 @@ pub fn parse_relay_pairing_url(raw: &str) -> Result<ParsedRelayPairing, String> 
     })
 }
 
+/// Authoritative Rust Core parser for any pasted/scanned connection input across all clients:
+/// classifies mobile relay invitations, worker relay invitations, server setup JSON envelopes,
+/// and direct host URLs with identical bounds and cryptographic ticket validation.
+pub fn parse_connection_input(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32_768 {
+        return json!({ "ok": false, "kind": "invalid", "error": "empty_or_too_large" });
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            let event = v.get("event").and_then(Value::as_str).unwrap_or("");
+            let proto = v.get("protocol_version").and_then(Value::as_u64);
+            let origin_raw = v.get("origin").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let token = v.get("access_token").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let host_id = v.get("host_id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if matches!(event, "nola.server.connection" | "server.started")
+                && proto == Some(1)
+                && !token.is_empty()
+                && !host_id.is_empty()
+            {
+                if let Ok(parsed) = url::Url::parse(origin_raw) {
+                    if matches!(parsed.scheme(), "http" | "https")
+                        && parsed.host_str().is_some()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && parsed.query().is_none()
+                        && parsed.fragment().is_none()
+                    {
+                        let origin = parsed.origin().ascii_serialization();
+                        return json!({
+                            "ok": true,
+                            "kind": "server_setup",
+                            "origin": origin,
+                            "access_token": token,
+                            "host_id": host_id,
+                        });
+                    }
+                }
+            }
+        }
+        return json!({ "ok": false, "kind": "invalid", "error": "invalid_server_setup" });
+    }
+    if trimmed.contains('#') {
+        match parse_relay_pairing_url(trimmed) {
+            Ok(parsed) => {
+                let kind = if parsed.role == "worker" { "relay_worker" } else { "relay_mobile" };
+                let logical_origin = format!("http://relay-{}.localhost", parsed.room_id);
+                let invitation_number: String = parsed
+                    .device_id
+                    .chars()
+                    .rev()
+                    .take(6)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+                    .to_ascii_uppercase();
+                return json!({
+                    "ok": true,
+                    "kind": kind,
+                    "room_id": parsed.room_id,
+                    "device_id": parsed.device_id,
+                    "role": parsed.role,
+                    "invitation_number": invitation_number,
+                    "logical_origin": logical_origin,
+                    "relays": parsed.relays,
+                });
+            }
+            Err(err) => {
+                return json!({ "ok": false, "kind": "invalid", "error": err });
+            }
+        }
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && (parsed.path().is_empty() || parsed.path() == "/")
+        {
+            return json!({
+                "ok": true,
+                "kind": "host_url",
+                "origin": parsed.origin().ascii_serialization(),
+            });
+        }
+    }
+    json!({ "ok": false, "kind": "invalid", "error": "unrecognized_connection_input" })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingAccountLink {
+    room_id: String,
+    expires_sec: i64,
+}
+
+fn percent_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn sanitize_account_return_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return None;
+    }
+    Some(parsed.into())
+}
+
 // This proof authorizes account enrollment only. Never sign caller-supplied
 // bytes or include pairing material. The account service enforces one use.
-pub(crate) fn account_link_proof(store: &Store) -> Result<Value, String> {
+// Pending nonces are persisted in SQLite KV so host restarts mid-OAuth never lose state.
+pub(crate) fn account_link_proof(
+    store: &Store,
+    mode: Option<&str>,
+    return_url: Option<&str>,
+) -> Result<Value, String> {
     let identity = load_or_create_desktop_identity(store)?;
     let room = identity.room_id.as_str();
-    let expires = now_ms() / 1000 + 900;
+    let now_sec = now_ms() / 1000;
+    let expires = now_sec + 900;
     let nonce = base64url_encode(&random_bytes::<32>()?);
     let payload = format!("nola-account-link-v2\naccount.nola.top\n{room}\n{expires}\n{nonce}");
     let signature = identity.sign_keypair()?.sign(payload.as_bytes());
     let signature = base64url_encode(signature.as_ref());
-    Ok(json!({"proof": format!("{room}.{expires}.{nonce}.{signature}")}))
+    let proof = format!("{room}.{expires}.{nonce}.{signature}");
+
+    store
+        .with_write_tx(|tx| {
+            let mut map: BTreeMap<String, PendingAccountLink> = tx
+                .get_kv(KV_RELAY_PENDING_LINKS)?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            map.retain(|_, entry| entry.expires_sec > now_sec);
+            while map.len() >= 64 {
+                if let Some(oldest) = map.keys().next().cloned() {
+                    map.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            map.insert(
+                nonce.clone(),
+                PendingAccountLink {
+                    room_id: room.to_string(),
+                    expires_sec: expires + 300,
+                },
+            );
+            tx.set_kv(KV_RELAY_PENDING_LINKS, &serde_json::to_value(&map)?)?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+
+    let link_mode = match mode.map(str::trim) {
+        Some("web") => "web",
+        Some("tab") => "tab",
+        _ => "mac",
+    };
+    let ret_query = sanitize_account_return_url(return_url)
+        .map(|u| format!("?ret={}", percent_encode_query_component(&u)))
+        .unwrap_or_default();
+    let authorize_url = format!(
+        "{DEFAULT_RELAY_ACCOUNT_PORTAL_URL}{ret_query}#{link_mode}={}",
+        percent_encode_query_component(&proof)
+    );
+    Ok(json!({
+        "proof": proof,
+        "nonce": nonce,
+        "expires_at_sec": expires,
+        "portal_origin": DEFAULT_RELAY_ACCOUNT_PORTAL_ORIGIN,
+        "authorize_url": authorize_url,
+    }))
+}
+
+pub(crate) fn confirm_account_link(
+    store: &Store,
+    nonce: Option<&str>,
+    account_label: Option<&str>,
+) -> Result<RelayAccountBinding, (&'static str, String)> {
+    let identity = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
+    let now_sec = now_ms() / 1000;
+    let clean_label = account_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .map(ToString::to_string);
+    let binding = RelayAccountBinding {
+        room_id: identity.room_id.clone(),
+        linked_at_ms: now_ms(),
+        account_label: clean_label,
+    };
+    let verified = store
+        .with_write_tx(|tx| {
+            let mut map: BTreeMap<String, PendingAccountLink> = tx
+                .get_kv(KV_RELAY_PENDING_LINKS)?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            map.retain(|_, entry| entry.expires_sec > now_sec);
+            let ok = if let Some(n) = nonce.map(str::trim).filter(|s| !s.is_empty()) {
+                map.remove(n).is_some_and(|entry| {
+                    entry.room_id == identity.room_id && entry.expires_sec > now_sec
+                })
+            } else if let Some(key) = map
+                .iter()
+                .find(|(_, entry)| entry.room_id == identity.room_id && entry.expires_sec > now_sec)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&key);
+                true
+            } else {
+                false
+            };
+            tx.set_kv(KV_RELAY_PENDING_LINKS, &serde_json::to_value(&map)?)?;
+            if ok {
+                tx.set_kv(KV_RELAY_ACCOUNT, &serde_json::to_value(&binding)?)?;
+            }
+            Ok(ok)
+        })
+        .map_err(|e| ("storage_error", e.to_string()))?;
+    if !verified {
+        return Err(("invalid_params", "no matching pending account link request".into()));
+    }
+    Ok(binding)
+}
+
+pub(crate) fn clear_account_link(store: &Store) -> Result<(), (&'static str, String)> {
+    store
+        .set_kv(KV_RELAY_ACCOUNT, &Value::Null)
+        .map_err(|e| ("storage_error", e.to_string()))
+}
+
+pub fn relay_traffic_json(daily: &RelayDailyTraffic, session_tx: u64, session_rx: u64) -> Value {
+    let total = daily.tx_bytes.saturating_add(daily.rx_bytes);
+    let ratio = (total as f64 / OFFICIAL_RELAY_DAILY_LIMIT_BYTES as f64).clamp(0.0, 1.0);
+    let severity = if ratio >= 0.95 {
+        "critical"
+    } else if ratio >= 0.80 {
+        "warning"
+    } else {
+        "normal"
+    };
+    json!({
+        "day_utc8": daily.day_utc8,
+        "today_tx_bytes": daily.tx_bytes,
+        "today_rx_bytes": daily.rx_bytes,
+        "today_total_bytes": total,
+        "session_tx_bytes": session_tx,
+        "session_rx_bytes": session_rx,
+        "official_daily_limit_bytes": OFFICIAL_RELAY_DAILY_LIMIT_BYTES,
+        "usage_ratio": ratio,
+        "severity": severity,
+    })
 }
 
 /// Canonical Core command: `relay_status`
@@ -420,6 +769,10 @@ pub fn cmd_relay_status(store: &Store, live_health: Option<Vec<Value>>) -> Resul
     let id = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
     let devices = store.get_kv(KV_RELAY_DEVICES).and_then(decode_devices)
         .map_err(|e| ("storage_error", e.to_string()))?;
+    let binding = load_relay_account_binding(store, &id.room_id);
+    let daily_traffic = load_daily_relay_traffic(store);
+    let using_official_relays =
+        !cfg.relays.is_empty() && cfg.relays.iter().all(|u| is_official_public_relay_url(u));
     let device_list: Vec<Value> = devices
         .values()
         .filter(|d| !d.revoked)
@@ -444,9 +797,20 @@ pub fn cmd_relay_status(store: &Store, live_health: Option<Vec<Value>>) -> Resul
         "room_id": id.room_id,
         "epoch": id.epoch,
         "relays": cfg.relays,
+        "default_relays": DEFAULT_PUBLIC_RELAYS,
+        "using_official_relays": using_official_relays,
         "app_url": cfg.app_url,
         "relay_health": live_health.unwrap_or_default(),
         "paired_devices": device_list,
+        "account": {
+            "linked": binding.is_some(),
+            "room_id": id.room_id,
+            "linked_at_ms": binding.as_ref().map(|b| b.linked_at_ms),
+            "account_label": binding.as_ref().and_then(|b| b.account_label.clone()),
+            "portal_origin": DEFAULT_RELAY_ACCOUNT_PORTAL_ORIGIN,
+            "portal_url": DEFAULT_RELAY_ACCOUNT_PORTAL_URL,
+        },
+        "traffic": relay_traffic_json(&daily_traffic, 0, 0),
     }))
 }
 

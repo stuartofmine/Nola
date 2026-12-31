@@ -50,6 +50,16 @@ private struct MacDeferredTextPreview: View {
     }
 }
 
+@MainActor
+protocol MacConversationResourceReading: AnyObject {
+    func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
+                              expected: MacCanonicalPresentationSource?) async throws -> AppleConversationResource
+}
+
+extension EnvironmentValues {
+    @Entry var macConversationResourceReader: (any MacConversationResourceReading)? = nil
+}
+
 struct MacMessageView: View {
     var conversationID = ""
     let message: MacChatMessage
@@ -87,6 +97,8 @@ struct MacMessageView: View {
         }
     }
     @State private var attachmentOpenError: String?
+    @State private var attachmentRead: Task<Void, Never>?
+    @Environment(\.macConversationResourceReader) private var resourceReader
     @Environment(\.macMessageEditAction) private var editMessage
     private var userMessageFont: Font {
         MacMarkdownTypography.bodyFont(
@@ -545,11 +557,13 @@ struct MacMessageView: View {
         .overlay(searchMatchBorder)
         .accessibilityElement(children: .contain)
         .onDisappear {
+            attachmentRead?.cancel()
             copyTask?.cancel()
             copyFeedbackTask?.cancel()
             copied = false
         }
         .onChange(of: message.id) { _, _ in
+            attachmentRead?.cancel()
             copyTask?.cancel()
             copyFeedbackTask?.cancel()
             copied = false
@@ -667,7 +681,8 @@ struct MacMessageView: View {
     private func openAttachmentURI(_ uri: String) {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { attachmentOpenError = MacRemoteHostError.invalidResponse.localizedDescription; return }
-        if let url = URL(string: trimmed), url.scheme != nil { openAttachments([url]) }
+        if trimmed.hasPrefix("/api/chat/conversations/"), let url = URL(string: trimmed) { openAttachments([url]) }
+        else if let url = URL(string: trimmed), url.scheme != nil { openAttachments([url]) }
         else if trimmed.hasPrefix("file://") {
             var path = String(trimmed.dropFirst("file://".count))
             if path.hasPrefix("localhost/") { path = String(path.dropFirst("localhost".count)) }
@@ -681,9 +696,24 @@ struct MacMessageView: View {
 
     private func openAttachments(_ urls: [URL], reveal: Bool = false, openWithDefaultApp: Bool = false) {
         guard !urls.isEmpty else { return }
+        attachmentRead?.cancel()
         let reference = message.journalReference
-        Task { @MainActor in
+        attachmentRead = Task { @MainActor in
             do {
+                if message.role == .user, urls.count == 1, let uri = urls.first?.absoluteString,
+                   let projection = message.canonicalPresentation,
+                   let part = projection.message.parts.compactMap({ value -> AppleConversationResource.Part? in
+                       guard case .attachment(let part) = value, part.uri == uri, AppleConversationResource.isOriginal(part) else { return nil }
+                       return part
+                   }).first {
+                    guard let resourceReader else { throw MacEditedResendError.sourceUnavailable }
+                    let file = try await resourceReader.conversationResource(part, conversationID: conversationID, expected: projection.source)
+                    try Task.checkCancellation()
+                    // Only the verified app-owned copy is previewable here. The
+                    // workspace file inspector must still reject remote paths.
+                    try await MacQuickLookController.shared.preview(file, mimeType: part.mimeType)
+                    return
+                }
                 let local: Bool
                 if urls.contains(where: \.isFileURL), let reference { local = try await MacJournalTextRead.isLocal(reference) }
                 else if urls.contains(where: \.isFileURL), message.canonicalMessageID != nil {

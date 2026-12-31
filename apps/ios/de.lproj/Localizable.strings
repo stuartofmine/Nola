@@ -945,6 +945,8 @@
 "model.web_host.scan.choose_another" = "Anderen Code verwenden";
 "model.web_host.scan.trust" = "Vergleiche die Nummer mit der auf dem Computer. Verbinde dich nur, wenn sie übereinstimmen und du dem Computer vertraust.";
 "model.web_host.scan.failed" = "Verbindung fehlgeschlagen. Prüfe, ob beide Geräte online sind. Ist die Einladung abgelaufen oder widerrufen, öffne in Nola auf dem Computer „Verbindungen“, erlaube die Steuerung durch andere Geräte und erstelle einen neuen Code zum Scannen.";
+"model.web_host.scan.access_failed" = "Zugriff konnte nicht bestätigt werden. Lass Nola auf dem Computer geöffnet und versuche es erneut.";
+"model.web_host.scan.models_failed" = "Zugriff bestätigt, aber die Modelleinstellungen des Computers konnten nicht geladen werden. Versuche es erneut.";
 "model.web_host.title" = "Mit Nola auf einem Computer verbinden";
 "chat.permission.hybrid.run_format" = "%@ auf diesem Gerät ausführen";
 "chat.tool_activity.running_format" = "%d aktiv";

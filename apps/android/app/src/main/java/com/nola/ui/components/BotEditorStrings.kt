@@ -31,9 +31,10 @@ internal abstract class CatalogStrings(locale: Locale, resourceName: String, pri
 
     private val labels = load(resourceName).let { (it[locale.nolaLanguageCode()] ?: it.getValue("en")).jsonObject }
 
+    protected open fun template(key: String): String = labels.getValue("$prefix.$key").jsonPrimitive.content
+
     operator fun invoke(key: String, vararg args: Pair<String, String>): String {
-        val template = labels.getValue("$prefix.$key").jsonPrimitive.content
-        return args.fold(template) { value, (name, replacement) -> value.replace("{$name}", replacement) }
+        return args.fold(template(key)) { value, (name, replacement) -> value.replace("{$name}", replacement) }
     }
 }
 
@@ -43,6 +44,20 @@ internal class BotEditorStrings(locale: Locale) : CatalogStrings(locale, "bot-ed
 
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
+
+    private val connections by lazy { ConnectionStrings(locale) }
+
+    override fun template(key: String): String {
+        val text = super.template(key)
+        val role = when (key) {
+            "pairGuideMac", "pairGuideWindows" -> "worker.roleWorkerTitle"
+            "workerIntro" -> "worker.roleHostTitle"
+            else -> return text
+        }
+        val path = this("pairingPath", "0" to "Nola", "1" to connections("tabTitle"),
+            "2" to connections("nav.workerPairing"), "3" to connections(role))
+        return text.replace("{0}", path)
+    }
 }
 
 /** What the permission settings are called on every client. */
@@ -52,7 +67,8 @@ internal class PermissionStrings(locale: Locale) : CatalogStrings(locale, "permi
     fun explain(mode: AndroidAgentPermissionMode) = this("modeDesc.${mode.wireValue}")
 }
 
-internal class ConnectionStrings(locale: Locale, section: String) : CatalogStrings(locale, "relay-pairing", "connections.$section")
+internal class ConnectionStrings(locale: Locale, section: String? = null) :
+    CatalogStrings(locale, "relay-pairing", if (section == null) "connections" else "connections.$section")
 
 @Composable
 internal fun rememberConnectionStrings(section: String): ConnectionStrings {

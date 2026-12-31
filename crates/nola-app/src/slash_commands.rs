@@ -511,7 +511,7 @@ pub(crate) fn execute_in(
                 lines.push(field(copy::PLAN, toggle(ctrl.plan_mode)));
                 lines.push(field(copy::EVENTS, &latest.to_string()));
             } else {
-                lines.push(field(copy::CONVERSATION, loc.pick(copy::NEW)));
+                lines.push(field(copy::CONVERSATION, loc.pick(nola_engine::conversation_title::NEW_CONVERSATION)));
             }
             match workspace() {
                 Ok(path) => {

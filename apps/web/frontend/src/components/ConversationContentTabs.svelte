@@ -15,6 +15,7 @@
         pageTitles = {},
         ownerKey,
         conversationId = null,
+        titleRevision,
         canRename = false,
         onselect,
         onclose,
@@ -26,13 +27,14 @@
         pageTitles?: Record<string, string>;
         ownerKey: string;
         conversationId?: string | null;
+        titleRevision: number;
         canRename?: boolean;
         onselect?: (key: string) => void;
         onclose?: (key: string) => void | Promise<void>;
-        onrename?: (conversationId: string, nextTitle: string) => Promise<string | undefined | void> | void;
+        onrename?: (conversationId: string, nextTitle: string, expectedRevision: number) => Promise<string | undefined | void> | void;
     } = $props();
 
-    let renameTarget = $state<{ id: string; baseline: string } | null>(null);
+    let renameTarget = $state<{ id: string; baseline: string; revision: number } | null>(null);
     let draftTitle = $state('');
     let renaming = $state(false);
     let renameInput = $state<HTMLInputElement>();
@@ -86,7 +88,7 @@
 
     export async function beginRename() {
         if (!canRename || !isConversationSelected || !conversationId || renaming) return;
-        renameTarget = { id: conversationId, baseline: title };
+        renameTarget = { id: conversationId, baseline: title, revision: titleRevision };
         draftTitle = title;
         await tick();
         renameInput?.focus();
@@ -100,7 +102,7 @@
         if (!trimmed || trimmed === target.baseline) { renameTarget = null; return; }
         renaming = true;
         try {
-            const failure = await onrename(target.id, trimmed);
+            const failure = await onrename(target.id, trimmed, target.revision);
             if (!failure || closeOnFailure) renameTarget = null;
         } catch {
             if (closeOnFailure) renameTarget = null;

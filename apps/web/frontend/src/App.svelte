@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { connectionHref, isConnectionsPage, requestedConnection } from './lib/connectionRoutes';
     import { subscribeChanges } from './lib/changes';
     import { followCorePreferences } from './lib/corePreferences';
     import PrototypeIcon from './components/PrototypeIcon.svelte';
@@ -57,7 +58,7 @@
     let path = $state(initialLocation.pathname);
     let currentSearch = $state(initialLocation.search);
     const mobileLocation = workspacePageLocation();
-    const connectionPath = (value: string) => value === '/connections' || value === '/device-collaboration' || value === '/models';
+    const connectionPath = (value: string) => isConnectionsPage(value) || value === '/models';
     const connectionRoot = $derived(connectionPath(path));
     let returnToChat = $state<number>();
     const inConnections = $derived(connectionRoot || path === '/model-test');
@@ -84,7 +85,7 @@
             : at === '/chat' || at === '/conversations' ? 'shell.mobileConversations'
             : destinationAt(at)?.labelKey ?? 'shell.back';
     });
-    let computerHref = $state('/connections');
+    let computerHref = $state(connectionHref());
     let modelsHref = $state('/models?tab=api');
     let lastWasModels = $state(false);
     let workspaceHref = $state('/activity');
@@ -103,9 +104,7 @@
                 const tab = url.searchParams.get('tab');
                 modelsHref = '/models?tab=' + (tab === 'external' || tab === 'local' ? tab : 'api');
             } else {
-                const section = url.searchParams.get('section');
-                computerHref = section === 'sharing' || section === 'remoteHost' || section === 'workerPairing'
-                    ? '/connections?section=' + section : '/connections';
+                computerHref = connectionHref(requestedConnection(url.searchParams));
             }
         } else if (inWorkspace) workspaceHref = path === '/data-sources' ? path : '/activity';
     });
@@ -546,7 +545,7 @@
             else if ((history.state?.nolaWorkspaceIndex ?? 0) > 0) history.back();
             else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: defaultParent(), cancelable: true}));
         }}><PrototypeIcon name="back" size={18} />{#if viewportWidth <= 760}{t($locale, backLabel)}{/if}</button>
-        {#if path === '/connections'}
+        {#if isConnectionsPage(path)}
             <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
         {/if}
         <div class="management-nav-links">

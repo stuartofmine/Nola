@@ -306,6 +306,7 @@ final class MacManagedNolaServer {
             process.executableURL = executableURL; process.currentDirectoryURL = environment.scratchWorkspaceURL
             process.arguments = arguments; process.standardOutput = output; process.standardError = errors; process.standardInput = input
             var env = self.environment.launchAgentEnvironment(projectURL: self.environment.scratchWorkspaceURL)
+            env["NOLA_RELAY_DIAGNOSTICS"] = "1"
             if MacProcessRuntimePolicy.allowsStartupIntegrations { env["NOLA_MAC_SCHEDULER_OWNER"] = "application" }
             let storedProfile = defaults.object(forKey: Self.permissionProfileKey)
             guard storedProfile == nil || storedProfile is String else {
@@ -328,6 +329,13 @@ final class MacManagedNolaServer {
                 do {
                     for try await line in errors.fileHandleForReading.bytes.lines {
                         guard !Task.isCancelled else { return }
+                        // Only the fixed probe fields may leave the detailed log.
+                        // Never promote arbitrary stderr, peer IDs or invitation URLs.
+                        if line.utf8.count <= 100, line.hasPrefix("nola-relay "),
+                           line.range(of: #"^nola-relay (hello|access|models) node=[0-9]{1,3} result=(queued|failed|[1-5][0-9]{2}) elapsed_ms=[0-9]{1,10}$"#, options: .regularExpression) != nil {
+                            Logger.shared.log(.info, "MacNolaServer", line)
+                            continue
+                        }
                         startupStderr.append(line)
                         // Raw subprocess output requires explicit detailed logging.
                         if Logger.shared.shouldRecord(.debug) {

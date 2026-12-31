@@ -321,6 +321,7 @@ impl Store {
                 )?;
             }
             super::agent_sessions::branch(tx, source, &dest.id, last)?;
+            super::resources::branch_question_files(tx, source, &dest.id)?;
             if let Some(from) = last.checked_add(1) {
                 trim_model_history(tx, source, &dest.id, from)?;
             }
@@ -339,7 +340,7 @@ impl Store {
         self.run_write_tx(|tx| {
             let seq = if keep { boundary.resolve(tx, scope)? } else { boundary.resolve_for_rewind(tx, scope)? };
             let from = if keep { seq.saturating_add(1) } else { seq };
-            Ok((from, truncate(tx, scope, from)?))
+            Ok((from, truncate(tx, scope, from, &Value::Null)?))
         })
     }
 
@@ -384,20 +385,78 @@ impl Store {
     /// Check an edit and keep it under its run. The old turns stay where they are until
     /// `StoreTx::cut_for_edit`, so an edit that never starts costs nothing.
     pub fn prepare_edit(&self, scope: &str, from: HistoryBoundary<'_>, run: &str, mut prepared: Value) -> Result<Value, StoreError> {
-        self.run_write_tx(|tx| {
-            let key = format!("prepared_in_place_resend_op:{run}");
-            let known = query_json_opt(tx, "SELECT value_json FROM kv WHERE key=?1", [&key])?;
-            if let Some(done) = known.filter(|record: &Value| record["rewind"].is_null()) { return Ok(done); }
-            let from = from.resolve_for_rewind(tx, scope)?;
+        self.with_write_tx(|write| {
+            if let Some(previous) = write.snapshot().prepared_edit(Some(scope), Some(run))? {
+                // A retry must never move the cut past newer messages or
+                // let another conversation take over this operation.
+                if previous["input"] != prepared["input"] {
+                    return Err(StoreError::Conflict("submission_conflict".into()));
+                }
+                return Ok(previous);
+            }
+            // A completed ordinary send has no prepared edit. Its ID is still
+            // spent, including when it belongs to a different conversation.
+            if write.snapshot().has_admitted_run(run)? {
+                return Err(StoreError::Conflict("submission_conflict".into()));
+            }
+            let tx = write.tx;
+            let input = &prepared["input"];
+            let seq = from.resolve_for_rewind(tx, scope)?;
+            let question: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE scope=?1 AND seq=?2 AND kind IN ('chat_user','user_message','messaging_inbound'))",
+                params![scope,seq], |row| row.get(0))?;
+            if !question {
+                // A reconstructed paired question shares the reply's sequence.
+                let recovered = match from {
+                    HistoryBoundary::Message(id) => recovered_paired_inputs(tx, scope)?.iter()
+                        .any(|(n, row)| *n == seq && row["id"].as_str() == Some(id)),
+                    HistoryBoundary::Sequence(_) => false,
+                };
+                if !recovered { return Err(StoreError::Conflict("revision_conflict".into())); }
+            }
+            if let Some(id) = input["message_id"].as_str().filter(|_| matches!(from, HistoryBoundary::Sequence(_))) {
+                if HistoryBoundary::Message(id).resolve_for_rewind(tx, scope)? != seq {
+                    return Err(StoreError::Conflict("revision_conflict".into()));
+                }
+            }
+            check_edit_revision(tx, scope, input)?;
+            let from = seq;
             let runs: Vec<String> = tx.prepare(
                 concat!("SELECT json_extract(payload_json,'$.run_id') AS run FROM events WHERE scope=?1 AND seq>=?2 AND run IS NOT NULL
                  AND kind IN ", visible_turn_kinds!(), " GROUP BY run ORDER BY min(seq)"))?
                 .query_map(params![scope, from], |row| row.get(0))?.collect::<Result<_, _>>()?;
             prepared["rewind"] = serde_json::json!({"from_seq": from, "last_seq": last_turn(tx, scope)?, "runs": runs});
             let raw = serde_json::to_string(&prepared)?;
-            for key in [key, format!("prepared_in_place_resend:{scope}")] { upsert_kv_raw(tx, &key, &raw, now_ms())?; }
+            for key in [format!("prepared_in_place_resend_op:{run}"), format!("prepared_in_place_resend:{scope}")] {
+                upsert_kv_raw(tx, &key, &raw, now_ms())?;
+            }
             Ok(prepared)
         })
+    }
+}
+
+impl super::StoreSnapshot<'_> {
+    /// Check the indexed keys without reading a potentially large terminal response.
+    pub fn has_admitted_run(&self, run: &str) -> Result<bool, StoreError> {
+        Ok(self.0.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kv WHERE key IN (?1,?2))",
+            params![format!("run_identity:{run}"),format!("run_terminal:{run}")],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// An explicit operation always selects that record, never the latest edit.
+    pub fn prepared_edit(&self, scope: Option<&str>, run: Option<&str>) -> Result<Option<Value>, StoreError> {
+        let key = match (run, scope) {
+            (Some(id), _) => format!("prepared_in_place_resend_op:{id}"),
+            (_, Some(id)) => format!("prepared_in_place_resend:{id}"),
+            _ => return Ok(None),
+        };
+        let Some(saved) = self.get_kv(&key)? else { return Ok(None) };
+        if scope.is_some_and(|id| saved["conversation_id"] != id) || run.is_some_and(|id| saved["run_id"] != id) {
+            return Err(StoreError::Conflict("submission_conflict".into()));
+        }
+        Ok(Some(saved))
     }
 }
 
@@ -405,8 +464,25 @@ impl super::StoreTx<'_> {
     /// Take out the turns from `from` on. Monotonic user sequences reject stale windows and
     /// repeated submissions of the same edit.
     pub fn take_out_turns(&self, scope: &str, from: i64, latest_user: i64) -> Result<bool, StoreError> {
+        self.take_out_turns_with(scope, from, latest_user, |_| Ok(()))
+    }
+
+    /// Invoke the hook only after verifying the edit and before removing its old messages.
+    pub fn take_out_turns_with(
+        &self, scope: &str, from: i64, latest_user: i64,
+        before_cut: impl FnOnce(i64) -> Result<(), StoreError>,
+    ) -> Result<bool, StoreError> {
+        self.replace_turns_with(scope, from, latest_user, &Value::Null, before_cut)
+    }
+
+    /// Keep any verified originals that are still attached to the replacement.
+    pub fn replace_turns_with(
+        &self, scope: &str, from: i64, latest_user: i64, replacement: &Value,
+        before_cut: impl FnOnce(i64) -> Result<(), StoreError>,
+    ) -> Result<bool, StoreError> {
         let (found, latest) = question_bounds(self.tx, scope, from)?;
         if !found || latest != Some(latest_user) { return Ok(false); }
+        before_cut(from)?;
         // Preserve superseded events outside the visible transcript and FTS.
         // Session deletion clears owner-bound msg_admission records.
         self.tx.execute(
@@ -415,23 +491,56 @@ impl super::StoreTx<'_> {
                  'payload',json(payload_json),'created_at_ms',created_at_ms),?4
              FROM events WHERE scope=?1 AND seq>=?2",
             params![scope,from,format!("msg_admission:{scope}:superseded:"),now_ms()])?;
-        truncate(self.tx, scope, from)?;
+        truncate(self.tx, scope, from, replacement)?;
         Ok(true)
     }
 
     /// The run of an edit begins: what it replaces leaves in the same write.
     pub fn cut_for_edit(&self, scope: &str, run: &str) -> Result<(), StoreError> {
-        let key = format!("prepared_in_place_resend_op:{run}");
-        let Some(mut prepared) = self.get_kv(&key)?.filter(|record| record["rewind"].is_object()) else { return Ok(()) };
-        let rewind = prepared["rewind"].take();
-        if prepared["conversation_id"] != scope { return Err(StoreError::Conflict("The edit belongs to another chat.".into())); }
+        self.cut_for_edit_with(scope, run, |_| Ok(()))
+    }
+
+    /// Invoke the hook only after verifying the edit and before removing its old messages.
+    pub fn cut_for_edit_with(
+        &self, scope: &str, run: &str,
+        before_cut: impl FnOnce(i64) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        self.cut_prepared_edit(scope, run, |from, _| before_cut(from))
+    }
+
+    /// Verify the exact submission in the same transaction that removes old turns.
+    pub fn cut_prepared_edit(
+        &self, scope: &str, run: &str,
+        before_cut: impl FnOnce(i64, &Value) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let Some(mut prepared) = self.snapshot().prepared_edit(Some(scope), Some(run))?
+            .filter(|record| record["rewind"].is_object()) else { return Ok(()) };
+        let rewind = &prepared["rewind"];
+        check_edit_revision(self.tx, scope, &prepared["input"])?;
         if rewind["last_seq"].as_i64() != last_turn(self.tx, scope)? {
-            return Err(StoreError::Conflict("The chat went on. Open the message again to edit it.".into()));
+            return Err(StoreError::Conflict("revision_conflict".into()));
         }
-        truncate(self.tx, scope, rewind["from_seq"].as_i64().ok_or_else(|| StoreError::Other("invalid_edit_boundary".into()))?)?;
-        self.set_kv(&key, &prepared)?;
+        let from = rewind["from_seq"].as_i64().ok_or_else(|| StoreError::Other("invalid_edit_boundary".into()))?;
+        before_cut(from, &prepared)?;
+        prepared["rewind"] = Value::Null;
+        truncate(self.tx, scope, from, &Value::Null)?;
+        self.set_kv(&format!("prepared_in_place_resend_op:{run}"), &prepared)?;
         self.set_kv(&format!("prepared_in_place_resend:{scope}"), &prepared)
     }
+}
+
+fn check_edit_revision(tx: &Transaction<'_>, scope: &str, input: &Value) -> Result<(), StoreError> {
+    let stale = |expected: &Value, current| !expected.is_null() && expected.as_i64() != Some(current);
+    if stale(&input["expected_message_revision"], nola_types::STORED_MESSAGE_REVISION) {
+        return Err(StoreError::Conflict("revision_conflict".into()));
+    }
+    if !input["expected_revision"].is_null() {
+        let meta: Option<Value> = query_json_opt(tx, "SELECT value_json FROM kv WHERE key=?1", [format!("conv_meta:{scope}")])?;
+        if stale(&input["expected_revision"], nola_types::session_revision(&meta.unwrap_or_default())) {
+            return Err(StoreError::Conflict("revision_conflict".into()));
+        }
+    }
+    Ok(())
 }
 
 fn question_bounds(conn: &Connection, scope: &str, from: i64) -> Result<(bool, Option<i64>), StoreError> {
@@ -445,8 +554,9 @@ fn last_turn(tx: &Transaction<'_>, scope: &str) -> Result<Option<i64>, StoreErro
     Ok(tx.query_row(concat!("SELECT max(seq) FROM events WHERE scope=?1 AND kind IN ", visible_turn_kinds!()), [scope], |row| row.get(0))?)
 }
 
-fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64) -> Result<usize, StoreError> {
+fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64, replacement: &Value) -> Result<usize, StoreError> {
     trim_model_history(tx, scope, scope, from_seq)?;
+    super::resources::archive_question_files(tx, scope, from_seq, replacement)?;
     let deleted = tx.execute(
         "DELETE FROM events WHERE scope = ?1 AND seq >= ?2",
         params![scope, from_seq],

@@ -12,7 +12,7 @@
     import { endpointAddress, endpointLabel, protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
     import { importExecutionCapabilities, executionParameterValidationError, groupedProfiles, parameterChanges, reasoningDraft, reasoningChanges, metadataDraft, metadataChanges, reasoningOptions, reasoningValidationError, reasoningExecutionValidationError, type RemoteProfile } from '../lib/modelProfiles';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
-    import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, copyRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId, stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel, type DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
+    import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, sameCatalogRevisions, copyRemoteCatalog, discoverRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId, stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel, type DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     import ModelSetupLabel from '../components/ModelSetupLabel.svelte';
     import SearchField from '../components/SearchField.svelte';
@@ -49,6 +49,9 @@
     let confirmation: ConfirmationHandle, endpointEditor: ModelEndpointEditor, credentialEditor: EndpointCredentialEditor, dialog: HTMLDialogElement;
     let creation = $state<CreateRemoteModel>(), editing = $state<RemoteProfile>(), draft = $state<RemoteProfile['parameters']>({}), thinking = $state(reasoningDraft(null));
     let metadata = $state<ReturnType<typeof metadataDraft>>({ displayName: '', enabled: true, priority: 50, capabilities: [], executionCapabilities: importExecutionCapabilities(), executionCapabilitiesConfirmed: false });
+    let endpointBaseline: RemoteProfile[] = [];
+    let addingTo: { endpoint: RemoteProfile['endpoint']; baseline: RemoteProfile[]; credentialRevision?: number } | undefined;
+    let selectionAlert = $state<HTMLElement>();
     let openedProfileId = '', error = $state(''), selectionError = $state<string | ModelValidationIssue>(''), selectionNotice = $state(''), catalogWarning = $state('');
     let busy = $state(false), discoveringEndpoint = $state(''), catalogWidth = $state(0), focusedEndpoint = $state(''), endpointQuery = $state(''), discoveryNotice = $state(''), discoveryError = $state('');
     let discoveredModels = $state<Record<string, DiscoveredModelCatalog>>({}), credentialGenerations = $state<Record<string, number>>({}), pendingCredentials = $state<Record<string, PendingCredential>>({}), expandedEndpoints = $state<Record<string, boolean>>({});
@@ -62,7 +65,7 @@
     const catalogError = $derived(catalogDirty ? catalogDraftValidationError(draftCatalog) : null);
     const pendingReview = $derived(catalogError?.cause?.code === 'modelValidation.executionDeclaration'
         ? draftCatalog.find(model => model.executionCapabilities == null) : undefined);
-    $effect(() => { const incoming = profiles; if (!catalogDirty) { savedCatalog = copyRemoteCatalog(incoming); draftCatalog = copyRemoteCatalog(incoming); } });
+    $effect(() => { const incoming = profiles; if (!catalogDirty && !editing && !busy) { savedCatalog = copyRemoteCatalog(incoming); draftCatalog = copyRemoteCatalog(incoming); } });
 
     const splitCatalog = $derived(catalogWidth >= 800);
     const groups = $derived(groupedProfiles(draftCatalog).map(group => ({
@@ -72,10 +75,10 @@
         const q = endpointQuery.trim().toLowerCase();
         return !q ? groups : groups.filter(g => (g.label || '').toLowerCase().includes(q) || g.address.toLowerCase().includes(q) || g.models.some(m => (m.displayName || m.modelName || '').toLowerCase().includes(q)));
     });
-    const externalDefaultSelected = $derived(
-        !catalogDirty && profiles.some(p => p.selected && (p.provider !== 'openai-compatible' || Boolean(p.connectionId)))
-    );
-    const primaryModelId = $derived(externalDefaultSelected ? undefined : primaryChatModelId(draftCatalog));
+    const primaryModelId = $derived(primaryChatModelId(profiles));
+    $effect(() => {
+        if (selectionError) selectionAlert?.scrollIntoView({ block: 'nearest' });
+    });
     const selectedGroup = $derived(filteredGroups.find(g => g.endpoint.id === focusedEndpoint) ?? filteredGroups.find(g => g.models.some(m => m.id === primaryModelId)) ?? filteredGroups[0]);
     const editableGroups = $derived(groups.filter(g => g.models.some(m => m.provider === 'openai-compatible')));
     const protocol = $derived(editing?.endpoint.wireProtocol ?? '');
@@ -113,28 +116,82 @@
         const model = draftCatalog.find(p => p.id === openProfileId);
         if (model) { focusedEndpoint = model.endpoint.id; openedProfileId = openProfileId; void edit(model); }
     });
+    function invalidateDiscovery(id: string) {
+        credentialGenerations[id] = (credentialGenerations[id] ?? 0) + 1;
+        delete discoveredModels[id];
+    }
+    async function discoveryCredential(endpoint: RemoteProfile['endpoint']) {
+        const { id, baseURL, wireProtocol } = endpoint;
+        const current = credentialSnapshot(await api<EndpointCredential>(credentialPath(id), { cache: 'no-store' }), id);
+        return current.baseURL === baseURL && current.wireProtocol === wireProtocol
+            && endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, id)
+            && draftCatalog.some(p => p.endpoint.id === id && p.endpoint.baseURL === baseURL && p.endpoint.wireProtocol === wireProtocol)
+            ? current.credentialRevision : undefined;
+    }
     async function discover(group: ReturnType<typeof groupedProfiles>[number]) {
-        if (busy || discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)) return;
-        discoveringEndpoint = group.endpoint.id;
-        const gen = credentialGenerations[group.endpoint.id] ?? 0;
+        const { id, baseURL, wireProtocol } = group.endpoint;
+        if (busy || discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, id)) return;
+        discoveringEndpoint = id;
+        const generation = credentialGenerations[id];
         discoveryNotice = discoveryError = '';
         try {
-            const result = await api<{ models: string[] }>(`/api/model-endpoints/${encodeURIComponent(group.endpoint.id)}/discover`, { method: 'POST' });
-            if ((credentialGenerations[group.endpoint.id] ?? 0) !== gen || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)) return;
-            const existing = new Set(group.models.map(m => m.modelName)), models = [...new Set(result.models.map(n => n.trim()).filter(Boolean))];
-            discoveredModels = { ...discoveredModels, [group.endpoint.id]: { baseURL: group.endpoint.baseURL, wireProtocol: group.endpoint.wireProtocol, models } };
-            const available = models.filter(n => !existing.has(n));
+            const credentialRevision = await discoveryCredential(group.endpoint);
+            if (credentialRevision === undefined || generation !== credentialGenerations[id]) {
+                discoveryError = t($locale, 'credential.conflict');
+                return;
+            }
+            const catalog = await discoverRemoteCatalog(api, group.endpoint);
+            if (credentialRevision !== await discoveryCredential(group.endpoint) || generation !== credentialGenerations[id]) {
+                invalidateDiscovery(id);
+                discoveryError = t($locale, 'credential.conflict');
+                return;
+            }
+            if (!catalog) {
+                discoveryError = t($locale, 'remote.refresh_failed');
+                return;
+            }
+            const existing = new Set(group.models.map(m => m.modelName));
+            discoveredModels[id] = { baseURL, wireProtocol, credentialRevision, catalog };
+            const available = catalog.filter(row => !existing.has(row.model_id));
             discoveryNotice = t($locale, available.length ? 'remote.discovery_count' : 'remote.discovery_empty', { count: available.length });
-        } catch (cause) { if ((credentialGenerations[group.endpoint.id] ?? 0) === gen) discoveryError = errorMessage(cause); }
+        } catch (cause) { if (credentialGenerations[id] === generation) discoveryError = errorMessage(cause); }
         finally { discoveringEndpoint = ''; }
+    }
+    async function chooseDiscovered(endpoint: RemoteProfile['endpoint'], name: string) {
+        const cached = discoveredModels[endpoint.id];
+        if (busy || discoveringEndpoint || !discoveredModelsForEndpoint(cached, endpoint).includes(name)) return;
+        busy = true;
+        discoveryError = '';
+        try {
+            const revision = await discoveryCredential(endpoint);
+            if (cached !== discoveredModels[endpoint.id] || revision !== cached.credentialRevision) {
+                invalidateDiscovery(endpoint.id);
+                discoveryNotice = '';
+                discoveryError = t($locale, 'credential.conflict');
+                return;
+            }
+            openExistingEndpoint(endpoint, name, cached);
+        } catch (cause) { discoveryError = errorMessage(cause); }
+        finally { busy = false; }
+    }
+    function openExistingEndpoint(endpoint: RemoteProfile['endpoint'], name = '', cached?: DiscoveredModelCatalog) {
+        addingTo = { endpoint, baseline: savedCatalog, credentialRevision: cached?.credentialRevision };
+        creation?.open(endpoint, name, '', cached?.catalog);
     }
     function editEndpoint(endpointId: string) {
         const saved = savedCatalog.find(p => p.endpoint.id === endpointId);
-        try { endpointEditor.open(draftCatalog, endpointId, saved?.endpoint.baseURL); }
+        try { endpointBaseline = savedCatalog; endpointEditor.open(draftCatalog, endpointId, saved?.endpoint.baseURL); }
         catch (cause) { selectionError = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); }
     }
     function stageEndpointChanges(id: string, changes: EndpointDraft) {
         selectionNotice = '';
+        if (!sameCatalogRevisions(endpointBaseline, profiles)) {
+            selectionError = t($locale, 'remote.catalog_conflict');
+            return;
+        }
+        if (draftCatalog.some(p => p.endpoint.id === id && (p.endpoint.baseURL !== changes.baseURL || p.endpoint.wireProtocol !== changes.wireProtocol))) {
+            invalidateDiscovery(id);
+        }
         draftCatalog = stageEndpoint(draftCatalog, id, changes);
         const key = pendingCredentials[id];
         if (key && (key.baseURL !== changes.baseURL || key.wireProtocol !== changes.wireProtocol)) {
@@ -144,32 +201,38 @@
     }
     function setEndpointEnabled(endpointId: string, enabled: boolean) { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, endpointId, { enabled }); }
     function setModelEnabled(model: RemoteProfile, enabled: boolean) { selectionNotice = ''; draftCatalog = stageModel(draftCatalog, model.id, { enabled }); }
-    async function setModelAsDefault(target: RemoteProfile) {
-        selectionNotice = '';
-        if (externalDefaultSelected && !catalogDirty && !busy) {
-            busy = true; selectionError = '';
-            try {
-                const res = await api<{ profiles?: RemoteProfile[] }>('/api/models/config', {
-                    method: 'POST',
-                    body: JSON.stringify({ connection_id: target.endpoint.id, model: target.modelName }),
-                });
-                if (Array.isArray(res?.profiles)) {
-                    onSelectionSaved(res.profiles);
-                } else {
-                    await reload();
-                }
-                window.dispatchEvent(new CustomEvent('nola:models-updated'));
-            } catch (cause) {
-                selectionError = errorMessage(cause);
-            } finally {
-                busy = false;
+    export function defaultSelectionBlocked() {
+        return busy || catalogDirty || !!editing;
+    }
+    export async function setModelAsDefault(target: RemoteProfile) {
+        if (defaultSelectionBlocked()) return;
+        busy = true;
+        selectionNotice = selectionError = '';
+        const previous = profiles.find(model => model.selected)?.id;
+        try {
+            // A selection must never re-add a model removed by a different window.
+            const fresh = await api<{ profiles: RemoteProfile[] }>('/api/model-profiles', { cache: 'no-store' });
+            const candidate = fresh.profiles.find(model => model.id === target.id);
+            if (!sameCatalogRevisions(savedCatalog, fresh.profiles)
+                || !candidate?.enabled || !candidate.endpoint.enabled || !candidate.capabilities.includes('chat')
+                || candidate.endpoint.id !== target.endpoint.id || candidate.modelName !== target.modelName
+                || fresh.profiles.find(model => model.selected)?.id !== previous) {
+                onSelectionSaved(fresh.profiles);
+                if (primaryChatModelId(fresh.profiles) !== target.id) selectionError = t($locale, 'remote.catalog_conflict');
+                return;
             }
-            return;
-        }
-        const otherMax = draftCatalog.filter(m => m.id !== target.id && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat')).reduce((max, m) => Math.max(max, m.priority), -1);
-        if (otherMax < 0) return;
-        if (otherMax >= 100) draftCatalog = draftCatalog.map(m => m.id === target.id ? { ...m, priority: 100 } : (m.priority >= 100 && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat')) ? { ...m, priority: 99 } : m);
-        else draftCatalog = stageModel(draftCatalog, target.id, { priority: Math.min(100, Math.max(target.priority, otherMax + 1)) });
+            const result = await api<{ profiles: RemoteProfile[] }>('/api/models/config', {
+                method: 'POST',
+                body: JSON.stringify({ connection_id: target.endpoint.id, model: target.modelName }),
+            });
+            if (!Array.isArray(result.profiles)) throw new Error(t($locale, 'models.reloadFailed'));
+            onSelectionSaved(result.profiles);
+            window.dispatchEvent(new CustomEvent('nola:models-updated'));
+            if (primaryChatModelId(result.profiles) !== target.id) selectionError = t($locale, 'remote.catalog_conflict');
+            else selectionNotice = t($locale, 'remote.saved');
+        } catch (cause) {
+            selectionError = cause instanceof ApiError && cause.status === 409 ? t($locale, 'remote.catalog_conflict') : errorMessage(cause);
+        } finally { busy = false; }
     }
     async function mutateCatalog(action: 'move_endpoint' | 'move_model' | 'delete_endpoint' | 'delete_model', targetId: string, name: string, direction?: -1 | 1) {
         if (busy) return;
@@ -193,6 +256,12 @@
     }
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (busy || !editing || declarationError || thinkingError || parameterError) return;
+        if (!sameCatalogRevisions(savedCatalog, profiles)) {
+            error = t($locale, 'remote.catalog_conflict');
+            await tick();
+            dialog.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' });
+            return;
+        }
         busy = true; error = '';
         draftCatalog = stageModel(draftCatalog, editing.id, { ...metadataChanges(editing, metadata), parameters: { ...editing.parameters, ...parameterChanges(editing.parameters, draft) }, reasoning: Object.keys(reasoningChanges(editing.reasoning, thinking)).length ? reasoningDraft(thinking) : editing.reasoning });
         selectionNotice = ''; dialog.close(); editing = undefined; busy = false;
@@ -232,7 +301,7 @@
                     await api<EndpointCredential>(credentialPath(epId), {
                         method: 'POST', body: JSON.stringify(credentialRequest(current, 'replace', key.secret)),
                     });
-                    credentialGenerations = { ...credentialGenerations, [epId]: (credentialGenerations[epId] ?? 0) + 1 };
+                    invalidateDiscovery(epId);
                 } catch { credSaveFailed = true; }
             }
             onSelectionSaved(result.profiles);
@@ -249,6 +318,15 @@
         } finally { busy = false; }
     }
     async function createModel(profile: RemoteProfile, apiKey?: string): Promise<string | null> {
+        const original = addingTo;
+        if (original?.endpoint.id === profile.endpoint.id) {
+            if (original.credentialRevision !== undefined
+                && original.credentialRevision !== await discoveryCredential(original.endpoint)) {
+                invalidateDiscovery(original.endpoint.id);
+                return t($locale, 'credential.conflict');
+            }
+            if (!sameCatalogRevisions(original.baseline, profiles)) return t($locale, 'remote.catalog_conflict');
+        }
         const next = [...draftCatalog, profile];
         focusedEndpoint = profile.endpoint.id; expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
         const { id, baseURL, wireProtocol } = profile.endpoint;
@@ -265,9 +343,9 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
 <ModelEndpointEditor bind:this={endpointEditor} onStage={stageEndpointChanges} />
-<EndpointCredentialEditor bind:this={credentialEditor} onBusyChange={v => (busy = v)} onChanged={endpointID => { credentialGenerations = { ...credentialGenerations, [endpointID]: (credentialGenerations[endpointID] ?? 0) + 1 }; const next = { ...discoveredModels }; delete next[endpointID]; discoveredModels = next; }} />
+<EndpointCredentialEditor bind:this={credentialEditor} onBusyChange={v => (busy = v)} onChanged={invalidateDiscovery} />
 <CreateRemoteModel bind:this={creation} profiles={draftCatalog} stageOnly={catalogDirty} onCreate={createModel} />
-{#if selectionError}<div class="notice error" role="alert">{modelValidationText($locale, selectionError)} <button type="button" disabled={busy} onclick={reloadCatalog}>{t($locale, 'models.reload')}</button></div>{/if}
+{#if selectionError}<div bind:this={selectionAlert} class="notice error" role="alert">{modelValidationText($locale, selectionError)} <button type="button" disabled={busy} onclick={reloadCatalog}>{t($locale, 'models.reload')}</button></div>{/if}
 {#if catalogError && !pendingReview}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
 {#if catalogWarning}<p class="notice error" role="alert">{t($locale, catalogWarning)}</p>{/if}
@@ -295,7 +373,7 @@
         </div>
     {/if}
     <div class="groups">
-    {#if draftCatalog.length}{#if filteredGroups.length}<p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>{:else}<p role="status" class="muted">{t($locale, 'connections.noMatches')}</p>{/if}{/if}
+    {#if draftCatalog.length && !filteredGroups.length}<p role="status" class="muted">{t($locale, 'connections.noMatches')}</p>{/if}
     {#each splitCatalog && selectedGroup ? [selectedGroup] : filteredGroups as group (group.endpoint.id)}
         {@const credentialsBlocked = catalogDirty || !savedCatalog.some(m => m.endpoint.id === group.endpoint.id)}
         {@const enabledCount = group.models.filter(m => m.enabled).length}
@@ -344,10 +422,10 @@
                     {@const savedNames = new Set(group.models.map(m => m.modelName))}
                     <div class="actions">
                         {#if endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id) && discovered.length}
-                            <details class="discovered" use:dismissibleDisclosure><summary class="disclosure-toggle">{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list menu-panel" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
+                            <details class="discovered" use:dismissibleDisclosure><summary class="disclosure-toggle">{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list menu-panel" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !!discoveringEndpoint || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); void chooseDiscovered(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
                         {/if}
                         <button type="button" aria-label={discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')} disabled={busy || !!discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)} onclick={() => discover(group)}>{discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')}</button>
-                        {#if hasEditable}<button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => creation?.open(group.endpoint)}>{t($locale, 'remote.add_model')}</button>{/if}
+                        {#if hasEditable}<button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => openExistingEndpoint(group.endpoint)}>{t($locale, 'remote.add_model')}</button>{/if}
                     </div>
                 {/if}
             </div>
@@ -359,12 +437,12 @@
                         <div class="identity"><h2>{modelLabel}</h2>{#if model.displayName && model.displayName !== model.modelName}<p class="muted">{model.modelName}</p>{/if}</div>
                         <div class="actions wide-actions">
                             {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat')}
-                                {#if primaryModelId === model.id}<span class="default-badge">{t($locale, 'remote.default_active')}</span>{:else}<button type="button" class="use-default-btn" disabled={busy} onclick={() => setModelAsDefault(model)}>{t($locale, 'remote.set_default')}</button>{/if}
+                                {#if primaryModelId === model.id}<span class="default-badge">{t($locale, 'remote.default_active')}</span>{:else}<button type="button" class="use-default-btn" disabled={busy || catalogDirty} title={catalogDirty ? t($locale, 'remote.unsaved_changes') : undefined} onclick={() => setModelAsDefault(model)}>{t($locale, 'remote.set_default')}</button>{/if}
                             {/if}
                         </div>
                         <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${modelLabel}`}>
                             {#if canTest}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>{/if}
-                            {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}<button class="compact-only" type="button" onclick={e => { closeMenu(e.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>{/if}
+                            {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}<button class="compact-only" type="button" onclick={e => { closeMenu(e.currentTarget); setModelAsDefault(model); }} disabled={busy || catalogDirty}>{t($locale, 'remote.set_default')}</button>{/if}
                             <button type="button" aria-label={`${t($locale, 'models.configure')}: ${modelLabel}`} onclick={e => { closeMenu(e.currentTarget); void edit(model); }} disabled={busy}>{t($locale, 'models.configure')}…</button>
                             {#if model.provider === 'openai-compatible'}
                                 {@const members = group.models.filter(v => v.provider === 'openai-compatible')}
@@ -444,8 +522,8 @@
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.videoGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.video_generation')}</label>
-                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
-                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; for (const field of [...samplingFields, ...extraSamplingFields]) draft[field.key] = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.reasoning} onchange={event => { metadata.executionCapabilitiesConfirmed = true; if (!event.currentTarget.checked) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={event => { metadata.executionCapabilitiesConfirmed = true; if (!event.currentTarget.checked) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; for (const field of [...samplingFields, ...extraSamplingFields]) draft[field.key] = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
                 </div>
                 {#if declarationError}
@@ -472,7 +550,7 @@
                 <label>{t($locale, 'remote.thinking.control')}<select bind:value={thinking.control} onchange={() => { thinking.defaultPreference = null; }}><option value="automatic">{t($locale, 'remote.thinking.automatic')}</option><option value="effort">{t($locale, 'remote.thinking.effort')}</option>{#if editing.endpoint.wireProtocol === 'anthropic'}<option value="budget">{t($locale, 'remote.thinking.budget')}</option>{/if}</select></label>
                 {#if thinking.control === 'effort'}
                     <div class="efforts">{#each displayedEfforts as effort}<label><input type="checkbox" value={effort} bind:group={thinking.efforts} />{protocolEfforts.includes(effort) ? thinkingTitle(effort) : t($locale, 'remote.thinking.check', { value: effort })}</label>{/each}</div>
-                    {#if !['responses', 'siwc_responses'].includes(editing.endpoint.wireProtocol)}<p class="muted">{t($locale, 'remote.thinking.tiers_hint')}</p>{/if}
+                    {#if legacyThinkingDefault}<p class="muted">{t($locale, 'remote.thinking.tiers_hint')}</p>{/if}
                 {:else if thinking.control === 'budget'}
                     <div class="fields">{#each ['concise', 'balanced', 'detailed'] as title, index}<label>{thinkingTitle(title)}<input type="number" bind:value={thinking.budgets[index]} min="1024" max={Number(draft.maxOutputTokens ?? 16384) - 1} step="1" required /></label>{/each}</div>
                     <p class="muted">{t($locale, 'remote.thinking.budgets_hint')}</p>
@@ -514,7 +592,6 @@
     .sticky-save-label { overflow-wrap: anywhere; font-size: 0.9rem; font-weight: 550; color: var(--content); } .sticky-save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-inline-start: auto; }
     .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: var(--text-caption); font-weight: 600; white-space: nowrap; }
     .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: var(--button-radius); padding: 4px 12px; font-size: var(--text-button); }
-    .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
     .endpoint-card { min-width: 0; }
     .endpoint-summary strong { min-width: 0; overflow-wrap: anywhere; font-size: 1rem; } .endpoint-summary > span { flex-shrink: 0; font-size: .8125rem; }
     .endpoint-card, .model { container-type: inline-size; } .model { border-top: 1px solid var(--hairline); padding: 10px 0; }
@@ -557,7 +634,7 @@
     .endpoint-choice:not([aria-pressed=true]):hover:not(:disabled) { background: var(--row-hover); }
     .endpoint-choice[aria-pressed=true] { background: var(--row-selected); color: var(--content); }
     .endpoint-choice .endpoint-monogram { width: 28px; height: 28px; border-radius: 50%; } .endpoint-choice .endpoint-summary-copy strong { font-size: var(--text-detail); overflow-wrap: anywhere; } .endpoint-choice small { color: var(--muted); }
-    .groups { display: grid; min-width: 0; gap: 12px; } .groups .routing-policy { margin: 0; font-size: var(--text-detail); line-height: 1.5; }
+    .groups { display: grid; min-width: 0; gap: 12px; }
     .mac-endpoint-card { border: 0; border-radius: var(--panel-radius); background: var(--group-bg); box-shadow: none; padding: 2px 16px; }
     .mac-endpoint-card[open] { padding-bottom: 16px; } .mac-endpoint-summary { display: flex; align-items: center; gap: 14px; padding: 12px 0; min-height: 60px; }
     .endpoint-monogram {

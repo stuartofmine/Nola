@@ -735,14 +735,17 @@ final class MacCanonicalConversationRepository {
         userMessage: MacChatMessage,
         assistantMessage: MacChatMessage,
         runID: String,
+        canonicalUserMessageID: String,
         sourceHostID: String,
         clientID: String,
         queuedUserCommandID: String? = nil,
         queuedMessageID: String? = nil
     ) throws {
-        let canonicalUserMessageID = queuedUserCommandID.map { "ui:\($0):user" } ?? userMessage.id.uuidString
+        guard MacCanonicalMessageIdentity.stableID(canonicalUserMessageID) == userMessage.id else {
+            throw MacApplicationServiceError.invalidResponse
+        }
         if let command = queuedUserCommandID {
-            guard command == runID, MacCanonicalMessageIdentity.stableID(canonicalUserMessageID) == userMessage.id else {
+            guard command == runID, canonicalUserMessageID == "ui:\(command):user" else {
                 throw MacApplicationServiceError.invalidResponse
             }
         }
@@ -783,20 +786,9 @@ final class MacCanonicalConversationRepository {
     }
 
     func rename(conversationID: String, title: String) throws {
-        _ = try store.renameConversation(
-            conversationID,
-            title: title,
-            updatedAtMs: Self.milliseconds(.now)
-        )
-    }
-
-    func adoptMessageTitle(conversationID: String, title: String) throws -> Bool {
-        struct Settings: Decodable { let titleSource: MacConversationTitleSource? }
-        guard !title.isEmpty, let metadata = try store.loadConversationMetadata(conversationID) else { return false }
-        let settings = try JSONDecoder().decode(Settings.self, from: Data((metadata.settingsJSON ?? "{}").utf8))
-        guard settings.titleSource != .user else { return false }
-        return try store.renameConversation(conversationID, title: title, source: .firstMessage,
-            expectedRevision: UInt64(metadata.revision), updatedAtMs: Self.milliseconds(.now))
+        guard try store.renameConversation(conversationID, title: title, updatedAtMs: Self.milliseconds(.now)) else {
+            throw MacApplicationPortError.invalidResponse
+        }
     }
 
     /// A nil knowledge argument means this operation does not own a knowledge
@@ -1121,7 +1113,7 @@ final class MacCanonicalConversationRepository {
     }
     private func emptyConversation(localModel: MacLocalModelProfile?, templateID: UUID?) -> MacConversation {
         let option = localModel.map { MacChatModelOption(source: .local, modelID: $0.id, displayName: $0.displayName) }
-        return MacConversation(title: String(localized: "New Conversation"), preview: "", updatedAt: .now,
+        return MacConversation(title: "", preview: "", updatedAt: .now,
             isPinned: false, promptTemplateID: templateID, promptTemplateSelectionIsExplicit: true,
             modelSelectionID: option?.id, executionHostRawValue: option == nil ? nil : MacExecutionHost.local.rawValue,
             executionBackendRawValue: option == nil ? nil : "nola")

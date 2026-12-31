@@ -45,6 +45,10 @@ impl Listener {
         this
     }
 
+    pub(super) fn is_loopback(&self) -> bool {
+        self.bind.ip().is_loopback()
+    }
+
     pub(super) fn start(&self, store: &Store) -> Result<Value, String> {
         let mut active = self
             .active

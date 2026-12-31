@@ -12,7 +12,7 @@ import Foundation
 // Minimal unified storage service protocol and a file-backed implementation.
 // This is a lightweight skeleton to be expanded with CoreData or other DB integration.
 
-public protocol UnifiedStorageService {
+nonisolated public protocol UnifiedStorageService {
     func saveProcessedEvent(_ event: ProcessedEvent) throws
     func fetchProcessedEvents(limit: Int?) throws -> [ProcessedEvent]
     func deleteProcessedEvent(withDedupeKey dedupeKey: String) throws
@@ -22,7 +22,7 @@ public protocol UnifiedStorageService {
     func purgeIfOverQuota() throws
 }
 
-public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Sendable {
+nonisolated public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Sendable {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let fileURL: URL
@@ -45,7 +45,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
         self.decoder.dateDecodingStrategy = .iso8601
     }
 
-    // MARK: - Cache helpers (must be called on ioQueue)
+    // MARK: - Cache helpers (caller holds storageLock)
 
     private func rebuildIndicesUnlocked(_ all: [ProcessedEvent]) {
         dedupeIndex.removeAll(keepingCapacity: true)

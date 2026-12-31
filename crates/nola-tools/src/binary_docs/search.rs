@@ -97,36 +97,20 @@ impl Search {
     }
 
     pub(super) fn pdf(mut self, path: &Path, first: usize) -> ToolExecutionResult {
-        if let Err(e) = check_binary_document_size(path, "pdf_read_error", "pdf") {
-            return e;
-        }
-        let doc = match lopdf::Document::load(path).map(prepare_pdf_for_text) {
-            Ok(doc) => doc,
-            Err(e) => {
-                return ToolExecutionResult::err_structured("pdf_read_error", e.to_string(), None)
-            }
-        };
-        let total = doc.get_pages().len();
-        if first == 0 || first > total {
-            return ToolExecutionResult::err_structured(
-                "pdf_read_error",
-                format!("Requested page {first} outside PDF ({total} pages)"),
-                None,
-            );
-        }
         let mut unreadable = Vec::new();
         let mut last = first;
-        for n in first..=total.min(first + PAGE_BATCH - 1) {
+        let end = first.saturating_add(PAGE_BATCH - 1);
+        let total = match pdf_pages::visit(path, first, end, |n, text, review| {
             last = n;
-            let text = pdf_page_text(&doc, n as u32, &mut unreadable);
-            if pdf_needs_repair(&text) && unreadable.last() != Some(&(n as u32)) {
-                unreadable.push(n as u32);
+            if review {
+                unreadable.push(n);
             }
-            self.visit(&text, json!({"page":n}));
-            if self.hits.len() == MAX_HITS {
-                break;
-            }
-        }
+            self.visit(text, json!({"page":n}));
+            self.hits.len() < MAX_HITS
+        }) {
+            Ok(total) => total,
+            Err(err) => return err,
+        };
         let count = self.hits.len();
         ToolExecutionResult::ok_structured(
             json!({"format":"pdf","total_pages":total,"first_page":first,"last_page":last,"next_page":(last<total).then_some(last+1),"matches":self.hits,"match_limit_reached":count==MAX_HITS,"pages_needing_visual_review":unreadable}),

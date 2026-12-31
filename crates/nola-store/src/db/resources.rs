@@ -2,8 +2,10 @@
 //! Scoped reads of v2 conversation attachments. The composite key is only a
 //! lookup hint because both components may contain a colon.
 use super::*;
+use std::borrow::Cow;
 
 const RESOURCE: &str = "conversation_resource";
+const SUPERSEDED: &str = "superseded_conversation_resource";
 
 fn owns(record: &Value, owner: &str, resource: &str) -> bool {
     let field = |keys: &[&str]| keys.iter().find_map(|k| record[*k].as_str());
@@ -12,36 +14,214 @@ fn owns(record: &Value, owner: &str, resource: &str) -> bool {
         && field(&["resource_id", "resourceId", "id"]) == Some(resource)
 }
 
+// Only live questions establish ownership. The caller may be looking at the
+// prefix just copied to a branch, or at a conversation after a rewind.
+fn visit_question_files(
+    conn: &Connection,
+    owner: &str,
+    mut visit: impl FnMut(i64, &str, &str) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare_cached(
+        r#"SELECT e.seq, json_extract(a.value,'$.resourceId'), json_extract(a.value,'$.sha256')
+           FROM events e, json_each(e.payload_json, '$.attachments') a
+           WHERE e.scope = ?1 AND e.kind IN ('chat_user','user_message')
+             AND instr(e.payload_json, '"resourceId"') AND json_valid(e.payload_json)
+             AND a.type = 'object' AND typeof(a.key) = 'integer'
+           ORDER BY e.seq DESC, a.key ASC"#,
+    )?;
+    let mut rows = stmt.query([owner])?;
+    while let Some(row) = rows.next()? {
+        if let (Ok(id), Ok(digest)) = (row.get_ref(1)?.as_str(), row.get_ref(2)?.as_str()) {
+            if nola_types::is_question_resource_id(id) {
+                visit(row.get(0)?, id, digest)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn branch_question_files(
+    tx: &rusqlite::Transaction<'_>,
+    source: &str,
+    copy: &str,
+) -> Result<(), StoreError> {
+    let source_tx = StoreTx { tx };
+    let mut seen = HashSet::new();
+    visit_question_files(tx, copy, |_, id, digest| {
+        if !seen.insert(id.to_owned()) {
+            return Ok(());
+        }
+        let Some((key, record)) = source_tx.owned_resource_metadata(source, id)? else {
+            return Ok(());
+        };
+        if record["sha256"].as_str() != Some(digest) {
+            return Err(StoreError::Conflict("invalid_resource".into()));
+        }
+        // Retain the stable ID and timestamp, but give each branch its own
+        // copy. Deleting the parent must never invalidate the child's URL.
+        tx.execute(
+            "INSERT INTO module_records(kind,id,json,updated_at_ms)
+             SELECT kind,?3,json_set(json,'$.conversation_id',?4,'$.conversationId',?4),updated_at_ms
+             FROM module_records WHERE kind=?1 AND id=?2",
+            params![RESOURCE, key, format!("{copy}:{id}"), copy],
+        )?;
+        Ok(())
+    })
+}
+
+// An edit archives its old questions. Keep their originals under the same
+// retention policy, outside the live list and download namespace. A resource
+// uploaded independently is never a candidate just because its name matches.
+pub(super) fn archive_question_files(
+    tx: &rusqlite::Transaction<'_>,
+    owner: &str,
+    from: i64,
+    replacement: &Value,
+) -> Result<(), StoreError> {
+    let mut removed = HashMap::new();
+    // Newest first, so references in the retained prefix win.
+    visit_question_files(tx, owner, |seq, id, digest| {
+        if seq >= from {
+            removed.insert(id.to_owned(), digest.to_owned());
+        } else {
+            removed.remove(id);
+        }
+        Ok(())
+    })?;
+    if let Some(files) = replacement["attachments"].as_array() {
+        for file in files {
+            if let Some(id) = file["resourceId"].as_str() {
+                if removed
+                    .get(id)
+                    .is_some_and(|digest| file["sha256"] == *digest)
+                {
+                    removed.remove(id);
+                }
+            }
+        }
+    }
+    let store = StoreTx { tx };
+    for (id, digest) in removed {
+        let Some((key, record)) = store.owned_resource_metadata(owner, &id)? else {
+            continue;
+        };
+        if record["sha256"] == digest {
+            tx.execute(
+                "UPDATE module_records SET kind=?1 WHERE kind=?2 AND id=?3",
+                params![SUPERSEDED, RESOURCE, key],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// The resource list is newest first, but a question's documents are written
+// one by one and edits can reuse their original IDs. Assign same-name slots
+// within each question using the live attachment array as the authority.
+fn order_question_documents(
+    conn: &Connection,
+    owner: &str,
+    resources: &mut [Value],
+) -> Result<(), StoreError> {
+    let mut names = HashMap::new();
+    let mut slots = HashMap::new();
+    for (index, resource) in resources.iter().enumerate() {
+        let (Some(id), Some(name)) = (
+            resource["resourceId"].as_str(),
+            resource["displayName"].as_str(),
+        ) else {
+            continue;
+        };
+        if nola_types::is_question_resource_id(id) {
+            let group = *names.entry(name).or_insert(index);
+            slots.insert(id, (group, index));
+        }
+    }
+    if slots.len() == names.len() {
+        return Ok(());
+    }
+    let mut groups = HashMap::<(i64, usize), Vec<usize>>::new();
+    visit_question_files(conn, owner, |seq, id, _| {
+        if let Some((group, slot)) = slots.remove(id) {
+            groups.entry((seq, group)).or_default().push(slot);
+        }
+        Ok(())
+    })?;
+    for mut positions in groups.into_values() {
+        if positions.is_sorted() {
+            continue;
+        }
+        let documents: Vec<_> = positions.iter().map(|&i| resources[i].take()).collect();
+        positions.sort_unstable();
+        for (index, document) in positions.into_iter().zip(documents) {
+            resources[index] = document;
+        }
+    }
+    Ok(())
+}
+
+// Borrow the payload for the lifetime of the SQLite row. Metadata checks,
+// branching and range reads must not allocate another copy of the whole file.
+#[derive(Deserialize)]
+struct Encoded<'a>(#[serde(borrow)] Cow<'a, str>);
+
+#[derive(Deserialize)]
+struct ResourceRow<'a> {
+    #[serde(borrow)]
+    data_base64: Option<Encoded<'a>>,
+    #[serde(flatten)]
+    metadata: Value,
+}
+
 impl StoreTx<'_> {
-    fn owned_resource(
+    fn with_owned_resource<T>(
+        &self,
+        owner: &str,
+        resource: &str,
+        read: impl FnOnce(String, Value, Option<Cow<'_, str>>) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        let key = format!("{owner}:{resource}");
+        // Exact index probe first. Older Apple sessions may have written
+        // another UUID spelling, but the resource ID itself is case-sensitive.
+        for exact in [true, false] {
+            if !exact && !nola_types::is_session_uuid(owner) {
+                break;
+            }
+            let mut stmt = self.tx.prepare_cached(if exact {
+                "SELECT id, json FROM module_records WHERE kind=?1 AND id=?2"
+            } else {
+                "SELECT id, json FROM module_records WHERE kind=?1 AND id=?2 COLLATE NOCASE"
+            })?;
+            let mut rows = stmt.query(params![RESOURCE, key])?;
+            while let Some(row) = rows.next()? {
+                let raw = row.get_ref(1)?;
+                let text = raw.as_str().map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(1, raw.data_type(), Box::new(e))
+                })?;
+                let entry: ResourceRow<'_> = serde_json::from_str(text)?;
+                if owns(&entry.metadata, owner, resource) {
+                    return Ok(Some(read(
+                        row.get(0)?,
+                        entry.metadata,
+                        entry.data_base64.map(|data| data.0),
+                    )));
+                }
+                if exact {
+                    return Err(StoreError::Conflict(
+                        "Resource belongs to a different conversation".into(),
+                    ));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn owned_resource_metadata(
         &self,
         owner: &str,
         resource: &str,
     ) -> Result<Option<(String, Value)>, StoreError> {
-        let key = format!("{owner}:{resource}");
-        if let Some(record) = self.get_module_record::<Value>(RESOURCE, &key)? {
-            if !owns(&record, owner, resource) {
-                return Err(StoreError::Conflict(
-                    "Resource belongs to a different conversation".into(),
-                ));
-            }
-            return Ok(Some((key, record)));
-        }
-        if !nola_types::is_session_uuid(owner) {
-            return Ok(None);
-        }
-        // Older Apple sessions may have written an alternate UUID spelling.
-        let mut stmt = self.tx.prepare_cached(
-            "SELECT id, json FROM module_records WHERE kind=?1 AND id=?2 COLLATE NOCASE",
-        )?;
-        let mut rows = stmt.query(params![RESOURCE, key])?;
-        while let Some(row) = rows.next()? {
-            let record = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if owns(&record, owner, resource) {
-                return Ok(Some((row.get(0)?, record)));
-            }
-        }
-        Ok(None)
+        self.with_owned_resource(owner, resource, |key, fields, _| (key, fields))
     }
 
     pub fn put_conversation_resource(
@@ -55,26 +235,74 @@ impl StoreTx<'_> {
                 "Invalid conversation resource owner".into(),
             ));
         }
-        let key = self
-            .owned_resource(owner, resource)?
-            .map(|row| row.0)
-            .unwrap_or_else(|| format!("{owner}:{resource}"));
+        let current = self.owned_resource_metadata(owner, resource)?;
+        let key = current
+            .as_ref()
+            .map_or_else(|| format!("{owner}:{resource}"), |row| row.0.clone());
+        if nola_types::is_question_resource_id(resource) {
+            // An upload may update an independent resource. It may never
+            // change a past question or reuse a retired download URL.
+            if let Some((stored_key, _)) = &current {
+                let stored_owner = stored_key.rsplit_once(':').map_or(owner, |(id, _)| id);
+                visit_question_files(self.tx, stored_owner, |_, id, _| {
+                    if id == resource {
+                        return Err(StoreError::Conflict("invalid_resource".into()));
+                    }
+                    Ok(())
+                })?;
+            }
+            // As in reads, allow UUID spelling variants for the owner only.
+            let collation = if nola_types::is_session_uuid(owner) {
+                "NOCASE"
+            } else {
+                "BINARY"
+            };
+            let reserved = format!(
+                "SELECT EXISTS(SELECT 1 FROM module_records WHERE kind=?1
+                AND id=?2 COLLATE {collation} AND substr(id, -length(?3))=?3)"
+            );
+            if self
+                .tx
+                .query_row(&reserved, params![SUPERSEDED, key, resource], |row| {
+                    row.get::<_, bool>(0)
+                })?
+            {
+                return Err(StoreError::Conflict("invalid_resource".into()));
+            }
+        }
         self.put_module_record(RESOURCE, &key, record)
     }
 }
 
 impl Store {
+    /// Read a scoped record without cloning its Base64 body. The callback
+    /// runs inside the read snapshot and must not perform I/O.
+    pub fn with_conversation_resource<T>(
+        &self,
+        owner: &str,
+        resource: &str,
+        read: impl FnOnce(Value, Option<Cow<'_, str>>) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        self.with_read_snapshot(|view| {
+            if view.0.conversation_deleted(owner)? {
+                return Ok(None);
+            }
+            view.0
+                .with_owned_resource(owner, resource, |_, meta, data| read(meta, data))
+        })
+    }
+
     pub fn conversation_resource(
         &self,
         owner: Option<&str>,
         resource: &str,
     ) -> Result<Option<Value>, StoreError> {
         if let Some(owner) = owner {
-            return self.with_read_snapshot(|view| {
-                if view.0.conversation_deleted(owner)? {
-                    return Ok(None);
+            return self.with_conversation_resource(owner, resource, |mut file, data| {
+                if let Some(data) = data {
+                    file["data_base64"] = Value::String(data.into_owned());
                 }
-                Ok(view.0.owned_resource(owner, resource)?.map(|row| row.1))
+                file
             });
         }
         // The published unscoped daemon command returns the most recent match.
@@ -90,7 +318,8 @@ impl Store {
         owner: Option<&str>,
         include_data: bool,
     ) -> Result<Vec<Value>, StoreError> {
-        self.with_read_conn(|conn| {
+        self.with_read_snapshot(|view| {
+            let conn = view.0.tx;
             let columns = if include_data { "json" } else {
                 "json_remove(json,'$.data_base64','$.dataBase64','$.content_base64','$.base64','$.dataUrl','$.data_url','$.data')"
             };
@@ -105,7 +334,11 @@ impl Store {
             } else {
                 query_vec(conn, &format!("{base} AND json_valid(json) {order}"), [RESOURCE], row_to_string_pair)?
             };
-            Ok(decode_module_records(RESOURCE, rows))
+            let mut resources = decode_module_records(RESOURCE, rows);
+            if let Some(owner) = owner {
+                order_question_documents(conn, owner, &mut resources)?;
+            }
+            Ok(resources)
         })
     }
 
@@ -171,10 +404,10 @@ pub(super) fn delete_conversation_resources(
         "BINARY"
     };
     tx.execute(&format!(
-        "DELETE FROM module_records WHERE kind=?1 AND id >= ?2 COLLATE {collation} AND id < ?3 COLLATE {collation}
+        "DELETE FROM module_records WHERE kind IN (?1,?5) AND id >= ?2 COLLATE {collation} AND id < ?3 COLLATE {collation}
          AND json_valid(json) AND coalesce(json_extract(json,'$.conversation_id'),
              json_extract(json,'$.conversationId'))=?4 COLLATE {collation}"),
-        params![RESOURCE, format!("{owner}:"), format!("{owner};"), owner])?;
+        params![RESOURCE, format!("{owner}:"), format!("{owner};"), owner, SUPERSEDED])?;
     tx.execute(
         "DELETE FROM kv WHERE key=?1",
         [format!("conv_resources:{owner}")],

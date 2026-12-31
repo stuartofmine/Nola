@@ -9,11 +9,13 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.nola.R
 import com.nola.core.*
+import com.nola.domain.model.ModelAttachment
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.*
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -22,7 +24,7 @@ import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
+internal const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
 private const val CHAT_ATTACHMENT_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000L
 private const val CHAT_ATTACHMENT_MAX_FILES = 200
 internal const val LONG_PASTE_CHAR_THRESHOLD = 2_500
@@ -47,11 +49,56 @@ internal data class AndroidChatAttachment(
     val content: String, val extractionLabel: String, val contentDigest: String, val uri: String,
     val mimeType: String, val base64Data: String? = null, val stagedPath: String? = null,
 ) {
-    val sizeLabel: String get() = when {
-        sizeBytes < 1024 -> "$sizeBytes B"
-        sizeBytes < 1024 * 1024 -> "%.1f KB".format(sizeBytes / 1024.0)
-        else -> "%.1f MB".format(sizeBytes / (1024.0 * 1024.0))
+    /** Called on the submission IO dispatcher, after the draft has been captured.
+     * Keep the original out of the persisted draft and never reopen a provider URI. */
+    fun modelAttachment(context: Context): ModelAttachment {
+        if (base64Data != null) return ModelAttachment(name, mimeType, base64Data)
+        if (mimeType == "application/pdf" || mimeType == DOCX_MIME_TYPE || mimeType == PPTX_MIME_TYPE || mimeType == XLSX_MIME_TYPE) {
+            val original = documentOriginal(context)
+            return ModelAttachment(name, mimeType, original, content)
+        }
+        // Core represents unextracted files by name and MIME type. A private
+        // Android cache path has no meaning to the Host or model.
+        return ModelAttachment(name, mimeType, "", content)
     }
+
+    private fun documentOriginal(context: Context): String {
+        val failure = context.getString(R.string.chat_document_import_failed)
+        val root = File(context.filesDir, "chat-attachments").canonicalFile
+        val file = File(File(root, id), sanitizeAttachmentFileName(name))
+        require(runCatching { UUID.fromString(id).toString() }.getOrNull() == id &&
+            file.canonicalFile == file &&
+            Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) &&
+            file.length() == sizeBytes.toLong() && sizeBytes in 1..MAX_CHAT_ATTACHMENT_BYTES) { failure }
+        val bytes = Files.newInputStream(file.toPath(), NOFOLLOW_LINKS).use {
+            readLimitedAttachmentBytes(it, context = context)
+        }
+        require(attachmentDigest(bytes) == contentDigest) { failure }
+        val valid = if (mimeType == "application/pdf") {
+            bytes.size >= 5 && bytes.decodeToString(0, 5) == "%PDF-" && try {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                PDDocument.load(bytes).use { !it.isEncrypted && it.numberOfPages > 0 }
+            } catch (_: IOException) { false }
+        } else {
+            // The extractor also recognizes legacy Office types. Only forward
+            // an OOXML package matching the chosen file, never a renamed archive.
+            val requiredEntry = when (mimeType) {
+                DOCX_MIME_TYPE -> "word/document.xml"
+                PPTX_MIME_TYPE -> "ppt/presentation.xml"
+                else -> "xl/workbook.xml"
+            }
+            try {
+                java.util.zip.ZipFile(file).use { it.getEntry(requiredEntry) != null }
+            } catch (_: IOException) { false }
+        }
+        if (!valid) {
+            require(content.isNotBlank()) { failure }
+            return ""
+        }
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    val sizeLabel: String get() = attachmentSizeLabel(sizeBytes)
 }
 
 internal class AndroidAttachmentImportCoordinator(

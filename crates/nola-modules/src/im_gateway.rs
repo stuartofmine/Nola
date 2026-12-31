@@ -3,7 +3,7 @@
 //! - Access control & one-time pairing codes (`deny-by-default` DM guard)
 //! - Telegram Bot API long-polling (`getUpdates`) with throttled streaming `editMessageText`
 //! - Feishu / Lark official WebSocket long connection (`pbbp2.Frame` protobuf over RFC 6455 WS)
-//!   with instant ACK, `tenant_access_token` caching, and CardKit v1 streaming cards
+//!   with admission-aware ACK, `tenant_access_token` caching, and CardKit v1 streaming cards
 //! - Personal WeChat official Tencent iLink Bot API (QR code login, `getupdates` long-polling,
 //!   persistent `context_token`, and `sendmessage`)
 
@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use nola_engine::{AgentEngine, AgentEvent, AgentRunConfig, ForceToolSet, ModelCaller};
-use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
+use nola_store::{db::StoreTx, Store, StoreError, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{SandboxMode, ToolContext};
+use nola_types::locale::text_column;
 use nola_types::commands::{find_slash_command, slash_commands, MESSAGES};
 use nola_types::{
     new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, MessagingChannel,
@@ -56,26 +57,41 @@ const MAX_FEISHU_FRAG_ENTRIES: usize = 64;
 const FEISHU_FRAG_TTL: Duration = Duration::from_secs(60);
 const MAX_CONCURRENT_IM_TURNS: usize = 16;
 
-static ACTIVE_IM_TURNS: AtomicUsize = AtomicUsize::new(0);
+/// Keep the two ingress quotas independent, so a slow webhook cannot starve Lark.
+pub enum ImIngress { Feishu, Webhook }
 
-struct ImTurnGuard;
-
-impl ImTurnGuard {
-    fn try_acquire() -> Option<Self> {
-        let mut cur = ACTIVE_IM_TURNS.load(Ordering::Acquire);
-        while cur < MAX_CONCURRENT_IM_TURNS {
-            match ACTIVE_IM_TURNS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Some(Self),
-                Err(next) => cur = next,
-            }
-        }
-        None
-    }
-}
+struct ImTurnGuard(&'static AtomicUsize);
 
 impl Drop for ImTurnGuard {
-    fn drop(&mut self) {
-        ACTIVE_IM_TURNS.fetch_sub(1, Ordering::AcqRel);
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); }
+}
+
+impl ImIngress {
+    /// Reserve a live worker before committing a receipt. Send it the work after
+    /// commit, or drop the sender to release the reservation on error or replay.
+    pub fn prepare<T: Send + 'static>(
+        self, run: impl FnOnce(T) -> Result<(), String> + Send + 'static,
+    ) -> std::io::Result<Option<std::sync::mpsc::Sender<T>>> {
+        static FEISHU: AtomicUsize = AtomicUsize::new(0);
+        static WEBHOOK: AtomicUsize = AtomicUsize::new(0);
+        let (active, name) = match self {
+            Self::Feishu => (&FEISHU, "nola-feishu-turn"),
+            Self::Webhook => (&WEBHOOK, "nola-webhook-turn"),
+        };
+        if active.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_CONCURRENT_IM_TURNS).then_some(count + 1)
+        }).is_err() { return Ok(None); }
+
+        let guard = ImTurnGuard(active);
+        let (start, ready) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name(name.into()).spawn(move || {
+            let _guard = guard;
+            if let Ok(work) = ready.recv() {
+                // Provider errors can contain webhook tokens and private message text.
+                if run(work).is_err() { eprintln!("[nola-im] {name} failed"); }
+            }
+        })?;
+        Ok(Some(start))
     }
 }
 
@@ -134,7 +150,7 @@ fn read_bounded_bytes(resp: &mut reqwest::blocking::Response, max_bytes: usize) 
     }
     let mut bytes = Vec::new();
     resp.by_ref().take((max_bytes + 1) as u64).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    (bytes.len() <= max_bytes).then_some(bytes)
 }
 
 fn image_download_failed_notice(store: &Store, channel: &MessagingChannel, thread_id: &str) -> &'static str {
@@ -652,31 +668,34 @@ pub(crate) fn try_evaluate_sender_access(
     let sender = sender.trim();
     let cfg = store.with_read_snapshot(|view| read_channel_config(view, id)).map_err(|e| e.to_string())?;
     if sender_allowed(&cfg, sender) { return Ok(ImAccessDecision::Allowed); }
-    if sender.is_empty() { return Err("missing_sender".into()); }
-    store.with_write_tx(|tx| {
-        let view = tx.snapshot();
-        if sender_allowed(&read_channel_config(&view, id)?, sender) {
-            return Ok(ImAccessDecision::Allowed);
-        }
-        let mut codes = read_pairings(&view, id)?;
-        if let Some(record) = codes.iter().find(|r| r.sender_id == sender) {
-            return Ok(ImAccessDecision::PairingRequired { code: record.code.clone() });
-        }
-        let now = now_ms();
-        let random = SystemRandom::new();
-        let code = (0..16).find_map(|_| {
-            let mut bytes = [0u8; 4];
-            random.fill(&mut bytes).ok()?;
-            let code = format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000);
-            (!codes.iter().any(|r| r.code == code)).then_some(code)
-        }).ok_or_else(|| nola_store::StoreError::Other("pairing_unavailable".into()))?;
-        if codes.len() >= MAX_PENDING_PAIRINGS { codes.remove(0); }
-        codes.push(PairingCodeRecord {
-            code: code.clone(), sender_id: sender.to_owned(), created_at_ms: now, expires_at_ms: now + PAIRING_TTL_MS,
-        });
-        tx.set_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"), &serde_json::to_value(codes)?)?;
-        Ok(ImAccessDecision::PairingRequired { code })
-    }).map_err(|e| e.to_string())
+    store.with_write_tx(|tx| sender_access(tx, id, sender)).map_err(|e| e.to_string())
+}
+
+fn sender_access(tx: &StoreTx<'_>, id: &str, sender: &str) -> Result<ImAccessDecision, StoreError> {
+    let sender = sender.trim();
+    let view = tx.snapshot();
+    if sender_allowed(&read_channel_config(&view, id)?, sender) {
+        return Ok(ImAccessDecision::Allowed);
+    }
+    if sender.is_empty() { return Err(StoreError::Other("missing_sender".into())); }
+    let mut codes = read_pairings(&view, id)?;
+    if let Some(record) = codes.iter().find(|r| r.sender_id == sender) {
+        return Ok(ImAccessDecision::PairingRequired { code: record.code.clone() });
+    }
+    let now = now_ms();
+    let random = SystemRandom::new();
+    let code = (0..16).find_map(|_| {
+        let mut bytes = [0u8; 4];
+        random.fill(&mut bytes).ok()?;
+        let code = format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000);
+        (!codes.iter().any(|r| r.code == code)).then_some(code)
+    }).ok_or_else(|| StoreError::Other("pairing_unavailable".into()))?;
+    if codes.len() >= MAX_PENDING_PAIRINGS { codes.remove(0); }
+    codes.push(PairingCodeRecord {
+        code: code.clone(), sender_id: sender.to_owned(), created_at_ms: now, expires_at_ms: now + PAIRING_TTL_MS,
+    });
+    tx.set_kv(&format!("{IM_PAIRING_KV_PREFIX}{id}"), &serde_json::to_value(codes)?)?;
+    Ok(ImAccessDecision::PairingRequired { code })
 }
 
 pub fn list_pending_pairings(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
@@ -737,7 +756,7 @@ pub fn pairing_notice_text_for_channel(channel_kind: &str, channel_id: &str, sen
 }
 
 pub fn pairing_notice_text_for_locale(locale: &str, channel_id: &str, sender_id: &str, code: &str) -> String {
-    im_fmt(locale, ["访问等待审批。\n配对码：{code}\n发送者 ID：{sender_id}\n\n请在 Nola 主机上批准：\n  nola channel approve {channel_id} {code}", "存取等待核准。\n配對碼：{code}\n傳送者 ID：{sender_id}\n\n請在 Nola 主機上核准：\n  nola channel approve {channel_id} {code}", "アクセスは承認待ちです。\nペアリングコード：{code}\n送信者 ID：{sender_id}\n\nNola ホストで承認してください：\n  nola channel approve {channel_id} {code}", "접근 승인 대기 중입니다.\n페어링 코드: {code}\n발신자 ID: {sender_id}\n\nNola 호스트에서 승인하세요:\n  nola channel approve {channel_id} {code}", "Zugriff wartet auf Freigabe.\nKopplungscode: {code}\nAbsender-ID: {sender_id}\n\nAuf dem Nola-Host freigeben:\n  nola channel approve {channel_id} {code}", "Acceso pendiente de aprobación.\nCódigo de vinculación: {code}\nID del remitente: {sender_id}\n\nAprobar en tu host de Nola:\n  nola channel approve {channel_id} {code}", "Accès en attente d'approbation.\nCode d'appairage : {code}\nID expéditeur : {sender_id}\n\nApprouver sur votre hôte Nola :\n  nola channel approve {channel_id} {code}", "Доступ ожидает подтверждения.\nКод сопряжения: {code}\nID отправителя: {sender_id}\n\nПодтвердите на хосте Nola:\n  nola channel approve {channel_id} {code}", "Access pending approval.\nPairing code: {code}\nSender ID: {sender_id}\n\nApprove on your Nola host:\n  nola channel approve {channel_id} {code}", "Acesso aguardando aprovação.\nCódigo de pareamento: {code}\nID do remetente: {sender_id}\n\nAprove no seu host Nola:\n  nola channel approve {channel_id} {code}", "الوصول بانتظار الموافقة.\nرمز الإقران: {code}\nمعرّف المرسل: {sender_id}\n\nوافق على مضيف Nola الخاص بك:\n  nola channel approve {channel_id} {code}", "Accesso in attesa di approvazione.\nCodice di abbinamento: {code}\nID mittente: {sender_id}\n\nApprova sul tuo host Nola:\n  nola channel approve {channel_id} {code}", "एक्सेस स्वीकृति के लिए लंबित है।\nपेयरिंग कोड: {code}\nप्रेषक ID: {sender_id}\n\nअपने Nola Host पर स्वीकृत करें:\n  nola channel approve {channel_id} {code}", "Akses menunggu persetujuan.\nKode pemasangan: {code}\nID Pengirim: {sender_id}\n\nSetujui di host Nola Anda:\n  nola channel approve {channel_id} {code}"], &[("code", code), ("sender_id", sender_id), ("channel_id", channel_id)])
+    im_fmt(locale, ["Access pending approval.\nPairing code: {code}\nSender ID: {sender_id}\n\nApprove on your Nola host:\n  nola channel approve {channel_id} {code}", "访问等待审批。\n配对码：{code}\n发送者 ID：{sender_id}\n\n请在 Nola 主机上批准：\n  nola channel approve {channel_id} {code}", "存取等待核准。\n配對碼：{code}\n傳送者 ID：{sender_id}\n\n請在 Nola 主機上核准：\n  nola channel approve {channel_id} {code}", "アクセスは承認待ちです。\nペアリングコード：{code}\n送信者 ID：{sender_id}\n\nNola ホストで承認してください：\n  nola channel approve {channel_id} {code}", "접근 승인 대기 중입니다.\n페어링 코드: {code}\n발신자 ID: {sender_id}\n\nNola 호스트에서 승인하세요:\n  nola channel approve {channel_id} {code}", "Zugriff wartet auf Freigabe.\nKopplungscode: {code}\nAbsender-ID: {sender_id}\n\nAuf dem Nola-Host freigeben:\n  nola channel approve {channel_id} {code}", "Acceso pendiente de aprobación.\nCódigo de vinculación: {code}\nID del remitente: {sender_id}\n\nAprobar en tu host de Nola:\n  nola channel approve {channel_id} {code}", "Accès en attente d'approbation.\nCode d'appairage : {code}\nID expéditeur : {sender_id}\n\nApprouver sur votre hôte Nola :\n  nola channel approve {channel_id} {code}", "Доступ ожидает подтверждения.\nКод сопряжения: {code}\nID отправителя: {sender_id}\n\nПодтвердите на хосте Nola:\n  nola channel approve {channel_id} {code}", "Acesso aguardando aprovação.\nCódigo de pareamento: {code}\nID do remetente: {sender_id}\n\nAprove no seu host Nola:\n  nola channel approve {channel_id} {code}", "الوصول بانتظار الموافقة.\nرمز الإقران: {code}\nمعرّف المرسل: {sender_id}\n\nوافق على مضيف Nola الخاص بك:\n  nola channel approve {channel_id} {code}", "Accesso in attesa di approvazione.\nCodice di abbinamento: {code}\nID mittente: {sender_id}\n\nApprova sul tuo host Nola:\n  nola channel approve {channel_id} {code}", "एक्सेस स्वीकृति के लिए लंबित है।\nपेयरिंग कोड: {code}\nप्रेषक ID: {sender_id}\n\nअपने Nola Host पर स्वीकृत करें:\n  nola channel approve {channel_id} {code}", "Akses menunggu persetujuan.\nKode pemasangan: {code}\nID Pengirim: {sender_id}\n\nSetujui di host Nola Anda:\n  nola channel approve {channel_id} {code}"], &[("code", code), ("sender_id", sender_id), ("channel_id", channel_id)])
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -772,9 +791,28 @@ pub struct ImOutboundImage {
     pub uri: String,
 }
 
+impl ImOutboundImage {
+    /// The upload must be the exact artifact selected during this turn. A
+    /// later tool or another process can change the path while a reply streams.
+    fn verified_bytes(&self) -> Result<Vec<u8>, String> {
+        let video = self.mime_type.starts_with("video/");
+        let limit = if video { MAX_OUTBOUND_VIDEO_BYTES } else { MAX_INBOUND_IMAGE_BYTES };
+        if self.bytes_len == 0 || self.bytes_len > limit || std::fs::canonicalize(&self.path).ok().as_ref() != Some(&self.path) {
+            return Err("invalid_outbound_media".into());
+        }
+        let (_, bytes) = nola_tools::file_pipeline::read_regular_file_bounded(&self.path, self.bytes_len as u64)
+            .map_err(|_| "outbound_media_unavailable")?;
+        let mime = if video { nola_types::media::video_mime(&bytes) } else { nola_types::media::image_mime(&bytes) };
+        if bytes.len() != self.bytes_len || mime != Some(self.mime_type.as_str()) || hex::encode(Sha256::digest(&bytes)) != self.sha256 {
+            return Err("outbound_media_changed".into());
+        }
+        Ok(bytes)
+    }
+}
+
 pub type ImOutboundVideo = ImOutboundImage;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ImTurnOutput {
     pub text: String,
     pub outbound_images: Vec<ImOutboundImage>,
@@ -1100,21 +1138,12 @@ pub const SUPPORTED_IM_LOCALES: [&str; 14] = [
     "pt-BR", "ar", "it", "hi", "id",
 ];
 
-fn im_locale_idx(locale: &str) -> usize {
-    match locale {
-        "zh-Hans" => 0, "zh-Hant" => 1, "ja" => 2, "ko" => 3,
-        "de" => 4, "es" => 5, "fr" => 6, "ru" => 7,
-        "pt-BR" => 9, "ar" => 10, "it" => 11, "hi" => 12, "id" => 13,
-        _ => 8,
-    }
-}
-
 fn im_t<T: Copy>(locale: &str, table: [T; 14]) -> T {
-    table[im_locale_idx(locale)]
+    table[text_column(locale)]
 }
 
 fn im_fmt(locale: &str, templates: [&str; 14], args: &[(&str, &str)]) -> String {
-    let tpl = templates[im_locale_idx(locale)];
+    let tpl = im_t(locale, templates);
     let mut out = String::with_capacity(tpl.len() + 32);
     let mut rest = tpl;
     while let Some(open) = rest.find('{') {
@@ -1171,10 +1200,7 @@ pub fn normalize_im_locale(raw: &str) -> Option<&'static str> {
 }
 
 pub fn im_locale_display_name(locale: &str) -> &'static str {
-    im_t(locale, [
-        "简体中文", "繁體中文", "日本語", "한국어", "Deutsch", "Español", "Français", "Русский", "English",
-        "Português (Brasil)", "العربية", "Italiano", "हिन्दी", "Bahasa Indonesia",
-    ])
+    nola_types::locale::LOCALE_NAMES[text_column(locale)]
 }
 
 pub fn resolve_im_locale(binding: Option<&ImThreadBinding>, channel_kind: &str) -> &'static str {
@@ -1738,7 +1764,7 @@ fn save_im_thread_binding(
 }
 
 fn im_directory_missing(locale: &str, path: &Path) -> String {
-    im_fmt(locale, ["目录不存在：{0}", "目錄不存在：{0}", "ディレクトリが存在しません：{0}", "디렉터리가 존재하지 않습니다: {0}", "Verzeichnis existiert nicht: {0}", "El directorio no existe: {0}", "Le répertoire n'existe pas : {0}", "Папка не существует: {0}", "Directory does not exist: {0}", "O diretório não existe: {0}", "الدليل غير موجود: {0}", "La directory non esiste: {0}", "डायरेक्टरी मौजूद नहीं है: {0}", "Direktori tidak ada: {0}"], &[("0", &path.display().to_string())])
+    im_fmt(locale, ["Directory does not exist: {0}", "目录不存在：{0}", "目錄不存在：{0}", "ディレクトリが存在しません：{0}", "디렉터리가 존재하지 않습니다: {0}", "Verzeichnis existiert nicht: {0}", "El directorio no existe: {0}", "Le répertoire n'existe pas : {0}", "Папка не существует: {0}", "O diretório não existe: {0}", "الدليل غير موجود: {0}", "La directory non esiste: {0}", "डायरेक्टरी मौजूद नहीं है: {0}", "Direktori tidak ada: {0}"], &[("0", &path.display().to_string())])
 }
 
 fn expand_tilde_path(raw: &str) -> PathBuf {
@@ -1756,18 +1782,9 @@ fn expand_tilde_path(raw: &str) -> PathBuf {
 }
 
 /// The column of a channel's language in the shared command texts.
-fn im_text_column(locale: &str) -> usize {
-    match locale {
-        "zh-Hans" => 1, "zh-Hant" => 2, "ja" => 3, "ko" => 4,
-        "de" => 5, "es" => 6, "fr" => 7, "ru" => 8,
-        "pt-BR" => 9, "ar" => 10, "it" => 11, "hi" => 12, "id" => 13,
-        _ => 0,
-    }
-}
-
 fn im_slash_command_menu(locale: &str) -> String {
-    let column = im_text_column(locale);
-    let mut lines = vec![im_t(locale, ["Nola 命令：", "Nola 指令：", "Nola のコマンド：", "Nola 명령어:", "Nola-Befehle:", "Comandos de Nola:", "Commandes de Nola :", "Команды Nola:", "Nola commands:", "Comandos do Nola:", "أوامر Nola:", "Comandi di Nola:", "Nola कमांड:", "Perintah Nola:"]).to_owned()];
+    let column = text_column(locale);
+    let mut lines = vec![im_t(locale, ["Nola commands:", "Nola 命令：", "Nola 指令：", "Nola のコマンド：", "Nola 명령어:", "Nola-Befehle:", "Comandos de Nola:", "Commandes de Nola :", "Команды Nola:", "Comandos do Nola:", "أوامر Nola:", "Comandi di Nola:", "Nola कमांड:", "Perintah Nola:"]).to_owned()];
     lines.extend(slash_commands(MESSAGES).map(|command| {
         let usage = format!("{} {}", command.name, command.arguments(MESSAGES)[column]);
         format!("{} — {}", usage.trim_end(), command.text[column])
@@ -1776,18 +1793,18 @@ fn im_slash_command_menu(locale: &str) -> String {
 }
 
 fn im_unknown_command_text(locale: &str, cmd_display: &str) -> String {
-    im_fmt(locale, ["未知命令「{cmd_display}」。发送 /help 查看可用命令。", "未知指令「{cmd_display}」。傳送 /help 檢視可用指令。", "不明なコマンド「{cmd_display}」です。/help で利用可能なコマンドを確認してください。", "알 수 없는 명령어 '{cmd_display}'입니다. /help 로 사용 가능한 명령어를 확인하세요.", "Unbekannter Befehl '{cmd_display}'. Sende /help für verfügbare Befehle.", "Comando desconocido '{cmd_display}'. Envía /help para ver los comandos disponibles.", "Commande inconnue « {cmd_display} ». Envoyez /help pour la liste des commandes.", "Неизвестная команда «{cmd_display}». Отправьте /help для списка команд.", "Unknown command '{cmd_display}'. Send /help to list available commands.", "Comando desconhecido '{cmd_display}'. Envie /help para listar os comandos disponíveis.", "أمر غير معروف '{cmd_display}'. أرسل /help لعرض الأوامر المتاحة.", "Comando sconosciuto '{cmd_display}'. Invia /help per elencare i comandi disponibili.", "अज्ञात कमांड '{cmd_display}'। उपलब्ध कमांड सूचीबद्ध करने के लिए /help भेजें।", "Perintah tidak dikenal '{cmd_display}'. Kirim /help untuk melihat daftar perintah yang tersedia."], &[("cmd_display", &format!("{}", cmd_display))])
+    im_fmt(locale, ["Unknown command '{cmd_display}'. Send /help to list available commands.", "未知命令「{cmd_display}」。发送 /help 查看可用命令。", "未知指令「{cmd_display}」。傳送 /help 檢視可用指令。", "不明なコマンド「{cmd_display}」です。/help で利用可能なコマンドを確認してください。", "알 수 없는 명령어 '{cmd_display}'입니다. /help 로 사용 가능한 명령어를 확인하세요.", "Unbekannter Befehl '{cmd_display}'. Sende /help für verfügbare Befehle.", "Comando desconocido '{cmd_display}'. Envía /help para ver los comandos disponibles.", "Commande inconnue « {cmd_display} ». Envoyez /help pour la liste des commandes.", "Неизвестная команда «{cmd_display}». Отправьте /help для списка команд.", "Comando desconhecido '{cmd_display}'. Envie /help para listar os comandos disponíveis.", "أمر غير معروف '{cmd_display}'. أرسل /help لعرض الأوامر المتاحة.", "Comando sconosciuto '{cmd_display}'. Invia /help per elencare i comandi disponibili.", "अज्ञात कमांड '{cmd_display}'। उपलब्ध कमांड सूचीबद्ध करने के लिए /help भेजें।", "Perintah tidak dikenal '{cmd_display}'. Kirim /help untuk melihat daftar perintah yang tersedia."], &[("cmd_display", &format!("{}", cmd_display))])
 }
 
 fn im_untitled_label(locale: &str) -> &'static str {
-    im_t(locale, ["(无标题)", "(無標題)", "(無題)", "(제목 없음)", "(ohne Titel)", "(sin título)", "(sans titre)", "(без названия)", "(untitled)", "(sem título)", "(بدون عنوان)", "(senza titolo)", "(शीर्षकहीन)", "(tanpa judul)"])
+    im_t(locale, ["(untitled)", "(无标题)", "(無標題)", "(無題)", "(제목 없음)", "(ohne Titel)", "(sin título)", "(sans titre)", "(без названия)", "(sem título)", "(بدون عنوان)", "(senza titolo)", "(शीर्षकहीन)", "(tanpa judul)"])
 }
 
 fn im_model_source_tag(locale: &str, is_override: bool) -> &'static str {
     let (ov, def) = im_t(locale, [
-        ("当前会话切换", "全局默认"), ("目前工作階段切換", "全域預設"), ("セッション切替", "既定"), ("세션 재정의", "전역 기본값"),
-        ("Sitzungsauswahl", "Standard"), ("selección de sesión", "predeterminado"), ("choix de session", "par défaut"), ("выбрано для сессии", "по умолчанию"),
-        ("session override", "default"), ("substituição da sessão", "padrão"), ("تجاوز الجلسة", "افتراضي"),
+        ("session override", "default"), ("当前会话切换", "全局默认"), ("目前工作階段切換", "全域預設"), ("セッション切替", "既定"),
+        ("세션 재정의", "전역 기본값"), ("Sitzungsauswahl", "Standard"), ("selección de sesión", "predeterminado"), ("choix de session", "par défaut"),
+        ("выбрано для сессии", "по умолчанию"), ("substituição da sessão", "padrão"), ("تجاوز الجلسة", "افتراضي"),
         ("override sessione", "predefinito"), ("सत्र ओवरराइड", "डिफ़ॉल्ट"), ("penggantian sesi", "default"),
     ]);
     if is_override { ov } else { def }
@@ -1803,26 +1820,26 @@ fn im_format_status(
     ws_display: &str,
 ) -> String {
     let lang_name = im_locale_display_name(locale);
-    im_fmt(locale, ["渠道：{channel_name} ({channel_kind})\n会话：{cur_sid}\n模型：{model_label}（{model_tag}）\n语言：{lang_name} ({locale})\n工作区：{ws_display}", "頻道：{channel_name} ({channel_kind})\n工作階段：{cur_sid}\n模型：{model_label}（{model_tag}）\n語言：{lang_name} ({locale})\n工作區：{ws_display}", "チャンネル：{channel_name} ({channel_kind})\nセッション：{cur_sid}\nモデル：{model_label}（{model_tag}）\n言語：{lang_name} ({locale})\nワークスペース：{ws_display}", "채널: {channel_name} ({channel_kind})\n세션: {cur_sid}\n모델: {model_label} ({model_tag})\n언어: {lang_name} ({locale})\n워크스페이스: {ws_display}", "Kanal: {channel_name} ({channel_kind})\nSitzung: {cur_sid}\nModell: {model_label} ({model_tag})\nSprache: {lang_name} ({locale})\nArbeitsbereich: {ws_display}", "Canal: {channel_name} ({channel_kind})\nSesión: {cur_sid}\nModelo: {model_label} ({model_tag})\nIdioma: {lang_name} ({locale})\nEspacio de trabajo: {ws_display}", "Canal : {channel_name} ({channel_kind})\nSession : {cur_sid}\nModèle : {model_label} ({model_tag})\nLangue : {lang_name} ({locale})\nEspace de travail : {ws_display}", "Канал: {channel_name} ({channel_kind})\nСессия: {cur_sid}\nМодель: {model_label} ({model_tag})\nЯзык: {lang_name} ({locale})\nРабочая папка: {ws_display}", "Channel: {channel_name} ({channel_kind})\nSession: {cur_sid}\nModel: {model_label} ({model_tag})\nLanguage: {lang_name} ({locale})\nWorkspace: {ws_display}", "Canal: {channel_name} ({channel_kind})\nSessão: {cur_sid}\nModelo: {model_label} ({model_tag})\nIdioma: {lang_name} ({locale})\nWorkspace: {ws_display}", "القناة: {channel_name} ({channel_kind})\nالجلسة: {cur_sid}\nالنموذج: {model_label} ({model_tag})\nاللغة: {lang_name} ({locale})\nمساحة العمل: {ws_display}", "Canale: {channel_name} ({channel_kind})\nSessione: {cur_sid}\nModello: {model_label} ({model_tag})\nLingua: {lang_name} ({locale})\nArea di lavoro: {ws_display}", "चैनल: {channel_name} ({channel_kind})\nसत्र: {cur_sid}\nमॉडल: {model_label} ({model_tag})\nभाषा: {lang_name} ({locale})\nवर्कस्पेस: {ws_display}", "Saluran: {channel_name} ({channel_kind})\nSesi: {cur_sid}\nModel: {model_label} ({model_tag})\nBahasa: {lang_name} ({locale})\nRuang kerja: {ws_display}"], &[("channel_name", channel_name), ("channel_kind", channel_kind), ("cur_sid", cur_sid), ("model_label", model_label), ("model_tag", model_tag), ("lang_name", lang_name), ("locale", locale), ("ws_display", ws_display)])
+    im_fmt(locale, ["Channel: {channel_name} ({channel_kind})\nSession: {cur_sid}\nModel: {model_label} ({model_tag})\nLanguage: {lang_name} ({locale})\nWorkspace: {ws_display}", "渠道：{channel_name} ({channel_kind})\n会话：{cur_sid}\n模型：{model_label}（{model_tag}）\n语言：{lang_name} ({locale})\n工作区：{ws_display}", "頻道：{channel_name} ({channel_kind})\n工作階段：{cur_sid}\n模型：{model_label}（{model_tag}）\n語言：{lang_name} ({locale})\n工作區：{ws_display}", "チャンネル：{channel_name} ({channel_kind})\nセッション：{cur_sid}\nモデル：{model_label}（{model_tag}）\n言語：{lang_name} ({locale})\nワークスペース：{ws_display}", "채널: {channel_name} ({channel_kind})\n세션: {cur_sid}\n모델: {model_label} ({model_tag})\n언어: {lang_name} ({locale})\n워크스페이스: {ws_display}", "Kanal: {channel_name} ({channel_kind})\nSitzung: {cur_sid}\nModell: {model_label} ({model_tag})\nSprache: {lang_name} ({locale})\nArbeitsbereich: {ws_display}", "Canal: {channel_name} ({channel_kind})\nSesión: {cur_sid}\nModelo: {model_label} ({model_tag})\nIdioma: {lang_name} ({locale})\nEspacio de trabajo: {ws_display}", "Canal : {channel_name} ({channel_kind})\nSession : {cur_sid}\nModèle : {model_label} ({model_tag})\nLangue : {lang_name} ({locale})\nEspace de travail : {ws_display}", "Канал: {channel_name} ({channel_kind})\nСессия: {cur_sid}\nМодель: {model_label} ({model_tag})\nЯзык: {lang_name} ({locale})\nРабочая папка: {ws_display}", "Canal: {channel_name} ({channel_kind})\nSessão: {cur_sid}\nModelo: {model_label} ({model_tag})\nIdioma: {lang_name} ({locale})\nWorkspace: {ws_display}", "القناة: {channel_name} ({channel_kind})\nالجلسة: {cur_sid}\nالنموذج: {model_label} ({model_tag})\nاللغة: {lang_name} ({locale})\nمساحة العمل: {ws_display}", "Canale: {channel_name} ({channel_kind})\nSessione: {cur_sid}\nModello: {model_label} ({model_tag})\nLingua: {lang_name} ({locale})\nArea di lavoro: {ws_display}", "चैनल: {channel_name} ({channel_kind})\nसत्र: {cur_sid}\nमॉडल: {model_label} ({model_tag})\nभाषा: {lang_name} ({locale})\nवर्कस्पेस: {ws_display}", "Saluran: {channel_name} ({channel_kind})\nSesi: {cur_sid}\nModel: {model_label} ({model_tag})\nBahasa: {lang_name} ({locale})\nRuang kerja: {ws_display}"], &[("channel_name", channel_name), ("channel_kind", channel_kind), ("cur_sid", cur_sid), ("model_label", model_label), ("model_tag", model_tag), ("lang_name", lang_name), ("locale", locale), ("ws_display", ws_display)])
 }
 
 fn im_format_lang_info(locale: &str) -> String {
     let (lang_name, supported) = (im_locale_display_name(locale), SUPPORTED_IM_LOCALES.join(", "));
-    im_fmt(locale, ["当前语言：{lang_name} ({locale})\n支持语言：{supported}\n用法：/lang <语言代码>（例如 /lang en、/lang ja）或 /lang default 恢复默认", "目前語言：{lang_name} ({locale})\n支援語言：{supported}\n用法：/lang <語言代碼>（例如 /lang en、/lang ja）或 /lang default 恢復預設", "現在の言語：{lang_name} ({locale})\n対応言語：{supported}\n使い方：/lang <言語コード>（例：/lang en、/lang zh-Hans）または /lang default で既定に戻す", "현재 언어: {lang_name} ({locale})\n지원 언어: {supported}\n사용법: /lang <언어코드> (예: /lang en, /lang zh-Hans) 또는 /lang default 로 기본값 복원", "Aktuelle Sprache: {lang_name} ({locale})\nUnterstützte Sprachen: {supported}\nVerwendung: /lang <Code> (z. B. /lang en, /lang zh-Hans) oder /lang default zum Zurücksetzen", "Idioma actual: {lang_name} ({locale})\nIdiomas admitidos: {supported}\nUso: /lang <código> (p. ej. /lang en, /lang zh-Hans) o /lang default para restablecer", "Langue actuelle : {lang_name} ({locale})\nLangues prises en charge : {supported}\nUtilisation : /lang <code> (ex. /lang en, /lang zh-Hans) ou /lang default pour réinitialiser", "Текущий язык: {lang_name} ({locale})\nПоддерживаемые языки: {supported}\nИспользование: /lang <код> (напр. /lang en, /lang zh-Hans) или /lang default для сброса", "Current language: {lang_name} ({locale})\nSupported languages: {supported}\nUsage: /lang <code> (e.g. /lang zh-Hans, /lang ja) or /lang default to reset", "Idioma atual: {lang_name} ({locale})\nIdiomas compatíveis: {supported}\nUso: /lang <code> (ex.: /lang zh-Hans, /lang ja) ou /lang default para redefinir", "اللغة الحالية: {lang_name} ({locale})\nاللغات المدعومة: {supported}\nالاستخدام: /lang <code> (مثلاً /lang zh-Hans، /lang ja) أو /lang default لإعادة التعيين", "Lingua attuale: {lang_name} ({locale})\nLingue supportate: {supported}\nUso: /lang <code> (es. /lang zh-Hans, /lang ja) oppure /lang default per ripristinare", "वर्तमान भाषा: {lang_name} ({locale})\nसमर्थित भाषाएँ: {supported}\nउपयोग: /lang <code> (जैसे /lang zh-Hans, /lang ja) या रीसेट के लिए /lang default", "Bahasa saat ini: {lang_name} ({locale})\nBahasa yang didukung: {supported}\nPenggunaan: /lang <code> (mis. /lang zh-Hans, /lang ja) atau /lang default untuk mengatur ulang"], &[("lang_name", lang_name), ("locale", locale), ("supported", &supported)])
+    im_fmt(locale, ["Current language: {lang_name} ({locale})\nSupported languages: {supported}\nUsage: /lang <code> (e.g. /lang zh-Hans, /lang ja) or /lang default to reset", "当前语言：{lang_name} ({locale})\n支持语言：{supported}\n用法：/lang <语言代码>（例如 /lang en、/lang ja）或 /lang default 恢复默认", "目前語言：{lang_name} ({locale})\n支援語言：{supported}\n用法：/lang <語言代碼>（例如 /lang en、/lang ja）或 /lang default 恢復預設", "現在の言語：{lang_name} ({locale})\n対応言語：{supported}\n使い方：/lang <言語コード>（例：/lang en、/lang zh-Hans）または /lang default で既定に戻す", "현재 언어: {lang_name} ({locale})\n지원 언어: {supported}\n사용법: /lang <언어코드> (예: /lang en, /lang zh-Hans) 또는 /lang default 로 기본값 복원", "Aktuelle Sprache: {lang_name} ({locale})\nUnterstützte Sprachen: {supported}\nVerwendung: /lang <Code> (z. B. /lang en, /lang zh-Hans) oder /lang default zum Zurücksetzen", "Idioma actual: {lang_name} ({locale})\nIdiomas admitidos: {supported}\nUso: /lang <código> (p. ej. /lang en, /lang zh-Hans) o /lang default para restablecer", "Langue actuelle : {lang_name} ({locale})\nLangues prises en charge : {supported}\nUtilisation : /lang <code> (ex. /lang en, /lang zh-Hans) ou /lang default pour réinitialiser", "Текущий язык: {lang_name} ({locale})\nПоддерживаемые языки: {supported}\nИспользование: /lang <код> (напр. /lang en, /lang zh-Hans) или /lang default для сброса", "Idioma atual: {lang_name} ({locale})\nIdiomas compatíveis: {supported}\nUso: /lang <code> (ex.: /lang zh-Hans, /lang ja) ou /lang default para redefinir", "اللغة الحالية: {lang_name} ({locale})\nاللغات المدعومة: {supported}\nالاستخدام: /lang <code> (مثلاً /lang zh-Hans، /lang ja) أو /lang default لإعادة التعيين", "Lingua attuale: {lang_name} ({locale})\nLingue supportate: {supported}\nUso: /lang <code> (es. /lang zh-Hans, /lang ja) oppure /lang default per ripristinare", "वर्तमान भाषा: {lang_name} ({locale})\nसमर्थित भाषाएँ: {supported}\nउपयोग: /lang <code> (जैसे /lang zh-Hans, /lang ja) या रीसेट के लिए /lang default", "Bahasa saat ini: {lang_name} ({locale})\nBahasa yang didukung: {supported}\nPenggunaan: /lang <code> (mis. /lang zh-Hans, /lang ja) atau /lang default untuk mengatur ulang"], &[("lang_name", lang_name), ("locale", locale), ("supported", &supported)])
 }
 
 fn im_format_lang_switched(new_locale: &str, is_reset: bool) -> String {
     let templates = if is_reset {
-        ["已恢复默认语言：{lang_name} ({new_locale})", "已恢復預設語言：{lang_name} ({new_locale})", "既定の言語に戻しました：{lang_name} ({new_locale})", "기본 언어로 복원했습니다: {lang_name} ({new_locale})", "Auf Standardsprache zurückgesetzt: {lang_name} ({new_locale})", "Idioma restablecido al predeterminado: {lang_name} ({new_locale})", "Langue réinitialisée par défaut : {lang_name} ({new_locale})", "Язык сброшен по умолчанию: {lang_name} ({new_locale})", "Reset language to default: {lang_name} ({new_locale})", "Idioma redefinido para o padrão: {lang_name} ({new_locale})", "تمت إعادة تعيين اللغة إلى الافتراضية: {lang_name} ({new_locale})", "Lingua reimpostata su predefinita: {lang_name} ({new_locale})", "भाषा डिफ़ॉल्ट पर रीसेट की गई: {lang_name} ({new_locale})", "Bahasa diatur ulang ke default: {lang_name} ({new_locale})"]
+        ["Reset language to default: {lang_name} ({new_locale})", "已恢复默认语言：{lang_name} ({new_locale})", "已恢復預設語言：{lang_name} ({new_locale})", "既定の言語に戻しました：{lang_name} ({new_locale})", "기본 언어로 복원했습니다: {lang_name} ({new_locale})", "Auf Standardsprache zurückgesetzt: {lang_name} ({new_locale})", "Idioma restablecido al predeterminado: {lang_name} ({new_locale})", "Langue réinitialisée par défaut : {lang_name} ({new_locale})", "Язык сброшен по умолчанию: {lang_name} ({new_locale})", "Idioma redefinido para o padrão: {lang_name} ({new_locale})", "تمت إعادة تعيين اللغة إلى الافتراضية: {lang_name} ({new_locale})", "Lingua reimpostata su predefinita: {lang_name} ({new_locale})", "भाषा डिफ़ॉल्ट पर रीसेट की गई: {lang_name} ({new_locale})", "Bahasa diatur ulang ke default: {lang_name} ({new_locale})"]
     } else {
-        ["已切换语言为：{lang_name} ({new_locale})", "已切換語言為：{lang_name} ({new_locale})", "言語を切り替えました：{lang_name} ({new_locale})", "언어가 전환되었습니다: {lang_name} ({new_locale})", "Sprache gewechselt zu: {lang_name} ({new_locale})", "Idioma cambiado a: {lang_name} ({new_locale})", "Langue changée pour : {lang_name} ({new_locale})", "Язык переключён на: {lang_name} ({new_locale})", "Switched language to: {lang_name} ({new_locale})", "Idioma alterado para: {lang_name} ({new_locale})", "تم تبديل اللغة إلى: {lang_name} ({new_locale})", "Lingua cambiata in: {lang_name} ({new_locale})", "भाषा बदली गई: {lang_name} ({new_locale})", "Bahasa diubah ke: {lang_name} ({new_locale})"]
+        ["Switched language to: {lang_name} ({new_locale})", "已切换语言为：{lang_name} ({new_locale})", "已切換語言為：{lang_name} ({new_locale})", "言語を切り替えました：{lang_name} ({new_locale})", "언어가 전환되었습니다: {lang_name} ({new_locale})", "Sprache gewechselt zu: {lang_name} ({new_locale})", "Idioma cambiado a: {lang_name} ({new_locale})", "Langue changée pour : {lang_name} ({new_locale})", "Язык переключён на: {lang_name} ({new_locale})", "Idioma alterado para: {lang_name} ({new_locale})", "تم تبديل اللغة إلى: {lang_name} ({new_locale})", "Lingua cambiata in: {lang_name} ({new_locale})", "भाषा बदली गई: {lang_name} ({new_locale})", "Bahasa diubah ke: {lang_name} ({new_locale})"]
     };
     im_fmt(new_locale, templates, &[("lang_name", im_locale_display_name(new_locale)), ("new_locale", new_locale)])
 }
 
 fn im_format_lang_invalid(locale: &str, arg: &str) -> String {
     let supported = SUPPORTED_IM_LOCALES.join(", ");
-    im_fmt(locale, ["不支持的语言「{arg}」。可选：{supported}（或 default）", "不支援的語言「{arg}」。可選：{supported}（或 default）", "未対応の言語「{arg}」です。指定可能：{supported}（または default）", "지원하지 않는 언어 '{arg}'입니다. 사용 가능: {supported} (또는 default)", "Nicht unterstützte Sprache '{arg}'. Verfügbar: {supported} (oder default)", "Idioma no admitido '{arg}'. Opciones: {supported} (o default)", "Langue non prise en charge « {arg} ». Options : {supported} (ou default)", "Неподдерживаемый язык «{arg}». Доступно: {supported} (или default)", "Unsupported language '{arg}'. Available: {supported} (or default)", "Idioma não suportado '{arg}'. Disponíveis: {supported} (ou default)", "لغة غير مدعومة '{arg}'. المتاح: {supported} (أو default)", "Lingua non supportata '{arg}'. Disponibili: {supported} (o default)", "असमर्थित भाषा '{arg}'। उपलब्ध: {supported} (या default)", "Bahasa tidak didukung '{arg}'. Tersedia: {supported} (atau default)"], &[("arg", arg), ("supported", &supported)])
+    im_fmt(locale, ["Unsupported language '{arg}'. Available: {supported} (or default)", "不支持的语言「{arg}」。可选：{supported}（或 default）", "不支援的語言「{arg}」。可選：{supported}（或 default）", "未対応の言語「{arg}」です。指定可能：{supported}（または default）", "지원하지 않는 언어 '{arg}'입니다. 사용 가능: {supported} (또는 default)", "Nicht unterstützte Sprache '{arg}'. Verfügbar: {supported} (oder default)", "Idioma no admitido '{arg}'. Opciones: {supported} (o default)", "Langue non prise en charge « {arg} ». Options : {supported} (ou default)", "Неподдерживаемый язык «{arg}». Доступно: {supported} (или default)", "Idioma não suportado '{arg}'. Disponíveis: {supported} (ou default)", "لغة غير مدعومة '{arg}'. المتاح: {supported} (أو default)", "Lingua non supportata '{arg}'. Disponibili: {supported} (o default)", "असमर्थित भाषा '{arg}'। उपलब्ध: {supported} (या default)", "Bahasa tidak didukung '{arg}'. Tersedia: {supported} (atau default)"], &[("arg", arg), ("supported", &supported)])
 }
 
 fn im_format_model_list(
@@ -1835,9 +1852,9 @@ fn im_format_model_list(
     let active_name = active_matched.map_or(active_route.model.as_str(), |m| m.display_name.as_str());
     let active_provider = active_matched.map_or(active_route.connection_id.as_str(), |m| m.provider.as_str());
     let tag = im_model_source_tag(locale, is_override);
-    let mut lines = vec![im_fmt(locale, ["当前模型：{active_name}（{active_provider} · {tag}）", "目前模型：{active_name}（{active_provider} · {tag}）", "現在のモデル：{active_name}（{active_provider} · {tag}）", "현재 모델: {active_name} ({active_provider} · {tag})", "Aktives Modell: {active_name} ({active_provider} · {tag})", "Modelo activo: {active_name} ({active_provider} · {tag})", "Modèle actif : {active_name} ({active_provider} · {tag})", "Активная модель: {active_name} ({active_provider} · {tag})", "Active model: {active_name} ({active_provider} · {tag})", "Modelo ativo: {active_name} ({active_provider} · {tag})", "النموذج النشط: {active_name} ({active_provider} · {tag})", "Modello attivo: {active_name} ({active_provider} · {tag})", "सक्रिय मॉडल: {active_name} ({active_provider} · {tag})", "Model aktif: {active_name} ({active_provider} · {tag})"], &[("active_name", active_name), ("active_provider", active_provider), ("tag", tag)])];
+    let mut lines = vec![im_fmt(locale, ["Active model: {active_name} ({active_provider} · {tag})", "当前模型：{active_name}（{active_provider} · {tag}）", "目前模型：{active_name}（{active_provider} · {tag}）", "現在のモデル：{active_name}（{active_provider} · {tag}）", "현재 모델: {active_name} ({active_provider} · {tag})", "Aktives Modell: {active_name} ({active_provider} · {tag})", "Modelo activo: {active_name} ({active_provider} · {tag})", "Modèle actif : {active_name} ({active_provider} · {tag})", "Активная модель: {active_name} ({active_provider} · {tag})", "Modelo ativo: {active_name} ({active_provider} · {tag})", "النموذج النشط: {active_name} ({active_provider} · {tag})", "Modello attivo: {active_name} ({active_provider} · {tag})", "सक्रिय मॉडल: {active_name} ({active_provider} · {tag})", "Model aktif: {active_name} ({active_provider} · {tag})"], &[("active_name", active_name), ("active_provider", active_provider), ("tag", tag)])];
     if !models.is_empty() {
-        lines.push(im_t(locale, ["可用模型：", "可用模型：", "利用可能なモデル：", "사용 가능한 모델:", "Verfügbare Modelle:", "Modelos disponibles:", "Modèles disponibles :", "Доступные модели:", "Available models:", "Modelos disponíveis:", "النماذج المتاحة:", "Modelli disponibili:", "उपलब्ध मॉडल:", "Model yang tersedia:"]).to_string());
+        lines.push(im_t(locale, ["Available models:", "可用模型：", "可用模型：", "利用可能なモデル：", "사용 가능한 모델:", "Verfügbare Modelle:", "Modelos disponibles:", "Modèles disponibles :", "Доступные модели:", "Modelos disponíveis:", "النماذج المتاحة:", "Modelli disponibili:", "उपलब्ध मॉडल:", "Model yang tersedia:"]).to_string());
     }
     for (i, m) in models.iter().take(25).enumerate() {
         let marker = if m.connection_id == active_route.connection_id && m.model_id == active_route.model { "* " } else { "  " };
@@ -1850,12 +1867,12 @@ fn im_format_model_list(
     if models.len() > 25 {
         lines.push(im_more_items_text(locale, models.len() - 25));
     }
-    lines.push(im_t(locale, ["用法：/model <编号|模型ID> 切换模型，或 /model default 恢复默认", "用法：/model <編號|模型ID> 切換模型，或 /model default 恢復預設", "使い方：/model <番号|モデルID> で切替、または /model default で既定に戻す", "사용법: /model <번호|모델ID> 로 전환 또는 /model default 로 기본값 복원", "Verwendung: /model <Nr|Modell-ID> zum Wechseln oder /model default zum Zurücksetzen", "Uso: /model <nº|ID> para cambiar o /model default para restablecer", "Utilisation : /model <n°|ID> pour changer ou /model default pour réinitialiser", "Использование: /model <№|ID> для переключения или /model default для сброса", "Usage: /model <index|model_id> to switch, or /model default to reset", "Uso: /model <index|model_id> para trocar, ou /model default para redefinir", "الاستخدام: /model <index|model_id> للتبديل، أو /model default لإعادة التعيين", "Uso: /model <index|model_id> per cambiare, oppure /model default per reimpostare", "उपयोग: बदलने के लिए /model <index|model_id>, या रीसेट करने के लिए /model default", "Penggunaan: /model <index|model_id> untuk beralih, atau /model default untuk mengatur ulang"]).to_string());
+    lines.push(im_t(locale, ["Usage: /model <index|model_id> to switch, or /model default to reset", "用法：/model <编号|模型ID> 切换模型，或 /model default 恢复默认", "用法：/model <編號|模型ID> 切換模型，或 /model default 恢復預設", "使い方：/model <番号|モデルID> で切替、または /model default で既定に戻す", "사용법: /model <번호|모델ID> 로 전환 또는 /model default 로 기본값 복원", "Verwendung: /model <Nr|Modell-ID> zum Wechseln oder /model default zum Zurücksetzen", "Uso: /model <nº|ID> para cambiar o /model default para restablecer", "Utilisation : /model <n°|ID> pour changer ou /model default pour réinitialiser", "Использование: /model <№|ID> для переключения или /model default для сброса", "Uso: /model <index|model_id> para trocar, ou /model default para redefinir", "الاستخدام: /model <index|model_id> للتبديل، أو /model default لإعادة التعيين", "Uso: /model <index|model_id> per cambiare, oppure /model default per reimpostare", "उपयोग: बदलने के लिए /model <index|model_id>, या रीसेट करने के लिए /model default", "Penggunaan: /model <index|model_id> untuk beralih, atau /model default untuk mengatur ulang"]).to_string());
     lines.join("\n")
 }
 
 fn im_more_items_text(locale: &str, more: usize) -> String {
-    im_fmt(locale, ["… 还有 {more} 项。", "… 還有 {more} 項。", "… 他 {more} 件。", "… 외 {more}개.", "… und {more} weitere.", "… y {more} más.", "… et {more} autres.", "… и ещё {more}.", "… and {more} more.", "… e mais {more}.", "… و{more} أخرى.", "… e altri {more}.", "… और {more} अन्य।", "… dan {more} lainnya."], &[("more", &more.to_string())])
+    im_fmt(locale, ["… and {more} more.", "… 还有 {more} 项。", "… 還有 {more} 項。", "… 他 {more} 件。", "… 외 {more}개.", "… und {more} weitere.", "… y {more} más.", "… et {more} autres.", "… и ещё {more}.", "… e mais {more}.", "… و{more} أخرى.", "… e altri {more}.", "… और {more} अन्य।", "… dan {more} lainnya."], &[("more", &more.to_string())])
 }
 
 fn is_ascii_command_token(token: &str) -> bool {
@@ -1891,7 +1908,7 @@ fn try_handle_im_slash_command_inner(
             Ok(thread) => thread,
             Err(_) => {
                 let locale = resolve_im_locale(None, &channel.kind);
-                return Some(im_t(locale, ["无法读取会话设置，请重试。", "無法讀取工作階段設定，請重試。", "セッション設定を読み込めません。もう一度お試しください。", "세션 설정을 읽을 수 없습니다. 다시 시도하세요.", "Sitzungseinstellungen konnten nicht geladen werden. Bitte erneut versuchen.", "No se pudo leer la configuración de la sesión. Inténtalo de nuevo.", "Impossible de lire les paramètres de la session. Réessayez.", "Не удалось прочитать настройки сеанса. Повторите попытку.", "Could not load conversation settings. Try again.", "Não foi possível carregar as configurações da conversa. Tente novamente.", "تعذر تحميل إعدادات المحادثة. حاول مرة أخرى.", "Impossibile caricare le impostazioni della conversazione. Riprova.", "बातचीत सेटिंग्स लोड नहीं हो सकीं। फिर से प्रयास करें।", "Tidak dapat memuat pengaturan percakapan. Coba lagi."]).to_owned());
+                return Some(im_t(locale, ["Could not load conversation settings. Try again.", "无法读取会话设置，请重试。", "無法讀取工作階段設定，請重試。", "セッション設定を読み込めません。もう一度お試しください。", "세션 설정을 읽을 수 없습니다. 다시 시도하세요.", "Sitzungseinstellungen konnten nicht geladen werden. Bitte erneut versuchen.", "No se pudo leer la configuración de la sesión. Inténtalo de nuevo.", "Impossible de lire les paramètres de la session. Réessayez.", "Не удалось прочитать настройки сеанса. Повторите попытку.", "Não foi possível carregar as configurações da conversa. Tente novamente.", "تعذر تحميل إعدادات المحادثة. حاول مرة أخرى.", "Impossibile caricare le impostazioni della conversazione. Riprova.", "बातचीत सेटिंग्स लोड नहीं हो सकीं। फिर से प्रयास करें।", "Tidak dapat memuat pengaturan percakapan. Coba lagi."]).to_owned());
             }
         };
     let locale = resolve_im_locale(existing_binding.as_ref(), &channel.kind);
@@ -1964,7 +1981,7 @@ fn try_handle_im_slash_command_inner(
                     let resolved = resolve_im_locale(Some(&binding), &channel.kind);
                     Some(im_format_lang_switched(resolved, is_reset))
                 }
-                Err(e) => Some(im_fmt(locale, ["保存语言设置失败：{e}", "儲存語言設定失敗：{e}", "言語設定の保存に失敗しました：{e}", "언어 설정 저장 실패: {e}", "Spracheinstellung konnte nicht gespeichert werden: {e}", "Error al guardar el idioma: {e}", "Échec de l'enregistrement de la langue : {e}", "Не удалось сохранить язык: {e}", "Failed to save language setting: {e}", "Falha ao salvar a configuração de idioma: {e}", "فشل حفظ إعداد اللغة: {e}", "Impossibile salvare l'impostazione della lingua: {e}", "भाषा सेटिंग सहेजने में विफल: {e}", "Gagal menyimpan pengaturan bahasa: {e}"], &[("e", &e)])),
+                Err(e) => Some(im_fmt(locale, ["Failed to save language setting: {e}", "保存语言设置失败：{e}", "儲存語言設定失敗：{e}", "言語設定の保存に失敗しました：{e}", "언어 설정 저장 실패: {e}", "Spracheinstellung konnte nicht gespeichert werden: {e}", "Error al guardar el idioma: {e}", "Échec de l'enregistrement de la langue : {e}", "Не удалось сохранить язык: {e}", "Falha ao salvar a configuração de idioma: {e}", "فشل حفظ إعداد اللغة: {e}", "Impossibile salvare l'impostazione della lingua: {e}", "भाषा सेटिंग सहेजने में विफल: {e}", "Gagal menyimpan pengaturan bahasa: {e}"], &[("e", &e)])),
             }
         }
         "/model" => {
@@ -1975,33 +1992,33 @@ fn try_handle_im_slash_command_inner(
             }
             if is_reset_keyword(arg) {
                 return match save_binding(cur_sid, saved_root, cur_locale_override, None) {
-                    Ok(_) => Some(im_fmt(locale, ["已恢复默认模型：{def_model}（{def_prov}）", "已恢復預設模型：{def_model}（{def_prov}）", "既定のモデルに戻しました：{def_model}（{def_prov}）", "기본 모델로 복원했습니다: {def_model} ({def_prov})", "Auf Standardmodell zurückgesetzt: {def_model} ({def_prov})", "Restablecido al modelo predeterminado: {def_model} ({def_prov})", "Modèle réinitialisé par défaut : {def_model} ({def_prov})", "Модель сброшена по умолчанию: {def_model} ({def_prov})", "Reverted to default model: {def_model} ({def_prov})", "Revertido para o modelo padrão: {def_model} ({def_prov})", "تمت العودة إلى النموذج الافتراضي: {def_model} ({def_prov})", "Ripristinato il modello predefinito: {def_model} ({def_prov})", "डिफ़ॉल्ट मॉडल पर वापस लौटा: {def_model} ({def_prov})", "Dikembalikan ke model default: {def_model} ({def_prov})"], &[("def_model", &current_route.model), ("def_prov", &current_route.connection_id)])),
-                    Err(e) => Some(im_fmt(locale, ["重置模型失败：{e}", "重設模型失敗：{e}", "モデルのリセットに失敗しました：{e}", "모델 초기화 실패: {e}", "Modell konnte nicht zurückgesetzt werden: {e}", "Error al restablecer el modelo: {e}", "Échec de la réinitialisation du modèle : {e}", "Не удалось сбросить модель: {e}", "Failed to reset model: {e}", "Falha ao redefinir o modelo: {e}", "فشل إعادة تعيين النموذج: {e}", "Impossibile reimpostare il modello: {e}", "मॉडल रीसेट करने में विफल: {e}", "Gagal mengatur ulang model: {e}"], &[("e", &e)])),
+                    Ok(_) => Some(im_fmt(locale, ["Reverted to default model: {def_model} ({def_prov})", "已恢复默认模型：{def_model}（{def_prov}）", "已恢復預設模型：{def_model}（{def_prov}）", "既定のモデルに戻しました：{def_model}（{def_prov}）", "기본 모델로 복원했습니다: {def_model} ({def_prov})", "Auf Standardmodell zurückgesetzt: {def_model} ({def_prov})", "Restablecido al modelo predeterminado: {def_model} ({def_prov})", "Modèle réinitialisé par défaut : {def_model} ({def_prov})", "Модель сброшена по умолчанию: {def_model} ({def_prov})", "Revertido para o modelo padrão: {def_model} ({def_prov})", "تمت العودة إلى النموذج الافتراضي: {def_model} ({def_prov})", "Ripristinato il modello predefinito: {def_model} ({def_prov})", "डिफ़ॉल्ट मॉडल पर वापस लौटा: {def_model} ({def_prov})", "Dikembalikan ke model default: {def_model} ({def_prov})"], &[("def_model", &current_route.model), ("def_prov", &current_route.connection_id)])),
+                    Err(e) => Some(im_fmt(locale, ["Failed to reset model: {e}", "重置模型失败：{e}", "重設模型失敗：{e}", "モデルのリセットに失敗しました：{e}", "모델 초기화 실패: {e}", "Modell konnte nicht zurückgesetzt werden: {e}", "Error al restablecer el modelo: {e}", "Échec de la réinitialisation du modèle : {e}", "Не удалось сбросить модель: {e}", "Falha ao redefinir o modelo: {e}", "فشل إعادة تعيين النموذج: {e}", "Impossibile reimpostare il modello: {e}", "मॉडल रीसेट करने में विफल: {e}", "Gagal mengatur ulang model: {e}"], &[("e", &e)])),
                 };
             }
             match match_im_model_selector(&models, arg) {
                 ImModelMatch::Found(chosen) => match save_binding(cur_sid, saved_root, cur_locale_override, Some(chosen.id.clone())) {
-                    Ok(_) => Some(im_fmt(locale, ["已切换模型为：{0}（{1}）", "已切換模型為：{0}（{1}）", "モデルを切り替えました：{0}（{1}）", "모델이 전환되었습니다: {0} ({1})", "Modell gewechselt zu: {0} ({1})", "Modelo cambiado a: {0} ({1})", "Modèle changé pour : {0} ({1})", "Модель переключена на: {0} ({1})", "Switched model to: {0} ({1})", "Modelo alterado para: {0} ({1})", "تم تبديل النموذج إلى: {0} ({1})", "Modello cambiato in: {0} ({1})", "मॉडल बदला गया: {0} ({1})", "Model diubah ke: {0} ({1})"], &[("0", &chosen.display_name), ("1", &chosen.provider)])),
-                    Err(e) => Some(im_fmt(locale, ["切换模型失败：{e}", "切換模型失敗：{e}", "モデルの切替に失敗しました：{e}", "모델 전환 실패: {e}", "Modellwechsel fehlgeschlagen: {e}", "Error al cambiar de modelo: {e}", "Échec du changement de modèle : {e}", "Не удалось переключить модель: {e}", "Failed to switch model: {e}", "Falha ao alternar modelo: {e}", "فشل تبديل النموذج: {e}", "Impossibile cambiare modello: {e}", "मॉडल बदलने में विफल: {e}", "Gagal beralih model: {e}"], &[("e", &e)])),
+                    Ok(_) => Some(im_fmt(locale, ["Switched model to: {0} ({1})", "已切换模型为：{0}（{1}）", "已切換模型為：{0}（{1}）", "モデルを切り替えました：{0}（{1}）", "모델이 전환되었습니다: {0} ({1})", "Modell gewechselt zu: {0} ({1})", "Modelo cambiado a: {0} ({1})", "Modèle changé pour : {0} ({1})", "Модель переключена на: {0} ({1})", "Modelo alterado para: {0} ({1})", "تم تبديل النموذج إلى: {0} ({1})", "Modello cambiato in: {0} ({1})", "मॉडल बदला गया: {0} ({1})", "Model diubah ke: {0} ({1})"], &[("0", &chosen.display_name), ("1", &chosen.provider)])),
+                    Err(e) => Some(im_fmt(locale, ["Failed to switch model: {e}", "切换模型失败：{e}", "切換模型失敗：{e}", "モデルの切替に失敗しました：{e}", "모델 전환 실패: {e}", "Modellwechsel fehlgeschlagen: {e}", "Error al cambiar de modelo: {e}", "Échec du changement de modèle : {e}", "Не удалось переключить модель: {e}", "Falha ao alternar modelo: {e}", "فشل تبديل النموذج: {e}", "Impossibile cambiare modello: {e}", "मॉडल बदलने में विफल: {e}", "Gagal beralih model: {e}"], &[("e", &e)])),
                 },
-                ImModelMatch::Ambiguous(n) => Some(im_fmt(locale, ["「{arg}」匹配到 {n} 个模型，请输入更完整的模型 ID 或直接发送 /model 查看编号。", "「{arg}」符合 {n} 個模型，請輸入更完整的模型 ID 或執行 /model 檢視編號。", "「{arg}」は {n} 件のモデルに一致しました。より詳しい ID または /model の番号を指定してください。", "'{arg}'에 {n}개의 모델이 일치합니다. 더 정확한 ID나 /model 의 번호를 입력하세요.", "'{arg}' passt auf {n} Modelle. Bitte genauer angeben oder Nummer aus /model nutzen.", "'{arg}' coincide con {n} modelos. Sé más específico o usa el número de /model.", "« {arg} » correspond à {n} modèles. Précisez l'ID ou utilisez le numéro de /model.", "«{arg}» соответствует {n} моделям. Уточните ID или укажите номер из /model.", "Ambiguous model '{arg}' matched {n} models. Provide a more specific ID or use the number from /model.", "O modelo ambíguo '{arg}' correspondeu a {n} modelos. Forneça um ID mais específico ou use o número de /model.", "النموذج الغامض '{arg}' طابق {n} نماذج. قدّم معرّفًا أكثر تحديدًا أو استخدم الرقم من /model.", "Il modello ambiguo '{arg}' corrisponde a {n} modelli. Fornisci un ID più specifico o usa il numero da /model.", "अस्पष्ट मॉडल '{arg}' {n} मॉडलों से मेल खाया। अधिक विशिष्ट ID दें या /model से संख्या का उपयोग करें।", "Model ambigu '{arg}' cocok dengan {n} model. Berikan ID yang lebih spesifik atau gunakan nomor dari /model."], &[("arg", arg), ("n", &n.to_string())])),
-                ImModelMatch::NotFound => Some(im_fmt(locale, ["未找到模型「{arg}」。请发送 /model 查看可用模型列表。", "找不到模型「{arg}」。請傳送 /model 檢視可用模型清單。", "モデル「{arg}」が見つかりません。/model で利用可能なモデル一覧を確認してください。", "모델 '{arg}'을(를) 찾을 수 없습니다. /model 로 사용 가능한 모델 목록을 확인하세요.", "Modell '{arg}' nicht gefunden. Nutze /model für verfügbare Modelle.", "Modelo '{arg}' no encontrado. Usa /model para ver los modelos disponibles.", "Modèle « {arg} » introuvable. Utilisez /model pour lister les modèles disponibles.", "Модель «{arg}» не найдена. Отправьте /model для списка доступных моделей.", "Model '{arg}' not found. Run /model to list available models.", "Modelo '{arg}' não encontrado. Execute /model para listar os modelos disponíveis.", "النموذج '{arg}' غير موجود. شغّل /model لعرض النماذج المتاحة.", "Modello '{arg}' non trovato. Esegui /model per elencare i modelli disponibili.", "मॉडल '{arg}' नहीं मिला। उपलब्ध मॉडल देखने के लिए /model चलाएँ।", "Model '{arg}' tidak ditemukan. Jalankan /model untuk melihat daftar model yang tersedia."], &[("arg", arg)])),
+                ImModelMatch::Ambiguous(n) => Some(im_fmt(locale, ["Ambiguous model '{arg}' matched {n} models. Provide a more specific ID or use the number from /model.", "「{arg}」匹配到 {n} 个模型，请输入更完整的模型 ID 或直接发送 /model 查看编号。", "「{arg}」符合 {n} 個模型，請輸入更完整的模型 ID 或執行 /model 檢視編號。", "「{arg}」は {n} 件のモデルに一致しました。より詳しい ID または /model の番号を指定してください。", "'{arg}'에 {n}개의 모델이 일치합니다. 더 정확한 ID나 /model 의 번호를 입력하세요.", "'{arg}' passt auf {n} Modelle. Bitte genauer angeben oder Nummer aus /model nutzen.", "'{arg}' coincide con {n} modelos. Sé más específico o usa el número de /model.", "« {arg} » correspond à {n} modèles. Précisez l'ID ou utilisez le numéro de /model.", "«{arg}» соответствует {n} моделям. Уточните ID или укажите номер из /model.", "O modelo ambíguo '{arg}' correspondeu a {n} modelos. Forneça um ID mais específico ou use o número de /model.", "النموذج الغامض '{arg}' طابق {n} نماذج. قدّم معرّفًا أكثر تحديدًا أو استخدم الرقم من /model.", "Il modello ambiguo '{arg}' corrisponde a {n} modelli. Fornisci un ID più specifico o usa il numero da /model.", "अस्पष्ट मॉडल '{arg}' {n} मॉडलों से मेल खाया। अधिक विशिष्ट ID दें या /model से संख्या का उपयोग करें।", "Model ambigu '{arg}' cocok dengan {n} model. Berikan ID yang lebih spesifik atau gunakan nomor dari /model."], &[("arg", arg), ("n", &n.to_string())])),
+                ImModelMatch::NotFound => Some(im_fmt(locale, ["Model '{arg}' not found. Run /model to list available models.", "未找到模型「{arg}」。请发送 /model 查看可用模型列表。", "找不到模型「{arg}」。請傳送 /model 檢視可用模型清單。", "モデル「{arg}」が見つかりません。/model で利用可能なモデル一覧を確認してください。", "모델 '{arg}'을(를) 찾을 수 없습니다. /model 로 사용 가능한 모델 목록을 확인하세요.", "Modell '{arg}' nicht gefunden. Nutze /model für verfügbare Modelle.", "Modelo '{arg}' no encontrado. Usa /model para ver los modelos disponibles.", "Modèle « {arg} » introuvable. Utilisez /model pour lister les modèles disponibles.", "Модель «{arg}» не найдена. Отправьте /model для списка доступных моделей.", "Modelo '{arg}' não encontrado. Execute /model para listar os modelos disponíveis.", "النموذج '{arg}' غير موجود. شغّل /model لعرض النماذج المتاحة.", "Modello '{arg}' non trovato. Esegui /model per elencare i modelli disponibili.", "मॉडल '{arg}' नहीं मिला। उपलब्ध मॉडल देखने के लिए /model चलाएँ।", "Model '{arg}' tidak ditemukan. Jalankan /model untuk melihat daftar model yang tersedia."], &[("arg", arg)])),
             }
         }
         "/new" => {
             let short: String = new_id().chars().take(8).collect();
             let next_sid = format!("{}_{}", default_channel_session_id(&channel.id, thread_id), short);
             match save_binding(next_sid.clone(), Some(cur_ws_str()), cur_locale_override, cur_model_override) {
-                Ok(_) => Some(im_fmt(locale, ["已开启新会话：{next_sid}\n工作区：{0}", "已開啟新工作階段：{next_sid}\n工作區：{0}", "新しいセッションを開始しました：{next_sid}\nワークスペース：{0}", "새 세션을 시작했습니다: {next_sid}\n워크스페이스: {0}", "Neue Sitzung gestartet: {next_sid}\nArbeitsbereich: {0}", "Nueva sesión iniciada: {next_sid}\nEspacio de trabajo: {0}", "Nouvelle session démarrée : {next_sid}\nEspace de travail : {0}", "Начата новая сессия: {next_sid}\nРабочая папка: {0}", "Started new session: {next_sid}\nWorkspace: {0}", "Nova sessão iniciada: {next_sid}\\nWorkspace: {0}", "بدأت جلسة جديدة: {next_sid}\\nمساحة العمل: {0}", "Nuova sessione avviata: {next_sid}\\nArea di lavoro: {0}", "नया सत्र शुरू हुआ: {next_sid}\\nवर्कस्पेस: {0}", "Sesi baru dimulai: {next_sid}\\nRuang kerja: {0}"], &[("next_sid", &next_sid), ("0", &cur_ws.display().to_string())])),
-                Err(e) => Some(im_fmt(locale, ["开启新会话失败：{e}", "開啟新工作階段失敗：{e}", "新しいセッションの開始に失敗しました：{e}", "새 세션 시작 실패: {e}", "Neue Sitzung konnte nicht gestartet werden: {e}", "Error al iniciar nueva sesión: {e}", "Échec du démarrage d'une nouvelle session : {e}", "Не удалось начать новую сессию: {e}", "Failed to start new session: {e}", "Falha ao iniciar nova sessão: {e}", "فشل بدء جلسة جديدة: {e}", "Impossibile avviare una nuova sessione: {e}", "नया सत्र शुरू करने में विफल: {e}", "Gagal memulai sesi baru: {e}"], &[("e", &e)])),
+                Ok(_) => Some(im_fmt(locale, ["Started new session: {next_sid}\nWorkspace: {0}", "已开启新会话：{next_sid}\n工作区：{0}", "已開啟新工作階段：{next_sid}\n工作區：{0}", "新しいセッションを開始しました：{next_sid}\nワークスペース：{0}", "새 세션을 시작했습니다: {next_sid}\n워크스페이스: {0}", "Neue Sitzung gestartet: {next_sid}\nArbeitsbereich: {0}", "Nueva sesión iniciada: {next_sid}\nEspacio de trabajo: {0}", "Nouvelle session démarrée : {next_sid}\nEspace de travail : {0}", "Начата новая сессия: {next_sid}\nРабочая папка: {0}", "Nova sessão iniciada: {next_sid}\\nWorkspace: {0}", "بدأت جلسة جديدة: {next_sid}\\nمساحة العمل: {0}", "Nuova sessione avviata: {next_sid}\\nArea di lavoro: {0}", "नया सत्र शुरू हुआ: {next_sid}\\nवर्कस्पेस: {0}", "Sesi baru dimulai: {next_sid}\\nRuang kerja: {0}"], &[("next_sid", &next_sid), ("0", &cur_ws.display().to_string())])),
+                Err(e) => Some(im_fmt(locale, ["Failed to start new session: {e}", "开启新会话失败：{e}", "開啟新工作階段失敗：{e}", "新しいセッションの開始に失敗しました：{e}", "새 세션 시작 실패: {e}", "Neue Sitzung konnte nicht gestartet werden: {e}", "Error al iniciar nueva sesión: {e}", "Échec du démarrage d'une nouvelle session : {e}", "Не удалось начать новую сессию: {e}", "Falha ao iniciar nova sessão: {e}", "فشل بدء جلسة جديدة: {e}", "Impossibile avviare una nuova sessione: {e}", "नया सत्र शुरू करने में विफल: {e}", "Gagal memulai sesi baru: {e}"], &[("e", &e)])),
             }
         }
         "/resume" if arg.is_empty() => {
             let sessions = store.list_root_sessions(10).unwrap_or_default();
             if sessions.is_empty() {
-                return Some(im_t(locale, ["暂无已保存的会话。发送消息或运行 /new 开启新会话。", "尚無已儲存的工作階段。傳送訊息或執行 /new 開啟新工作階段。", "保存されたセッションはまだありません。メッセージを送信するか /new を実行してください。", "저장된 세션이 없습니다. 메시지를 보내거나 /new 를 실행하세요.", "Noch keine gespeicherten Sitzungen. Sende eine Nachricht oder /new.", "Aún no hay sesiones guardadas. Envía un mensaje o ejecuta /new.", "Aucune session enregistrée. Envoyez un message ou exécutez /new.", "Сохранённых сессий пока нет. Отправьте сообщение или выполните /new.", "No saved sessions yet. Send a message or run /new.", "Ainda não há sessões salvas. Envie uma mensagem ou execute /new.", "لا توجد جلسات محفوظة بعد. أرسل رسالة أو شغّل /new.", "Ancora nessuna sessione salvata. Invia un messaggio o esegui /new.", "अभी तक कोई सत्र सहेजा नहीं गया है। संदेश भेजें या /new चलाएं।", "Belum ada sesi tersimpan. Kirim pesan atau jalankan /new."]).to_string());
+                return Some(im_t(locale, ["No saved sessions yet. Send a message or run /new.", "暂无已保存的会话。发送消息或运行 /new 开启新会话。", "尚無已儲存的工作階段。傳送訊息或執行 /new 開啟新工作階段。", "保存されたセッションはまだありません。メッセージを送信するか /new を実行してください。", "저장된 세션이 없습니다. 메시지를 보내거나 /new 를 실행하세요.", "Noch keine gespeicherten Sitzungen. Sende eine Nachricht oder /new.", "Aún no hay sesiones guardadas. Envía un mensaje o ejecuta /new.", "Aucune session enregistrée. Envoyez un message ou exécutez /new.", "Сохранённых сессий пока нет. Отправьте сообщение или выполните /new.", "Ainda não há sessões salvas. Envie uma mensagem ou execute /new.", "لا توجد جلسات محفوظة بعد. أرسل رسالة أو شغّل /new.", "Ancora nessuna sessione salvata. Invia un messaggio o esegui /new.", "अभी तक कोई सत्र सहेजा नहीं गया है। संदेश भेजें या /new चलाएं।", "Belum ada sesi tersimpan. Kirim pesan atau jalankan /new."]).to_string());
             }
-            let mut lines = vec![im_t(locale, ["最近会话（使用 /resume <id> 切换）：", "最近工作階段（使用 /resume <id> 切換）：", "最近のセッション（/resume <id> で切替）：", "최근 세션 (/resume <id> 로 전환):", "Letzte Sitzungen (/resume <id> zum Wechseln):", "Sesiones recientes (usa /resume <id> para cambiar):", "Sessions récentes (utilisez /resume <id> pour basculer) :", "Недавние сессии (/resume <id> для переключения):", "Recent sessions (use `/resume <id>` to switch):", "Sessões recentes (use `/resume <id>` para alternar):", "الجلسات الأخيرة (استخدم `/resume <id>` للتبديل):", "Sessioni recenti (usa `/resume <id>` per cambiare):", "हाल के सत्र (स्विच करने के लिए `/resume <id>` का उपयोग करें):", "Sesi terbaru (gunakan `/resume <id>` untuk beralih):"]).to_string()];
+            let mut lines = vec![im_t(locale, ["Recent sessions (use `/resume <id>` to switch):", "最近会话（使用 /resume <id> 切换）：", "最近工作階段（使用 /resume <id> 切換）：", "最近のセッション（/resume <id> で切替）：", "최근 세션 (/resume <id> 로 전환):", "Letzte Sitzungen (/resume <id> zum Wechseln):", "Sesiones recientes (usa /resume <id> para cambiar):", "Sessions récentes (utilisez /resume <id> pour basculer) :", "Недавние сессии (/resume <id> для переключения):", "Sessões recentes (use `/resume <id>` para alternar):", "الجلسات الأخيرة (استخدم `/resume <id>` للتبديل):", "Sessioni recenti (usa `/resume <id>` per cambiare):", "हाल के सत्र (स्विच करने के लिए `/resume <id>` का उपयोग करें):", "Sesi terbaru (gunakan `/resume <id>` untuk beralih):"]).to_string()];
             let untitled = im_untitled_label(locale);
             for s in sessions {
                 let marker = if s.id == cur_sid { "* " } else { "  " };
@@ -2016,13 +2033,13 @@ fn try_handle_im_slash_command_inner(
                 None => {
                     let matches: Vec<_> = store.list_root_sessions(50).unwrap_or_default().into_iter().filter(|s| s.id.starts_with(arg)).collect();
                     if matches.len() > 1 {
-                        return Some(im_fmt(locale, ["前缀「{arg}」匹配到 {n} 个会话，请提供更多字符。", "前綴「{arg}」符合 {n} 個工作階段，請提供更多字元。", "先頭「{arg}」は {n} 件のセッションに一致しました。もう少し長く指定してください。", "접두사 '{arg}'에 {n}개의 세션이 일치합니다. 더 많은 문자를 입력하세요.", "Präfix '{arg}' passt auf {n} Sitzungen. Bitte mehr Zeichen angeben.", "El prefijo '{arg}' coincide con {n} sesiones. Proporciona más caracteres.", "Le préfixe « {arg} » correspond à {n} sessions. Veuillez préciser.", "Префикс «{arg}» соответствует {n} сессиям. Укажите больше символов.", "Ambiguous prefix '{arg}' matched {n} sessions. Please provide more characters.", "O prefixo ambíguo '{arg}' correspondeu a {n} sessões. Forneça mais caracteres.", "البادئة الغامضة '{arg}' طابقت {n} جلسات. يُرجى إدخال المزيد من الأحرف.", "Il prefisso ambiguo '{arg}' corrisponde a {n} sessioni. Inserisci più caratteri.", "अस्पष्ट उपसर्ग '{arg}' {n} सत्रों से मेल खाया। कृपया अधिक अक्षर दर्ज करें।", "Prefiks ambigu '{arg}' cocok dengan {n} sesi. Harap masukkan lebih banyak karakter."], &[("arg", arg), ("n", &matches.len().to_string())]));
+                        return Some(im_fmt(locale, ["Ambiguous prefix '{arg}' matched {n} sessions. Please provide more characters.", "前缀「{arg}」匹配到 {n} 个会话，请提供更多字符。", "前綴「{arg}」符合 {n} 個工作階段，請提供更多字元。", "先頭「{arg}」は {n} 件のセッションに一致しました。もう少し長く指定してください。", "접두사 '{arg}'에 {n}개의 세션이 일치합니다. 더 많은 문자를 입력하세요.", "Präfix '{arg}' passt auf {n} Sitzungen. Bitte mehr Zeichen angeben.", "El prefijo '{arg}' coincide con {n} sesiones. Proporciona más caracteres.", "Le préfixe « {arg} » correspond à {n} sessions. Veuillez préciser.", "Префикс «{arg}» соответствует {n} сессиям. Укажите больше символов.", "O prefixo ambíguo '{arg}' correspondeu a {n} sessões. Forneça mais caracteres.", "البادئة الغامضة '{arg}' طابقت {n} جلسات. يُرجى إدخال المزيد من الأحرف.", "Il prefisso ambiguo '{arg}' corrisponde a {n} sessioni. Inserisci più caratteri.", "अस्पष्ट उपसर्ग '{arg}' {n} सत्रों से मेल खाया। कृपया अधिक अक्षर दर्ज करें।", "Prefiks ambigu '{arg}' cocok dengan {n} sesi. Harap masukkan lebih banyak karakter."], &[("arg", arg), ("n", &matches.len().to_string())]));
                     }
                     matches.into_iter().next()
                 }
             };
             let Some(sess) = target else {
-                return Some(im_fmt(locale, ["未找到会话「{arg}」。请运行 /resume 查看可用会话。", "找不到工作階段「{arg}」。請執行 /resume 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/resume で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /resume 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /resume für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /resume para listar sesiones.", "Session « {arg} » introuvable. Exécutez /resume pour la liste.", "Сессия «{arg}» не найдена. Выполните /resume для списка сессий.", "Session '{arg}' not found. Run /resume to list available sessions.", "Sessão '{arg}' não encontrada. Execute /resume para listar as sessões disponíveis.", "لم يتم العثور على الجلسة '{arg}'. شغّل /resume لسرد الجلسات المتاحة.", "Sessione '{arg}' non trovata. Esegui /resume per elencare le sessioni disponibili.", "सत्र '{arg}' नहीं मिला। उपलब्ध सत्र सूचीबद्ध करने के लिए /resume चलाएँ।", "Sesi '{arg}' tidak ditemukan. Jalankan /resume untuk melihat sesi yang tersedia."], &[("arg", arg)]));
+                return Some(im_fmt(locale, ["Session '{arg}' not found. Run /resume to list available sessions.", "未找到会话「{arg}」。请运行 /resume 查看可用会话。", "找不到工作階段「{arg}」。請執行 /resume 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/resume で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /resume 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /resume für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /resume para listar sesiones.", "Session « {arg} » introuvable. Exécutez /resume pour la liste.", "Сессия «{arg}» не найдена. Выполните /resume для списка сессий.", "Sessão '{arg}' não encontrada. Execute /resume para listar as sessões disponíveis.", "لم يتم العثور على الجلسة '{arg}'. شغّل /resume لسرد الجلسات المتاحة.", "Sessione '{arg}' non trovata. Esegui /resume per elencare le sessioni disponibili.", "सत्र '{arg}' नहीं मिला। उपलब्ध सत्र सूचीबद्ध करने के लिए /resume चलाएँ।", "Sesi '{arg}' tidak ditemukan. Jalankan /resume untuk melihat sesi yang tersedia."], &[("arg", arg)]));
             };
             let next_ws = if sess.workspace_root.is_empty() { cur_ws_str() } else { sess.workspace_root.clone() };
             if !Path::new(&next_ws).is_dir() {
@@ -2030,8 +2047,8 @@ fn try_handle_im_slash_command_inner(
             }
             let title = if sess.title.trim().is_empty() { im_untitled_label(locale) } else { sess.title.trim() };
             match save_binding(sess.id.clone(), Some(next_ws.clone()), cur_locale_override, cur_model_override) {
-                Ok(_) => Some(im_fmt(locale, ["已切换会话：{0}（{title}）\n工作区：{next_ws}", "已切換工作階段：{0}（{title}）\n工作區：{next_ws}", "セッションを切り替えました：{0}（{title}）\nワークスペース：{next_ws}", "세션 전환됨: {0} ({title})\n워크스페이스: {next_ws}", "Zu Sitzung gewechselt: {0} ({title})\nArbeitsbereich: {next_ws}", "Cambiado a sesión: {0} ({title})\nEspacio de trabajo: {next_ws}", "Basculé vers la session : {0} ({title})\nEspace de travail : {next_ws}", "Переключено на сессию: {0} ({title})\nРабочая папка: {next_ws}", "Switched to session: {0} ({title})\nWorkspace: {next_ws}", "Alternado para a sessão: {0} ({title})\\nWorkspace: {next_ws}", "تم التبديل إلى الجلسة: {0} ({title})\\nمساحة العمل: {next_ws}", "Passato alla sessione: {0} ({title})\\nArea di lavoro: {next_ws}", "सत्र बदला गया: {0} ({title})\\nवर्कस्पेस: {next_ws}", "Beralih ke sesi: {0} ({title})\\nRuang kerja: {next_ws}"], &[("0", &sess.id), ("title", title), ("next_ws", &next_ws)])),
-                Err(e) => Some(im_fmt(locale, ["切换会话失败：{e}", "切換工作階段失敗：{e}", "セッションの切替に失敗しました：{e}", "세션 전환 실패: {e}", "Sitzungswechsel fehlgeschlagen: {e}", "Error al cambiar de sesión: {e}", "Échec du changement de session : {e}", "Не удалось переключить сессию: {e}", "Failed to switch session: {e}", "Falha ao alternar sessão: {e}", "فشل تبديل الجلسة: {e}", "Impossibile cambiare sessione: {e}", "सत्र बदलने में विफल: {e}", "Gagal beralih sesi: {e}"], &[("e", &e)])),
+                Ok(_) => Some(im_fmt(locale, ["Switched to session: {0} ({title})\nWorkspace: {next_ws}", "已切换会话：{0}（{title}）\n工作区：{next_ws}", "已切換工作階段：{0}（{title}）\n工作區：{next_ws}", "セッションを切り替えました：{0}（{title}）\nワークスペース：{next_ws}", "세션 전환됨: {0} ({title})\n워크스페이스: {next_ws}", "Zu Sitzung gewechselt: {0} ({title})\nArbeitsbereich: {next_ws}", "Cambiado a sesión: {0} ({title})\nEspacio de trabajo: {next_ws}", "Basculé vers la session : {0} ({title})\nEspace de travail : {next_ws}", "Переключено на сессию: {0} ({title})\nРабочая папка: {next_ws}", "Alternado para a sessão: {0} ({title})\\nWorkspace: {next_ws}", "تم التبديل إلى الجلسة: {0} ({title})\\nمساحة العمل: {next_ws}", "Passato alla sessione: {0} ({title})\\nArea di lavoro: {next_ws}", "सत्र बदला गया: {0} ({title})\\nवर्कस्पेस: {next_ws}", "Beralih ke sesi: {0} ({title})\\nRuang kerja: {next_ws}"], &[("0", &sess.id), ("title", title), ("next_ws", &next_ws)])),
+                Err(e) => Some(im_fmt(locale, ["Failed to switch session: {e}", "切换会话失败：{e}", "切換工作階段失敗：{e}", "セッションの切替に失敗しました：{e}", "세션 전환 실패: {e}", "Sitzungswechsel fehlgeschlagen: {e}", "Error al cambiar de sesión: {e}", "Échec du changement de session : {e}", "Не удалось переключить сессию: {e}", "Falha ao alternar sessão: {e}", "فشل تبديل الجلسة: {e}", "Impossibile cambiare sessione: {e}", "सत्र बदलने में विफल: {e}", "Gagal beralih sesi: {e}"], &[("e", &e)])),
             }
         }
         "/history" => {
@@ -2039,13 +2056,13 @@ fn try_handle_im_slash_command_inner(
             let events = read_recent_session_events(store, &cur_sid, 2000);
             let mut items = extract_channel_messages_from_events(&events, &channel.id);
             if items.is_empty() {
-                return Some(im_fmt(locale, ["当前会话（{cur_sid}）暂无消息记录。", "目前工作階段（{cur_sid}）尚無訊息記錄。", "現在のセッション（{cur_sid}）にはまだメッセージがありません。", "현재 세션({cur_sid})에 메시지가 아직 없습니다.", "Noch keine Nachrichten in der aktuellen Sitzung ({cur_sid}).", "Aún no hay mensajes en la sesión actual ({cur_sid}).", "Aucun message dans la session actuelle ({cur_sid}) pour l'instant.", "В текущей сессии ({cur_sid}) пока нет сообщений.", "No messages in current session ({cur_sid}) yet.", "Ainda não há mensagens na sessão atual ({cur_sid}).", "لا توجد رسائل في الجلسة الحالية ({cur_sid}) بعد.", "Ancora nessun messaggio nella sessione corrente ({cur_sid}).", "वर्तमान सत्र ({cur_sid}) में अभी तक कोई संदेश नहीं है।", "Belum ada pesan di sesi saat ini ({cur_sid})."], &[("cur_sid", &cur_sid)]));
+                return Some(im_fmt(locale, ["No messages in current session ({cur_sid}) yet.", "当前会话（{cur_sid}）暂无消息记录。", "目前工作階段（{cur_sid}）尚無訊息記錄。", "現在のセッション（{cur_sid}）にはまだメッセージがありません。", "현재 세션({cur_sid})에 메시지가 아직 없습니다.", "Noch keine Nachrichten in der aktuellen Sitzung ({cur_sid}).", "Aún no hay mensajes en la sesión actual ({cur_sid}).", "Aucun message dans la session actuelle ({cur_sid}) pour l'instant.", "В текущей сессии ({cur_sid}) пока нет сообщений.", "Ainda não há mensagens na sessão atual ({cur_sid}).", "لا توجد رسائل في الجلسة الحالية ({cur_sid}) بعد.", "Ancora nessun messaggio nella sessione corrente ({cur_sid}).", "वर्तमान सत्र ({cur_sid}) में अभी तक कोई संदेश नहीं है।", "Belum ada pesan di sesi saat ini ({cur_sid})."], &[("cur_sid", &cur_sid)]));
             }
             if items.len() > count {
                 items.drain(..items.len() - count);
             }
-            let user_fallback = im_t(locale, ["用户", "用户", "ユーザー", "사용자", "Benutzer", "Usuario", "Utilisateur", "Пользователь", "User", "Usuário", "المستخدم", "Utente", "उपयोगकर्ता", "Pengguna"]);
-            let mut lines = vec![im_fmt(locale, ["会话 {cur_sid} 最近 {n} 条消息：", "工作階段 {cur_sid} 最近 {n} 則訊息：", "{cur_sid} の直近 {n} 件のメッセージ：", "{cur_sid}의 최근 메시지 {n}개:", "Letzte {n} Nachricht(en) in {cur_sid}:", "Último(s) {n} mensaje(s) en {cur_sid}:", "{n} dernier(s) message(s) dans {cur_sid} :", "Последние {n} сообщений в {cur_sid}:", "Last {n} message(s) in {cur_sid}:", "Última(s) {n} mensagem(ns) em {cur_sid}:", "آخر {n} رسالة (رسائل) في {cur_sid}:", "Ultimi {n} messaggi in {cur_sid}:", "{cur_sid} में अंतिम {n} संदेश:", "{n} pesan terakhir di {cur_sid}:"], &[("cur_sid", &cur_sid), ("n", &items.len().to_string())])];
+            let user_fallback = im_t(locale, ["User", "用户", "用户", "ユーザー", "사용자", "Benutzer", "Usuario", "Utilisateur", "Пользователь", "Usuário", "المستخدم", "Utente", "उपयोगकर्ता", "Pengguna"]);
+            let mut lines = vec![im_fmt(locale, ["Last {n} message(s) in {cur_sid}:", "会话 {cur_sid} 最近 {n} 条消息：", "工作階段 {cur_sid} 最近 {n} 則訊息：", "{cur_sid} の直近 {n} 件のメッセージ：", "{cur_sid}의 최근 메시지 {n}개:", "Letzte {n} Nachricht(en) in {cur_sid}:", "Último(s) {n} mensaje(s) en {cur_sid}:", "{n} dernier(s) message(s) dans {cur_sid} :", "Последние {n} сообщений в {cur_sid}:", "Última(s) {n} mensagem(ns) em {cur_sid}:", "آخر {n} رسالة (رسائل) في {cur_sid}:", "Ultimi {n} messaggi in {cur_sid}:", "{cur_sid} में अंतिम {n} संदेश:", "{n} pesan terakhir di {cur_sid}:"], &[("cur_sid", &cur_sid), ("n", &items.len().to_string())])];
             for item in items {
                 let role = if item.direction == "inbound" {
                     if item.sender.is_empty() { user_fallback } else { item.sender.as_str() }
@@ -2061,28 +2078,28 @@ fn try_handle_im_slash_command_inner(
                 let get_u64 = |k: &str| val.get(k).and_then(Value::as_u64).unwrap_or(0).to_string();
                 let (before_msgs, after_msgs, tok_before, tok_after) = (get_u64("before_messages"), get_u64("after_messages"), get_u64("tokens_before"), get_u64("tokens_after"));
                 if val.get("compacted").and_then(Value::as_bool).unwrap_or(false) {
-                    Some(im_fmt(locale, ["已压缩会话 {cur_sid}：{before_msgs} -> {after_msgs} 条消息，{tok_before} -> {tok_after} tokens。", "已壓縮工作階段 {cur_sid}：{before_msgs} -> {after_msgs} 則訊息，{tok_before} -> {tok_after} tokens。", "セッション {cur_sid} を圧縮しました：{before_msgs} -> {after_msgs} 件、{tok_before} -> {tok_after} トークン。", "세션 {cur_sid} 압축 완료: 메시지 {before_msgs} -> {after_msgs}, 토큰 {tok_before} -> {tok_after}.", "Sitzung {cur_sid} komprimiert: {before_msgs} -> {after_msgs} Nachrichten, {tok_before} -> {tok_after} Tokens.", "Sesión {cur_sid} compactada: {before_msgs} -> {after_msgs} mensajes, {tok_before} -> {tok_after} tokens.", "Session {cur_sid} compactée : {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} jetons.", "Сессия {cur_sid} сжата: {before_msgs} -> {after_msgs} сообщений, {tok_before} -> {tok_after} токенов.", "Compacted session {cur_sid}: {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} tokens.", "Sessão {cur_sid} compactada: {before_msgs} -> {after_msgs} mensagens, {tok_before} -> {tok_after} tokens.", "تم ضغط الجلسة {cur_sid}: {before_msgs} -> {after_msgs} رسالة، {tok_before} -> {tok_after} رمزاً.", "Sessione {cur_sid} compattata: {before_msgs} -> {after_msgs} messaggi, {tok_before} -> {tok_after} token.", "सत्र {cur_sid} संकुचित हुआ: {before_msgs} -> {after_msgs} संदेश, {tok_before} -> {tok_after} टोकन।", "Sesi {cur_sid} dipadatkan: {before_msgs} -> {after_msgs} pesan, {tok_before} -> {tok_after} token."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("after_msgs", &after_msgs), ("tok_before", &tok_before), ("tok_after", &tok_after)]))
+                    Some(im_fmt(locale, ["Compacted session {cur_sid}: {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} tokens.", "已压缩会话 {cur_sid}：{before_msgs} -> {after_msgs} 条消息，{tok_before} -> {tok_after} tokens。", "已壓縮工作階段 {cur_sid}：{before_msgs} -> {after_msgs} 則訊息，{tok_before} -> {tok_after} tokens。", "セッション {cur_sid} を圧縮しました：{before_msgs} -> {after_msgs} 件、{tok_before} -> {tok_after} トークン。", "세션 {cur_sid} 압축 완료: 메시지 {before_msgs} -> {after_msgs}, 토큰 {tok_before} -> {tok_after}.", "Sitzung {cur_sid} komprimiert: {before_msgs} -> {after_msgs} Nachrichten, {tok_before} -> {tok_after} Tokens.", "Sesión {cur_sid} compactada: {before_msgs} -> {after_msgs} mensajes, {tok_before} -> {tok_after} tokens.", "Session {cur_sid} compactée : {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} jetons.", "Сессия {cur_sid} сжата: {before_msgs} -> {after_msgs} сообщений, {tok_before} -> {tok_after} токенов.", "Sessão {cur_sid} compactada: {before_msgs} -> {after_msgs} mensagens, {tok_before} -> {tok_after} tokens.", "تم ضغط الجلسة {cur_sid}: {before_msgs} -> {after_msgs} رسالة، {tok_before} -> {tok_after} رمزاً.", "Sessione {cur_sid} compattata: {before_msgs} -> {after_msgs} messaggi, {tok_before} -> {tok_after} token.", "सत्र {cur_sid} संकुचित हुआ: {before_msgs} -> {after_msgs} संदेश, {tok_before} -> {tok_after} टोकन।", "Sesi {cur_sid} dipadatkan: {before_msgs} -> {after_msgs} pesan, {tok_before} -> {tok_after} token."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("after_msgs", &after_msgs), ("tok_before", &tok_before), ("tok_after", &tok_after)]))
                 } else {
-                    Some(im_fmt(locale, ["会话 {cur_sid} 暂无需压缩（{before_msgs} 条消息，{tok_before} tokens）。", "工作階段 {cur_sid} 暫無需壓縮（{before_msgs} 則訊息，{tok_before} tokens）。", "セッション {cur_sid} は圧縮不要です（{before_msgs} 件、{tok_before} トークン）。", "세션 {cur_sid}은(는) 압축이 필요하지 않습니다 ({before_msgs}개 메시지, {tok_before} 토큰).", "Sitzung {cur_sid} muss nicht komprimiert werden ({before_msgs} Nachrichten, {tok_before} Tokens).", "La sesión {cur_sid} no necesitaba compactación ({before_msgs} mensajes, {tok_before} tokens).", "La session {cur_sid} n'a pas besoin d'être compactée ({before_msgs} messages, {tok_before} jetons).", "Сессия {cur_sid} не требует сжатия ({before_msgs} сообщений, {tok_before} токенов).", "Session {cur_sid} did not need compaction ({before_msgs} messages, {tok_before} tokens).", "A sessão {cur_sid} não precisou de compactação ({before_msgs} mensagens, {tok_before} tokens).", "لم تحتاج الجلسة {cur_sid} إلى ضغط ({before_msgs} رسائل، {tok_before} رموز).", "La sessione {cur_sid} non necessitava di compattazione ({before_msgs} messaggi, {tok_before} token).", "सत्र {cur_sid} को कॉम्पैक्शन की आवश्यकता नहीं थी ({before_msgs} संदेश, {tok_before} टोकन)।", "Sesi {cur_sid} tidak memerlukan pemadatan ({before_msgs} pesan, {tok_before} token)."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("tok_before", &tok_before)]))
+                    Some(im_fmt(locale, ["Session {cur_sid} did not need compaction ({before_msgs} messages, {tok_before} tokens).", "会话 {cur_sid} 暂无需压缩（{before_msgs} 条消息，{tok_before} tokens）。", "工作階段 {cur_sid} 暫無需壓縮（{before_msgs} 則訊息，{tok_before} tokens）。", "セッション {cur_sid} は圧縮不要です（{before_msgs} 件、{tok_before} トークン）。", "세션 {cur_sid}은(는) 압축이 필요하지 않습니다 ({before_msgs}개 메시지, {tok_before} 토큰).", "Sitzung {cur_sid} muss nicht komprimiert werden ({before_msgs} Nachrichten, {tok_before} Tokens).", "La sesión {cur_sid} no necesitaba compactación ({before_msgs} mensajes, {tok_before} tokens).", "La session {cur_sid} n'a pas besoin d'être compactée ({before_msgs} messages, {tok_before} jetons).", "Сессия {cur_sid} не требует сжатия ({before_msgs} сообщений, {tok_before} токенов).", "A sessão {cur_sid} não precisou de compactação ({before_msgs} mensagens, {tok_before} tokens).", "لم تحتاج الجلسة {cur_sid} إلى ضغط ({before_msgs} رسائل، {tok_before} رموز).", "La sessione {cur_sid} non necessitava di compattazione ({before_msgs} messaggi, {tok_before} token).", "सत्र {cur_sid} को कॉम्पैक्शन की आवश्यकता नहीं थी ({before_msgs} संदेश, {tok_before} टोकन)।", "Sesi {cur_sid} tidak memerlukan pemadatan ({before_msgs} pesan, {tok_before} token)."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("tok_before", &tok_before)]))
                 }
             }
-            Err(e) => Some(im_fmt(locale, ["压缩会话失败：{e}", "壓縮工作階段失敗：{e}", "セッションの圧縮に失敗しました：{e}", "세션 압축 실패: {e}", "Sitzung konnte nicht komprimiert werden: {e}", "Error al compactar la sesión: {e}", "Échec du compactage de la session : {e}", "Не удалось сжать сессию: {e}", "Failed to compact session: {e}", "Falha ao compactar a sessão: {e}", "فشل ضغط الجلسة: {e}", "Impossibile compattare la sessione: {e}", "सत्र कॉम्पैक्ट करने में विफल: {e}", "Gagal memadatkan sesi: {e}"], &[("e", &e.to_string())])),
+            Err(e) => Some(im_fmt(locale, ["Failed to compact session: {e}", "压缩会话失败：{e}", "壓縮工作階段失敗：{e}", "セッションの圧縮に失敗しました：{e}", "세션 압축 실패: {e}", "Sitzung konnte nicht komprimiert werden: {e}", "Error al compactar la sesión: {e}", "Échec du compactage de la session : {e}", "Не удалось сжать сессию: {e}", "Falha ao compactar a sessão: {e}", "فشل ضغط الجلسة: {e}", "Impossibile compattare la sessione: {e}", "सत्र कॉम्पैक्ट करने में विफल: {e}", "Gagal memadatkan sesi: {e}"], &[("e", &e.to_string())])),
         },
         "/workspace" => {
             if arg.is_empty() {
-                return Some(im_fmt(locale, ["当前工作区：{0}\n用法：/workspace <目录路径>", "目前工作區：{0}\n用法：/workspace <目錄路徑>", "現在のワークスペース：{0}\n使い方：/workspace <ディレクトリパス>", "현재 워크스페이스: {0}\n사용법: /workspace <디렉터리_경로>", "Aktueller Arbeitsbereich: {0}\nVerwendung: /workspace <Verzeichnispfad>", "Espacio de trabajo actual: {0}\nUso: /workspace <ruta_del_directorio>", "Espace de travail actuel : {0}\nUtilisation : /workspace <chemin_du_répertoire>", "Текущая рабочая папка: {0}\nИспользование: /workspace <путь>", "Current workspace: {0}\nUsage: /workspace <directory_path>", "Workspace atual: {0}\nUso: /workspace <directory_path>", "مساحة العمل الحالية: {0}\nالاستخدام: /workspace <directory_path>", "Spazio di lavoro attuale: {0}\nUtilizzo: /workspace <directory_path>", "वर्तमान वर्कस्पेस: {0}\nउपयोग: /workspace <directory_path>", "Workspace saat ini: {0}\nPenggunaan: /workspace <directory_path>"], &[("0", &cur_ws.display().to_string())]));
+                return Some(im_fmt(locale, ["Current workspace: {0}\nUsage: /workspace <directory_path>", "当前工作区：{0}\n用法：/workspace <目录路径>", "目前工作區：{0}\n用法：/workspace <目錄路徑>", "現在のワークスペース：{0}\n使い方：/workspace <ディレクトリパス>", "현재 워크스페이스: {0}\n사용법: /workspace <디렉터리_경로>", "Aktueller Arbeitsbereich: {0}\nVerwendung: /workspace <Verzeichnispfad>", "Espacio de trabajo actual: {0}\nUso: /workspace <ruta_del_directorio>", "Espace de travail actuel : {0}\nUtilisation : /workspace <chemin_du_répertoire>", "Текущая рабочая папка: {0}\nИспользование: /workspace <путь>", "Workspace atual: {0}\nUso: /workspace <directory_path>", "مساحة العمل الحالية: {0}\nالاستخدام: /workspace <directory_path>", "Spazio di lavoro attuale: {0}\nUtilizzo: /workspace <directory_path>", "वर्तमान वर्कस्पेस: {0}\nउपयोग: /workspace <directory_path>", "Workspace saat ini: {0}\nPenggunaan: /workspace <directory_path>"], &[("0", &cur_ws.display().to_string())]));
             }
             let path = cur_ws.join(expand_tilde_path(arg));
             let Some(canon) = nola_tools::canonicalize_clean(&path).ok().filter(|path| path.is_dir()) else {
                 return Some(im_directory_missing(locale, &path));
             };
             match save_binding(cur_sid, Some(canon.to_string_lossy().into_owned()), cur_locale_override, cur_model_override) {
-                Ok(_) => Some(im_fmt(locale, ["已切换工作区至：{0}", "已切換工作區至：{0}", "ワークスペースを切り替えました：{0}", "워크스페이스 전환됨: {0}", "Arbeitsbereich gewechselt zu: {0}", "Espacio de trabajo cambiado a: {0}", "Espace de travail changé pour : {0}", "Рабочая папка изменена на: {0}", "Switched workspace to: {0}", "Workspace alterado para: {0}", "تم تبديل مساحة العمل إلى: {0}", "Area di lavoro cambiata in: {0}", "वर्कस्पेस बदला गया: {0}", "Ruang kerja diubah ke: {0}"], &[("0", &canon.display().to_string())])),
-                Err(e) => Some(im_fmt(locale, ["切换工作区失败：{e}", "切換工作區失敗：{e}", "ワークスペースの切替に失敗しました：{e}", "워크스페이스 전환 실패: {e}", "Arbeitsbereich konnte nicht gewechselt werden: {e}", "Error al cambiar el espacio de trabajo: {e}", "Échec du changement d'espace de travail : {e}", "Не удалось сменить рабочую папку: {e}", "Failed to switch workspace: {e}", "Falha ao alternar workspace: {e}", "فشل تبديل مساحة العمل: {e}", "Impossibile cambiare spazio di lavoro: {e}", "वर्कस्पेस बदलने में विफल: {e}", "Gagal beralih workspace: {e}"], &[("e", &e)])),
+                Ok(_) => Some(im_fmt(locale, ["Switched workspace to: {0}", "已切换工作区至：{0}", "已切換工作區至：{0}", "ワークスペースを切り替えました：{0}", "워크스페이스 전환됨: {0}", "Arbeitsbereich gewechselt zu: {0}", "Espacio de trabajo cambiado a: {0}", "Espace de travail changé pour : {0}", "Рабочая папка изменена на: {0}", "Workspace alterado para: {0}", "تم تبديل مساحة العمل إلى: {0}", "Area di lavoro cambiata in: {0}", "वर्कस्पेस बदला गया: {0}", "Ruang kerja diubah ke: {0}"], &[("0", &canon.display().to_string())])),
+                Err(e) => Some(im_fmt(locale, ["Failed to switch workspace: {e}", "切换工作区失败：{e}", "切換工作區失敗：{e}", "ワークスペースの切替に失敗しました：{e}", "워크스페이스 전환 실패: {e}", "Arbeitsbereich konnte nicht gewechselt werden: {e}", "Error al cambiar el espacio de trabajo: {e}", "Échec du changement d'espace de travail : {e}", "Не удалось сменить рабочую папку: {e}", "Falha ao alternar workspace: {e}", "فشل تبديل مساحة العمل: {e}", "Impossibile cambiare spazio di lavoro: {e}", "वर्कस्पेस बदलने में विफल: {e}", "Gagal beralih workspace: {e}"], &[("e", &e)])),
             }
         }
         _ => {
-            let lists = crate::command_lists::Lists { language: im_text_column(locale), rows: 25, detail: 80 };
+            let lists = crate::command_lists::Lists { language: text_column(locale), rows: 25, detail: 80 };
             let shown = nola_store::conversation_access::bot_capabilities(store, &cur_sid).and_then(|limits| {
                 let home = user_home_dir();
                 let suite = || Arc::new(crate::ModulesSuite::new(store.clone(), cur_ws.clone(), home.clone()));
@@ -2094,7 +2111,7 @@ fn try_handle_im_slash_command_inner(
                     _ => Ok(lists.tools(&suite().tool_registry().search_specs(arg))),
                 }
             });
-            Some(shown.unwrap_or_else(|_| im_t(locale, ["无法读取数据，请重试。", "無法讀取資料，請重試。", "データを読み込めません。もう一度お試しください。", "데이터를 읽을 수 없습니다. 다시 시도하세요.", "Daten konnten nicht gelesen werden. Versuche es erneut.", "No se pudieron leer los datos. Inténtalo de nuevo.", "Impossible de lire les données. Réessayez.", "Не удалось прочитать данные. Повторите попытку.", "Could not read the data. Try again.", "Não foi possível ler os dados. Tente novamente.", "تعذرت قراءة البيانات. حاول مرة أخرى.", "Impossibile leggere i dati. Riprova.", "डेटा पढ़ा नहीं जा सका। फिर से प्रयास करें।", "Tidak dapat membaca data. Coba lagi."]).to_owned()))
+            Some(shown.unwrap_or_else(|_| im_t(locale, ["Could not read the data. Try again.", "无法读取数据，请重试。", "無法讀取資料，請重試。", "データを読み込めません。もう一度お試しください。", "데이터를 읽을 수 없습니다. 다시 시도하세요.", "Daten konnten nicht gelesen werden. Versuche es erneut.", "No se pudieron leer los datos. Inténtalo de nuevo.", "Impossible de lire les données. Réessayez.", "Не удалось прочитать данные. Повторите попытку.", "Não foi possível ler os dados. Tente novamente.", "تعذرت قراءة البيانات. حاول مرة أخرى.", "Impossibile leggere i dati. Riprova.", "डेटा पढ़ा नहीं जा सका। फिर से प्रयास करें।", "Tidak dapat membaca data. Coba lagi."]).to_owned()))
         }
     }
 }
@@ -2127,53 +2144,37 @@ pub fn build_video_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
         bytes_base64: BASE64.encode(bytes),
         sha256,
         raw_bytes_len: bytes.len(),
+        document: None,
     })
 }
 
-fn claim_im_inbound_message(store: &Store, channel_id: &str, msg_key: &str) -> bool {
-    if msg_key.is_empty() {
-        return true;
-    }
-    let kv_key = format!("{IM_SEEN_MSGS_KV_PREFIX}{channel_id}");
-    store
-        .with_write_tx(|tx| {
-            let mut seen: Vec<String> = tx
-                .get_kv(&kv_key)?
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            if seen.iter().any(|existing| existing == msg_key) {
-                return Ok(false);
-            }
-            seen.push(msg_key.to_string());
-            if seen.len() > MAX_IM_SEEN_MSGS {
-                let drop_count = seen.len() - MAX_IM_SEEN_MSGS;
-                seen.drain(0..drop_count);
-            }
-            tx.set_kv(&kv_key, &json!(seen))?;
-            Ok(true)
-        })
-        .unwrap_or(true)
+fn seen_im_messages(value: Option<Value>) -> Result<Vec<String>, StoreError> {
+    Ok(value.map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 
-fn claim_telegram_update_id(store: &Store, channel_id: &str, update_id: i64) -> bool {
-    let offset_key = format!("telegram_offset:{channel_id}");
-    store
-        .with_write_tx(|tx| {
-            let cur_offset = tx
-                .get_kv(&offset_key)?
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            if update_id < cur_offset {
-                return Ok(false);
-            }
-            tx.set_kv(&offset_key, &json!(update_id.saturating_add(1)))?;
-            Ok(true)
-        })
-        .unwrap_or(true)
+/// Deduplication and access (including pairing) commit together. A duplicate
+/// must not generate another pairing request or replace a newer reply token.
+fn admit_im_message(
+    tx: &StoreTx<'_>, channel_id: &str, sender: &str, key: Option<&str>,
+) -> Result<Option<ImAccessDecision>, StoreError> {
+    if let Some(key) = key {
+        let slot = format!("{IM_SEEN_MSGS_KV_PREFIX}{channel_id}");
+        let mut seen = seen_im_messages(tx.get_kv(&slot)?)?;
+        if seen.iter().any(|existing| existing == key) { return Ok(None); }
+        seen.push(key.to_owned());
+        seen.drain(..seen.len().saturating_sub(MAX_IM_SEEN_MSGS));
+        tx.set_kv(&slot, &json!(seen))?;
+    }
+    sender_access(tx, channel_id, sender).map(Some)
+}
+
+fn telegram_offset(value: Option<Value>) -> Result<i64, StoreError> {
+    Ok(value.map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 
 fn im_session_conflict_text(locale: &str) -> &'static str {
     im_t(locale, [
+        "This conversation was just updated elsewhere. Please send your message again.",
         "该对话刚刚在另一处更新，请重新发送你的消息。",
         "該對話剛剛在另一處更新，請重新傳送你的訊息。",
         "この会話は別の場所で更新されたばかりです。もう一度メッセージを送信してください。",
@@ -2182,7 +2183,6 @@ fn im_session_conflict_text(locale: &str) -> &'static str {
         "Esta conversación se acaba de actualizar en otro lugar. Por favor, vuelve a enviar tu mensaje.",
         "Cette conversation vient d'être mise à jour ailleurs. Veuillez renvoyer votre message.",
         "Этот чат только что обновился в другом месте. Пожалуйста, отправьте сообщение ещё раз.",
-        "This conversation was just updated elsewhere. Please send your message again.",
         "Esta conversa acabou de ser atualizada em outro lugar. Envie sua mensagem novamente.",
         "تم تحديث هذه المحادثة للتو في مكان آخر. يرجى إرسال رسالتك مجدداً.",
         "Questa conversazione è stata appena aggiornata altrove. Invia di nuovo il tuo messaggio.",
@@ -2191,25 +2191,53 @@ fn im_session_conflict_text(locale: &str) -> &'static str {
     ])
 }
 
-fn format_im_turn_error_reply(
-    store: &Store,
-    channel: &MessagingChannel,
-    thread_id: &str,
-    err: &str,
-) -> String {
-    eprintln!("[nola-im] turn error ({} / {}): {err}", channel.id, thread_id);
-    if err.contains("concurrent session update conflict")
-        || err.contains("advanced past expected revision")
-    {
-        let binding = load_im_thread_binding(store, &channel.id, thread_id);
-        return im_session_conflict_text(resolve_im_locale(binding.as_ref(), &channel.kind))
-            .to_string();
+fn im_turn_failed_text(locale: &str) -> &'static str {
+    im_t(locale, [
+        "I couldn't finish this reply. Check the model and connection settings in Nola, then try again.",
+        "这次回复未完成。请在 Nola 中检查模型和连接设置后重试。",
+        "這次回覆未完成。請在 Nola 中檢查模型和連線設定後重試。",
+        "回答を完了できませんでした。Nola のモデルと接続設定を確認して、もう一度お試しください。",
+        "답변을 완료하지 못했습니다. Nola에서 모델과 연결 설정을 확인한 후 다시 시도하세요.",
+        "Die Antwort konnte nicht abgeschlossen werden. Prüfe die Modell- und Verbindungseinstellungen in Nola und versuche es erneut.",
+        "No se pudo completar la respuesta. Revisa la configuración del modelo y de la conexión en Nola y vuelve a intentarlo.",
+        "La réponse est incomplète. Vérifiez les paramètres du modèle et de connexion dans Nola, puis réessayez.",
+        "Не удалось завершить ответ. Проверьте настройки модели и подключения в Nola и повторите попытку.",
+        "Não foi possível concluir a resposta. Confira as configurações do modelo e da conexão no Nola e tente novamente.",
+        "تعذّر إكمال الرد. تحقّق من إعدادات النموذج والاتصال في Nola ثم أعد المحاولة.",
+        "Non è stato possibile completare la risposta. Controlla le impostazioni del modello e della connessione in Nola e riprova.",
+        "जवाब पूरा नहीं हो सका। Nola में मॉडल और कनेक्शन की सेटिंग जाँचें और फिर से कोशिश करें।",
+        "Jawaban tidak dapat diselesaikan. Periksa pengaturan model dan koneksi di Nola, lalu coba lagi.",
+    ])
+}
+
+impl ImTurnOutput {
+    // A provider error may include request data or credentials. Only send
+    // messages from the local catalog to a remote chat.
+    fn for_delivery(store: &Store, channel: &MessagingChannel, thread: &str, result: Result<Self, String>) -> Self {
+        result.unwrap_or_else(|err| {
+            let binding = load_im_thread_binding(store, &channel.id, thread);
+            let locale = resolve_im_locale(binding.as_ref(), &channel.kind);
+            let text = if err.contains("concurrent session update conflict") || err.contains("advanced past expected revision") {
+                im_session_conflict_text(locale)
+            } else {
+                im_turn_failed_text(locale)
+            };
+            Self { text: text.into(), ..Self::default() }
+        })
     }
-    format!("Error: {err}")
+
+    fn send_media(&self, mut send: impl FnMut(&ImOutboundImage) -> Result<(), String>) -> Result<(), String> {
+        // Try every attachment even if an earlier upload failed.
+        let mut failed = false;
+        for file in self.outbound_images.iter().chain(&self.outbound_videos) {
+            failed |= send(file).is_err();
+        }
+        if failed { Err("media delivery failed".into()) } else { Ok(()) }
+    }
 }
 
 fn im_image_download_failed_text(locale: &str) -> &'static str {
-    im_t(locale, ["未能下载或解析这张图片（文件无效、过大或下载失败），请重新发送。", "未能下載或解析這張圖片（檔案無效、過大或下載失敗），請重新傳送。", "画像をダウンロードまたは解析できませんでした（無効な形式・サイズ超過・取得失敗）。もう一度送信してください。", "이미지를 다운로드하거나 해석하지 못했습니다(형식 오류, 크기 초과 또는 다운로드 실패). 다시 보내주세요.", "Das Bild konnte nicht heruntergeladen oder verarbeitet werden (ungültiges Format, zu groß oder Download fehlgeschlagen). Bitte erneut senden.", "No se pudo descargar o procesar la imagen (formato no válido, demasiado grande o error de descarga). Por favor, envíala de nuevo.", "Impossible de télécharger ou d'analyser cette image (format invalide, fichier trop volumineux ou échec du téléchargement). Veuillez la renvoyer.", "Не удалось загрузить или распознать изображение (неверный формат, слишком большой размер или ошибка загрузки). Пожалуйста, отправьте его снова.", "Could not download or decode the image (invalid format, too large, or download failed). Please send it again.", "Não foi possível baixar ou decodificar a imagem (formato inválido, muito grande ou falha no download). Envie novamente.", "تعذر تنزيل الصورة أو فك ترميزها (تنسيق غير صالح، أو حجم كبير جداً، أو فشل التنزيل). يرجى إرسالها مجدداً.", "Impossibile scaricare o decodificare l'immagine (formato non valido, troppo grande o download non riuscito). Inviala di nuovo.", "छवि डाउनलोड या डिकोड नहीं हो सकी (अमान्य फ़ॉर्मेट, बहुत बड़ी, या डाउनलोड विफल)। कृपया इसे फिर से भेजें।", "Tidak dapat mengunduh atau mendekode gambar (format tidak valid, terlalu besar, atau unduhan gagal). Silakan kirim lagi."])
+    im_t(locale, ["Could not download or decode the image (invalid format, too large, or download failed). Please send it again.", "未能下载或解析这张图片（文件无效、过大或下载失败），请重新发送。", "未能下載或解析這張圖片（檔案無效、過大或下載失敗），請重新傳送。", "画像をダウンロードまたは解析できませんでした（無効な形式・サイズ超過・取得失敗）。もう一度送信してください。", "이미지를 다운로드하거나 해석하지 못했습니다(형식 오류, 크기 초과 또는 다운로드 실패). 다시 보내주세요.", "Das Bild konnte nicht heruntergeladen oder verarbeitet werden (ungültiges Format, zu groß oder Download fehlgeschlagen). Bitte erneut senden.", "No se pudo descargar o procesar la imagen (formato no válido, demasiado grande o error de descarga). Por favor, envíala de nuevo.", "Impossible de télécharger ou d'analyser cette image (format invalide, fichier trop volumineux ou échec du téléchargement). Veuillez la renvoyer.", "Не удалось загрузить или распознать изображение (неверный формат, слишком большой размер или ошибка загрузки). Пожалуйста, отправьте его снова.", "Não foi possível baixar ou decodificar a imagem (formato inválido, muito grande ou falha no download). Envie novamente.", "تعذر تنزيل الصورة أو فك ترميزها (تنسيق غير صالح، أو حجم كبير جداً، أو فشل التنزيل). يرجى إرسالها مجدداً.", "Impossibile scaricare o decodificare l'immagine (formato non valido, troppo grande o download non riuscito). Inviala di nuovo.", "छवि डाउनलोड या डिकोड नहीं हो सकी (अमान्य फ़ॉर्मेट, बहुत बड़ी, या डाउनलोड विफल)। कृपया इसे फिर से भेजें।", "Tidak dapat mengunduh atau mendekode gambar (format tidak valid, terlalu besar, atau unduhan gagal). Silakan kirim lagi."])
 }
 
 pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<MediaAttachment> {
@@ -2224,6 +2252,7 @@ pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
         bytes_base64: BASE64.encode(bytes),
         sha256,
         raw_bytes_len: bytes.len(),
+        document: None,
     })
 }
 
@@ -2244,12 +2273,11 @@ impl OutboundMedia {
     fn add(&mut self, candidate: &Path) -> Option<()> {
         let path = std::fs::canonicalize(candidate).ok()?;
         if !self.allowed_roots.iter().any(|root| path.starts_with(root)) || !self.seen.insert(path.clone()) { return None; }
-        let mut file = std::fs::File::open(&path).ok()?;
-        let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() > 0)?;
+        let (meta, mut file) = nola_tools::file_pipeline::open_regular_file_bounded(&path, MAX_OUTBOUND_VIDEO_BYTES as u64).ok()?;
         let mut head = Vec::new();
         Read::by_ref(&mut file).take(64).read_to_end(&mut head).ok()?;
         let image = nola_types::media::image_mime(&head);
-        let mime_type = image.or_else(|| sniff_video_mime(&head, &path.to_string_lossy()))?;
+        let mime_type = image.or_else(|| nola_types::media::video_mime(&head))?;
         let (list, most, largest) = if image.is_some() {
             (&mut self.images, MAX_OUTBOUND_IMAGES_PER_TURN, MAX_INBOUND_IMAGE_BYTES)
         } else {
@@ -2257,7 +2285,9 @@ impl OutboundMedia {
         };
         if list.len() >= most || meta.len() > largest as u64 { return None; }
         let mut bytes = head;
-        file.read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > meta.len() { return None; }
+        file.take(meta.len() + 1 - bytes.len() as u64).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 != meta.len() { return None; }
         list.push(ImOutboundImage {
             filename: path.file_name()?.to_string_lossy().into_owned(),
             mime_type: mime_type.into(),
@@ -2296,40 +2326,35 @@ fn collect_outbound_media(
         };
         if let Some(path) = path { out.add(&path); }
     }
-    let OutboundMedia { mut seen, images: mut out_images, videos: out_videos, .. } = out;
-
-    // Forward in-memory tool screenshots (e.g. `browser(screenshot)`, `computer(screenshot)`)
-    // by materializing them into `<workspace>/.nola/artifacts/screenshots/`.
-    if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN && !tool_media.is_empty() {
-        let shot_dir = effective_workspace.join(".nola").join("artifacts").join("screenshots");
-        let _ = std::fs::create_dir_all(&shot_dir);
-        for (idx, att) in tool_media.iter().enumerate() {
-            if out_images.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
-            if !att.mime_type.to_ascii_lowercase().starts_with("image/") { continue; }
-            if out_images.iter().any(|existing| existing.sha256 == att.sha256) { continue; }
-            let Ok(bytes) = BASE64.decode(att.bytes_base64.trim()) else { continue };
-            if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
-            let Some(mime) = nola_types::media::image_mime(&bytes) else { continue };
-            let ext = nola_types::media::extension(mime).unwrap_or("png");
-            let target = shot_dir.join(format!("shot-{}-{idx}.{ext}", &att.sha256[..att.sha256.len().min(12)]));
-            if std::fs::write(&target, &bytes).is_ok() {
-                if let Ok(canon) = std::fs::canonicalize(&target) {
-                    if seen.insert(canon.clone()) {
-                        let uri = Url::from_file_path(&canon).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{}", canon.display()));
-                        out_images.push(ImOutboundImage {
-                            path: canon,
-                            filename: if att.filename.trim().is_empty() { format!("screenshot.{ext}") } else { att.filename.clone() },
-                            mime_type: mime.to_string(),
-                            bytes_len: bytes.len(),
-                            sha256: att.sha256.clone(),
-                            uri,
-                        });
-                    }
-                }
+    // Materialize screenshots privately and atomically, with names derived
+    // from their actual bytes. Never follow an artifact directory outside the workspace.
+    if out.images.len() < MAX_OUTBOUND_IMAGES_PER_TURN && !tool_media.is_empty() {
+        let dir = effective_workspace.join(".nola/artifacts/screenshots");
+        let within = || nola_tools::file_pipeline::path_within_workspace(effective_workspace, &dir);
+        if within() && std::fs::create_dir_all(&dir).is_ok() && within() {
+            for att in tool_media {
+                if out.images.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
+                let raw = att.bytes_base64.trim();
+                if !att.mime_type.starts_with("image/") || raw.len() > MAX_INBOUND_IMAGE_BYTES.div_ceil(3) * 4 { continue; }
+                let Ok(bytes) = BASE64.decode(raw) else { continue };
+                if bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
+                let Some(mime) = nola_types::media::image_mime(&bytes) else { continue };
+                let sha256 = hex::encode(Sha256::digest(&bytes));
+                if out.images.iter().any(|item| item.sha256 == sha256) { continue; }
+                let ext = nola_types::media::extension(mime).unwrap_or("png");
+                let target = dir.join(format!("shot-{sha256}.{ext}"));
+                if nola_store::atomic_write_restricted(&target, &bytes).is_err() { continue; }
+                let Ok(path) = std::fs::canonicalize(&target) else { continue };
+                if !within() || !out.seen.insert(path.clone()) { continue; }
+                out.images.push(ImOutboundImage {
+                    uri: Url::from_file_path(&path).map_or_else(|_| format!("file://{}", path.display()), |url| url.to_string()),
+                    path, mime_type: mime.to_owned(), bytes_len: bytes.len(), sha256,
+                    filename: if att.filename.trim().is_empty() { format!("screenshot.{ext}") } else { att.filename.clone() },
+                });
             }
         }
     }
-    (out_images, out_videos)
+    (out.images, out.videos)
 }
 
 /// Shared AgentEngine turn executor for native IM gateways with streaming callback support.
@@ -2472,11 +2497,11 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
 ) -> Result<ImTurnOutput, String> {
     if media.is_empty() {
         if let Some(cmd_reply) = try_handle_im_slash_command(store, channel, thread_id, workspace_root, &route, text) {
-            return Ok(ImTurnOutput { text: cmd_reply, outbound_images: Vec::new(), outbound_videos: Vec::new() });
+            return Ok(ImTurnOutput { text: cmd_reply, ..ImTurnOutput::default() });
         }
     }
     let effective_text = if text.trim().is_empty() && !media.is_empty() {
-        "Please analyze the attached image."
+        "Please analyze the attached media."
     } else {
         text
     };
@@ -2523,7 +2548,7 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
     } else if !accumulated.trim().is_empty() {
         accumulated
     } else {
-        "(empty response)".to_string()
+        im_turn_failed_text(resolve_im_locale(thread.binding.as_ref(), &channel.kind)).to_string()
     };
 
     let (outbound_images, outbound_videos) = collect_outbound_media(
@@ -2584,9 +2609,9 @@ fn telegram_put_text(
             .map_err(|e| (0, format!("telegram {method} failed: {}", e.without_url())))?;
         let status = resp.status();
         let answer: Value = resp.json().unwrap_or_default();
-        if status.is_success() && answer["ok"] != false { return Ok(answer); }
+        if status.is_success() && answer["ok"] == true { return Ok(answer); }
         let reason = answer["description"].as_str().unwrap_or_default();
-        if reason.contains("message is not modified") { return Ok(answer); }
+        if method == "editMessageText" && status.as_u16() == 400 && reason.contains("message is not modified") { return Ok(answer); }
         Err((status.as_u16(), format!("telegram {method} HTTP {status}: {reason}")))
     };
     match put(&crate::messaging_format::markdown_to_telegram_html(text), true) {
@@ -2617,106 +2642,38 @@ fn telegram_edit_message(
     telegram_put_text(client, api_base, bot_token, "editMessageText", json!({ "chat_id": chat_id, "message_id": message_id }), text).map(drop)
 }
 
-fn telegram_send_video(
-    client: &reqwest::blocking::Client,
-    api_base: &str,
-    bot_token: &str,
-    chat_id: &str,
-    vid: &ImOutboundVideo,
-    caption: Option<&str>,
+fn telegram_send_media(
+    client: &reqwest::blocking::Client, api_base: &str, bot_token: &str, chat_id: &str, media: &ImOutboundImage,
 ) -> Result<(), String> {
-    let bytes = std::fs::read(&vid.path)
-        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
-    let mut fields: Vec<(&str, &str)> = vec![("chat_id", chat_id), ("supports_streaming", "true")];
-    let short_caption: String;
-    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
-        short_caption = cap.chars().take(1000).collect();
-        fields.push(("caption", &short_caption));
-    }
-    let (content_type, body) = build_multipart_form_data(&fields, "video", &vid.filename, &vid.mime_type, &bytes);
-    let resp = client
-        .post(telegram_api_url(api_base, bot_token, "sendVideo"))
-        .header("Content-Type", content_type)
-        .body(body)
-        .send()
-        .map_err(|e| format!("telegram sendVideo failed: {e}"))?;
+    let bytes = media.verified_bytes()?;
+    let mut fields = vec![("chat_id", chat_id)];
+    let (method, field) = if media.mime_type.starts_with("video/") {
+        fields.push(("supports_streaming", "true"));
+        ("sendVideo", "video")
+    } else { ("sendPhoto", "photo") };
+    let (kind, body) = build_multipart_form_data(&fields, field, &media.filename, &media.mime_type, &bytes);
+    let resp = client.post(telegram_api_url(api_base, bot_token, method))
+        .header("Content-Type", kind).body(body).send().map_err(|e| e.without_url().to_string())?;
     let status = resp.status();
-    let resp_body: Value = resp.json().unwrap_or_default();
-    if !status.is_success() || resp_body.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(format!("telegram sendVideo HTTP {status}"));
+    if !status.is_success() || resp.json::<Value>().ok().and_then(|v| v["ok"].as_bool()) != Some(true) {
+        return Err(format!("telegram {method} HTTP {status}"));
     }
     Ok(())
 }
 
-fn telegram_download_video(
-    client: &reqwest::blocking::Client,
-    api_base: &str,
-    bot_token: &str,
-    file_id: &str,
+fn telegram_download_media(
+    client: &reqwest::blocking::Client, api_base: &str, bot_token: &str, file_id: &str, video: bool,
 ) -> Option<MediaAttachment> {
     let info_url = format!("{}?file_id={}", telegram_api_url(api_base, bot_token, "getFile"), url_encode(file_id));
-    let info_resp = client.get(&info_url).send().ok()?;
-    if !info_resp.status().is_success() { return None; }
-    let info_json: Value = info_resp.json().ok()?;
-    let file_path = info_json.pointer("/result/file_path")?.as_str()?;
-    if !is_safe_telegram_file_path(file_path) { return None; }
-    let file_url = format!("{}/file/bot{bot_token}/{file_path}", api_base.trim_end_matches('/'));
-    let mut file_resp = client.get(&file_url).send().ok()?;
-    let bytes = read_bounded_bytes(&mut file_resp, MAX_INBOUND_VIDEO_BYTES)?;
-    build_video_media_attachment(&bytes, file_path.rsplit('/').next().unwrap_or("telegram-video.mp4"))
-}
-
-fn telegram_send_photo(
-    client: &reqwest::blocking::Client,
-    api_base: &str,
-    bot_token: &str,
-    chat_id: &str,
-    img: &ImOutboundImage,
-    caption: Option<&str>,
-) -> Result<(), String> {
-    let bytes = std::fs::read(&img.path)
-        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
-    let mut fields: Vec<(&str, &str)> = vec![("chat_id", chat_id)];
-    let short_caption: String;
-    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
-        short_caption = cap.chars().take(1000).collect();
-        fields.push(("caption", &short_caption));
-    }
-    let (content_type, body) = build_multipart_form_data(&fields, "photo", &img.filename, &img.mime_type, &bytes);
-    let resp = client
-        .post(telegram_api_url(api_base, bot_token, "sendPhoto"))
-        .header("Content-Type", content_type)
-        .body(body)
-        .send()
-        .map_err(|e| format!("telegram sendPhoto failed: {e}"))?;
-    let status = resp.status();
-    let resp_body: Value = resp.json().unwrap_or_default();
-    if !status.is_success() || resp_body.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(format!("telegram sendPhoto HTTP {status}"));
-    }
-    Ok(())
-}
-
-fn telegram_download_image(
-    client: &reqwest::blocking::Client,
-    api_base: &str,
-    bot_token: &str,
-    file_id: &str,
-) -> Option<MediaAttachment> {
-    let info_url = format!("{}?file_id={}", telegram_api_url(api_base, bot_token, "getFile"), url_encode(file_id));
-    let info_resp = client.get(&info_url).send().ok()?;
-    if !info_resp.status().is_success() {
-        return None;
-    }
-    let info_json: Value = info_resp.json().ok()?;
-    let file_path = info_json.pointer("/result/file_path")?.as_str()?;
-    if !is_safe_telegram_file_path(file_path) {
-        return None;
-    }
-    let file_url = format!("{}/file/bot{bot_token}/{file_path}", api_base.trim_end_matches('/'));
-    let mut file_resp = client.get(&file_url).send().ok()?;
-    let bytes = read_bounded_bytes(&mut file_resp, MAX_INBOUND_IMAGE_BYTES)?;
-    build_image_media_attachment(&bytes, file_path.rsplit('/').next().unwrap_or("telegram-image.jpg"))
+    let info: Value = client.get(&info_url).send().ok()?.error_for_status().ok()?.json().ok()?;
+    let path = info.pointer("/result/file_path")?.as_str()?;
+    if !is_safe_telegram_file_path(path) { return None; }
+    let file_url = format!("{}/file/bot{bot_token}/{path}", api_base.trim_end_matches('/'));
+    let mut resp = client.get(&file_url).send().ok()?;
+    let limit = if video { MAX_INBOUND_VIDEO_BYTES } else { MAX_INBOUND_IMAGE_BYTES };
+    let bytes = read_bounded_bytes(&mut resp, limit)?;
+    let name = path.rsplit('/').next()?;
+    if video { build_video_media_attachment(&bytes, name) } else { build_image_media_attachment(&bytes, name) }
 }
 
 /// Run a single Telegram `getUpdates` long-poll cycle for one channel.
@@ -2747,25 +2704,21 @@ fn poll_telegram_long_once_with_vault(
     let cfg = load_im_channel_config(store, &channel.id);
     let api_base = cfg.telegram_api_base.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_TELEGRAM_API_BASE);
     let offset_key = format!("telegram_offset:{}", channel.id);
-    let next_offset = store.get_kv(&offset_key).ok().flatten().and_then(|v| v.as_i64()).unwrap_or(0);
+    let next_offset = store.get_kv(&offset_key).and_then(telegram_offset).map_err(|e| e.to_string())?;
     let client = im_http_client(Duration::from_secs(long_poll_timeout_secs + 10))?;
 
     let poll_url = format!("{}?offset={next_offset}&timeout={long_poll_timeout_secs}&limit=10", telegram_api_url(api_base, bot_token, "getUpdates"));
-    let resp = client.get(&poll_url).send().map_err(|e| format!("telegram getUpdates failed: {e}"))?;
+    let resp = client.get(&poll_url).send().map_err(|e| format!("telegram getUpdates failed: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("telegram getUpdates HTTP {}", resp.status()));
     }
-    let body: Value = resp.json().map_err(|e| e.to_string())?;
-    let updates = body.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
+    let body: Value = resp.json().map_err(|e| e.without_url().to_string())?;
+    if body["ok"] != true { return Err("telegram getUpdates refused".into()); }
+    let updates = body["result"].as_array().ok_or("invalid telegram getUpdates result")?;
 
     let mut processed = 0usize;
     for upd in updates {
-        let uid = upd.get("update_id").and_then(Value::as_i64);
-        if let Some(id) = uid {
-            if !claim_telegram_update_id(store, &channel.id, id) {
-                continue;
-            }
-        }
+        let Some(uid) = upd.get("update_id").and_then(Value::as_i64) else { continue };
         let text = first_str(&upd, &["/message/text", "/message/caption", "/text"]).unwrap_or("");
         let photo_file_id = upd
             .pointer("/message/photo")
@@ -2797,24 +2750,25 @@ fn poll_telegram_long_once_with_vault(
             .or_else(|| upd.pointer("/message/from/username").and_then(Value::as_str).map(ToString::to_string))
             .unwrap_or_else(|| chat_id.clone());
 
-        if (text.is_empty() && photo_file_id.is_none() && video_file_id.is_none()) || chat_id.is_empty() {
-            continue;
-        }
-        if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
+        let actionable = !chat_id.is_empty() && (!text.is_empty() || photo_file_id.is_some() || video_file_id.is_some());
+        // Advance past ignored updates too, but never past a failed access check.
+        let Some(access) = store.with_write_tx(|tx| {
+            if uid < telegram_offset(tx.get_kv(&offset_key)?)? { return Ok(None); }
+            let access = actionable.then(|| sender_access(tx, &channel.id, &sender_id)).transpose()?;
+            tx.set_kv(&offset_key, &json!(uid.saturating_add(1)))?;
+            Ok(access)
+        }).map_err(|e| e.to_string())? else { continue };
+        if let ImAccessDecision::PairingRequired { code } = access {
             let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
-            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, &notice);
+            telegram_send_message(&client, api_base, bot_token, &chat_id, &notice)?;
             processed += 1;
             continue;
         }
 
-        let mut media: Vec<_> = photo_file_id.and_then(|fid| telegram_download_image(&client, api_base, bot_token, fid)).into_iter().collect();
-        if let Some(vid_id) = video_file_id {
-            if let Some(att) = telegram_download_video(&client, api_base, bot_token, vid_id) {
-                media.push(att);
-            }
-        }
+        let media: Vec<_> = [(photo_file_id, false), (video_file_id, true)].into_iter()
+            .filter_map(|(id, video)| telegram_download_media(&client, api_base, bot_token, id?, video)).collect();
         if (photo_file_id.is_some() || video_file_id.is_some()) && media.is_empty() && text.is_empty() {
-            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, image_download_failed_notice(store, channel, &chat_id));
+            telegram_send_message(&client, api_base, bot_token, &chat_id, image_download_failed_notice(store, channel, &chat_id))?;
             processed += 1;
             continue;
         }
@@ -2835,31 +2789,16 @@ fn poll_telegram_long_once_with_vault(
                 }
             },
         );
-        let (final_text, outbound_images, outbound_videos) = match reply_res {
-            Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-            Err(err) => (format_im_turn_error_reply(store, channel, &chat_id, &err), Vec::new(), Vec::new()),
-        };
-        for (idx, chunk) in crate::messaging_format::split_markdown_chunks(&final_text, 3800).iter().enumerate() {
-            if idx == 0 {
-                if let Some(mid) = placeholder_id {
-                    if *chunk != last_sent_text && telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, chunk).is_err() {
-                        let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
-                    }
+        let reply = ImTurnOutput::for_delivery(store, channel, &chat_id, reply_res);
+        for (idx, chunk) in crate::messaging_format::split_markdown_chunks(&reply.text, 3800).iter().enumerate() {
+            if let Some(mid) = placeholder_id.filter(|_| idx == 0) {
+                if *chunk == last_sent_text || telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, chunk).is_ok() {
                     continue;
                 }
             }
-            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
+            telegram_send_message(&client, api_base, bot_token, &chat_id, chunk)?;
         }
-        for img in &outbound_images {
-            if let Err(err) = telegram_send_photo(&client, api_base, bot_token, &chat_id, img, None) {
-                eprintln!("[nola-im] telegram sendPhoto failed ({}): {err}", img.filename);
-            }
-        }
-        for vid in &outbound_videos {
-            if let Err(err) = telegram_send_video(&client, api_base, bot_token, &chat_id, vid, None) {
-                eprintln!("[nola-im] telegram sendVideo failed ({}): {err}", vid.filename);
-            }
-        }
+        reply.send_media(|file| telegram_send_media(&client, api_base, bot_token, &chat_id, file))?;
         processed += 1;
     }
 
@@ -3256,6 +3195,18 @@ fn feishu_tenant_token_cache() -> &'static Mutex<HashMap<String, (String, Instan
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn feishu_request(request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
+    let mut response = request.send().map_err(|e| e.without_url().to_string())?;
+    let bytes = read_bounded_bytes(&mut response, 256 * 1024)
+        .ok_or_else(|| format!("invalid Feishu response (HTTP {})", response.status()))?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid Feishu response")?;
+    match body["code"].as_i64() {
+        Some(0) => Ok(body),
+        Some(code) => Err(format!("Feishu request refused ({code})")),
+        None => Err("Feishu response missing code".into()),
+    }
+}
+
 fn feishu_fetch_tenant_token_with_expiry(
     client: &reqwest::blocking::Client,
     domain: &str,
@@ -3263,21 +3214,9 @@ fn feishu_fetch_tenant_token_with_expiry(
     app_secret: &str,
 ) -> Result<(String, u64), String> {
     let url = format!("{}/open-apis/auth/v3/tenant_access_token/internal", domain.trim_end_matches('/'));
-    let resp = client
-        .post(&url)
-        .json(&json!({ "app_id": app_id, "app_secret": app_secret }))
-        .send()
-        .map_err(|e| format!("feishu tenant token request failed: {e}"))?;
-    let body: Value = resp.json().map_err(|e| e.to_string())?;
-    if body.get("code").and_then(Value::as_i64).unwrap_or(-1) != 0 {
-        return Err(format!("feishu tenant token error: {body}"));
-    }
-    let token = body
-        .get("tenant_access_token")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .ok_or("feishu response missing tenant_access_token")?;
-    Ok((token, body.get("expire").and_then(Value::as_u64).unwrap_or(7200)))
+    let body = feishu_request(client.post(url).json(&json!({ "app_id": app_id, "app_secret": app_secret })))?;
+    let token = body["tenant_access_token"].as_str().filter(|s| !s.is_empty()).ok_or("feishu response missing tenant_access_token")?;
+    Ok((token.to_owned(), body["expire"].as_u64().unwrap_or(7200)))
 }
 
 fn feishu_get_cached_tenant_token(
@@ -3312,16 +3251,9 @@ fn feishu_send_im_message(
     content: Value,
 ) -> Result<(), String> {
     let url = format!("{}/open-apis/im/v1/messages?receive_id_type=chat_id", domain.trim_end_matches('/'));
-    let resp = client
-        .post(&url)
-        .bearer_auth(tenant_token)
-        .json(&json!({ "receive_id": chat_id, "msg_type": msg_type, "content": content.to_string() }))
-        .send()
-        .map_err(|e| format!("feishu send {msg_type} message failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("feishu send {msg_type} message HTTP {}", resp.status()));
-    }
-    Ok(())
+    feishu_request(client.post(url).bearer_auth(tenant_token).json(&json!({
+        "receive_id": chat_id, "msg_type": msg_type, "content": content.to_string()
+    }))).map(drop)
 }
 
 fn feishu_send_text_message(
@@ -3334,72 +3266,22 @@ fn feishu_send_text_message(
     feishu_send_im_message(client, domain, tenant_token, chat_id, "text", json!({ "text": text }))
 }
 
-fn feishu_upload_and_send_image(
-    client: &reqwest::blocking::Client,
-    domain: &str,
-    tenant_token: &str,
-    chat_id: &str,
-    img: &ImOutboundImage,
-) -> Result<String, String> {
-    let bytes = std::fs::read(&img.path)
-        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
-    let (content_type, body) = build_multipart_form_data(&[("image_type", "message")], "image", &img.filename, &img.mime_type, &bytes);
-    let upload_url = format!("{}/open-apis/im/v1/images", domain.trim_end_matches('/'));
-    let upload_resp = client
-        .post(&upload_url)
-        .bearer_auth(tenant_token)
-        .header("Content-Type", content_type)
-        .body(body)
-        .send()
-        .map_err(|e| format!("feishu image upload failed: {e}"))?;
-    let status = upload_resp.status();
-    let upload_json: Value = upload_resp.json().unwrap_or_default();
-    if !status.is_success() || upload_json.get("code").and_then(Value::as_i64) != Some(0) {
-        return Err(format!("feishu image upload failed HTTP {status}"));
-    }
-    let image_key = first_str(&upload_json, &["/data/image_key"])
-        .ok_or("feishu image upload missing data.image_key")?
-        .to_string();
-    feishu_send_im_message(client, domain, tenant_token, chat_id, "image", json!({ "image_key": image_key }))?;
-    Ok(image_key)
-}
-
-fn feishu_upload_and_send_video(
-    client: &reqwest::blocking::Client,
-    domain: &str,
-    tenant_token: &str,
-    chat_id: &str,
-    vid: &ImOutboundVideo,
-) -> Result<String, String> {
-    let bytes = std::fs::read(&vid.path)
-        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
-    let file_type = if vid.mime_type == "video/mp4" { "mp4" } else { "stream" };
-    let (content_type, body) = build_multipart_form_data(
-        &[("file_type", file_type), ("file_name", &vid.filename)],
-        "file",
-        &vid.filename,
-        &vid.mime_type,
-        &bytes,
-    );
-    let upload_url = format!("{}/open-apis/im/v1/files", domain.trim_end_matches('/'));
-    let upload_resp = client
-        .post(&upload_url)
-        .bearer_auth(tenant_token)
-        .header("Content-Type", content_type)
-        .body(body)
-        .send()
-        .map_err(|e| format!("feishu file upload failed: {e}"))?;
-    let status = upload_resp.status();
-    let upload_json: Value = upload_resp.json().unwrap_or_default();
-    if !status.is_success() || upload_json.get("code").and_then(Value::as_i64) != Some(0) {
-        return Err(format!("feishu file upload failed HTTP {status}"));
-    }
-    let file_key = first_str(&upload_json, &["/data/file_key"])
-        .ok_or("feishu file upload missing data.file_key")?
-        .to_string();
-    let msg_type = if file_type == "mp4" { "media" } else { "file" };
-    feishu_send_im_message(client, domain, tenant_token, chat_id, msg_type, json!({ "file_key": file_key }))?;
-    Ok(file_key)
+fn feishu_send_media(
+    client: &reqwest::blocking::Client, domain: &str, token: &str, chat_id: &str, file: &ImOutboundImage,
+) -> Result<(), String> {
+    let bytes = file.verified_bytes()?;
+    let (field, key, msg_type, fields) = if file.mime_type.starts_with("video/") {
+        let mp4 = file.mime_type == "video/mp4";
+        ("file", "file_key", if mp4 { "media" } else { "file" },
+            vec![("file_type", if mp4 { "mp4" } else { "stream" }), ("file_name", file.filename.as_str())])
+    } else {
+        ("image", "image_key", "image", vec![("image_type", "message")])
+    };
+    let (content_type, body) = build_multipart_form_data(&fields, field, &file.filename, &file.mime_type, &bytes);
+    let url = format!("{}/open-apis/im/v1/{field}s", domain.trim_end_matches('/'));
+    let uploaded = feishu_request(client.post(url).bearer_auth(token).header("Content-Type", content_type).body(body))?;
+    let value = uploaded["data"][key].as_str().filter(|s| !s.is_empty()).ok_or("feishu upload missing media key")?;
+    feishu_send_im_message(client, domain, token, chat_id, msg_type, json!({ (key): value }))
 }
 
 fn parse_feishu_post_content(parsed: &Value) -> (String, Vec<String>) {
@@ -3461,17 +3343,8 @@ impl<'a> FeishuStreamingCard<'a> {
             "body": { "elements": [{ "tag": "markdown", "element_id": "markdown_1", "content": "⏳ ..." }] }
         });
         let create_url = format!("{}/open-apis/cardkit/v1/cards", domain.trim_end_matches('/'));
-        let body: Value = client
-            .post(&create_url)
-            .bearer_auth(tenant_token)
-            .json(&json!({ "type": "card_json", "data": card_json.to_string() }))
-            .send()
-            .ok()?
-            .json()
-            .ok()?;
-        if body.get("code").and_then(Value::as_i64) != Some(0) {
-            return None;
-        }
+        let body = feishu_request(client.post(create_url).bearer_auth(tenant_token)
+            .json(&json!({ "type": "card_json", "data": card_json.to_string() }))).ok()?;
         let card_id = body.pointer("/data/card_id")?.as_str()?.to_string();
         feishu_send_im_message(
             client, domain, tenant_token, chat_id, "interactive",
@@ -3481,23 +3354,25 @@ impl<'a> FeishuStreamingCard<'a> {
         Some(Self { client, domain, tenant_token, card_id, sequence: 1 })
     }
 
-    fn update_content(&mut self, full_text: &str) {
+    fn update_content(&mut self, full_text: &str) -> Result<(), String> {
         self.sequence += 1;
         let normalized = crate::messaging_format::markdown_to_feishu_card_md(full_text);
         let url = format!("{}/open-apis/cardkit/v1/cards/{}/elements/markdown_1/content", self.domain.trim_end_matches('/'), self.card_id);
-        let _ = self.client.put(&url).bearer_auth(self.tenant_token).json(&json!({ "content": normalized, "sequence": self.sequence })).send();
+        feishu_request(self.client.put(url).bearer_auth(self.tenant_token)
+            .json(&json!({ "content": normalized, "sequence": self.sequence }))).map(drop)
     }
 
-    fn finish(&mut self, final_text: &str) {
-        self.update_content(final_text);
+    fn finish(&mut self, final_text: &str) -> Result<(), String> {
+        let delivered = self.update_content(final_text);
         self.sequence += 1;
         let url = format!("{}/open-apis/cardkit/v1/cards/{}/settings", self.domain.trim_end_matches('/'), self.card_id);
-        let _ = self
-            .client
-            .patch(&url)
-            .bearer_auth(self.tenant_token)
-            .json(&json!({ "settings": json!({ "config": { "streaming_mode": false } }).to_string(), "sequence": self.sequence }))
-            .send();
+        // A settings failure alone must not duplicate text already delivered.
+        if feishu_request(self.client.patch(url).bearer_auth(self.tenant_token).json(&json!({
+            "settings": json!({ "config": { "streaming_mode": false } }).to_string(), "sequence": self.sequence
+        }))).is_err() {
+            eprintln!("[nola-im] could not close the streaming card");
+        }
+        delivered
     }
 }
 
@@ -3508,17 +3383,7 @@ fn feishu_request_ws_endpoint(
     app_secret: &str,
 ) -> Result<(String, u64), String> {
     let url = format!("{}/callback/ws/endpoint", domain.trim_end_matches('/'));
-    let body: Value = client
-        .post(&url)
-        .json(&json!({ "AppID": app_id, "AppSecret": app_secret }))
-        .send()
-        .map_err(|e| format!("feishu ws endpoint request failed: {e}"))?
-        .json()
-        .map_err(|e| e.to_string())?;
-    let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
-    if code != 0 {
-        return Err(format!("feishu ws endpoint error code={code}: {body}"));
-    }
+    let body = feishu_request(client.post(url).json(&json!({ "AppID": app_id, "AppSecret": app_secret })))?;
     let ws_url = body
         .pointer("/data/URL")
         .or_else(|| body.pointer("/data/url"))
@@ -3543,47 +3408,106 @@ fn feishu_reassemble_payload(
         return (bytes.len() <= MAX_WS_MESSAGE_BYTES).then_some(bytes);
     }
     frag_buf.retain(|_, (ts, _, _)| ts.elapsed() < FEISHU_FRAG_TTL);
-    let mid = frame.header("message_id").unwrap_or("frag").to_string();
+    let mid = frame.header("message_id").filter(|id| !id.is_empty())?.to_owned();
     if !frag_buf.contains_key(&mid) && frag_buf.len() >= MAX_FEISHU_FRAG_ENTRIES {
         if let Some(oldest_key) = frag_buf.iter().min_by_key(|(_, (ts, _, _))| *ts).map(|(k, _)| k.clone()) {
             frag_buf.remove(&oldest_key);
         }
     }
-    let mut oversized = false;
-    let complete = {
-        let (_, total_bytes, slots) = frag_buf.entry(mid.clone()).or_insert_with(|| (Instant::now(), 0, vec![None; sum]));
-        if seq < slots.len() {
-            let next_total = total_bytes.saturating_sub(slots[seq].as_ref().map_or(0, Vec::len)).saturating_add(bytes.len());
-            if next_total > MAX_WS_MESSAGE_BYTES {
-                oversized = true;
-            } else {
-                *total_bytes = next_total;
-                slots[seq] = Some(bytes);
-            }
-        }
-        !oversized && slots.iter().all(Option::is_some)
-    };
-    if oversized {
+    let (_, total, slots) = frag_buf.entry(mid.clone()).or_insert_with(|| (Instant::now(), 0, vec![None; sum]));
+    if slots.len() != sum {
         frag_buf.remove(&mid);
         return None;
     }
-    if !complete {
+    *total = total.saturating_sub(slots[seq].as_ref().map_or(0, Vec::len)).saturating_add(bytes.len());
+    if *total > MAX_WS_MESSAGE_BYTES {
+        frag_buf.remove(&mid);
         return None;
     }
-    let parts = frag_buf.remove(&mid).map(|(_, _, slots)| slots).unwrap_or_default();
-    let mut combined = Vec::new();
-    for p in parts.into_iter().flatten() {
-        if combined.len().saturating_add(p.len()) > MAX_WS_MESSAGE_BYTES {
-            return None;
-        }
-        combined.extend_from_slice(&p);
-    }
+    slots[seq] = Some(bytes);
+    if slots.iter().any(Option::is_none) { return None; }
+
+    let (_, size, parts) = frag_buf.remove(&mid)?;
+    let mut combined = Vec::with_capacity(size);
+    for part in parts { combined.extend(part?); }
     (!combined.is_empty()).then_some(combined)
 }
 
-/// Run one Feishu / Lark official WebSocket long-connection session until disconnected or
-/// `shutdown` is set. Immediately ACKs every DATA frame (`{"code":200}`) before dispatching
-/// `im.message.receive_v1` turns with CardKit streaming (falling back to plain text).
+struct FeishuMessage {
+    chat_id: String,
+    message_id: String,
+    sender_id: String,
+    text: String,
+    image_keys: Vec<String>,
+    dedup_key: Option<String>,
+}
+
+impl FeishuMessage {
+    fn parse(event_json: &Value) -> Option<Self> {
+        if event_json.pointer("/header/event_type")?.as_str()? != "im.message.receive_v1" {
+            return None;
+        }
+        let chat_id = first_str(event_json, &["/event/message/chat_id"])?.to_owned();
+        let message_id = first_str(event_json, &["/event/message/message_id"]).unwrap_or_default().to_owned();
+        let msg_type = event_json.pointer("/event/message/message_type").and_then(Value::as_str).unwrap_or("text");
+        let sender_id = first_str(event_json, &["/event/sender/sender_id/open_id", "/event/sender/sender_id/user_id"]).unwrap_or("").to_string();
+        let content_raw = event_json.pointer("/event/message/content").and_then(Value::as_str).unwrap_or("");
+        let parsed_content = serde_json::from_str::<Value>(content_raw).ok();
+        let (text, image_keys) = match msg_type {
+            "image" => (
+                String::new(),
+                parsed_content.as_ref().and_then(|v| v.get("image_key").and_then(Value::as_str)).map(|s| vec![s.to_string()]).unwrap_or_default(),
+            ),
+            "post" => parsed_content.as_ref().map(parse_feishu_post_content).unwrap_or_default(),
+            _ => (
+                parsed_content
+                    .as_ref()
+                    .and_then(|v| v.get("text").and_then(Value::as_str).map(ToString::to_string))
+                    .unwrap_or_else(|| content_raw.to_string())
+                    .trim()
+                    .to_string(),
+                Vec::new(),
+            ),
+        };
+        if text.is_empty() && image_keys.is_empty() {
+            return None;
+        }
+        let dedup_key = if message_id.is_empty() {
+            first_str(event_json, &["/header/event_id"]).map(|id| format!("feishu:event:{id}"))
+        } else {
+            Some(format!("feishu:{message_id}"))
+        };
+        Some(Self { chat_id, message_id, sender_id, text, image_keys, dedup_key })
+    }
+
+    /// A running worker must own a slot before we commit the dedup key. The worker
+    /// waits for that commit, so a failed spawn or transaction can be retried.
+    fn admit(
+        self, store: &Store, channel_id: &str,
+        run: impl FnOnce(Self, ImAccessDecision) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        let Some(start) = ImIngress::Feishu.prepare(move |(message, access)| run(message, access))
+            .map_err(|e| e.to_string())? else {
+            // A retry of an already admitted event does not need another slot.
+            if let Some(key) = &self.dedup_key {
+                let value = store.get_kv(&format!("{IM_SEEN_MSGS_KV_PREFIX}{channel_id}"))
+                    .map_err(|e| e.to_string())?;
+                if seen_im_messages(value).map_err(|e| e.to_string())?.contains(key) { return Ok(()); }
+            }
+            return Err("turn capacity reached".into());
+        };
+        let access = store.with_write_tx(|tx| {
+            admit_im_message(tx, channel_id, &self.sender_id, self.dedup_key.as_deref())
+        }).map_err(|e| e.to_string())?;
+        if let Some(access) = access {
+            start.send((self, access)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// Accept complete Feishu/Lark events locally before acknowledging them. All
+/// provider requests, including pairing notices, run off the socket reader.
 pub fn run_feishu_ws_session(
     store: &Store,
     caller: Arc<dyn ModelCaller>,
@@ -3640,6 +3564,60 @@ fn run_feishu_ws_session_with_vault(
     let mut last_ping = Instant::now();
     let mut frag_buf: HashMap<String, (Instant, usize, Vec<Option<Vec<u8>>>)> = HashMap::new();
 
+    let dispatch = |message: FeishuMessage| {
+        let (store_c, vault_c, caller_c, route_c, ws_root_c, ch_c, extra_tools_c) = (
+            store.clone(), vault.clone(), Arc::clone(&caller), route.clone(),
+            workspace_root.to_path_buf(), channel.clone(), extra_tools.clone(),
+        );
+        let (domain_c, app_id_c, app_secret_c) = (domain.to_owned(), app_id.to_owned(), app_secret.to_owned());
+        let http = client.clone();
+        message.admit(store, &channel.id, move |message, access| {
+            let FeishuMessage { chat_id, message_id, sender_id, text, image_keys, .. } = message;
+            let token = feishu_get_cached_tenant_token(&http, &ch_c.id, &domain_c, &app_id_c, &app_secret_c)?;
+            if let ImAccessDecision::PairingRequired { code } = access {
+                let notice = pairing_notice_text_for_channel(&ch_c.kind, &ch_c.id, &sender_id, &code);
+                return feishu_send_text_message(&http, &domain_c, &token, &chat_id, &notice);
+            }
+            let mut media = Vec::new();
+            for (idx, ikey) in image_keys.iter().enumerate() {
+                if is_safe_path_segment(&message_id) && is_safe_path_segment(ikey) {
+                    let res_url = format!("{}/open-apis/im/v1/messages/{message_id}/resources/{ikey}?type=image", domain_c.trim_end_matches('/'));
+                    if let Ok(mut resp) = http.get(&res_url).bearer_auth(&token).send() {
+                        if let Some(bytes) = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES) {
+                            if let Some(att) = build_image_media_attachment(&bytes, &format!("feishu-image-{}.png", idx + 1)) {
+                                media.push(att);
+                            }
+                        }
+                    }
+                }
+            }
+            if !image_keys.is_empty() && media.is_empty() && text.is_empty() {
+                return feishu_send_text_message(&http, &domain_c, &token, &chat_id, image_download_failed_notice(&store_c, &ch_c, &chat_id));
+            }
+            let mut card = FeishuStreamingCard::create_and_send(&http, &domain_c, &token, &chat_id);
+            let mut last_edit = Instant::now();
+            let turn_res = run_im_agent_turn_with_media_and_vault(
+                &store_c, vault_c.as_deref(), caller_c, route_c, &ws_root_c, &ch_c, &chat_id, &sender_id, &text, media, extra_tools_c.as_ref(),
+                |acc| {
+                    if let Some(ref mut c) = card {
+                        if !acc.trim().is_empty() && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
+                            let _ = c.update_content(acc);
+                            last_edit = Instant::now();
+                        }
+                    }
+                },
+            );
+            let reply = ImTurnOutput::for_delivery(&store_c, &ch_c, &chat_id, turn_res);
+            if !card.is_some_and(|mut card| card.finish(&reply.text).is_ok()) {
+                for chunk in crate::messaging_format::split_markdown_chunks(&reply.text, 3800) {
+                    feishu_send_text_message(&http, &domain_c, &token, &chat_id, &chunk)?;
+                }
+            }
+            reply.send_media(|file| feishu_send_media(&http, &domain_c, &token, &chat_id, file))?;
+            Ok(())
+        })
+    };
+
     while !shutdown.load(Ordering::Relaxed)
         && !global_shutdown.is_some_and(|g| g.load(Ordering::Relaxed))
     {
@@ -3671,118 +3649,21 @@ fn run_feishu_ws_session_with_vault(
                     continue;
                 }
 
-                // Always ACK immediately within Feishu's 3-second deadline.
-                let mut ack = frame.clone();
-                ack.payload = Some(br#"{"code":200,"headers":{},"data":[]}"#.to_vec());
-                ack.headers.push(("biz_rt".into(), "0".into()));
-                let _ = ws.send_binary(&ack.encode());
-
-                let Some(payload_bytes) = feishu_reassemble_payload(&frame, &mut frag_buf) else { continue };
-                let Ok(event_json) = serde_json::from_slice::<Value>(&payload_bytes) else { continue };
-                if event_json.pointer("/header/event_type").and_then(Value::as_str) != Some("im.message.receive_v1") {
-                    continue;
-                }
-                let chat_id = event_json.pointer("/event/message/chat_id").and_then(Value::as_str).unwrap_or("").to_string();
-                let message_id = event_json.pointer("/event/message/message_id").and_then(Value::as_str).unwrap_or("").to_string();
-                let msg_type = event_json.pointer("/event/message/message_type").and_then(Value::as_str).unwrap_or("text");
-                let sender_id = first_str(&event_json, &["/event/sender/sender_id/open_id", "/event/sender/sender_id/user_id"]).unwrap_or("").to_string();
-                let content_raw = event_json.pointer("/event/message/content").and_then(Value::as_str).unwrap_or("");
-                let parsed_content = serde_json::from_str::<Value>(content_raw).ok();
-                let (text, image_keys) = match msg_type {
-                    "image" => (
-                        String::new(),
-                        parsed_content.as_ref().and_then(|v| v.get("image_key").and_then(Value::as_str)).map(|s| vec![s.to_string()]).unwrap_or_default(),
-                    ),
-                    "post" => parsed_content.as_ref().map(parse_feishu_post_content).unwrap_or_default(),
-                    _ => (
-                        parsed_content
-                            .as_ref()
-                            .and_then(|v| v.get("text").and_then(Value::as_str).map(ToString::to_string))
-                            .unwrap_or_else(|| content_raw.to_string())
-                            .trim()
-                            .to_string(),
-                        Vec::new(),
-                    ),
+                let Some(payload) = feishu_reassemble_payload(&frame, &mut frag_buf) else { continue };
+                let started = Instant::now();
+                let accepted = match serde_json::from_slice::<Value>(&payload) {
+                    Err(_) => false,
+                    Ok(event) => match FeishuMessage::parse(&event) {
+                        None => true, // Unsubscribed event kinds have no work to schedule.
+                        Some(message) => dispatch(message).is_ok(),
+                    },
                 };
-                if chat_id.is_empty() || (text.is_empty() && image_keys.is_empty()) {
-                    continue;
-                }
-                if !message_id.is_empty()
-                    && !claim_im_inbound_message(store, &channel.id, &format!("feishu:{message_id}"))
-                {
-                    continue;
-                }
-
-                if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
-                    if let Ok(token) = feishu_get_cached_tenant_token(&client, &channel.id, domain, app_id, app_secret) {
-                        let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
-                        let _ = feishu_send_text_message(&client, domain, &token, &chat_id, &notice);
-                    }
-                    continue;
-                }
-
-                let Some(turn_guard) = ImTurnGuard::try_acquire() else { continue };
-                let (store_c, vault_c, caller_c, route_c, ws_root_c, ch_c, extra_tools_c) = (
-                    store.clone(), vault.clone(), Arc::clone(&caller), route.clone(),
-                    workspace_root.to_path_buf(), channel.clone(), extra_tools.clone(),
-                );
-                let (domain_c, app_id_c, app_secret_c) = (domain.to_string(), app_id.to_string(), app_secret.to_string());
-                let _ = std::thread::Builder::new().name("nola-feishu-turn".into()).spawn(move || {
-                    let _guard = turn_guard;
-                    let Ok(http) = im_http_client(Duration::from_secs(20)) else { return };
-                    let Ok(token) = feishu_get_cached_tenant_token(&http, &ch_c.id, &domain_c, &app_id_c, &app_secret_c) else { return };
-                    let mut media = Vec::new();
-                    for (idx, ikey) in image_keys.iter().enumerate() {
-                        if is_safe_path_segment(&message_id) && is_safe_path_segment(ikey) {
-                            let res_url = format!("{}/open-apis/im/v1/messages/{message_id}/resources/{ikey}?type=image", domain_c.trim_end_matches('/'));
-                            if let Ok(mut resp) = http.get(&res_url).bearer_auth(&token).send() {
-                                if let Some(bytes) = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES) {
-                                    if let Some(att) = build_image_media_attachment(&bytes, &format!("feishu-image-{}.png", idx + 1)) {
-                                        media.push(att);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !image_keys.is_empty() && media.is_empty() && text.is_empty() {
-                        let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, image_download_failed_notice(&store_c, &ch_c, &chat_id));
-                        return;
-                    }
-                    let mut card = FeishuStreamingCard::create_and_send(&http, &domain_c, &token, &chat_id);
-                    let mut last_edit = Instant::now();
-                    let turn_res = run_im_agent_turn_with_media_and_vault(
-                        &store_c, vault_c.as_deref(), caller_c, route_c, &ws_root_c, &ch_c, &chat_id, &sender_id, &text, media, extra_tools_c.as_ref(),
-                        |acc| {
-                            if let Some(ref mut c) = card {
-                                if !acc.trim().is_empty() && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
-                                    c.update_content(acc);
-                                    last_edit = Instant::now();
-                                }
-                            }
-                        },
-                    );
-                    let (reply, outbound_images, outbound_videos) = match turn_res {
-                        Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-                        Err(e) => (format_im_turn_error_reply(&store_c, &ch_c, &chat_id, &e), Vec::new(), Vec::new()),
-                    };
-                    if let Some(ref mut c) = card {
-                        c.finish(&reply);
-                    } else {
-                        for chunk in crate::messaging_format::split_markdown_chunks(&reply, 3800) {
-                            let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, &chunk);
-                        }
-                    }
-                    for img in &outbound_images {
-                        if let Err(err) = feishu_upload_and_send_image(&http, &domain_c, &token, &chat_id, img) {
-                            eprintln!("[nola-im] feishu image upload failed ({}): {err}", img.filename);
-                        }
-                    }
-                    for vid in &outbound_videos {
-                        if let Err(err) = feishu_upload_and_send_video(&http, &domain_c, &token, &chat_id, vid) {
-                            eprintln!("[nola-im] feishu video upload failed ({}): {err}", vid.filename);
-                        }
-                    }
-                });
+                // The platform retries a non-200 response. Do not acknowledge partial frames.
+                let mut ack = frame;
+                let code = if accepted { 200 } else { 500 };
+                ack.payload = Some(json!({"code": code, "headers": {}, "data": []}).to_string().into_bytes());
+                ack.headers.push(("biz_rt".into(), started.elapsed().as_millis().to_string()));
+                ws.send_binary(&ack.encode())?;
             }
         }
     }
@@ -4010,8 +3891,7 @@ pub fn weixin_ilink_send_video(
     context_token: Option<&str>,
     vid: &ImOutboundVideo,
 ) -> Result<(), String> {
-    let raw = std::fs::read(&vid.path)
-        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
+    let raw = vid.verified_bytes()?;
     let mut aes_key = [0u8; 16];
     SystemRandom::new().fill(&mut aes_key).map_err(|_| "failed to generate random AES key")?;
     let encrypted = aes128_ecb_pkcs7_encrypt(&raw, &aes_key);
@@ -4095,8 +3975,7 @@ pub fn weixin_ilink_send_image(
     context_token: Option<&str>,
     img: &ImOutboundImage,
 ) -> Result<(), String> {
-    let raw = std::fs::read(&img.path)
-        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
+    let raw = img.verified_bytes()?;
     let mut aes_key = [0u8; 16];
     SystemRandom::new().fill(&mut aes_key).map_err(|_| "failed to generate random AES key")?;
     let encrypted = aes128_ecb_pkcs7_encrypt(&raw, &aes_key);
@@ -4284,7 +4163,8 @@ fn poll_weixin_ilink_once_with_vault(
     let cfg = load_im_channel_config(store, &channel.id);
     let base_url = weixin_effective_base(cfg.weixin_base_url.as_deref());
     let buf_key = format!("{WEIXIN_BUF_KV_PREFIX}{}", channel.id);
-    let cur_buf = store.get_kv(&buf_key).ok().flatten().and_then(|v| v.as_str().map(ToString::to_string)).unwrap_or_default();
+    let prior_buf = store.get_kv(&buf_key).map_err(|e| e.to_string())?;
+    let cur_buf: String = prior_buf.clone().map(serde_json::from_value).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
     let client = im_http_client(Duration::from_millis(timeout_ms + 10_000))?;
 
     let url = format!("{base_url}/ilink/bot/getupdates");
@@ -4298,9 +4178,6 @@ fn poll_weixin_ilink_once_with_vault(
         return Err(format!("weixin getupdates error ret={ret}: {res}"));
     }
 
-    if let Some(next_buf) = res.get("get_updates_buf").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        let _ = store.set_kv(&buf_key, &json!(next_buf));
-    }
     let next_timeout_ms = res.get("longpolling_timeout_ms").and_then(Value::as_u64).unwrap_or(35_000).clamp(5_000, 60_000);
     let msgs = res.get("msgs").and_then(Value::as_array).cloned().unwrap_or_default();
     let default_cdn_base = weixin_cdn_base(base_url);
@@ -4311,13 +4188,6 @@ fn poll_weixin_ilink_once_with_vault(
             continue;
         }
         let Some(from_user) = first_str(&msg, &["from_user_id"]).map(ToString::to_string) else { continue };
-        let ctx_token = msg.get("context_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(ToString::to_string);
-        let ctx_key = format!("{WEIXIN_CTX_KV_PREFIX}{}:{}", channel.id, sanitize_session_segment(&from_user));
-        if let Some(ref ct) = ctx_token {
-            let _ = store.set_kv(&ctx_key, &json!(ct));
-        }
-        let effective_ctx = ctx_token.or_else(|| store.get_kv(&ctx_key).ok().flatten().and_then(|v| v.as_str().map(ToString::to_string)));
-
         let mut text_parts = Vec::new();
         let mut pending_images = Vec::new();
         for item in msg.get("item_list").and_then(Value::as_array).into_iter().flatten() {
@@ -4341,14 +4211,21 @@ fn poll_weixin_ilink_once_with_vault(
         if text.is_empty() && pending_images.is_empty() {
             continue;
         }
-        if let Some(dedup_key) = weixin_inbound_dedup_key(&msg, &from_user, &text, &pending_images) {
-            if !claim_im_inbound_message(store, &channel.id, &dedup_key) {
-                continue;
-            }
-        }
-        if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &from_user)? {
+        let key = weixin_inbound_dedup_key(&msg, &from_user, &text, &pending_images);
+        let ctx_key = format!("{WEIXIN_CTX_KV_PREFIX}{}:{}", channel.id, sanitize_session_segment(&from_user));
+        let Some((access, effective_ctx)) = store.with_write_tx(|tx| {
+            let Some(access) = admit_im_message(tx, &channel.id, &from_user, key.as_deref())? else { return Ok(None) };
+            let ctx: Option<String> = if let Some(token) = msg.get("context_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                tx.set_kv(&ctx_key, &json!(token))?;
+                Some(token.to_owned())
+            } else {
+                tx.get_kv(&ctx_key)?.map(serde_json::from_value).transpose()?
+            };
+            Ok(Some((access, ctx)))
+        }).map_err(|e| e.to_string())? else { continue };
+        if let ImAccessDecision::PairingRequired { code } = access {
             let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &from_user, &code);
-            let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &notice);
+            weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &notice)?;
             processed += 1;
             continue;
         }
@@ -4364,7 +4241,7 @@ fn poll_weixin_ilink_once_with_vault(
             }
         }
         if !pending_images.is_empty() && media.is_empty() && text.is_empty() {
-            let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), image_download_failed_notice(store, channel, &from_user));
+            weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), image_download_failed_notice(store, channel, &from_user))?;
             processed += 1;
             continue;
         }
@@ -4375,24 +4252,23 @@ fn poll_weixin_ilink_once_with_vault(
         let turn_res = run_im_agent_turn_with_media_and_vault(
             store, vault, Arc::clone(&caller), route.clone(), workspace_root, channel, &from_user, &from_user, &text, media, extra_tools, |_| {},
         );
-        let (reply, outbound_images, outbound_videos) = match turn_res {
-            Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
-            Err(e) => (format_im_turn_error_reply(store, channel, &from_user, &e), Vec::new(), Vec::new()),
-        };
-        let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &reply);
-        for img in &outbound_images {
-            if let Err(err) = weixin_ilink_send_image(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), img) {
-                eprintln!("[nola-im] weixin image upload failed ({}): {err}", img.filename);
-            }
-        }
-        for vid in &outbound_videos {
-            if let Err(err) = weixin_ilink_send_video(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), vid) {
-                eprintln!("[nola-im] weixin video upload failed ({}): {err}", vid.filename);
-            }
-        }
+        let reply = ImTurnOutput::for_delivery(store, channel, &from_user, turn_res);
+        weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &reply.text)?;
+        reply.send_media(|file| {
+            let send = if file.mime_type.starts_with("video/") { weixin_ilink_send_video } else { weixin_ilink_send_image };
+            send(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), file)
+        })?;
         processed += 1;
     }
 
+    // Advance only after the batch was accepted. A retry skips the messages already claimed.
+    if let Some(next_buf) = res.get("get_updates_buf").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        store.with_write_tx(|tx| {
+            // A slower concurrent poll must not undo a newer cursor.
+            if tx.get_kv(&buf_key)? == prior_buf { tx.set_kv(&buf_key, &json!(next_buf))?; }
+            Ok(())
+        }).map_err(|e| e.to_string())?;
+    }
     Ok((processed, next_timeout_ms))
 }
 

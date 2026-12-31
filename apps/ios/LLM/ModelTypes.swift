@@ -120,9 +120,9 @@ nonisolated public struct ModelInput: Codable, Hashable {
         public let text: String?
 
         var corePayload: [String: String] {
-            var fields = ["name": name, "mime_type": mimeType]
+            var fields = ["name": name, "mimeType": mimeType]
             if let text { fields["text"] = text }
-            if !base64Data.isEmpty { fields["base64_data"] = base64Data }
+            if !base64Data.isEmpty { fields["dataBase64"] = base64Data }
             return fields
         }
 
@@ -137,9 +137,7 @@ nonisolated public struct ModelInput: Codable, Hashable {
     public let candidates: [Candidate]
     public let userPrefs: [String: String]
 
-    /// Binary attachments for providers that support multimodal chat input.
-    /// Text extracted from documents still travels in `userPrefs["message"]` so
-    /// OpenAI-compatible providers without file APIs can use it.
+    /// Core selects the original or the extracted text for the active route.
     public let attachments: [Attachment]
     public let providerContinuationJSON: String?
     public let expertMentions: AppleExpertMentions?

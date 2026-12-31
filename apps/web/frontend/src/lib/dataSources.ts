@@ -1,13 +1,25 @@
 export const mobileInformationTabs = ['knowledge', 'sources', 'memory', 'usage'] as const;
 export const sourcePolicies = ['conversationOptIn', 'askWhenRelevant', 'defaultEnabled', 'blocked'] as const;
 export const sourceKinds = ['localFile', 'localFolder', 'directory', 'http', 'rss', 'sqlite', 'git', 'imap'] as const;
-export const imapProviderPresets = [
-    { id: 'gmail', label: 'Gmail', host: 'imap.gmail.com:993', mailbox: 'INBOX' },
-    { id: 'outlook', label: 'Outlook', host: 'outlook.office365.com:993', mailbox: 'INBOX' },
-    { id: 'icloud', label: 'iCloud', host: 'imap.mail.me.com:993', mailbox: 'INBOX' },
-    { id: 'qq', label: 'QQ', host: 'imap.qq.com:993', mailbox: 'INBOX' },
-    { id: '163', label: '163', host: 'imap.163.com:993', mailbox: 'INBOX' },
-] as const;
+export type ImapProviderPreset = { id: string; label: string; host: string; mailbox: string; helpUrl?: string };
+export function parseImapPresets(value: unknown): ImapProviderPreset[] {
+    const rows = object(value).presets;
+    if (!Array.isArray(rows)) return [];
+    const presets: ImapProviderPreset[] = [];
+    for (const row of rows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+        const item = row as Record<string, unknown>;
+        if (item.kind !== 'imap' || typeof item.id !== 'string' || typeof item.name !== 'string' || typeof item.host !== 'string') continue;
+        presets.push({
+            id: item.id,
+            label: item.name,
+            host: item.host,
+            mailbox: typeof item.mailbox === 'string' && item.mailbox.trim() ? item.mailbox : 'INBOX',
+            helpUrl: typeof item.helpUrl === 'string' ? item.helpUrl : undefined,
+        });
+    }
+    return presets;
+}
 export type DataSourceContract = {
     sourceId: string; readerDescription: string; schemaFields: string[]; redactedSample: string;
     recordCount: number; maximumAgeMinutes: number; validationState: string; validatedAt: string;

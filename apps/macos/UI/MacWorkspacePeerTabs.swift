@@ -6,27 +6,23 @@ extension Notification.Name {
     nonisolated static let nolaMacOpenWorkspacePeerTab = Notification.Name("nola.mac.openWorkspacePeerTab")
 }
 
-/// Anchored sections inside the unified scrollable "连接" (Connections) peer workspace tab.
-enum MacConnectionsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
+/// Both collaboration roles share a tab, but each is a complete navigation destination.
+enum MacConnectionsSection: String, Identifiable, Sendable {
     case sharing
     case remoteHost
-    case workerPairing
+    case dispatchTasks = "workerPairing"
+    case receiveTasks
 
-    /// Primary top-level tabs rendered in the Connections sub-navigation bar (clean 2-mode mental model).
-    static let primarySections: [MacConnectionsSection] = [.sharing, .remoteHost]
+    static let primarySections: [Self] = [.sharing, .remoteHost, .dispatchTasks]
 
     var id: String { rawValue }
-
-    static func parse(_ raw: String?) -> MacConnectionsSection {
-        guard let raw else { return .sharing }
-        return Self(rawValue: raw) ?? .sharing
-    }
+    var primarySection: Self { self == .receiveTasks ? .dispatchTasks : self }
 
     var symbol: String {
         switch self {
-        case .sharing: return "arrow.down.left"
-        case .remoteHost: return "arrow.up.right"
-        case .workerPairing: return "point.3.connected.trianglepath.dotted"
+        case .sharing: return "iphone.and.arrow.forward"
+        case .remoteHost: return "laptopcomputer"
+        case .dispatchTasks, .receiveTasks: return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -35,7 +31,7 @@ enum MacConnectionsSection: String, CaseIterable, Identifiable, Hashable, Sendab
         switch self {
         case .sharing: return relay("connections.nav.sharing")
         case .remoteHost: return relay("connections.nav.remoteHost")
-        case .workerPairing: return relay("connections.nav.workerPairing")
+        case .dispatchTasks, .receiveTasks: return relay("connections.nav.workerPairing")
         }
     }
 
@@ -44,9 +40,26 @@ enum MacConnectionsSection: String, CaseIterable, Identifiable, Hashable, Sendab
         switch self {
         case .sharing: return relay("connections.guide.sharing")
         case .remoteHost: return relay("connections.guide.remoteHost")
-        case .workerPairing: return relay("connections.guide.workerPairing")
+        case .dispatchTasks: return relay("connections.guide.sendWorker")
+        case .receiveTasks: return relay("connections.remote.asWorkerGuide")
         }
     }
+}
+
+/// Keep the selection alive when the connections view leaves the workspace hierarchy.
+@MainActor @Observable
+final class MacConnectionsNavigation {
+    var section: MacConnectionsSection
+
+    init(_ section: MacConnectionsSection = .sharing) {
+        self.section = section
+    }
+}
+
+enum MacWorkspacePeerRequest: Sendable {
+    case connections(MacConnectionsSection)
+    case deviceTasks
+    case automationConversation(id: String, title: String)
 }
 
 /// Browser-style peer tabs that open at the main conversation level inside the existing main window.

@@ -15,13 +15,9 @@ extension URL {
 struct MacVerifyWorkspace: View {
     @Bindable var session: AppleVerifySession
     var chooseRepository: (() async -> URL?)? = nil
-    var isWorkspaceTab: Bool = false
-    var embeddedInScrollPage: Bool = false
     var onOpenPairingTab: (() -> Void)? = nil
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dismiss) private var dismiss
-    @State private var pairing = false
     @State private var fileIssue: String?
     @State private var confirming: Decision?
     @State private var choosing = false
@@ -36,12 +32,12 @@ struct MacVerifyWorkspace: View {
     }
 
     // Unified main-conversation typography scale (15.5pt proseBody, 15pt controls, 14pt monospace, 16-20pt headings).
-    private var titleFont: Font { isWorkspaceTab ? .system(size: 20, weight: .semibold) : .title3.weight(.semibold) }
-    private var headingFont: Font { isWorkspaceTab ? .system(size: 16.5, weight: .semibold) : .headline }
-    private var bodyFont: Font { isWorkspaceTab ? .system(size: 15.5) : .callout }
-    private var controlFont: Font { isWorkspaceTab ? .system(size: 15) : .callout }
-    private var codeFont: Font { isWorkspaceTab ? .system(size: 14, design: .monospaced) : .body.monospaced() }
-    private var metaFont: Font { isWorkspaceTab ? .system(size: 13.5) : .caption }
+    private let titleFont: Font = .system(size: 20, weight: .semibold)
+    private let headingFont: Font = .system(size: 16.5, weight: .semibold)
+    private let bodyFont: Font = .system(size: 15.5)
+    private let controlFont: Font = .system(size: 15)
+    private let codeFont: Font = .system(size: 14, design: .monospaced)
+    private let metaFont: Font = .system(size: 13.5)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,12 +52,12 @@ struct MacVerifyWorkspace: View {
                     Spacer()
                     Button(workerLabel("refresh")) { reload() }.disabled(busy || session.refreshing)
                 }
-                .padding(.horizontal, isWorkspaceTab ? 28 : 22)
+                .padding(.horizontal, 28)
                 .padding(.vertical, 12)
                 .background(MacDesignColor.danger.opacity(0.08))
             }
-            if embeddedInScrollPage {
-                VStack(alignment: .leading, spacing: 20) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
                     if let task = session.confirmation {
                         review(task)
                     } else if session.showingHistory {
@@ -70,50 +66,29 @@ struct MacVerifyWorkspace: View {
                         if nodes.host.online_nodes > 0 { taskEditor }
                         else { offline(nodes) }
                     } else if !session.nodesFailed {
-                        ProgressView().controlSize(.regular).frame(maxWidth: .infinity).padding(.vertical, 36)
+                        ProgressView().controlSize(.regular).frame(maxWidth: .infinity).padding(.top, 56)
                     }
                 }
-                .padding(.vertical, 16)
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .disabled(busy)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: isWorkspaceTab ? 22 : 18) {
-                        if let task = session.confirmation {
-                            review(task)
-                        } else if session.showingHistory {
-                            history
-                        } else if let nodes = session.nodes {
-                            if nodes.host.online_nodes > 0 { taskEditor }
-                            else { offline(nodes) }
-                        } else if !session.nodesFailed {
-                            ProgressView().controlSize(.regular).frame(maxWidth: .infinity).padding(.top, 56)
-                        }
-                    }
-                    .frame(maxWidth: isWorkspaceTab ? 1040 : .infinity, alignment: .leading)
-                    .padding(.horizontal, isWorkspaceTab ? 28 : 22)
-                    .padding(.vertical, isWorkspaceTab ? 24 : 18)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .disabled(busy)
-                }
-                .defaultScrollAnchor(centersEmptyState ? .center : .top, for: .alignment)
-                .id(session.confirmation != nil ? 2 : (session.showingHistory ? 1 : 0))
-                .transition(.opacity)
-                .animation(MacDesignTokens.Motion.reveal, value: session.showingHistory)
             }
+            .defaultScrollAnchor(centersEmptyState ? .center : .top, for: .alignment)
+            .id(session.confirmation != nil ? 2 : (session.showingHistory ? 1 : 0))
+            .transition(.opacity)
+            .animation(MacDesignTokens.Motion.reveal, value: session.showingHistory)
             if hasFooter {
                 Divider()
                 footer
             }
         }
-        .modifier(MacVerifyFrameModifier(isWorkspaceTab: isWorkspaceTab, embedded: embeddedInScrollPage))
-        .background(embeddedInScrollPage ? Color.clear : (isWorkspaceTab ? MacDesignColor.canvas : MacDesignColor.panel))
-        .interactiveDismissDisabled(!isWorkspaceTab && busy)
-        .sheet(isPresented: $pairing) {
-            AppleWorkerPairingSheet(model: AppleWorkerPairing(client: session.client))
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(MacDesignColor.canvas)
         .sheet(item: $confirming) { decision in confirmDecision(decision) }
-        .task(id: pairing || scenePhase == .background) {
-            guard !pairing, scenePhase != .background else { return }
+        .task(id: scenePhase == .background) {
+            guard scenePhase != .background else { return }
             while !Task.isCancelled {
                 await session.refresh()
                 let active = session.active || session.nodesFailed || session.runsFailed
@@ -145,24 +120,19 @@ struct MacVerifyWorkspace: View {
                     Text(workerLabel("newTask")).tag(false)
                     Text(workerLabel("history")).tag(true)
                 }
-                .labelsHidden().pickerStyle(.segmented).controlSize(isWorkspaceTab ? .large : .regular).fixedSize()
+                .labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
                 .accessibilityIdentifier("worker.task.tabs")
                 .disabled(busy)
             }
-            if isWorkspaceTab {
-                pairButton.buttonStyle(MacActionButtonStyle())
-            }
+            pairButton.buttonStyle(MacActionButtonStyle())
             Button { reload() } label: {
                 Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
             }
             .buttonStyle(.borderless).help(workerLabel("refresh")).accessibilityLabel(workerLabel("refresh"))
             .disabled(busy || session.refreshing)
-            if !isWorkspaceTab && session.confirmation == nil {
-                Button(workerLabel("done")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-            }
         }
-        .frame(maxWidth: embeddedInScrollPage ? .infinity : (isWorkspaceTab ? 1040 : .infinity))
-        .padding(.horizontal, embeddedInScrollPage ? 0 : (isWorkspaceTab ? 28 : 22))
+        .frame(maxWidth: 1040)
+        .padding(.horizontal, 28)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .center)
     }
@@ -177,11 +147,11 @@ struct MacVerifyWorkspace: View {
             if let onOpenPairingTab {
                 onOpenPairingTab()
             } else {
-                pairing = true
+                MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(section: .dispatchTasks)
             }
         } label: {
             Label(workerLabel("deviceSetup"), systemImage: "plus.rectangle.on.rectangle")
-                .font(.system(size: isWorkspaceTab ? 14.5 : 13.5, weight: .medium))
+                .font(.system(size: 14.5, weight: .medium))
         }
         .accessibilityIdentifier("worker.pair.open")
     }
@@ -243,7 +213,7 @@ struct MacVerifyWorkspace: View {
                             session.setRepository(selected.macRepositoryPath)
                         }
                     }
-                }.fixedSize().controlSize(isWorkspaceTab ? .large : .regular).accessibilityIdentifier("worker.task.project")
+                }.fixedSize().controlSize(.large).accessibilityIdentifier("worker.task.project")
             }
         }
 
@@ -282,7 +252,7 @@ struct MacVerifyWorkspace: View {
                             ForEach(session.options) { group in
                                 Text(verbatim: workerLabel.destinationTitle(group)).tag(Optional(group.id))
                             }
-                        }.labelsHidden().controlSize(isWorkspaceTab ? .large : .regular).accessibilityIdentifier("worker.task.target")
+                        }.labelsHidden().controlSize(.large).accessibilityIdentifier("worker.task.target")
                     }
                     if let target = session.target { members(target) }
                 }
@@ -353,7 +323,7 @@ struct MacVerifyWorkspace: View {
 
     @ViewBuilder
     private func review(_ task: AppleReadOnlyTask) -> some View {
-        Text(workerLabel("checkDispatch")).font(.system(size: isWorkspaceTab ? 22 : 20, weight: .semibold))
+        Text(workerLabel("checkDispatch")).font(.system(size: 22, weight: .semibold))
         repository(task.repository)
         Divider()
         VStack(alignment: .leading, spacing: 6) {
@@ -392,7 +362,7 @@ struct MacVerifyWorkspace: View {
                     Image(systemName: "tray").font(.title).foregroundStyle(.secondary)
                     Text(workerLabel("noRuns")).font(headingFont)
                     Button(workerLabel("newTask")) { session.showingHistory = false }
-                        .controlSize(isWorkspaceTab ? .large : .regular)
+                        .controlSize(.large)
                 }.frame(maxWidth: .infinity).padding(.vertical, 36)
             } else {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -459,11 +429,11 @@ struct MacVerifyWorkspace: View {
                     Text(workerLabel("reviewNote")).font(bodyFont).foregroundStyle(.secondary)
                     HStack {
                         Button(workerLabel("requestChangesBtn")) { confirming = Decision(run: run, action: .requestChanges) }
-                            .controlSize(isWorkspaceTab ? .large : .regular)
+                            .controlSize(.large)
                         Spacer()
                         Button(workerLabel("approveBtn")) { confirming = Decision(run: run, action: .approve) }
                             .buttonStyle(.nolaProminent)
-                            .controlSize(isWorkspaceTab ? .large : .regular)
+                            .controlSize(.large)
                     }.disabled(session.shouldReload || session.runsFailed)
                 } else if ["VERIFYING", "FIXING"].contains(run.phase) {
                     Button(workerLabel("cancelRun"), role: .destructive) { confirming = Decision(run: run, action: nil) }
@@ -528,13 +498,13 @@ struct MacVerifyWorkspace: View {
                     Text(workerLabel("startingRun")).font(bodyFont).foregroundStyle(.secondary)
                 } else {
                     Button(workerLabel("backToEdit")) { session.edit() }
-                        .controlSize(isWorkspaceTab ? .large : .regular)
+                        .controlSize(.large)
                         .keyboardShortcut(.cancelAction)
                 }
                 Spacer()
                 Button(workerLabel("sendTask")) { Task { await session.send() } }
                     .buttonStyle(.nolaProminent)
-                    .controlSize(isWorkspaceTab ? .large : .regular)
+                    .controlSize(.large)
                     .accessibilityIdentifier("worker.task.send")
                     .disabled(busy || session.nodesFailed || session.runsFailed || session.shouldReload)
             } else {
@@ -546,7 +516,7 @@ struct MacVerifyWorkspace: View {
                     }
                     Button(workerLabel("checkDispatch")) { session.review() }
                         .buttonStyle(.nolaProminent)
-                        .controlSize(isWorkspaceTab ? .large : .regular)
+                        .controlSize(.large)
                         .accessibilityIdentifier("worker.task.review")
                         .disabled(session.missing != nil || busy || session.shouldReload)
                 } else if session.submitting {
@@ -554,25 +524,10 @@ struct MacVerifyWorkspace: View {
                 }
             }
         }
-        .frame(maxWidth: embeddedInScrollPage ? .infinity : (isWorkspaceTab ? 1040 : .infinity))
+        .frame(maxWidth: 1040)
         .frame(minHeight: 34)
-        .padding(.horizontal, embeddedInScrollPage ? 0 : (isWorkspaceTab ? 28 : 22))
+        .padding(.horizontal, 28)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .center)
-    }
-}
-
-private struct MacVerifyFrameModifier: ViewModifier {
-    let isWorkspaceTab: Bool
-    var embedded: Bool = false
-
-    func body(content: Content) -> some View {
-        if embedded {
-            content.frame(maxWidth: .infinity, alignment: .leading)
-        } else if isWorkspaceTab {
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            content.frame(width: 608, height: min(630, max(416, (NSScreen.main?.visibleFrame.height ?? 760) - 130)))
-        }
     }
 }

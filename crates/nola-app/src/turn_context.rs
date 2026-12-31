@@ -450,10 +450,9 @@ where
         let mut sess = match tx.get_session(conv_id)? {
             Some(existing) => existing,
             None => {
-                let title_src = prompt.trim();
                 nola_types::Session {
                     id: conv_id.to_owned(),
-                    title: if title_src.is_empty() { "New Chat".to_owned() } else { title_src.chars().take(60).collect() },
+                    title: String::new(),
                     workspace_root: workspace.to_string_lossy().to_string(),
                     model_connection: None,
                     model_id: Some(initial_model.clone()),

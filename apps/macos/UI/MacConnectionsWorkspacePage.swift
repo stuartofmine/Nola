@@ -11,14 +11,48 @@ nonisolated struct MacConnRelayNodeHealth: Decodable, Equatable, Identifiable, S
     let last_error: String?
 }
 
+nonisolated struct MacConnRelayAccountPayload: Decodable, Equatable, Sendable {
+    let linked: Bool
+    let room_id: String?
+    let linked_at_ms: Int64?
+    let account_label: String?
+    let portal_origin: String?
+    let portal_url: String?
+}
+
+nonisolated struct MacConnRelayTrafficPayload: Decodable, Equatable, Sendable {
+    let day_utc8: String?
+    let today_tx_bytes: UInt64
+    let today_rx_bytes: UInt64
+    let today_total_bytes: UInt64
+    let session_tx_bytes: UInt64
+    let session_rx_bytes: UInt64
+    let official_daily_limit_bytes: UInt64
+    let usage_ratio: Double?
+    let severity: String?
+}
+
 nonisolated struct MacConnRelayStatusPayload: Decodable, Equatable, Sendable {
     let ok: Bool
     let enabled: Bool
     let room_id: String
     let relays: [String]
+    let using_official_relays: Bool?
     let app_url: String?
     let relay_health: [MacConnRelayNodeHealth]
     var paired_devices: [AppleRelayDevice]
+    let account: MacConnRelayAccountPayload?
+    let traffic: MacConnRelayTrafficPayload?
+
+    /// Authoritative official-relay classification from Core (falls back to domain check for older hosts).
+    var isOfficialRelays: Bool {
+        if let using_official_relays { return using_official_relays }
+        guard !relays.isEmpty else { return true }
+        return relays.allSatisfy { raw in
+            guard let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else { return false }
+            return host == "relay.nola.top" || host.hasSuffix(".relay.nola.top")
+        }
+    }
 
     func validated() throws -> Self {
         guard ok, !room_id.isEmpty, paired_devices.allSatisfy({ !$0.id.isEmpty }),
@@ -174,21 +208,25 @@ final class MacConnectionSharing {
         await refresh(includeWorker: mobile == nil)
     }
 
-    private nonisolated struct AccountLink: Decodable, Sendable { let proof: String }
+    private nonisolated struct AccountLink: Decodable, Sendable {
+        let proof: String
+        let nonce: String?
+        let authorize_url: String?
+    }
 
     func linkAccount(_ session: WebAuthenticationSession) async {
         guard ready, let room = status?.room_id, info.origin.port != nil else { return }
         await change {
             let link = try await AppleRemoteHostHTTP.sendDecodable(
                 AccountLink.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/account-link"),
-                method: "POST", timeout: 10, jsonBody: [:], encryptBody: true
+                method: "POST", timeout: 10, jsonBody: ["mode": "mac"], encryptBody: true
             )
             let parts = link.proof.split(separator: ".")
-            guard parts.count == 4, parts.first == Substring(room),
-                  let url = URL(string: "https://account.nola.top/#mac=" + link.proof) else {
+            let expectedNonce = link.nonce ?? (parts.count == 4 ? String(parts[2]) : "")
+            guard parts.first == Substring(room), !expectedNonce.isEmpty,
+                  let url = URL(string: link.authorize_url ?? ("https://account.nola.top/#mac=" + link.proof)) else {
                 throw URLError(.badServerResponse)
             }
-            let expectedNonce = String(parts[2])
             do {
                 let result = try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
                 NSApplication.shared.activate(ignoringOtherApps: true)
@@ -196,11 +234,40 @@ final class MacConnectionSharing {
                 guard result.host == "linked", result.path == "/" + expectedNonce, status?.room_id == room else {
                     throw URLError(.badServerResponse)
                 }
+                let components = URLComponents(url: result, resolvingAgainstBaseURL: false)
+                let label = components?.queryItems?.first(where: { $0.name == "label" })?.value
+                var body: [String: Any] = ["nonce": expectedNonce]
+                if let label, !label.isEmpty { body["account_label"] = label }
+                let updated = try await AppleRemoteHostHTTP.sendDecodable(
+                    MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint,
+                    url: localAdminEndpoint.url(path: "relay/account-link/complete"),
+                    method: "POST", timeout: 10, jsonBody: body, encryptBody: true
+                )
+                apply(try updated.validated())
                 noticeKey = "connections.share.accountLinked"
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 NSApplication.shared.activate(ignoringOtherApps: true)
                 return
             }
+        }
+    }
+
+    func handleExternalAccountCallback(_ url: URL) async {
+        guard url.scheme?.lowercased() == "nola-account", url.host == "linked" else { return }
+        let nonce = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !nonce.isEmpty else { return }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let label = components?.queryItems?.first(where: { $0.name == "label" })?.value
+        var body: [String: Any] = ["nonce": nonce]
+        if let label, !label.isEmpty { body["account_label"] = label }
+        await change {
+            let updated = try await AppleRemoteHostHTTP.sendDecodable(
+                MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint,
+                url: localAdminEndpoint.url(path: "relay/account-link/complete"),
+                method: "POST", timeout: 10, jsonBody: body, encryptBody: true
+            )
+            apply(try updated.validated())
+            noticeKey = "connections.share.accountLinked"
         }
     }
 
@@ -418,7 +485,7 @@ final class MacHostConnectionController {
         activeWorkspaceRoot = host.lastWorkspaceRoot
         activeWorkspaceIsScratch = false
         activeSharedRootDirs = []
-        startVerifySaved()
+        startVerifySaved(retry: true)
     }
 
     func removeSavedHost(_ host: MacSavedRemoteHost) {
@@ -447,11 +514,11 @@ final class MacHostConnectionController {
         }
     }
 
-    func startVerifySaved() {
+    func startVerifySaved(retry: Bool = false) {
         verificationTask?.cancel()
         verificationTask = Task { [weak self] in
             guard let self else { return }
-            await self.verifySaved()
+            await self.verifySaved(retry: retry)
         }
     }
 
@@ -463,7 +530,7 @@ final class MacHostConnectionController {
         }
     }
 
-    func verifySaved() async {
+    func verifySaved(retry: Bool = false) async {
         verificationRevision &+= 1
         let rev = verificationRevision
         let store = configurationStore
@@ -489,7 +556,7 @@ final class MacHostConnectionController {
         connectionState = .checking
         let config = MacRemoteHostConfiguration(baseURL: url, token: loaded.display.token, expectedHostID: loaded.display.hostID)
         do {
-            let report = try await hostService.testConnection(configuration: config)
+            let report = try await hostService.testConnection(configuration: config, retry: retry)
             guard !Task.isCancelled, rev == verificationRevision else { return }
             activeWorkspaceRoot = report.workspaceRoot ?? report.defaultWorkspaceDir
             activeWorkspaceIsScratch = report.isScratchWorkspace
@@ -541,7 +608,7 @@ final class MacHostConnectionController {
                 connectionState = .failed(macHostLocalized("mac.settings.host.invalid", "Enter a valid Host URL and access token."))
                 return
             }
-            let report = try await hostService.testConnection(configuration: draft)
+            let report = try await hostService.testConnection(configuration: draft, retry: true)
             guard !Task.isCancelled, rev == verificationRevision else { return }
             // A different hostname can still point to this Mac's managed server.
             guard !rejectSelf(report.hostID) else { return }
@@ -608,13 +675,6 @@ private func macHostLocalized(_ key: String, _ fallback: String) -> String {
     return fallback
 }
 
-private let macOfficialRelayDefaults: Set<String> = [
-    "wss://r1.relay.nola.top:8443/ws",
-    "wss://r2.relay.nola.top/ws",
-    "wss://r3.relay.nola.top:8443/ws",
-    "wss://r4.relay.nola.top:8443/ws",
-]
-
 /// Only the local host owns this secret. Never ask a connected browser
 /// for it or include the revealed value in the view's identity or help.
 struct MacHostAccessTokenRow: View {
@@ -672,7 +732,6 @@ struct MacConnectionsWorkspacePage: View {
     private enum ShareTargetKind: String, CaseIterable, Identifiable {
         case mobile
         case client
-        case worker
         var id: String { rawValue }
     }
 
@@ -682,11 +741,9 @@ struct MacConnectionsWorkspacePage: View {
         var id: String { rawValue }
     }
 
-    private enum RemoteConnectMode: String, CaseIterable, Identifiable {
+    enum RemoteConnectMode {
         case quick
         case manual
-        case asWorker
-        var id: String { rawValue }
     }
 
     private enum RelayServerMode: String, CaseIterable, Identifiable {
@@ -696,9 +753,8 @@ struct MacConnectionsWorkspacePage: View {
     }
 
     var managedServer: MacManagedNolaServer
-    var requestedSection: MacConnectionsSection = .sharing
-    var sectionRequestRevision: Int = 0
-    var onSectionChanged: ((MacConnectionsSection) -> Void)? = nil
+    @State private var navigation: MacConnectionsNavigation
+    private var activeSection: MacConnectionsSection { navigation.section }
     private let onOpenHostChats: ((String) -> Void)?
 
     @Environment(\.locale) private var locale
@@ -708,12 +764,10 @@ struct MacConnectionsWorkspacePage: View {
     @AppStorage(MacManagedNolaServer.permissionProfileKey) private var managedServerPermissionProfile = ApplePermissionMode.workspaceAuto.rawValue
     @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = MacManagedTailcatConfiguration.defaultEnabled()
 
-    @State private var activeSection: MacConnectionsSection = .sharing
     @State private var pendingChange: PendingChange?
 
     // Share state machine
     @State private var shareTarget: ShareTargetKind = .mobile
-    @State private var receivingWorkerTasks = false
     @State private var workerNetworkMode: WorkerNetworkMode = .lan
     @State private var preStartOptionsExpanded = false
     @State private var workerOptionalExpanded = false
@@ -737,46 +791,26 @@ struct MacConnectionsWorkspacePage: View {
     @State private var inlinePairingHostID: String?
     @State private var inlinePairingToken = ""
 
-    private let initialShowsLanDiscovery: Bool
-
     init(
+        navigation: MacConnectionsNavigation,
         managedServer: MacManagedNolaServer? = nil,
-        preferWorker: Bool = false,
         initialSharing: MacConnectionSharing? = nil,
-        requestedSection: MacConnectionsSection = .sharing,
-        sectionRequestRevision: Int = 0,
         initialAdvancedShareExpanded: Bool = false,
-        initialRemoteModeRaw: String? = nil,
+        initialRemoteMode: RemoteConnectMode = .quick,
         initialCliGuideExpanded: Bool = false,
         initialShowsLanDiscovery: Bool = false,
         hostConfigurationStore: MacRemoteHostConfigurationStore = .shared,
-        onOpenHostChats: ((String) -> Void)? = nil,
-        onSectionChanged: ((MacConnectionsSection) -> Void)? = nil
+        onOpenHostChats: ((String) -> Void)? = nil
     ) {
         self.managedServer = managedServer ?? .shared
-        let receiving = initialRemoteModeRaw == "asWorker"
-        let wantsWorkerShare = !receiving && (preferWorker || requestedSection == .workerPairing)
-        let normalizedSection: MacConnectionsSection = receiving ? .remoteHost : (requestedSection == .workerPairing ? .sharing : requestedSection)
-        _receivingWorkerTasks = State(initialValue: receiving)
-        _shareTarget = State(initialValue: wantsWorkerShare ? .worker : .mobile)
-        _sharing = State(initialValue: initialSharing)
-        self.requestedSection = requestedSection
-        self.sectionRequestRevision = sectionRequestRevision
-        self.initialShowsLanDiscovery = initialShowsLanDiscovery
+        _navigation = State(initialValue: navigation)
         self.onOpenHostChats = onOpenHostChats
-        self.onSectionChanged = onSectionChanged
-        _activeSection = State(initialValue: normalizedSection)
+        _sharing = State(initialValue: initialSharing)
         _advancedShareExpanded = State(initialValue: initialAdvancedShareExpanded)
+        _remoteMode = State(initialValue: initialRemoteMode)
         _cliGuideExpanded = State(initialValue: initialCliGuideExpanded)
-        if receiving {
-            _remoteMode = State(initialValue: .asWorker)
-        } else if let raw = initialRemoteModeRaw, let mode = RemoteConnectMode(rawValue: raw) {
-            _remoteMode = State(initialValue: mode)
-        }
         let controller = MacHostConnectionController(configurationStore: hostConfigurationStore)
-        if initialShowsLanDiscovery {
-            controller.showsLanDiscovery = true
-        }
+        controller.showsLanDiscovery = initialShowsLanDiscovery
         _hostController = State(initialValue: controller)
     }
 
@@ -784,7 +818,6 @@ struct MacConnectionsWorkspacePage: View {
     private var workerLabel: AppleWorkerText { AppleWorkerText(locale) }
 
     // Unified main-conversation typography scale.
-    private let sectionTitleFont: Font = .system(size: 19, weight: .semibold)
     private let cardTitleFont: Font = .system(size: 16.5, weight: .semibold)
     private let bodyFont: Font = .system(size: 15.5)
     private let labelFont: Font = .system(size: 15, weight: .semibold)
@@ -800,15 +833,17 @@ struct MacConnectionsWorkspacePage: View {
                 VStack(alignment: .leading, spacing: 18) {
                     directionHeader
                     switch activeSection {
-                    case .sharing, .workerPairing:
-                        sharingSection
+                    case .sharing:
+                        localServerSection
                     case .remoteHost:
                         remoteHostSection
+                    case .dispatchTasks, .receiveTasks:
+                        workerCollaborationSection
                     }
                 }
                 .frame(maxWidth: 920, alignment: .leading)
                 .padding(.horizontal, 24)
-                .padding(.top, 20)
+                .padding(.top, 18)
                 .padding(.bottom, 56)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
@@ -816,18 +851,7 @@ struct MacConnectionsWorkspacePage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacDesignColor.canvas)
-        .onChange(of: sectionRequestRevision) { _, _ in
-            if requestedSection == .workerPairing {
-                activeSection = .sharing
-                shareTarget = .worker
-                receivingWorkerTasks = false
-            } else {
-                activeSection = requestedSection
-                if requestedSection == .sharing { shareTarget = .mobile }
-            }
-        }
         .onChange(of: activeSection) { _, section in
-            onSectionChanged?(section)
             copyFailed = false
             if section != .remoteHost {
                 lanHostBrowser.stop()
@@ -837,6 +861,10 @@ struct MacConnectionsWorkspacePage: View {
             }
         }
         .onDisappear { lanHostBrowser.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("nola.mac.accountUrlCallback"))) { note in
+            guard let url = note.userInfo?["url"] as? URL, let sharing else { return }
+            Task { await sharing.handleExternalAccountCallback(url) }
+        }
         .onChange(of: serverInfo, initial: true) { _, info in
             guard let info else {
                 sharing = nil
@@ -850,7 +878,7 @@ struct MacConnectionsWorkspacePage: View {
             relayServerMode = .official
             sharing = MacConnectionSharing(info: info)
         }
-        .onChange(of: sharing?.status?.relays, initial: true) { old, new in
+        .onChange(of: sharing?.status, initial: true) { old, new in
             if let new, old == nil { updateRelayEditor(new) }
         }
         .onChange(of: activeSection, initial: true) { _, section in
@@ -935,41 +963,108 @@ struct MacConnectionsWorkspacePage: View {
 
     /// Always point from the device sending instructions to the device running the task.
     private var directionHeader: some View {
-        let receiving = activeSection == .remoteHost && remoteMode == .asWorker
-        let forWorkerShare = activeSection != .remoteHost && shareTarget == .worker
-        let phone = activeSection != .remoteHost && shareTarget == .mobile
-        let inbound = (activeSection != .remoteHost && !forWorkerShare) || receiving
+        let phone = activeSection == .sharing && shareTarget == .mobile
+        let inbound = activeSection == .sharing || activeSection == .receiveTasks
         let thisMac = relayLabel("connections.nav.thisMac")
         let other = relayLabel(phone ? "connections.share.kind.mobileTitle" : "connections.share.kind.clientTitle")
-        let guide: String = {
-            if receiving { return relayLabel("connections.remote.asWorkerGuide") }
-            if forWorkerShare { return MacConnectionsSection.workerPairing.guide(locale: locale) }
-            return activeSection.guide(locale: locale)
-        }()
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 13) {
-                Label(inbound ? other : thisMac, systemImage: phone ? "iphone" : "desktopcomputer")
-                Image(systemName: "arrow.forward").foregroundStyle(.secondary).accessibilityHidden(true)
-                Label(inbound ? thisMac : other, systemImage: "desktopcomputer")
+        let fromLabel = inbound ? other : thisMac
+        let fromIcon = inbound ? (phone ? "iphone" : "desktopcomputer") : "laptopcomputer"
+        let toLabel = inbound ? thisMac : other
+        let toIcon = inbound ? "laptopcomputer" : "desktopcomputer"
+        let guide = activeSection.guide(locale: locale)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                directionNodePill(label: fromLabel, icon: fromIcon, accent: !inbound)
+                Image(systemName: "arrow.forward")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                directionNodePill(label: toLabel, icon: toIcon, accent: inbound)
             }
-            .font(sectionTitleFont)
-            .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
             Text(guide)
                 .font(bodyFont)
+                .foregroundStyle(.primary.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(.primary)
+    }
+
+    private func directionNodePill(label: String, icon: String, accent: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(accent ? MacDesignColor.brand : Color.primary.opacity(0.76))
+            Text(label)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(
+            accent
+                ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.09)
+                : MacDesignColor.subtleFill,
+            in: Capsule(style: .continuous)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(accent ? MacDesignColor.brand.opacity(0.32) : MacDesignColor.hairline, lineWidth: 1)
+        )
+    }
+
+    private func stepStrip(_ steps: [String]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, title in
+                    stepBadge(number: index + 1, title: title)
+                    if index < steps.count - 1 {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, title in
+                    stepBadge(number: index + 1, title: title)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.025),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+    }
+
+    private func stepBadge(number: Int, title: String) -> some View {
+        HStack(spacing: 7) {
+            Text(verbatim: "\(number)")
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(MacDesignColor.brand)
+                .frame(width: 21, height: 21)
+                .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.2 : 0.12), in: Circle())
+            Text(title)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var stickySubNavBar: some View {
         HStack {
             HStack(spacing: 4) {
                 ForEach(MacConnectionsSection.primarySections) { section in
-                    let isSelected = (activeSection == .remoteHost ? .remoteHost : .sharing) == section
+                    let isSelected = activeSection.primarySection == section
                     Button {
+                        guard !isSelected else { return }
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                            activeSection = section
+                            navigation.section = section
                         }
                     } label: {
                         HStack(spacing: 7) {
@@ -1035,78 +1130,197 @@ struct MacConnectionsWorkspacePage: View {
             )
     }
 
-    private var workerDirectionPicker: some View {
-        HStack(spacing: 4) {
-            modePill(selected: !receivingWorkerTasks, icon: "arrow.up.right",
-                     label: relayLabel("connections.share.kind.workerTitle")) {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                    receivingWorkerTasks = false
-                }
-            }
-            .accessibilityIdentifier("connections.share.kind.worker")
-            modePill(selected: receivingWorkerTasks, icon: "arrow.down.left",
-                     label: relayLabel("connections.remote.modeAsWorker")) {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                    receivingWorkerTasks = true
-                }
-            }
-            .accessibilityIdentifier("connections.remote.asWorker")
+    private func connectionChoice<Content: View>(
+        selected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button(action: action) {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(
+                    selected
+                        ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.085)
+                        : MacDesignColor.subtleFill,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(selected ? MacDesignColor.brand.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: selected ? 1.5 : 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .padding(4)
-        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055), in: Capsule())
-        .animation(.spring(response: 0.26, dampingFraction: 0.84), value: receivingWorkerTasks)
+        .buttonStyle(.plain)
+        .macButtonPointer()
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var sharingSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+    private var workerRoleSwitcher: some View {
+        HStack(spacing: 12) {
+            workerRoleCard(
+                selected: activeSection == .dispatchTasks,
+                icon: "paperplane.fill",
+                badge: relayLabel("connections.worker.roleHostBadge"),
+                title: relayLabel("connections.worker.roleHostTitle"),
+                desc: relayLabel("connections.worker.roleHostDesc")
+            ) {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    navigation.section = .dispatchTasks
+                }
+            }
+            .accessibilityIdentifier("connections.worker.dispatchTasks")
+
+            workerRoleCard(
+                selected: activeSection == .receiveTasks,
+                icon: "cpu",
+                badge: relayLabel("connections.worker.roleWorkerBadge"),
+                title: relayLabel("connections.worker.roleWorkerTitle"),
+                desc: relayLabel("connections.worker.roleWorkerDesc")
+            ) {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    navigation.section = .receiveTasks
+                }
+            }
+            .accessibilityIdentifier("connections.worker.receiveTasks")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func workerRoleCard(
+        selected: Bool,
+        icon: String,
+        badge: String,
+        title: String,
+        desc: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        connectionChoice(selected: selected, action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(selected ? MacDesignColor.brand : Color.primary.opacity(0.72))
+                    Text(badge)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(selected ? MacDesignColor.brand : Color.primary.opacity(0.78))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            selected
+                                ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.22 : 0.12)
+                                : Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06),
+                            in: Capsule()
+                        )
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(MacDesignColor.brand)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(desc)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+        }
+    }
+
+    private var localServerSection: some View {
+        let dispatching = activeSection == .dispatchTasks
+        return Group {
             switch managedServer.state {
             case .ready(let info):
                 if let sharing, sharing.info == info {
-                    sharingReadyState(info: info, sharing: sharing)
-                        .id(ObjectIdentifier(sharing))
-                        .task(id: sharing.waiting) {
-                            // Bind the reader to the visible host, including the first render after startup.
-                            while !Task.isCancelled {
-                                let includeWorker = shareTarget == .worker || sharing.worker.invitation != nil
-                                await sharing.refresh(includeWorker: includeWorker)
-                                let initializing = (!sharing.readFailed && sharing.status == nil)
-                                    || (includeWorker && !sharing.worker.readFailed && !sharing.worker.loaded)
-                                let interval = initializing ? 1 : (sharing.waiting ? 4 : 30)
-                                do { try await Task.sleep(for: .seconds(interval)) }
-                                catch { return }
-                            }
+                    VStack(alignment: .leading, spacing: dispatching ? 16 : 18) {
+                        if dispatching {
+                            workerHostReadyState(info: info, sharing: sharing)
+                        } else {
+                            sharingReadyState(info: info, sharing: sharing)
                         }
+                    }
+                    .id(ObjectIdentifier(sharing))
+                    .task(id: sharing.waiting) {
+                        while !Task.isCancelled {
+                            // Sharing only needs the worker roster while a LAN invitation is outstanding.
+                            let includeWorker = dispatching || sharing.worker.invitation != nil
+                            await sharing.refresh(includeWorker: includeWorker)
+                            let initializing = (!sharing.readFailed && sharing.status == nil)
+                                || (includeWorker && !sharing.worker.readFailed && !sharing.worker.loaded)
+                            let interval = initializing ? 1 : (sharing.waiting ? 4 : 30)
+                            do { try await Task.sleep(for: .seconds(interval)) }
+                            catch { return }
+                        }
+                    }
                 } else {
                     ProgressView().controlSize(.small)
                 }
             case .starting:
-                sharingHeroCard(isStarting: true, failureMessage: nil)
+                sharingHeroCard(forWorker: dispatching, isStarting: true, failureMessage: nil)
             case .failed(let message):
-                sharingHeroCard(isStarting: false, failureMessage: message)
+                sharingHeroCard(forWorker: dispatching, isStarting: false, failureMessage: message)
             case .stopped:
-                sharingHeroCard(isStarting: false, failureMessage: nil)
+                sharingHeroCard(forWorker: dispatching, isStarting: false, failureMessage: nil)
             }
         }
     }
 
-    private func sharingHeroCard(isStarting: Bool, failureMessage: String?) -> some View {
+    private var workerCollaborationSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            workerRoleSwitcher
+
+            if activeSection == .receiveTasks {
+                stepStrip([
+                    relayLabel("connections.steps.workerRecv1"),
+                    relayLabel("connections.steps.workerRecv2"),
+                    relayLabel("connections.steps.workerRecv3"),
+                ])
+                receiverCard
+            } else {
+                localServerSection
+            }
+        }
+    }
+
+    private func sharingHeroCard(forWorker: Bool, isStarting: Bool, failureMessage: String?) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 16) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
+                Image(systemName: forWorker ? "point.3.connected.trianglepath.dotted" : "antenna.radiowaves.left.and.right")
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(MacDesignColor.brand)
                     .frame(width: 52, height: 52)
                     .background(MacDesignColor.brand.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(activeSection == .workerPairing ? workerLabel("deviceSetup") : relayLabel("connections.share.heroTitle"))
+                    Text(forWorker ? workerLabel("deviceSetup") : relayLabel("connections.share.heroTitle"))
                         .font(.system(size: 18.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text(activeSection == .workerPairing ? relayLabel("connections.share.worker.start") : relayLabel("connections.share.heroBody"))
+                    Text(forWorker ? relayLabel("connections.share.worker.start") : relayLabel("connections.share.heroBody"))
                         .font(bodyFont)
                         .foregroundStyle(.primary.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            stepStrip(
+                forWorker
+                    ? [
+                        relayLabel("connections.steps.workerSend1"),
+                        relayLabel("connections.steps.workerSend2"),
+                        relayLabel("connections.steps.workerSend3"),
+                    ]
+                    : [
+                        relayLabel("connections.steps.hero1"),
+                        relayLabel("connections.steps.hero2"),
+                        relayLabel("connections.steps.hero3"),
+                    ]
+            )
 
             if let failureMessage {
                 Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
@@ -1175,15 +1389,13 @@ struct MacConnectionsWorkspacePage: View {
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    @ViewBuilder
-    private func sharingReadyState(info: MacManagedNolaServerInfo, sharing: MacConnectionSharing) -> some View {
-        // Active status bar
+    private func sharingStatusBar(info: MacManagedNolaServerInfo, showDirectAddress: Bool) -> some View {
         HStack(spacing: 12) {
             Circle().fill(MacDesignColor.success).frame(width: 9, height: 9)
             Text(relayLabel("connections.share.runningBadge"))
                 .font(labelFont)
                 .foregroundStyle(.primary)
-            if activeSection == .sharing && info.canConnectDirectly {
+            if showDirectAddress && info.canConnectDirectly {
                 HStack(spacing: 6) {
                     Text(verbatim: info.origin.absoluteString)
                         .font(codeFont)
@@ -1225,11 +1437,13 @@ struct MacConnectionsWorkspacePage: View {
             .accessibilityIdentifier("connections.server.sharing")
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
-        let forWorker = shareTarget == .worker
+    @ViewBuilder
+    private func sharingStatusBanners(_ sharing: MacConnectionSharing, forWorker: Bool) -> some View {
         if sharing.noticeKey == "connections.share.addressChanged" {
             Label(relayLabel("connections.share.addressChanged"), systemImage: "arrow.triangle.2.circlepath")
                 .font(bodyFont)
@@ -1255,42 +1469,41 @@ struct MacConnectionsWorkspacePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+
+    @ViewBuilder
+    private func sharingReadyState(info: MacManagedNolaServerInfo, sharing: MacConnectionSharing) -> some View {
+        sharingStatusBar(info: info, showDirectAddress: shareTarget == .client)
+        sharingStatusBanners(sharing, forWorker: false)
 
         HStack(spacing: 12) {
             shareChoiceCard(
                 kind: .mobile, icon: "iphone",
                 title: relayLabel("connections.share.kind.mobileTitle"),
-                desc: relayLabel("connections.share.kind.mobileDesc")
+                desc: relayLabel("connections.share.kind.mobileDesc"),
+                badge: relayLabel("connections.share.recommendedBadge")
             )
             shareChoiceCard(
                 kind: .client, icon: "laptopcomputer",
                 title: relayLabel("connections.share.kind.clientTitle"),
-                desc: relayLabel(info.canConnectDirectly ? "connections.share.kind.clientDesc" : "connections.share.mobile.lanTitle")
+                desc: relayLabel(info.canConnectDirectly ? "connections.share.kind.clientDesc" : "connections.share.mobile.lanTitle"),
+                badge: nil
             )
-            shareChoiceCard(
-                kind: .worker, icon: "cpu",
-                title: relayLabel("connections.share.kind.workerTitle"),
-                desc: relayLabel("connections.share.kind.workerDesc")
-            )
-            .accessibilityIdentifier("connections.share.kind.worker")
         }
+        .fixedSize(horizontal: false, vertical: true)
 
         switch shareTarget {
         case .mobile:
-            mobileStepCard(sharing)
+            mobilePeerCards(sharing)
         case .client:
             if info.canConnectDirectly { clientStepCard(info: info) }
             else { localOnlyGuide }
-        case .worker:
-            workerStepCard(sharing)
         }
 
-        // A worker token allows task execution only. It is not a client login.
-        if forWorker || shareTarget == .mobile {
-            let relayDevices = sharing.status?.paired_devices.filter { $0.role == (forWorker ? "worker" : "mobile") } ?? []
-            let lanEntries = forWorker ? sharing.worker.entries : []
-            if !relayDevices.isEmpty || !lanEntries.isEmpty {
-                pairedDevicesCard(sharing, relayDevices: relayDevices, lanEntries: lanEntries)
+        if shareTarget == .mobile {
+            let relayDevices = sharing.status?.paired_devices.filter { $0.role == "mobile" } ?? []
+            if !relayDevices.isEmpty {
+                pairedDevicesCard(sharing, relayDevices: relayDevices, lanEntries: [])
             }
         }
 
@@ -1298,28 +1511,54 @@ struct MacConnectionsWorkspacePage: View {
         advancedShareDisclosure(info: info)
     }
 
+    @ViewBuilder
+    private func workerHostReadyState(info: MacManagedNolaServerInfo, sharing: MacConnectionSharing) -> some View {
+        sharingStatusBar(info: info, showDirectAddress: false)
+        sharingStatusBanners(sharing, forWorker: true)
+
+        workerStepCard(sharing)
+
+        // A worker token allows task execution only. It is not a client login.
+        let relayDevices = sharing.status?.paired_devices.filter { $0.role == "worker" } ?? []
+        let lanEntries = sharing.worker.entries
+        if !relayDevices.isEmpty || !lanEntries.isEmpty {
+            pairedDevicesCard(sharing, relayDevices: relayDevices, lanEntries: lanEntries)
+        }
+
+        advancedShareDisclosure(info: info)
+    }
+
     private func shareChoiceCard(
         kind: ShareTargetKind,
         icon: String,
         title: String,
-        desc: String
+        desc: String,
+        badge: String?
     ) -> some View {
         let selected = shareTarget == kind
-        return Button {
+        return connectionChoice(selected: selected, action: {
             withAnimation(.easeOut(duration: 0.16)) { shareTarget = kind }
             copyFailed = false
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
+        }) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
                     Image(systemName: icon)
-                        .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 26, height: 22)
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 24, height: 22)
                         .foregroundStyle(selected ? MacDesignColor.brand : Color.primary.opacity(0.72))
                     Text(title)
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(MacDesignColor.brand)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
+                    }
                     Spacer(minLength: 0)
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
@@ -1328,34 +1567,193 @@ struct MacConnectionsWorkspacePage: View {
                     }
                 }
                 Text(desc)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.primary.opacity(0.82))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                selected
-                    ? MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.085)
-                    : MacDesignColor.subtleFill,
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(selected ? MacDesignColor.brand.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: selected ? 1.5 : 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(15)
         }
-        .buttonStyle(.plain)
-        .macButtonPointer()
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("connections.share.kind.\(kind.rawValue)")
     }
 
-    private func mobileStepCard(_ sharing: MacConnectionSharing) -> some View {
+    private static func formatTrafficBytes(_ bytes: UInt64) -> String {
+        if bytes >= 1_000_000_000 {
+            return String(format: "%.2f GB", Double(bytes) / 1_000_000_000.0)
+        }
+        if bytes >= 1_000_000 {
+            return String(format: "%.2f MB", Double(bytes) / 1_000_000.0)
+        }
+        if bytes >= 1_000 {
+            return String(format: "%.1f KB", Double(bytes) / 1_000.0)
+        }
+        return "\(bytes) B"
+    }
+
+    @ViewBuilder
+    private func relayAccountAndTrafficStrip(_ sharing: MacConnectionSharing) -> some View {
+        if let relayStatus {
+            let official = relayStatus.isOfficialRelays
+            let linked = relayStatus.account?.linked == true || sharing.noticeKey == "connections.share.accountLinked"
+            let accountLabel = relayStatus.account?.account_label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let portalURL = relayStatus.account?.portal_url.flatMap(URL.init(string:))
+            let traffic = relayStatus.traffic
+            let usedBytes = traffic?.today_total_bytes ?? 0
+            let txBytes = traffic?.today_tx_bytes ?? 0
+            let rxBytes = traffic?.today_rx_bytes ?? 0
+            let limitBytes = max(1, traffic?.official_daily_limit_bytes ?? 100_000_000)
+            let ratio = min(1.0, traffic?.usage_ratio ?? (Double(usedBytes) / Double(limitBytes)))
+            let barTint: Color = {
+                switch traffic?.severity {
+                case "critical": return MacDesignColor.danger
+                case "warning": return MacDesignColor.warning
+                default: return MacDesignColor.brand
+                }
+            }()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(official ? (linked ? MacDesignColor.success : MacDesignColor.warning) : Color.secondary)
+                        .frame(width: 8, height: 8)
+                    if !official {
+                        Text(relayLabel("connections.share.account.customRelay"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    } else if linked {
+                        HStack(spacing: 6) {
+                            Text(relayLabel("connections.share.account.loggedIn"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            if let accountLabel, !accountLabel.isEmpty {
+                                Text(verbatim: "· \(accountLabel)")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                    } else {
+                        Text(relayLabel("connections.share.account.notLoggedIn"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer(minLength: 8)
+                    if official {
+                        if linked, let portalURL {
+                            Button {
+                                NSWorkspace.shared.open(portalURL)
+                            } label: {
+                                Label(relayLabel("connections.share.account.manage"), systemImage: "arrow.up.right.square")
+                                    .font(.system(size: 13, weight: .medium))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .controlSize(.small)
+                            .accessibilityIdentifier("connections.account.manage")
+                        } else {
+                            Button {
+                                Task { await sharing.linkAccount(accountSession) }
+                            } label: {
+                                Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .controlSize(.small)
+                            .disabled(!sharing.ready)
+                            .accessibilityIdentifier("connections.account.link")
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(relayLabel("connections.share.traffic.title"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.82))
+                        Spacer(minLength: 6)
+                        let usedText = Self.formatTrafficBytes(usedBytes)
+                        let summary = official
+                            ? relayLabel("connections.share.traffic.usedOfLimit", ["used": usedText, "limit": Self.formatTrafficBytes(limitBytes)])
+                            : relayLabel("connections.share.traffic.usedOnly", ["used": usedText])
+                        Text(verbatim: summary)
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    }
+                    if official {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                                Capsule()
+                                    .fill(barTint)
+                                    .frame(width: max(usedBytes > 0 ? 4 : 0, geo.size.width * ratio))
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                    HStack(spacing: 8) {
+                        Text(verbatim: relayLabel("connections.share.traffic.breakdown", [
+                            "tx": Self.formatTrafficBytes(txBytes),
+                            "rx": Self.formatTrafficBytes(rxBytes),
+                        ]))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 6)
+                        Text(relayLabel("connections.share.traffic.note"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.03),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
+            )
+        }
+    }
+
+    /// Peer-level cards for Phone/Tablet pairing:
+    /// 1. Cross-network Encrypted Relay (when phone & computer are on different networks)
+    /// 2. Local Network Direct LAN (same Wi-Fi, zero relay server / zero relay traffic — always expanded!)
+    private func mobilePeerCards(_ sharing: MacConnectionSharing) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(relayLabel("connections.share.mobile.step2Title")).font(cardTitleFont)
+            mobileRelayCard(sharing)
+            mobileDirectPeerCard(sharing.info)
+        }
+    }
+
+    private func mobileRelayCard(_ sharing: MacConnectionSharing) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                Text(relayLabel("connections.share.mobile.relayTitle"))
+                    .font(cardTitleFont)
+                    .foregroundStyle(.primary)
+                Text(relayLabel("connections.share.mobile.relayBadge"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
+                Spacer(minLength: 0)
+            }
+
+            Text(relayLabel("connections.share.mobile.relayDesc"))
+                .font(.system(size: 14.5))
+                .foregroundStyle(.primary.opacity(0.84))
+                .fixedSize(horizontal: false, vertical: true)
+
+            relayAccountAndTrafficStrip(sharing)
+
             if let pair = sharing.mobile {
                 if sharing.canShareMobile, let image = sharing.mobileCode {
                     ViewThatFits(in: .horizontal) {
@@ -1377,14 +1775,22 @@ struct MacConnectionsWorkspacePage: View {
                     mobileInstructions(pair, sharing: sharing)
                 }
             } else {
+                stepStrip([
+                    relayLabel("connections.steps.mobile1"),
+                    relayLabel("connections.steps.mobile2"),
+                    relayLabel("connections.steps.mobile3"),
+                ])
                 if sharing.mobilePairedID != nil {
-                    Label(relayLabel("connections.share.mobile.done"), systemImage: "checkmark.circle.fill")
+                    // Binding consumes the invitation before the phone has received a response.
+                    Label(relayLabel("connections.share.mobile.done"), systemImage: "iphone")
                         .font(bodyFont)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if sharing.mobileExpired {
                     Text(relayLabel("connections.share.expired")).font(bodyFont)
                 }
                 Text(relayLabel("connections.share.mobile.before"))
-                    .font(bodyFont)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.primary.opacity(0.82))
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
                     Task { await sharing.createMobile() }
@@ -1398,12 +1804,86 @@ struct MacConnectionsWorkspacePage: View {
                 .disabled(!sharing.ready)
                 .accessibilityIdentifier("connections.mobile.create")
             }
-            Divider()
-            mobileDirectConnection(sharing.info)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func mobileDirectPeerCard(_ info: MacManagedNolaServerInfo) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.success)
+                Text(relayLabel("connections.share.mobile.lanPeerTitle"))
+                    .font(cardTitleFont)
+                    .foregroundStyle(.primary)
+                Text(relayLabel("connections.share.mobile.lanPeerBadge"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.success)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(MacDesignColor.success.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
+                Spacer(minLength: 0)
+            }
+
+            Text(relayLabel("connections.share.mobile.lanPeerDesc"))
+                .font(.system(size: 14.5))
+                .foregroundStyle(.primary.opacity(0.84))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !info.canConnectDirectly {
+                localOnlyGuide
+            } else {
+                stepStrip([
+                    relayLabel("connections.steps.lan1"),
+                    relayLabel("connections.steps.lan2"),
+                    relayLabel("connections.steps.lan3"),
+                ])
+
+                HStack(spacing: 8) {
+                    Text(relayLabel("connections.remote.serverUrl"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text(verbatim: info.origin.absoluteString)
+                        .font(codeFont)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                    let copyLabel = copiedTag == "lan-addr" ? relayLabel("copied")
+                        : String(localized: "mac.settings.server.copy_address", table: "ServerCenter")
+                    Button {
+                        copyValue(info.origin.absoluteString, tag: "lan-addr")
+                    } label: {
+                        Image(systemName: copiedTag == "lan-addr" ? "checkmark" : "doc.on.doc")
+                            .frame(width: 26, height: 24)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(copyLabel)
+                    .help(copyLabel)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.03),
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
+
+                directAccessToken(info)
+                sharedTokenNotice
+
+                if let setup = info.connectionSetupText {
+                    copyHostSetupButton(setup, tag: "mobile-setup")
+                        .buttonStyle(MacActionButtonStyle())
+                        .accessibilityIdentifier("connections.mobile.copySetup")
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityIdentifier("connections.mobile.direct")
     }
 
     private func mobileQR(_ grid: CGImage) -> some View {
@@ -1528,9 +2008,14 @@ struct MacConnectionsWorkspacePage: View {
     private func workerFields(_ sharing: MacConnectionSharing) -> some View {
         @Bindable var model = sharing.worker
         let relay = workerNetworkMode == .relay
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 14) {
             Text(relayLabel("connections.share.worker.step2Title")).font(cardTitleFont)
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
+            stepStrip([
+                relayLabel("connections.steps.workerSend1"),
+                relayLabel("connections.steps.workerSend2"),
+                relayLabel("connections.steps.workerSend3"),
+            ])
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text(workerLabel("pairDeviceOS")).font(labelFont)
                     Picker(workerLabel("pairDeviceOS"), selection: $model.draft.os) {
@@ -1631,7 +2116,7 @@ struct MacConnectionsWorkspacePage: View {
 
     private func lanInstructions(_ invite: AppleWorkerInvitation) -> some View {
         let target = invite.target
-        let command = "nola worker --pair \(invite.address) --model-source \(target.modelSource)"
+        let command = invite.workerCommand
         return VStack(alignment: .leading, spacing: 14) {
             Text(workerLabel("finishThere", ["os": target.platform])).font(cardTitleFont)
             Text(workerLabel(target.instructions)).font(labelFont)
@@ -1750,37 +2235,6 @@ struct MacConnectionsWorkspacePage: View {
         }
     }
 
-    private func mobileDirectConnection(_ info: MacManagedNolaServerInfo) -> some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 12) {
-                if !info.canConnectDirectly {
-                    localOnlyGuide
-                } else {
-                    let setup = info.connectionSetupText
-                    Text(setup == nil
-                         ? relayLabel("connections.share.mobile.lanManual")
-                         : relayLabel("connections.share.mobile.lanSetup"))
-                        .font(bodyFont)
-                        .fixedSize(horizontal: false, vertical: true)
-                    directAccessToken(info)
-                    sharedTokenNotice
-                    if let setup {
-                        copyHostSetupButton(setup, tag: "mobile-setup")
-                            .buttonStyle(MacActionButtonStyle())
-                            .accessibilityIdentifier("connections.mobile.copySetup")
-                    }
-                }
-            }
-            .padding(.top, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Label(relayLabel("connections.share.mobile.lanTitle"), systemImage: "wifi")
-                .font(labelFont)
-                .foregroundStyle(.primary)
-        }
-        .disclosureGroupStyle(MacRowDisclosureStyle())
-    }
-
     private func copyHostSetupButton(_ setup: String, tag: String) -> some View {
         Button {
             copyValue(setup, tag: tag)
@@ -1868,33 +2322,12 @@ struct MacConnectionsWorkspacePage: View {
         }
     }
 
-    private func isOfficialRelays(_ relays: [String]?) -> Bool {
-        guard let relays, !relays.isEmpty else { return true }
-        return Set(relays.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }).isSubset(of: macOfficialRelayDefaults)
-    }
-
     private func advancedShareDisclosure(info: MacManagedNolaServerInfo) -> some View {
         DisclosureGroup(isExpanded: $advancedShareExpanded) {
             VStack(alignment: .leading, spacing: 20) {
                 MacServerWorkspaceSettings(info: info, embedded: true).id(info.hostID)
                 Divider()
                 if let relayStatus {
-                    if activeSection == .sharing, let sharing, isOfficialRelays(relayStatus.relays) {
-                        if sharing.noticeKey == "connections.share.accountLinked" {
-                            Label(relayLabel("connections.share.accountLinked"), systemImage: "checkmark.circle")
-                                .font(bodyFont)
-                        } else {
-                            Button {
-                                Task { await sharing.linkAccount(accountSession) }
-                            } label: {
-                                Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
-                                    .font(bodyFont)
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .disabled(!sharing.ready)
-                            .accessibilityIdentifier("connections.account.link")
-                        }
-                    }
                     if let key = sharing?.noticeKey, key != "connections.share.addressChanged", key != "connections.share.accountLinked" {
                         Label(relayLabel(key), systemImage: "checkmark.circle").font(bodyFont)
                     }
@@ -1991,7 +2424,7 @@ struct MacConnectionsWorkspacePage: View {
                                     Task {
                                         await sharing?.configure(["reset_relays": true])
                                         if let sharing, !sharing.actionFailed, let updated = sharing.status {
-                                            updateRelayEditor(updated.relays)
+                                            updateRelayEditor(updated)
                                         }
                                     }
                                 }
@@ -2014,19 +2447,25 @@ struct MacConnectionsWorkspacePage: View {
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    // MARK: - Capsule 2: 连接其他机器 (State-Machine Wizard)
+    // MARK: - Remote Host
     private var remoteHostSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 18) {
             if !hostController.savedHosts.isEmpty {
                 savedHostsCard
             }
 
-            // Guided Step 1 mode selector
+            // Guided Step 1 mode selector (no worker role mixed here!)
             VStack(alignment: .leading, spacing: 14) {
                 Text(relayLabel("connections.remote.step1Title"))
                     .font(cardTitleFont)
                     .foregroundStyle(.primary)
                     .accessibilityIdentifier("connections.remote.setup")
+
+                stepStrip([
+                    relayLabel("connections.steps.remote1"),
+                    relayLabel("connections.steps.remote2"),
+                    relayLabel("connections.steps.remote3"),
+                ])
 
                 HStack {
                     HStack(spacing: 4) {
@@ -2037,10 +2476,6 @@ struct MacConnectionsWorkspacePage: View {
                         modePill(selected: remoteMode == .manual, icon: "keyboard", label: relayLabel("connections.remote.modeManual")) {
                             remoteMode = .manual
                         }
-                        modePill(selected: remoteMode == .asWorker, icon: "cpu", label: relayLabel("connections.remote.modeAsWorker")) {
-                            remoteMode = .asWorker
-                        }
-                        .accessibilityIdentifier("connections.remote.asWorker")
                     }
                     .padding(4)
                     .background(
@@ -2055,8 +2490,6 @@ struct MacConnectionsWorkspacePage: View {
                     quickConnectCards
                 case .manual:
                     manualConnectCard
-                case .asWorker:
-                    asWorkerCard
                 }
             }
         }
@@ -2464,7 +2897,7 @@ struct MacConnectionsWorkspacePage: View {
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private var asWorkerCard: some View {
+    private var receiverCard: some View {
         MacWorkerSettings(environment: managedServer.environment)
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2497,10 +2930,10 @@ struct MacConnectionsWorkspacePage: View {
     }
 
     // MARK: - Relay Helpers
-    private func updateRelayEditor(_ relays: [String]) {
-        let official = isOfficialRelays(relays)
+    private func updateRelayEditor(_ status: MacConnRelayStatusPayload) {
+        let official = status.isOfficialRelays
         relayServerMode = official ? .official : .custom
-        customRelaysText = official ? "" : relays.joined(separator: ", ")
+        customRelaysText = official ? "" : status.relays.joined(separator: ", ")
     }
 
     private func saveCustomRelays() async {

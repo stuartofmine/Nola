@@ -852,6 +852,8 @@
 "model.web_host.scan.choose_another" = "更換配對碼";
 "model.web_host.scan.trust" = "請核對電腦上顯示的邀請編號。只有編號一致且你信任這台電腦時，才點「驗證並連線」。";
 "model.web_host.scan.failed" = "無法連線，請檢查兩台裝置的網路。若邀請已過期或遭撤銷，在電腦的 Nola 中打開「連線」，選擇讓其他裝置控制它，為手機或平板產生新的 QR 碼後再掃描。";
+"model.web_host.scan.access_failed" = "無法驗證存取權限。請讓電腦上的 Nola 保持執行，然後再試一次。";
+"model.web_host.scan.models_failed" = "已驗證存取權限，但無法讀取電腦的模型設定。請再試一次。";
 "model.web_host.title" = "連接電腦上的 Nola";
 "model.web_host.url" = "配對連結或電腦位址";
 "model.web_host.token" = "訪問令牌";

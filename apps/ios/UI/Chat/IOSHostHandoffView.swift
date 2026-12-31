@@ -483,7 +483,11 @@ struct IOSHostHandoffSurface: View {
     @State private var session = IOSHostHandoffSession()
     @State private var hasAutoStarted = false
     @State private var confirmLeave = false
-    @FocusState private var focused: Bool
+    @State private var confirmLeaveHasDraft = false
+    // UIKit (`ChatPasteAwareEditor`) owns the text responder. Using `@FocusState` without a
+    // SwiftUI `.focused(...)` binding always reads `false` and dismisses the keyboard on the
+    // very first keystroke.
+    @State private var focused = false
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
     private var timelineConversationID: UUID { UUID(uuidString: row.id) ?? IOSHostHandoffSession.liveID(row.id) }
@@ -524,7 +528,9 @@ struct IOSHostHandoffSurface: View {
             showsTrailingMenu: session.active,
             onBack: {
                 focused = false
-                if !session.draft.isEmpty || (!autoAcquire && session.active) {
+                let hasDraft = !session.draft.isEmpty
+                if hasDraft || (!autoAcquire && session.active) {
+                    confirmLeaveHasDraft = hasDraft
                     confirmLeave = true
                 } else {
                     leave()
@@ -535,7 +541,12 @@ struct IOSHostHandoffSurface: View {
                     if session.active {
                         Button(role: .destructive) {
                             focused = false
-                            if !session.draft.isEmpty { confirmLeave = true } else { leave() }
+                            if !session.draft.isEmpty {
+                                confirmLeaveHasDraft = true
+                                confirmLeave = true
+                            } else {
+                                leave()
+                            }
                         } label: {
                             Label(copy("release"), systemImage: "desktopcomputer")
                         }
@@ -553,7 +564,12 @@ struct IOSHostHandoffSurface: View {
                 Divider()
                 Button(role: .destructive) {
                     focused = false
-                    if !session.draft.isEmpty { confirmLeave = true } else { leave() }
+                    if !session.draft.isEmpty {
+                        confirmLeaveHasDraft = true
+                        confirmLeave = true
+                    } else {
+                        leave()
+                    }
                 } label: {
                     Label(copy("release"), systemImage: "arrow.uturn.backward")
                 }
@@ -570,9 +586,23 @@ struct IOSHostHandoffSurface: View {
     private var mainContent: some View {
         ZStack {
             if session.active {
-                transcript
-                    .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-                    .modifier(IOSConversationActionPresentation(actions: session.actions))
+                IOSHostHandoffTranscriptHost(
+                    session: session,
+                    timelineConversationID: timelineConversationID,
+                    readingPositions: readingPositions,
+                    handoffBotIdentity: handoffBotIdentity,
+                    rowID: row.id,
+                    onQuoteFocus: { focused = true }
+                )
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    IOSHostHandoffComposerHost(
+                        session: session,
+                        focused: $focused,
+                        hostName: hostName,
+                        handoffBotIdentity: handoffBotIdentity
+                    )
+                }
+                .modifier(IOSConversationActionPresentation(actions: session.actions))
             } else if session.starting || session.releasing || (autoAcquire && session.failure == nil) {
                 ProgressView(copy(session.releasing ? "releasing" : "takingOver"))
             } else if let reason = session.failure {
@@ -598,10 +628,10 @@ struct IOSHostHandoffSurface: View {
             .frame(width: 0, height: 0)
         }
         .interactiveDismissDisabled(session.active || session.starting || session.releasing || !session.draft.isEmpty)
-        .alert(session.draft.isEmpty ? copy("release") : copy("discardDraft"),
+        .alert(confirmLeaveHasDraft ? copy("discardDraft") : copy("release"),
                isPresented: $confirmLeave) {
             Button("common.cancel", role: .cancel) {}.accessibilityIdentifier("chat.handoff.keep")
-            if session.draft.isEmpty {
+            if !confirmLeaveHasDraft {
                 Button(copy("release"), action: leave).accessibilityIdentifier("chat.handoff.return")
             } else {
                 Button(session.active ? copy("discardAndRelease") : String(localized: "common.discard"),
@@ -707,7 +737,10 @@ struct IOSHostHandoffSurface: View {
                         .accessibilityIdentifier("chat.handoff.retryReturn")
                 } else if ["upgradeHost", "hostChanged", "connectHost", "releaseFailed", "locked"].contains(reason) {
                     Button(copy("chooseOther")) {
-                        if session.draft.isEmpty { closeView() } else { confirmLeave = true }
+                        if session.draft.isEmpty { closeView() } else {
+                            confirmLeaveHasDraft = true
+                            confirmLeave = true
+                        }
                     }
                     .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
                 } else {
@@ -721,14 +754,26 @@ struct IOSHostHandoffSurface: View {
         .accessibilityIdentifier("chat.handoff.inactive")
     }
 
-    private var transcript: some View {
+}
+
+/// Isolated transcript host for handed-off computer conversations so typing in `session.draft`
+/// or toggling keyboard focus never invalidates or flickers `ChatMessageTimeline`.
+private struct IOSHostHandoffTranscriptHost: View {
+    let session: IOSHostHandoffSession
+    let timelineConversationID: UUID
+    let readingPositions: ChatReadingPositions?
+    let handoffBotIdentity: AppleBotReplyIdentity?
+    let rowID: String
+    let onQuoteFocus: () -> Void
+
+    var body: some View {
         let live = session.live
         let rows = session.transcriptRows(live: live)
         let showsWaiting = live == nil && ChatAssistantPresentation.waitingForFirstPart(
             live: session.draftInFlight || session.snapshot?.activeRunID != nil,
             input: session.pending != nil
         )
-        return ChatMessageTimeline(
+        ChatMessageTimeline(
             conversationID: timelineConversationID,
             messages: rows,
             activeAssistantMessageID: live?.id,
@@ -763,10 +808,10 @@ struct IOSHostHandoffSurface: View {
                     .map { "> \($0)" }.joined(separator: "\n")
                 let existing = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 session.draft = existing.isEmpty ? "\(quoted)\n\n" : "\(session.draft)\n\n\(quoted)\n\n"
-                focused = true
+                onQuoteFocus()
             },
             botIdentity: handoffBotIdentity,
-            readOnlyHistoryOwner: row.id,
+            readOnlyHistoryOwner: rowID,
             surfaceInteractionsEnabled: false,
             awaitingApprovalOverride: session.pending?.kind == "approval",
             showsWaitingDot: showsWaiting,
@@ -774,10 +819,21 @@ struct IOSHostHandoffSurface: View {
             viewportAccessibilityIdentifier: "chat.handoff.history"
         )
     }
+}
 
-    private var composer: some View {
-        let focusBinding = Binding<Bool>(get: { focused }, set: { focused = $0 })
-        return VStack(spacing: 6) {
+/// Isolated composer host for handed-off computer conversations so draft edits stay strictly
+/// local to the bottom bar without triggering parent body or timeline re-renders.
+private struct IOSHostHandoffComposerHost: View {
+    @Bindable var session: IOSHostHandoffSession
+    @Binding var focused: Bool
+    let hostName: String
+    let handoffBotIdentity: AppleBotReplyIdentity?
+    @Environment(\.locale) private var locale
+
+    private var copy: AppleContinuityText { AppleContinuityText(locale) }
+
+    var body: some View {
+        VStack(spacing: 6) {
             if let serverError = session.serverError, !serverError.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -820,7 +876,7 @@ struct IOSHostHandoffSurface: View {
                 isImportingAttachments: false,
                 isEditable: !session.changing && !session.draftInFlight && session.warning != "uncertain",
                 isGenerating: session.busy,
-                focus: focusBinding,
+                focus: $focused,
                 onBeginAttachFiles: nil,
                 onRemoveAttachment: { _ in },
                 onSend: {

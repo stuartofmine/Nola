@@ -399,17 +399,19 @@ fn push_or_merge_content(contents: &mut Vec<Value>, role: &str, mut new_parts: V
 }
 
 fn media_parts(media: &[MediaAttachment]) -> Vec<Value> {
-    media
-        .iter()
-        .map(|att| {
-            json!({
-                "inlineData": {
-                    "mimeType": normalized_media_mime(&att.mime_type),
-                    "data": att.bytes_base64
-                }
-            })
-        })
-        .collect()
+    let mut parts = Vec::with_capacity(media.len());
+    for att in media {
+        if let Some(caption) = att.image_caption() {
+            parts.push(json!({"text": caption}));
+        }
+        parts.push(json!({
+            "inlineData": {
+                "mimeType": normalized_media_mime(&att.mime_type),
+                "data": att.bytes_base64
+            }
+        }));
+    }
+    parts
 }
 
 fn map_gemini_finish_reason(raw: &str) -> ModelStopReason {

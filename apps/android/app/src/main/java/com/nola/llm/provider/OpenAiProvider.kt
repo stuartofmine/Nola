@@ -3,6 +3,8 @@ package com.nola.llm.provider
 import com.nola.core.NolaJson
 import com.nola.core.arr
 import com.nola.core.obj
+import com.nola.core.nonBlankExactStr
+import com.nola.data.local.ApiModelCatalog
 import com.nola.core.str
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.ChatGptPlanRoute
@@ -38,7 +40,6 @@ private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) 
     require(config.topK == null || config.topK >= 1)
     require(config.presencePenalty in -2.0..2.0 && config.frequencyPenalty in -2.0..2.0)
     require(config.repetitionPenalty == null || config.repetitionPenalty.isFinite() && config.repetitionPenalty > 0)
-    require(!capabilities.samplingRequiresNoReasoning || config.reasoningSelection?.str("value") == "none")
     require(capabilities.imageInput || input.attachments.none { it.text == null }) {
         "This model does not declare image-input support"
     }
@@ -112,7 +113,7 @@ class OpenAiProvider @Inject constructor(
     ): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val normalized = baseUrl.trim().trimEnd('/')
         require(normalized.isNotEmpty()) { "Endpoint must not be empty" }
-        discoverRemoteModelIdsViaCore(normalized, apiKey, wireProtocol).size
+        discoverRemoteModelsViaCore(normalized, apiKey, wireProtocol).models.size
     }
 
     override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
@@ -225,11 +226,11 @@ private class NativeToolCallState(
     val pendingArguments: StringBuilder = StringBuilder(),
 )
 
-internal fun discoverRemoteModelIdsViaCore(
+internal fun discoverRemoteModelsViaCore(
     endpoint: String,
     apiKey: String,
     wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
-): List<String> {
+): ApiModelCatalog {
     val req = buildJsonObject {
         put("endpoint", endpoint.trim())
         put("wire_protocol", wireProtocol.wireValue)
@@ -242,9 +243,13 @@ internal fun discoverRemoteModelIdsViaCore(
         val err = obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "Model discovery failed"
         throw IllegalStateException(err)
     }
-    val models = obj.arr("models") ?: return emptyList()
-    return models.mapNotNull { item ->
-        val m = item as? JsonObject ?: return@mapNotNull null
-        m["model_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-    }.distinct().sorted()
+    val models = linkedMapOf<String, JsonObject>()
+    for (item in obj.arr("models").orEmpty()) {
+        val row = item as? JsonObject ?: continue
+        val id = row.nonBlankExactStr("model_id") ?: continue
+        if (ModelWireProtocol.fromWireValue(row.str("protocol").orEmpty()) == wireProtocol) {
+            models.putIfAbsent(id, row)
+        }
+    }
+    return ApiModelCatalog(endpoint.trim().trimEnd('/'), wireProtocol, models)
 }

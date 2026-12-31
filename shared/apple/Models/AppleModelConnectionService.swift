@@ -90,6 +90,7 @@ nonisolated struct AppleModelConnectionSnapshot: Codable, Identifiable, Equatabl
         let context_window: UInt64?; let output_limit: UInt64?
         let modalities: [String]; let reasoning_levels: [String]
         var summary_supported: Bool? = nil; let execution_capabilities: AppleCoreJSONValue?
+        var output_modalities: [String]? = nil
         var id: String { `protocol` + ":" + model_id }
     }
     init(revision: Int64, document: Document) { self.revision = revision; self.document = document }
@@ -451,13 +452,10 @@ nonisolated final class AppleModelConnectionService: Sendable {
             let cred = try credential(connectionID: connection.id, endpoint: connection.base_url, wireProtocol: wire)
             #endif
             let models = try await AppleModelCatalogDiscovery.discover(endpoint: connection.base_url, wireProtocol: wire, secret: cred.secret)
-            let entries: [AppleCoreJSONValue] = try models.map {
-                try AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: $0.catalogData(wireProtocol: wire))
-            }
             try Task.checkCancellation()
             let refreshCmd: [String: AppleCoreJSONValue] = [
                 "type": .string("refresh_connection_catalog"), "connection_id": .string(connection.id),
-                "expected_revision": .signedInteger(snapshot.revision), "models": .array(entries), "observed_at_ms": now,
+                "expected_revision": .signedInteger(snapshot.revision), "models": .array(models.map(\.entry)), "observed_at_ms": now,
             ]
             #if os(macOS)
             let updated: AppleModelConnectionSnapshot = try await Task.detached(priority: .userInitiated) { [self] in try self.command(refreshCmd) }.value
@@ -698,14 +696,13 @@ nonisolated extension AppleModelConnectionService {
             $0.document.connection.base_url == endpoint && $0.document.connection.protocols == [wireProtocol]
         }
         let id = previous?.id ?? UUID().uuidString.lowercased()
-        var entries: [AppleCoreJSONValue] = try (previous?.document.catalog?.models ?? []).map { try Self.toJSONValue($0) }
-        if let observed = discoveredModel, observed.id == modelID {
-            let entry = try AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: observed.catalogData(wireProtocol: wireProtocol))
-            if let index = previous?.document.catalog?.models.firstIndex(where: { $0.model_id == modelID && $0.protocol == wireProtocol }) { entries[index] = entry }
-            else { entries.append(entry) }
-        } else if !(previous?.document.catalog?.models ?? []).contains(where: { $0.model_id == modelID && $0.protocol == wireProtocol }) {
-            let manual = AppleModelCatalogDiscovery.Model(id: modelID, displayName: modelID)
-            entries.append(try AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: manual.catalogData(wireProtocol: wireProtocol)))
+        let entry: AppleCoreJSONValue
+        if let discoveredModel, discoveredModel.id == modelID {
+            entry = discoveredModel.entry
+        } else if let saved = previous?.document.catalog?.models.first(where: { $0.model_id == modelID && $0.protocol == wireProtocol }) {
+            entry = try Self.toJSONValue(saved)
+        } else {
+            entry = .string(modelID)
         }
         let connection = AppleModelConnectionSnapshot.Connection(
             id: id, display_name: displayName, base_url: endpoint, protocols: [wireProtocol],
@@ -713,7 +710,7 @@ nonisolated extension AppleModelConnectionService {
         )
         return try publishConnection(
             connection, expectedRevision: previous?.revision ?? 0, secret: secret,
-            options: ["models": .array(entries), "enable_models": .bool(true)]
+            options: ["models": .array([entry]), "enable_models": .bool(true)]
         )
     }
     func availableModels(for model: ModelInfo) async throws -> [AppleModelCatalogDiscovery.Model] {

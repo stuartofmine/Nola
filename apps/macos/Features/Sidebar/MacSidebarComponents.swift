@@ -76,7 +76,7 @@ struct MacConversationRow: View {
     @State private var participantNames: [String] = []
 
     var body: some View {
-        let displayTitle = MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id)
+        let displayTitle = conversation.displayTitle
         let botIdentity = conversation.botReplyIdentity
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
@@ -87,35 +87,24 @@ struct MacConversationRow: View {
                         .accessibilityHidden(true)
                 }
                 if let bot = botIdentity {
-                    let isBareBotName = displayTitle.caseInsensitiveCompare(bot.name) == .orderedSame
-                    let trimmedPreview = conversation.preview.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let topicTitle: String = isBareBotName
-                        ? (!trimmedPreview.isEmpty ? trimmedPreview : String(localized: "New Conversation"))
-                        : displayTitle
-                    let topicIsPlaceholder = isBareBotName && trimmedPreview.isEmpty
                     AppleBotAvatarBadge(bot: bot, size: 18)
-                    Text(verbatim: bot.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? MacDesignColor.brand : bot.color.accent(colorScheme))
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    Text(verbatim: "·")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    Text(topicTitle)
-                        .font(.system(size: 13.5, weight: topicIsPlaceholder ? .regular : (isSelected ? .semibold : .medium)))
-                        .foregroundStyle(topicIsPlaceholder ? Color("NolaTextSecondary") : (isSelected ? MacDesignColor.brand : Color("NolaTextPrimary")))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(isBareBotName ? bot.name : "\(bot.name) · \(topicTitle)")
-                } else {
-                    Text(displayTitle)
-                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(displayTitle)
+                    if displayTitle != bot.name {
+                        Text(verbatim: bot.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isSelected ? MacDesignColor.brand : bot.color.accent(colorScheme))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Text(verbatim: "·")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
+                Text(displayTitle)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(displayTitle)
                 Spacer(minLength: 6)
                 Text(conversation.updatedAt, format: Calendar.current.isDateInToday(conversation.updatedAt)
                      ? .dateTime.hour().minute() : .dateTime.month().day())
@@ -126,7 +115,7 @@ struct MacConversationRow: View {
             }
             if let live = AppleLiveChats.shared[conversation.id] {
                 AppleLiveLine(chat: live).font(.system(size: 12))
-            } else if !conversation.preview.isEmpty && conversation.preview != conversation.title {
+            } else if !conversation.preview.isEmpty && conversation.preview != displayTitle {
                 Text(conversation.preview)
                     .font(.system(size: 12))
                     .foregroundStyle(Color("NolaTextSecondary"))
@@ -147,10 +136,7 @@ struct MacConversationRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(MacConversationTitlePolicy.displayTitle(
-            conversation.title,
-            conversationID: conversation.id
-        ))
+        .accessibilityLabel(displayTitle)
         .accessibilityValue([AppleLiveChats.shared[conversation.id]?.text ?? conversation.preview, participantNames.joined(separator: ", "),
                              conversation.updatedAt.formatted(date: .abbreviated, time: .shortened)]
             .filter { !$0.isEmpty }.joined(separator: ", "))

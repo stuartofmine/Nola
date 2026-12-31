@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Full 9-language internationalization (i18n) catalog for Nola CLI / TUI,
-//! matching Nola's cross-platform locale set across macOS, iOS, Android, and Web:
-//! `en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `de`, `es`, `fr`, `ru`.
+//! CLI and TUI text follows the column order in `nola_types::locale`.
 
 use nola_engine::TaskStatus;
+use nola_types::locale::{LOCALE_CODES, LOCALE_NAMES};
 use nola_types::{ModelProtocol, ModelRouteConfig, PermissionProfile, TokenUsage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,17 +24,8 @@ pub(crate) enum TuiLocale {
     Id = 13,
 }
 
-const LOCALE_CODES: [&str; 14] = [
-    "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru",
-    "pt-BR", "ar", "it", "hi", "id",
-];
-const LOCALE_NAMES: [&str; 14] = [
-    "English", "简体中文", "繁體中文", "日本語", "한국어", "Deutsch", "Español", "Français", "Русский",
-    "Português (Brasil)", "العربية", "Italiano", "हिन्दी", "Bahasa Indonesia",
-];
-
 impl TuiLocale {
-    pub(super) const ALL: [TuiLocale; 14] = [
+    pub(super) const ALL: [TuiLocale; LOCALE_CODES.len()] = [
         Self::En, Self::ZhHans, Self::ZhHant, Self::Ja, Self::Ko,
         Self::De, Self::Es, Self::Fr, Self::Ru,
         Self::PtBr, Self::Ar, Self::It, Self::Hi, Self::Id,
@@ -169,8 +159,7 @@ impl TuiLocale {
     }
 
     /// Translate an English UI string key into the active locale.
-    /// `zh_hans` is accepted directly for `ZhHans`; all other 7 non-English locales
-    /// resolve through the canonical 9-language catalog below.
+    /// English and Simplified Chinese are supplied inline. Other locales use the catalog.
     pub(super) fn t<'a>(self, en: &'a str, zh_hans: &'a str) -> &'a str {
         match self {
             Self::En => en,
@@ -179,7 +168,7 @@ impl TuiLocale {
         }
     }
 
-    pub(crate) fn pick<'a>(self, rows: [&'a str; 14]) -> &'a str {
+    pub(crate) fn pick<'a>(self, rows: [&'a str; LOCALE_CODES.len()]) -> &'a str {
         rows[self as usize]
     }
 
@@ -312,7 +301,7 @@ impl TuiLocale {
         })
     }
 
-    pub(crate) fn fmt(self, templates: [&str; 14], args: &[(&str, &str)]) -> String {
+    pub(crate) fn fmt(self, templates: [&str; LOCALE_CODES.len()], args: &[(&str, &str)]) -> String {
         let mut out = templates[self as usize].to_string();
         for (k, v) in args {
             out = out.replace(k, v);
@@ -321,16 +310,16 @@ impl TuiLocale {
     }
 
     pub(super) fn effort_label(self, effort: Option<&str>) -> &'static str {
-        const AUTO: [&str; 14] = ["auto", "自动", "自動", "自動", "자동", "auto", "auto", "auto", "авто", "auto", "تلقائي", "auto", "स्वतः", "otomatis"];
-        const NONE: [&str; 14] = ["none", "关", "關", "オフ", "끔", "aus", "no", "non", "выкл", "nenhum", "لا شيء", "nessuno", "कोई नहीं", "tidak ada"];
-        const LOW: [&str; 14] = ["low", "低", "低", "低", "낮음", "niedrig", "bajo", "bas", "низк", "baixo", "منخفض", "basso", "कम", "rendah"];
-        const MED: [&str; 14] = ["medium", "中", "中", "中", "보통", "mittel", "medio", "moyen", "сред", "médio", "متوسط", "medio", "मध्यम", "sedang"];
-        const HIGH: [&str; 14] = ["high", "高", "高", "高", "높음", "hoch", "alto", "haut", "выс", "alto", "مرتفع", "alto", "उच्च", "tinggi"];
-        const MINIMAL: [&str; 14] = ["minimal", "极低", "極低", "最小", "최소", "minimal", "mínimo", "minimal", "мин", "mínimo", "أدنى", "minimo", "न्यूनतम", "minimal"];
-        const XHIGH: [&str; 14] = ["extra high", "极高", "極高", "非常に高", "매우 높음", "sehr hoch", "muy alto", "très haut", "оч. выс", "muito alto", "مرتفع جدًا", "molto alto", "अत्यधिक उच्च", "sangat tinggi"];
-        const MAX: [&str; 14] = ["maximum", "最高", "最高", "最大", "최대", "maximal", "máximo", "maximum", "макс", "máximo", "أقصى", "massimo", "अधिकतम", "maksimum"];
-        const ULTRA: [&str; 14] = ["ultra", "超高", "超高", "ウルトラ", "울트라", "ultra", "ultra", "ultra", "ультра", "ultra", "فائق", "ultra", "अल्ट्रा", "ultra"];
-        const CUSTOM: [&str; 14] = ["custom", "自定义", "自訂", "カスタム", "사용자 지정", "benutzerdef.", "pers.", "perso", "свой", "personalizado", "مخصص", "personalizzato", "कस्टम", "kustom"];
+        const AUTO: [&str; LOCALE_CODES.len()] = ["auto", "自动", "自動", "自動", "자동", "auto", "auto", "auto", "авто", "auto", "تلقائي", "auto", "स्वतः", "otomatis"];
+        const NONE: [&str; LOCALE_CODES.len()] = ["none", "关", "關", "オフ", "끔", "aus", "no", "non", "выкл", "nenhum", "لا شيء", "nessuno", "कोई नहीं", "tidak ada"];
+        const LOW: [&str; LOCALE_CODES.len()] = ["low", "低", "低", "低", "낮음", "niedrig", "bajo", "bas", "низк", "baixo", "منخفض", "basso", "कम", "rendah"];
+        const MED: [&str; LOCALE_CODES.len()] = ["medium", "中", "中", "中", "보통", "mittel", "medio", "moyen", "сред", "médio", "متوسط", "medio", "मध्यम", "sedang"];
+        const HIGH: [&str; LOCALE_CODES.len()] = ["high", "高", "高", "高", "높음", "hoch", "alto", "haut", "выс", "alto", "مرتفع", "alto", "उच्च", "tinggi"];
+        const MINIMAL: [&str; LOCALE_CODES.len()] = ["minimal", "极低", "極低", "最小", "최소", "minimal", "mínimo", "minimal", "мин", "mínimo", "أدنى", "minimo", "न्यूनतम", "minimal"];
+        const XHIGH: [&str; LOCALE_CODES.len()] = ["extra high", "极高", "極高", "非常に高", "매우 높음", "sehr hoch", "muy alto", "très haut", "оч. выс", "muito alto", "مرتفع جدًا", "molto alto", "अत्यधिक उच्च", "sangat tinggi"];
+        const MAX: [&str; LOCALE_CODES.len()] = ["maximum", "最高", "最高", "最大", "최대", "maximal", "máximo", "maximum", "макс", "máximo", "أقصى", "massimo", "अधिकतम", "maksimum"];
+        const ULTRA: [&str; LOCALE_CODES.len()] = ["ultra", "超高", "超高", "ウルトラ", "울트라", "ultra", "ultra", "ultra", "ультра", "ultra", "فائق", "ultra", "अल्ट्रा", "ultra"];
+        const CUSTOM: [&str; LOCALE_CODES.len()] = ["custom", "自定义", "自訂", "カスタム", "사용자 지정", "benutzerdef.", "pers.", "perso", "свой", "personalizado", "مخصص", "personalizzato", "कस्टम", "kustom"];
         self.pick(match effort.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             None | Some("" | "auto" | "automatic" | "default") => AUTO,
             Some("none" | "off") => NONE,
@@ -473,7 +462,7 @@ impl TuiLocale {
     }
 
     pub(super) fn format_welcome_shortcuts(self, wide: bool) -> Vec<String> {
-        const SHORTCUTS: [(&str, [&str; 14]); 8] = [
+        const SHORTCUTS: [(&str, [&str; LOCALE_CODES.len()]); 8] = [
             ("/model", ["switch model", "切换模型", "切換模型", "モデル切替", "모델 전환", "Modell wechseln", "cambiar modelo", "changer de modèle", "сменить модель", "trocar modelo", "تبديل النموذج", "cambia modello", "मॉडल बदलें", "ganti model"]),
             ("/experts", ["choose expert", "选择专家角色", "選擇專家角色", "エキスパート選択", "전문가 선택", "Experten wählen", "elegir experto", "choisir un expert", "выбрать эксперта", "escolher especialista", "اختيار خبير", "scegli esperto", "विशेषज्ञ चुनें", "pilih pakar"]),
             ("/delegate", ["spawn subagent", "委派子智能体", "委派子智慧體", "サブエージェント起動", "서브에이전트 위임", "Subagent starten", "delegar subagente", "déléguer un sous-agent", "запустить субагента", "iniciar subagente", "تشغيل وكيل فرعي", "avvia subagente", "सब-एजेंट चलाएँ", "jalankan subagen"]),
@@ -753,9 +742,8 @@ impl TuiLocale {
     }
 }
 
-/// Complete 9-language translation table for every static UI string used across `tui.rs`.
-/// Columns: [ZhHant, Ja, Ko, De, Es, Fr, Ru] (En and ZhHans are supplied inline at call sites).
-const CATALOG: &[(&str, [&str; 12])] = &[
+/// Columns follow `LOCALE_CODES[2..]`, omitting the two inline translations.
+const CATALOG: &[(&str, [&str; LOCALE_CODES.len() - 2])] = &[
     ("cache", ["快取", "キャッシュ", "캐시", "Cache", "caché", "cache", "кэш", "cache", "ذاكرة التخزين المؤقت", "cache", "कैश", "cache"]),
     ("ctx", ["上下文", "コンテキスト", "컨텍스트", "Kontext", "ctx", "ctx", "контекст", "ctx", "السياق", "contesto", "संदर्भ", "konteks"]),
     ("think", ["思考", "思考", "사고", "Denken", "pensar", "réflexion", "мысл", "pensar", "تفكير", "pensa", "सोच", "berpikir"]),

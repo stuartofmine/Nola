@@ -565,7 +565,9 @@ internal fun ActivityStateBadge(state: ConversationProjectionV1.ActivityState) {
     }
 }
 
-internal data class AndroidInlinePreviewRequest(val uri: String, val mimeType: String?, val title: String)
+internal data class AndroidInlinePreviewRequest(
+    val uri: String, val mimeType: String?, val title: String, val sizeBytes: Int = -1,
+)
 
 internal val LocalAndroidAttachmentPreview = staticCompositionLocalOf<((AndroidInlinePreviewRequest) -> Unit)?> { null }
 internal typealias NolaImageLoader = suspend (uri: String, artifactId: String?) -> ByteArray?
@@ -1189,7 +1191,7 @@ private fun ArtifactCard(artifact: PartArtifact) {
         } else Modifier
         Text(artifact.name, titleModifier, style = MaterialTheme.typography.labelMedium,
             color = if (canOpen || videoFile != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-        listOfNotNull(artifact.mimeType, artifact.operation).filter { it.isNotBlank() }.joinToString(" · ")
+        listOfNotNull(attachmentTypeLabel(artifact.name, artifact.mimeType), artifact.operation).filter { it.isNotBlank() }.joinToString(" · ")
             .takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
     }
 }

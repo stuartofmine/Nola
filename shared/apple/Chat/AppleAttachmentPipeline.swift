@@ -2,6 +2,9 @@
 // Unified local-first chat attachment extraction and storage pipeline for macOS and iOS.
 
 import CryptoKit
+import CoreGraphics
+import Darwin
+import ImageIO
 import Foundation
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -79,10 +82,101 @@ enum AppleAttachmentPipelineError: LocalizedError {
     }
 }
 
+/// Only these document imports have an original in addition to their local text.
+/// Model and protocol eligibility belong to Core.
+nonisolated enum AppleAttachmentDocument: String, Codable, Sendable {
+    case pdf, docx, xlsx, pptx
+
+    init?(format: String?, filename: String) {
+        let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
+        switch format {
+        case "pdf": self = .pdf
+        case "docx" where ext == "docx": self = .docx
+        case "pptx" where ext == "pptx": self = .pptx
+        case "spreadsheet" where ext == "xlsx": self = .xlsx
+        default: return nil
+        }
+    }
+
+    var mimeType: String {
+        switch self {
+        case .pdf: "application/pdf"
+        case .docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case .xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case .pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }
+    }
+
+    func original(_ data: Data, text: String) throws -> String? {
+        let valid: Bool
+        switch self {
+        case .pdf: valid = AppleValidatedAttachmentFile.isReadablePDF(data)
+        case .docx, .xlsx, .pptx: valid = data.starts(with: [0x50, 0x4b, 0x03, 0x04])
+        }
+        if valid { return data.base64EncodedString() }
+        guard !text.isEmpty else { throw AppleAttachmentPipelineError.unreadable }
+        return nil
+    }
+}
+
 nonisolated struct AppleValidatedAttachmentFile: Sendable {
     let url: URL; let filename, ext: String; let contentType: UTType?; let mimeType: String; let byteCount: Int64
     var typeLabel: String { ext.isEmpty ? (contentType?.localizedDescription ?? "File") : ext.uppercased() }
     var isImage: Bool { contentType?.conforms(to: .image) == true }
+
+    /// Identify the bytes rather than trusting the file extension. ImageIO limits
+    /// the decoded thumbnail in pixels, independently of the device screen scale.
+    static func imagePayload(_ data: Data) throws -> (data: Data, mimeType: String) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source), CGImageSourceGetCount(source) > 0
+        else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
+        if let mime = UTType(type as String)?.preferredMIMEType,
+           ["image/jpeg", "image/png", "image/webp", "image/gif"].contains(mime), data.count <= 4 * 1024 * 1024 {
+            return (data, mime)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+        ]
+        let jpeg = NSMutableData()
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
+        return (jpeg as Data, "image/jpeg")
+    }
+
+    static func isReadablePDF(_ data: Data) -> Bool {
+        guard data.starts(with: "%PDF-".utf8), let provider = CGDataProvider(data: data as CFData),
+              let pdf = CGPDFDocument(provider), !pdf.isEncrypted else { return false }
+        return pdf.numberOfPages > 0
+    }
+
+    /// Only reopen a staged regular file. Its owner and size must still match the draft.
+    func stagedData(in root: URL, expectedSize: Int64, digest: String? = nil) throws -> Data {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard byteCount == expectedSize, byteCount > 0,
+              resolved.path.hasPrefix(root.resolvingSymlinksInPath().standardizedFileURL.path + "/"),
+              (try url.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else {
+            throw AppleAttachmentPipelineError.unavailable
+        }
+        let descriptor = open(resolved.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { throw AppleAttachmentPipelineError.unavailable }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size == expectedSize, let data = try handle.read(upToCount: Int(expectedSize) + 1),
+              data.count == expectedSize, digest == nil || digest == Self.digest(data)
+        else { throw AppleAttachmentPipelineError.unavailable }
+        return data
+    }
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     static func inspect(_ url: URL) throws -> Self {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
@@ -99,8 +193,42 @@ nonisolated struct AppleValidatedAttachmentFile: Sendable {
 // MARK: - macOS Attachment Pipeline
 
 #if os(macOS)
-struct MacAttachmentExtraction: Sendable { let text, method: String; let byteCount: Int64 }
-struct MacPreparedAttachment: Sendable { let name: String; let url: URL; let extractedText, extractionMethod: String }
+struct MacAttachmentExtraction: Sendable {
+    let text, method: String
+    let byteCount: Int64
+    var digest: String? = nil
+}
+nonisolated struct MacPreparedAttachment: Sendable {
+    let name: String
+    let url: URL
+    let extractedText, extractionMethod: String
+    let byteCount: Int64
+    var digest: String? = nil
+
+    func payload(local: Bool, environment: MacAppEnvironment = .shared) throws -> [String: Any] {
+        var fields: [String: Any] = ["name": name]
+        if !extractedText.isEmpty { fields["text"] = extractedText }
+        if local { fields["path"] = url.path }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        fields["mimeType"] = mime
+        fields["byte_count"] = byteCount
+        // Text-only documents and unsupported files must not start uploading originals.
+        let document = AppleAttachmentDocument(format: extractionMethod, filename: name)
+        guard extractionMethod == "Image" || document != nil else { return fields }
+        let file = try AppleValidatedAttachmentFile.inspect(url)
+        let data = try file.stagedData(in: environment.supportRoot.appendingPathComponent("Attachments/Staged"),
+                                       expectedSize: byteCount, digest: digest)
+        if let document {
+            fields["mimeType"] = document.mimeType
+            fields["dataBase64"] = try document.original(data, text: extractedText)
+        } else {
+            let image = try AppleValidatedAttachmentFile.imagePayload(data)
+            fields["mimeType"] = image.mimeType
+            fields["dataBase64"] = image.data.base64EncodedString()
+        }
+        return fields
+    }
+}
 
 actor MacAttachmentPipeline {
     static let shared = MacAttachmentPipeline()
@@ -110,21 +238,25 @@ actor MacAttachmentPipeline {
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
         let file = try AppleValidatedAttachmentFile.inspect(url)
-        if file.isImage {
-            guard NSImage(contentsOf: url) != nil else { throw AppleAttachmentPipelineError.unreadable }
-            return MacAttachmentExtraction(text: "", method: "Image", byteCount: file.byteCount)
-        }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count == file.byteCount else { throw AppleAttachmentPipelineError.unavailable }
+        if file.isImage {
+            guard NSImage(data: data) != nil else { throw AppleAttachmentPipelineError.unreadable }
+            return MacAttachmentExtraction(text: "", method: "Image", byteCount: file.byteCount,
+                                           digest: AppleValidatedAttachmentFile.digest(data))
+        }
         let parsed = AppleDocumentExtraction.parse(data, name: file.filename, mime: file.mimeType)
         try Task.checkCancellation()
         let extracted: (text: String, method: String)
         if let parsed, parsed.extracted { extracted = (parsed.text, parsed.format) }
+        else if AppleValidatedAttachmentFile.isReadablePDF(data) { extracted = ("", "pdf") }
         else if ["rtfd", "doc", "rtf"].contains(file.ext) { extracted = (try await extractAttributedDocument(url, extension: file.ext), file.ext) }
         else if parsed?.status == "unsupported" { return MacAttachmentExtraction(text: "", method: "File", byteCount: file.byteCount) }
         else { throw AppleAttachmentPipelineError.unreadable }
-        guard !extracted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AppleAttachmentPipelineError.unreadable }
+        guard extracted.method == "pdf" || !extracted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AppleAttachmentPipelineError.unreadable }
         return MacAttachmentExtraction(text: String(extracted.text.prefix(AppleAttachmentLimits.maxExtractedCharacters)),
-                                       method: extracted.method, byteCount: file.byteCount)
+                                       method: extracted.method, byteCount: file.byteCount,
+                                       digest: AppleValidatedAttachmentFile.digest(data))
     }
 
     private func extractAttributedDocument(_ url: URL, extension ext: String) async throws -> String {
@@ -192,7 +324,6 @@ actor MacAttachmentPipeline {
 
 #if os(iOS)
 enum ChatAttachmentPipeline {
-    nonisolated private static let universalImageMimeTypes: Set<String> = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 
     static func importFiles(from result: Result<[URL], Error>, parserHost: ChatAttachmentParserHost?, runtime: IOSApplicationRuntime? = nil) async throws -> ChatAttachmentImportResult {
         var attachments: [ChatAttachmentDraft] = []; var failedCount = 0; var seenDigests = Set<String>()
@@ -238,7 +369,7 @@ enum ChatAttachmentPipeline {
         if contextOnly && file.isImage { throw AppleAttachmentPipelineError.unreadable }
 
         let (digest, existedBefore) = try await Task.detached(priority: .userInitiated) {
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let digest = AppleValidatedAttachmentFile.digest(data)
             if contextOnly { return (digest, false) }
             let existed = ChatAttachmentStorage.existingURL(digest: digest, filename: file.filename) != nil
             _ = try ChatAttachmentStorage.persist(data, digest: digest, filename: file.filename)
@@ -263,11 +394,18 @@ enum ChatAttachmentPipeline {
                     ? String(format: localized("chat.attachment.warning.ocr_page_limit", "%d scanned pages were not OCR-processed."), parsed.missingPages)
                     : truncationWarning(for: parsed.text, partial: parsed.truncated)
                 return ChatAttachmentDraft(name: file.filename, typeLabel: file.typeLabel, sizeBytes: data.count,
-                    extractedContent: parsed.text, isImage: false,
+                    extractedContent: parsed.text, isImage: false, document: AppleAttachmentDocument(format: parsed.format, filename: file.filename),
                     extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
                     contentDigest: digest, importWarning: warning)
             }
             let pdf = parsed?.format == "pdf" || data.starts(with: "%PDF-".utf8)
+            let originalPDF = !contextOnly && pdf && AppleValidatedAttachmentFile.isReadablePDF(data)
+            func pdfWithoutText() -> ChatAttachmentDraft {
+                ChatAttachmentDraft(name: file.filename, typeLabel: file.typeLabel, sizeBytes: data.count,
+                    extractedContent: "", isImage: false, document: .pdf,
+                    extractionLabel: localized("chat.attachment.extraction.file", "File"), contentDigest: digest)
+            }
+            if originalPDF && parserHost == nil { return pdfWithoutText() }
             if !contextOnly && !pdf && parsed?.status == "unsupported" {
                 return ChatAttachmentDraft(name: file.filename, typeLabel: file.typeLabel, sizeBytes: data.count,
                     extractedContent: "", isImage: false, extractionLabel: localized("chat.attachment.extraction.file", "File"), contentDigest: digest)
@@ -277,10 +415,12 @@ enum ChatAttachmentPipeline {
             guard data.count <= AppleAttachmentLimits.maxWebHostFileBytes else { throw AppleAttachmentPipelineError.webHostTooLarge(AppleAttachmentLimits.maxWebHostFileBytes) }
             let text = try await WebAgentProvider.parseDocumentAttachment(
                 baseURL: parserHost.baseURL, token: parserHost.token, filename: file.filename, mimeType: file.mimeType,
-                base64Data: data.base64EncodedString(), pinnedCertificateSHA256: parserHost.pinnedCertificateSHA256
+                base64Data: data.base64EncodedString(), pinnedCertificateSHA256: parserHost.pinnedCertificateSHA256,
+                allowUnextracted: originalPDF
             )
+            if originalPDF && text.isEmpty { return pdfWithoutText() }
             return ChatAttachmentDraft(name: file.filename, typeLabel: file.typeLabel, sizeBytes: data.count,
-                extractedContent: String(text.prefix(AppleAttachmentLimits.maxExtractedCharacters)), isImage: false,
+                extractedContent: String(text.prefix(AppleAttachmentLimits.maxExtractedCharacters)), isImage: false, document: pdf ? .pdf : nil,
                 extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
                 contentDigest: digest, importWarning: truncationWarning(for: text))
         } catch {
@@ -289,15 +429,8 @@ enum ChatAttachmentPipeline {
         }
     }
 
-    nonisolated static func normalizedImagePayload(data: Data, contentType: UTType?) throws -> (data: Data, mimeType: String) {
-        let originalMimeType = (contentType?.preferredMIMEType ?? "image/jpeg").lowercased()
-        guard let image = UIImage(data: data) else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
-        if data.count <= 4 * 1024 * 1024 && universalImageMimeTypes.contains(originalMimeType) { return (data, originalMimeType) }
-        let scale = min(1, 2_048 / max(max(image.size.width, image.size.height), 1))
-        let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let normalized = UIGraphicsImageRenderer(size: targetSize).image { _ in image.draw(in: CGRect(origin: .zero, size: targetSize)) }
-        guard let jpeg = normalized.jpegData(compressionQuality: 0.82) else { throw AppleAttachmentPipelineError.imageNormalizationFailed }
-        return (jpeg, "image/jpeg")
+    nonisolated static func normalizedImagePayload(data: Data, contentType _: UTType?) throws -> (data: Data, mimeType: String) {
+        try AppleValidatedAttachmentFile.imagePayload(data)
     }
 
     private static func truncationWarning(for text: String, partial: Bool = false) -> String? {
@@ -308,9 +441,12 @@ enum ChatAttachmentPipeline {
     private static func localized(_ key: String, _ fallback: String) -> String { NSLocalizedString(key, value: fallback, comment: "") }
 }
 
+#endif
+
 nonisolated enum ChatAttachmentStorage {
     static let defaultMaxCacheBytes = 200 * 1024 * 1024
     static let defaultMaxAgeSeconds: TimeInterval = 30 * 24 * 60 * 60
+    #if os(iOS)
     private static let cleanupQueue = DispatchQueue(label: "com.nola.chat-attachments.cleanup", qos: .utility)
     private static let cleanupLock = NSLock()
     private static var lastScheduledPruneAt: Date?
@@ -326,6 +462,8 @@ nonisolated enum ChatAttachmentStorage {
         if shouldRun { cleanupQueue.async { pruneCache() } }
         return dest
     }
+
+    #endif
 
     @discardableResult
     static func pruneCache(maxTotalBytes: Int = defaultMaxCacheBytes, maxAge: TimeInterval = defaultMaxAgeSeconds,
@@ -362,6 +500,16 @@ nonisolated enum ChatAttachmentStorage {
         return removedCount
     }
 
+    #if os(iOS)
+    static func cachedFile(_ url: URL, size: Int64, digest: String) throws -> Data {
+        guard digest.count == 64, digest.allSatisfy(\.isHexDigit),
+              let expected = existingURL(digest: digest, filename: url.lastPathComponent),
+              expected.standardizedFileURL == url.standardizedFileURL else { throw AppleAttachmentPipelineError.unavailable }
+        let file = try AppleValidatedAttachmentFile.inspect(url)
+        return try file.stagedData(in: url.deletingLastPathComponent().deletingLastPathComponent(),
+                                   expectedSize: size, digest: digest)
+    }
+
     static func existingURL(digest: String, filename: String) -> URL? {
         guard let dest = try? destinationURL(digest: digest, filename: filename, createDirectory: false),
               FileManager.default.fileExists(atPath: dest.path) else { return nil }
@@ -383,5 +531,5 @@ nonisolated enum ChatAttachmentStorage {
         let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
         return dir.appendingPathComponent(trimmed.isEmpty ? "Attachment" : URL(fileURLWithPath: trimmed).lastPathComponent, isDirectory: false)
     }
+    #endif
 }
-#endif

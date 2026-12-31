@@ -396,7 +396,7 @@ struct ParsedTurnRequest {
     assistant_message_id: String,
     persist_user_message: bool,
     queued_message_id: Option<String>,
-    attachment_caption: Option<(String, String)>,
+    question: crate::conversation_resources::NativeQuestion,
     attachments: Vec<Value>,
     plan_mode: Option<bool>,
     prompt: String,
@@ -524,12 +524,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         persist_user_message: automation_lease.is_some() || obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
         queued_message_id: obj.get("queued_message_id").filter(|v| !v.is_null())
             .map(|id| id.as_str().unwrap_or_default().to_owned()),
-        attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
-            let meta = serde_json::from_str::<Value>(raw).ok()?;
-            let payload = meta["nola.attachments"].as_str().filter(|s| !s.is_empty())?;
-            let caption = meta.str_any(&["displayText", "nola.displayMessage"])?;
-            Some((caption.to_owned(), payload.to_owned()))
-        }),
+        question: crate::conversation_resources::NativeQuestion::read(req),
         attachments, plan_mode, prompt, media, frozen_system_blocks,
         is_local_host_model, has_connection, route, generation, device_tools, disable_builtin_tools,
         mobile_safe_builtins: obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false),
@@ -854,7 +849,7 @@ fn run_agent_turn_worker(
     let queued_reservation = if let Some(id) = &req.queued_message_id {
         let valid = req.goal_instruction.is_none()
             && req.attachments.is_empty()
-            && req.attachment_caption.is_none()
+            && !req.question.has_attachments()
             && req.media.is_empty();
         let queue = crate::runtime_state::queue::Queue::new(&store, &runtime, &req.conversation_id);
         match valid
@@ -897,16 +892,17 @@ fn run_agent_turn_worker(
         let mut event = json!({
             "id": req.user_message_id, "role": "user", "content": req.prompt, "created_at_ms": created_at_ms,
         });
-        if let Some((caption, payload)) = &req.attachment_caption {
-            event["display_text"] = json!(caption);
-            event["attachment_payload"] = json!(payload);
-        }
-        if !req.attachments.is_empty() { event["attachments"] = json!(req.attachments); }
+        let originals = crate::conversation_resources::QuestionAttachments::native(
+            &req.conversation_id, &mut event, &req.attachments, &req.media,
+        );
+        req.question.annotate(&mut event);
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.conversation_deleted(&req.conversation_id)? {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
-            crate::daemon::host_run::record_admitted(tx, &req.conversation_id, &req.run_id, &req.assistant_message_id, created_at_ms)?;
+            crate::daemon::host_run::record_admitted(tx, &req.conversation_id, &req.run_id,
+                &req.assistant_message_id, created_at_ms, &req.user_message_id, &req.prompt)?;
+            originals.save(tx, &req.conversation_id)?;
             let user = crate::daemon::host_run::append_question(tx, nola_types::Session {
                 id: req.conversation_id.clone(), title: String::new(), workspace_root: workspace_root.display().to_string(),
                 model_connection: req.has_connection.then(|| req.route.connection_id.clone()),
@@ -938,7 +934,11 @@ fn run_agent_turn_worker(
             }
             Ok(())
         }) {
-            emit_turn_failed(CanonicalError::from(&error), false);
+            let mut reason = CanonicalError::from(&error);
+            if let Some(message) = crate::reasons::admission_conflict(&error, req.locale) {
+                reason.user_message = message;
+            }
+            emit_turn_failed(reason, false);
             return;
         }
         turn_guard.automation.clone_from(&automation_occurrence);
@@ -975,8 +975,8 @@ fn run_agent_turn_worker(
         "core_embedded".into(), 1, Some(effective_workspace_root.clone()),
     ));
 
-    let input = TurnAttachments::prepare(req.media, &req.attachments, &|mime| nola_llm::takes_media(&req.route, mime), true);
-    let effective_prompt = input.render(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
+    let input = TurnAttachments::prepare(req.media, &req.attachments, Some(&req.route), true);
+    let (effective_prompt, user_media) = input.finish(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
     let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
@@ -1030,7 +1030,7 @@ fn run_agent_turn_worker(
     };
 
     let result = engine.run_identified(
-        &ctx, &effective_prompt, input.media, run_cfg, Some(&run_id_ref),
+        &ctx, &effective_prompt, user_media, run_cfg, Some(&run_id_ref),
         |mut agent_ev| {
             if let Some(lease) = &execution { lease.observe(&agent_ev); }
             if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {

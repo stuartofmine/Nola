@@ -84,14 +84,9 @@ pub(crate) fn active_chat_profile(p: &Value) -> bool {
 pub(super) fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
     let params = &model["parameters"];
     let reasoning = &model["reasoning"];
-    let capabilities = model["executionCapabilities"].as_object().map(|flags| {
+    let capabilities = model.get("executionCapabilities").filter(|v| v.is_object()).map(|flags| {
         let mut caps = infer_model_capabilities(id, None);
-        caps.tool_calls = flags.bool_any(&["toolCalls"]).unwrap_or(caps.tool_calls);
-        caps.image_input = flags.bool_any(&["imageInput"]).unwrap_or(caps.image_input);
-        caps.native_pdf_input = flags.bool_any(&["nativePdfInput"]).unwrap_or(caps.native_pdf_input);
-        caps.sampling_parameters = flags.bool_any(&["samplingParameters"]).unwrap_or(caps.sampling_parameters);
-        caps.reasoning = flags.bool_any(&["reasoning"]).unwrap_or(caps.reasoning);
-        caps.stream_reasoning = caps.reasoning;
+        crate::model_catalog::apply_execution_flags(&mut caps, flags);
         caps.supports_reasoning_summary = reasoning.bool_any(&["supportsSummary"]).unwrap_or(caps.reasoning);
         if let Some(levels) = reasoning.arr_any(&["efforts", "supportedLevels"]) {
             caps.supported_reasoning_levels = levels.iter().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -117,8 +112,8 @@ pub(super) fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
         // Models with budgets name their levels concise, balanced and detailed.
         reasoning_effort: crate::runtime_state::normalize_reasoning_effort(reasoning.str_any(&["defaultPreference", "defaultEffort"])),
         thinking_budgets: (reasoning["control"] == "budget").then(|| serde_json::from_value(reasoning["budgets"].clone()).ok()).flatten(),
-        chat_output_token_field: serde_json::from_value(model["executionCapabilities"]["chatOutputTokenField"].clone()).ok(),
-        sampling_requires_no_reasoning: model["executionCapabilities"]["samplingRequiresNoReasoning"] == true,
+        chat_output_token_field: capabilities.as_ref().and_then(|caps| caps.chat_output_token_field),
+        sampling_requires_no_reasoning: capabilities.as_ref().is_some_and(|caps| caps.sampling_requires_no_reasoning),
         capabilities,
     }
 }

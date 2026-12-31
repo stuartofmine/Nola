@@ -852,6 +852,8 @@
 "model.web_host.scan.choose_another" = "Gunakan Kode Lain";
 "model.web_host.scan.trust" = "Bandingkan ID ini dengan yang ditampilkan di komputer. Hubungkan hanya jika cocok dan Anda memercayai komputer tersebut.";
 "model.web_host.scan.failed" = "Tidak dapat terhubung. Pastikan kedua perangkat online. Jika undangan kedaluwarsa atau dicabut, buka Koneksi di Nola pada komputer, izinkan perangkat lain mengontrolnya, dan buat kode seluler baru untuk dipindai.";
+"model.web_host.scan.access_failed" = "Akses tidak dapat diverifikasi. Biarkan Nola tetap terbuka di komputer dan coba lagi.";
+"model.web_host.scan.models_failed" = "Akses terverifikasi, tetapi pengaturan model dari komputer tidak dapat dimuat. Coba lagi.";
 "model.web_host.title" = "Hubungkan ke Nola di komputer";
 "model.web_host.url" = "Tautan pemasangan atau alamat komputer";
 "model.web_host.token" = "Token akses";

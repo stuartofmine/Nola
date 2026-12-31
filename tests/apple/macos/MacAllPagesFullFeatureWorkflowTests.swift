@@ -2768,7 +2768,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
 
         // Real local sharing start/health-check/stop in the Connections peer tab.
-        let connectionsTab = MacConnectionsWorkspacePage(managedServer: server).defaultAppStorage(defaults)
+        let connectionsTab = MacConnectionsWorkspacePage(navigation: .init(.sharing), managedServer: server).defaultAppStorage(defaults)
         try await renderHostedView(connectionsTab, label: "MacLocalSharing.before", size: NSSize(width: 1020, height: 820), colorScheme: .light)
         try await renderHostedView(connectionsTab, label: "MacLocalSharing.ready", size: NSSize(width: 1020, height: 820), colorScheme: .light) { _ in
             defaults.set(true, forKey: MacManagedNolaServer.enabledKey)
@@ -2849,17 +2849,110 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertTrue(try first.credential(connectionID: anonymous.id, endpoint: initialAddress, wireProtocol: wire).secret.isEmpty)
     }
 
+    private func catalogRow(_ model: MacModelConnectionSnapshot.Model, in view: NSView, press: Bool = false) async throws -> NSRect {
+        try await desktopHandoffLabel(model.display_name, in: view, press: press)
+    }
+
+    private func expandCatalogOptions(_ model: MacModelConnectionSnapshot.Model, in view: NSView) async throws {
+        let row = try await catalogRow(model, in: view)
+        // The icon-only options button is at the trailing edge of the visible row.
+        let badges = model.display_name != model.model_id || (model.context_window ?? 0) > 0 ||
+            model.modalities.contains("image") || !model.reasoning_levels.isEmpty
+        try await click(x: view.bounds.width - 40, y: row.midY + (badges ? 11 : 0), in: view)
+        _ = try await desktopHandoffLabel(String(localized: "Test text response…", table: "ModelCenter"), in: view)
+    }
+
+    private func applyCatalogSelection(in view: NSView) async throws {
+        // The status banner repeats the same button title above the catalog.
+        _ = try await desktopHandoffLabel(String(localized: "Apply enabled models", table: "ModelCenter"),
+            in: view, afterX: view.bounds.width / 2, afterY: view.bounds.height - 80, press: true)
+    }
+
+    private func verifyWideCatalogSelection(_ service: MacModelConnectionService, endpoint: String) async throws {
+        let connection = try XCTUnwrap(service.connections().first { $0.document.connection.base_url == endpoint })
+        let models = try XCTUnwrap(connection.document.catalog).models
+        let first = try XCTUnwrap(models.first)
+        let original = try service.enabledModels(connectionID: connection.id)
+        XCTAssertTrue(original.contains(first.id))
+        let concurrent = original.union(models.dropFirst(2).prefix(1).map(\.id))
+        for (mode, expected) in [(ColorScheme.dark, concurrent.subtracting([first.id])), (ColorScheme.light, concurrent)] {
+            try await renderHostedView(
+                MacModelConnectionsView(service: service), label: "CatalogWide",
+                size: NSSize(width: 1120, height: 860), colorScheme: mode
+            ) { hosting in
+                let row = try await self.catalogRow(first, in: hosting, press: true)
+                XCTAssertGreaterThan(row.minX, hosting.bounds.width / 5, "The catalog should share the window with the connection list")
+                if mode == .dark && concurrent != original {
+                    // Another open page enables a third model while this page has an unsaved removal.
+                    try service.enable(connection, modelIDs: concurrent)
+                    // Wait for the merged draft in the footer. The sidebar can
+                    // already show the committed count before the draft rebases.
+                    let footer = String(format: String(localized: "Unsaved model changes (%d selected)", table: "ModelCenter"), expected.count)
+                    let count = try XCTUnwrap(footer.range(of: String(expected.count)))
+                    _ = try await self.desktopHandoffLabel(String(footer[count.lowerBound...]), in: hosting,
+                        afterY: hosting.bounds.height - 48)
+                    try self.captureDesktopHandoff(hosting, "CatalogConcurrentEdit", mode)
+                }
+                var gap: CGFloat?
+                if models.count > 1 {
+                    let nextRow = try await self.catalogRow(models[1], in: hosting)
+                    gap = nextRow.midY - row.midY
+                }
+                try await self.expandCatalogOptions(first, in: hosting)
+                try self.captureDesktopHandoff(hosting, "CatalogWideSelected", mode)
+                try await self.applyCatalogSelection(in: hosting)
+                _ = try await self.desktopHandoffLabel(
+                    String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter"), in: hosting)
+                XCTAssertEqual(try service.enabledModels(connectionID: connection.id), expected)
+                XCTAssertNil(hosting.window?.attachedSheet)
+                if let active = models.first(where: { expected.contains($0.id) }) {
+                    _ = try await self.catalogRow(active, in: hosting)
+                }
+                try self.captureDesktopHandoff(hosting, "CatalogWideSaved", mode)
+                // The saved overview only contains enabled models. Reopen the full
+                // list through the visible filter before checking the removed row.
+                // Vision often omits the three-letter "All". Use the selected
+                // segment to locate the two equal halves of the 148 pt picker.
+                let filter = try await self.desktopHandoffLabel(String(localized: "Enabled", table: "ModelCenter"),
+                    in: hosting, afterX: hosting.bounds.width - 185)
+                try await self.click(x: hosting.bounds.width - 20 - 148 * 0.75, y: filter.midY, in: hosting)
+                let savedRow = try await self.catalogRow(first, in: hosting)
+                if let gap {
+                    let nextRow = try await self.catalogRow(models[1], in: hosting)
+                    XCTAssertEqual(nextRow.midY - savedRow.midY, gap, accuracy: 6, "Options should collapse after saving")
+                }
+                // One click on the row action must expose the options again.
+                try await self.expandCatalogOptions(first, in: hosting)
+                try self.captureDesktopHandoff(hosting, "CatalogWideReopened", mode)
+            }
+        }
+    }
+
     func testNewConnectionDiscoversCatalogAndRetriesWithoutDuplicating() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let portText = environment["NOLA_CATALOG_E2E_PORT"] ?? environment["NOLA_SCROLL_PORT"],
-              let port = UInt16(portText), port > 0 else {
-            throw XCTSkip("Run with a local model server on NOLA_CATALOG_E2E_PORT")
+        let endpoint: String
+        if let raw = environment["NOLA_REAL_LLM_ENDPOINT"], let url = URL(string: raw),
+           url.scheme == "http", url.host == "127.0.0.1", url.port != nil, url.path.hasSuffix("/v1"),
+           url.user == nil, url.password == nil, url.query == nil, url.fragment == nil {
+            endpoint = raw
+        } else if let portText = environment["NOLA_CATALOG_E2E_PORT"] ?? environment["NOLA_SCROLL_PORT"],
+                  let port = UInt16(portText), port > 0 {
+            endpoint = "http://127.0.0.1:\(port)/v1"
+        } else {
+            throw XCTSkip("Set NOLA_REAL_LLM_ENDPOINT to a loopback /v1 endpoint or supply NOLA_CATALOG_E2E_PORT")
         }
-        let endpoint = "http://127.0.0.1:\(port)/v1"
         let failedEndpoint = "http://127.0.0.1:0/v1"
-        let root = try makeTempDirectory("model-discovery")
-        let storage = try MacApplicationPort(databaseURL: root.appendingPathComponent("catalog.db"))
-        let service = MacModelConnectionService(application: storage)
+        // The view's live changes reader observes the test host's shared database.
+        // Exercise the same route as a second page, never a user's app support directory.
+        try XCTSkipUnless(MacProcessRuntimePolicy.isRunningTests && environment["NOLA_MAC_APP_SUPPORT"] == nil)
+        let service = MacModelConnectionService(application: .shared)
+        let prior = Set(try service.connections().map(\.id))
+        defer {
+            for row in (try? service.connections()) ?? [] where !prior.contains(row.id)
+                && [endpoint, failedEndpoint].contains(row.document.connection.base_url) {
+                XCTAssertNoThrow(try service.delete(row))
+            }
+        }
         let presets = try await service.providerPresets()
         XCTAssertTrue(presets.contains { $0.id == "openai" && $0.requiresAPIKey })
         XCTAssertTrue(presets.contains { $0.id == "ollama" && !$0.requiresAPIKey })
@@ -2881,7 +2974,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             let appearance: ColorScheme = index == 0 ? .light : .dark
             try await renderHostedView(
                 MacModelConnectionsView(service: service, pendingAction: .api, pendingActionRevision: index + 1),
-                label: "ModelConnectionSetup", colorScheme: appearance
+                label: "ModelConnectionSetup", size: NSSize(width: 740, height: 860), colorScheme: appearance
             ) { hosting in
                 let parent = try XCTUnwrap(hosting.window)
                 let until = ContinuousClock.now + .seconds(3)
@@ -2911,24 +3004,58 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                     return XCTFail("Could not edit the local provider endpoint")
                 }
                 try await self.click(x: content.bounds.width - 60, y: content.bounds.height - 30, in: content)
-                let deadline = ContinuousClock.now + .seconds(8)
+                let deadline = ContinuousClock.now + .seconds(20)
                 var result: MacModelConnectionSnapshot?
                 repeat {
                     try await Task.sleep(for: .milliseconds(100))
                     result = try service.connections().first { $0.document.connection.base_url == url }
-                    if index == 0 && result?.document.catalog?.models.isEmpty == false { break }
-                    if index == 1 && result != nil && parent.attachedSheet == nil { break }
+                    guard parent.attachedSheet == nil, let result else { continue }
+                    if index == 1 || result.document.catalog?.models.isEmpty == false { break }
                 } while ContinuousClock.now < deadline
                 let created = try XCTUnwrap(result)
                 XCTAssertEqual(created.document.connection.display_name, "127.0.0.1")
-                XCTAssertEqual(try service.connections().count, index + 1)
+                XCTAssertEqual(try service.connections().count, prior.count + index + 1)
+                XCTAssertNil(parent.attachedSheet)
                 if index == 0 {
-                    XCTAssertFalse(try XCTUnwrap(created.document.catalog).models.isEmpty)
+                    let models = try XCTUnwrap(created.document.catalog).models
+                    XCTAssertFalse(models.isEmpty)
+                    let chosen = Set(models.prefix(2).map(\.id))
+                    let first = try XCTUnwrap(models.first)
+                    for model in models.prefix(2) { _ = try await self.catalogRow(model, in: hosting, press: true) }
+                    XCTAssertTrue(try service.enabledModels(connectionID: created.id).isEmpty)
+                    try await self.expandCatalogOptions(first, in: hosting)
+                    try self.captureDesktopHandoff(hosting, "CatalogSelected", appearance)
+
+                    _ = try await self.desktopHandoffLabel(String(localized: "Refresh", table: "ModelCenter"), in: hosting, press: true)
+                    let refreshed = ContinuousClock.now + .seconds(20)
+                    while try service.connections().first(where: { $0.id == created.id })?.revision == created.revision,
+                          ContinuousClock.now < refreshed {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    let current = try XCTUnwrap(service.connections().first { $0.id == created.id })
+                    XCTAssertGreaterThan(current.revision, created.revision)
+                    // The store revision changes before the view finishes reloading.
+                    // Wait for the ready banner, not the disabled button in the footer.
+                    _ = try await self.desktopHandoffLabel(String(localized: "Apply enabled models", table: "ModelCenter"),
+                                                           in: hosting, beforeY: hosting.bounds.height / 3)
+                    _ = try await self.desktopHandoffLabel(String(localized: "Test text response…", table: "ModelCenter"), in: hosting)
+                    try self.captureDesktopHandoff(hosting, "CatalogRefreshed", appearance)
+                    try await self.applyCatalogSelection(in: hosting)
+                    _ = try await self.desktopHandoffLabel(String(localized: "Search connections", table: "ModelCenter"), in: hosting)
+                    XCTAssertEqual(try service.enabledModels(connectionID: created.id), chosen)
+                    XCTAssertNil(parent.attachedSheet)
+                    try self.captureDesktopHandoff(hosting, "CatalogReturned", appearance)
+                    _ = try await self.desktopHandoffLabel(created.document.connection.display_name, in: hosting, press: true)
+                    _ = try await self.catalogRow(first, in: hosting)
+                    try self.captureDesktopHandoff(hosting, "CatalogReopened", appearance)
                 } else {
                     XCTAssertNil(created.document.catalog)
+                    _ = try await self.desktopHandoffLabel(String(localized: "Discover models", table: "ModelCenter"), in: hosting)
+                    try self.captureDesktopHandoff(hosting, "CatalogRetry", appearance)
                 }
                 try await Task.sleep(for: .milliseconds(300))
             }
+            if index == 0 { try await verifyWideCatalogSelection(service, endpoint: endpoint) }
         }
         let failed = try XCTUnwrap(service.connections().first { $0.document.connection.base_url == failedEndpoint })
         let updated = try service.update(failed, name: "Local retry", endpoint: endpoint, wireProtocol: "responses")
@@ -2938,6 +3065,26 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let first = try XCTUnwrap(loaded.document.catalog?.models.first)
         try service.enable(loaded, modelIDs: [first.id])
         XCTAssertEqual(try service.enabledModels(connectionID: loaded.id), [first.id])
+        // Two real connections can point to the same address. Unsubmitted
+        // model IDs must follow the connection, even across inventory reloads.
+        let original = try XCTUnwrap(service.connections().first { $0.id != loaded.id && $0.document.connection.base_url == endpoint })
+        _ = try service.update(original, name: "Primary catalog", endpoint: endpoint,
+                               wireProtocol: try XCTUnwrap(original.document.connection.protocols.first))
+        try await renderHostedView(MacModelConnectionsView(service: service), label: "CatalogSwitch",
+                                   size: NSSize(width: 1120, height: 860), colorScheme: .light) { hosting in
+            _ = try await self.desktopHandoffLabel("Primary catalog", in: hosting, press: true)
+            let input = try await self.desktopHandoffLabel("MiniMax-M2", in: hosting, afterX: 320, press: true)
+            let editor = try XCTUnwrap(hosting.window?.firstResponder as? NSTextView)
+            editor.insertText(first.model_id, replacementRange: editor.selectedRange())
+            XCTAssertTrue(try XCTUnwrap(hosting.window).makeFirstResponder(nil))
+            try self.captureDesktopHandoff(hosting, "CatalogDraft", .light)
+            for (name, expected) in [("Local retry", ""), ("Primary catalog", first.model_id)] {
+                _ = try await self.desktopHandoffLabel(name, in: hosting, press: true)
+                try await self.click(x: input.midX, y: input.midY, in: hosting)
+                XCTAssertEqual((hosting.window?.firstResponder as? NSTextView)?.string, expected)
+                try self.captureDesktopHandoff(hosting, expected.isEmpty ? "CatalogOther" : "CatalogRestored", .light)
+            }
+        }
         let enabled = try XCTUnwrap(service.connections().first { $0.id == loaded.id })
         let moved = try service.update(enabled, name: "Moved", endpoint: failedEndpoint, wireProtocol: "responses")
         XCTAssertEqual(moved.revision, enabled.revision + 1)
@@ -2945,7 +3092,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertTrue(try service.enabledModels(connectionID: moved.id).isEmpty)
         XCTAssertEqual(try service.connections().first(where: { $0.id == moved.id })?.revision, moved.revision)
         XCTAssertThrowsError(try service.enable(enabled, modelIDs: [first.id]))
-        XCTAssertEqual(try service.connections().count, 2)
+        XCTAssertEqual(try service.connections().count, prior.count + 2)
     }
 
     func testSettingsLocalModelsBackupRestoreAndOnboardingUI() async throws {
@@ -3636,14 +3783,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let service = MacRemoteHostService.shared
         let original = try await service.localHostWorkspaceSettings(info)
         XCTAssertTrue(original.sharedRootDirs.isEmpty)
-        let added = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared]))
+        let added = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared], from: original.sharedRootDirs))
         XCTAssertEqual(added.defaultWorkspaceDir, original.defaultWorkspaceDir)
         XCTAssertEqual(added.sharedRootDirs, [shared])
         let changed = try await service.localHostWorkspaceSettings(info, change: .defaultDirectory(project))
         XCTAssertEqual(changed.defaultWorkspaceDir, project)
         XCTAssertEqual(changed.sharedRootDirs, [shared])
         do {
-            _ = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared + "/missing"]))
+            _ = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([shared + "/missing"], from: changed.sharedRootDirs))
             XCTFail("Missing folder accepted")
         } catch MacRemoteHostError.http { }
         let different = MacManagedNolaServerInfo(
@@ -3651,7 +3798,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             accessToken: info.accessToken, credentialsURL: info.credentialsURL
         )
         do {
-            _ = try await service.localHostWorkspaceSettings(different, change: .sharedDirectories([]))
+            _ = try await service.localHostWorkspaceSettings(different, change: .sharedDirectories([], from: changed.sharedRootDirs))
             XCTFail("A stale panel may not change a new host")
         } catch MacRemoteHostError.http(let status, _) { XCTAssertEqual(status, 403) }
         let retained = try await service.localHostWorkspaceSettings(info)
@@ -3670,7 +3817,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let restored = try await service.localHostWorkspaceSettings(info, change: .defaultDirectory(nil))
         XCTAssertEqual(restored.defaultWorkspaceDir, original.defaultWorkspaceDir)
         XCTAssertEqual(restored.sharedRootDirs, [shared])
-        let empty = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([]))
+        let empty = try await service.localHostWorkspaceSettings(info, change: .sharedDirectories([], from: restored.sharedRootDirs))
         XCTAssertEqual(empty, original)
     }
 
@@ -3717,7 +3864,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             for scheme in [ColorScheme.light, .dark] {
                 try await renderHostedView(
                     MacVerifyWorkspace(session: session).environment(\.locale, Locale(identifier: "zh-Hans")),
-                    label: label, size: NSSize(width: 608, height: 630), colorScheme: scheme
+                    label: label, size: NSSize(width: 1120, height: 760), colorScheme: scheme
                 )
             }
         }
@@ -3914,12 +4061,26 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    private func matchedLabelBounds(_ target: String, in candidate: VNRecognizedText) -> CGRect? {
+        // Vision can merge adjacent tab labels and their icons into one observation.
+        // Map the folded match back to the original indices required by boundingBox(for:).
+        let raw = candidate.string
+        let indices = raw.indices.filter { raw[$0].isLetter || raw[$0].isNumber }
+        let letters = String(indices.map { raw[$0] })
+        guard !target.isEmpty, let match = letters.range(of: target, options: .caseInsensitive) else { return nil }
+        let first = letters.distance(from: letters.startIndex, to: match.lowerBound)
+        let last = letters.distance(from: letters.startIndex, to: match.upperBound) - 1
+        let range = indices[first]..<raw.index(after: indices[last])
+        guard let box = try? candidate.boundingBox(for: range), !box.boundingBox.isEmpty else { return nil }
+        return box.boundingBox
+    }
+
     /// In-process SwiftUI sheets may not expose an accessibility tree when
     /// running as an unsigned test host. Use the visible label and send real
     /// AppKit mouse events to its window, never global mouse events.
     private func desktopHandoffLabel(_ text: String, in root: NSView, sheet: Bool = false,
-                                     nearestY: CGFloat? = nil, afterX: CGFloat = 0,
-                                     press: Bool = false) async throws -> NSRect {
+                                     nearestY: CGFloat? = nil, afterX: CGFloat = 0, afterY: CGFloat = 0,
+                                     beforeY: CGFloat = .infinity, press: Bool = false, useMatchedBounds: Bool = false) async throws -> NSRect {
         let deadline = ContinuousClock.now + .seconds(7)
         func folded(_ value: String) -> String {
             value.filter { $0.isLetter || $0.isNumber }.lowercased()
@@ -3934,11 +4095,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage)).perform([request])
                 let matches = (request.results ?? []).compactMap { observation -> NSRect? in
-                    guard observation.topCandidates(3).contains(where: { folded($0.string).contains(target) }) else { return nil }
-                    let b = observation.boundingBox
+                    guard let candidate = observation.topCandidates(3).first(where: { folded($0.string).contains(target) }) else { return nil }
+                    let b: CGRect
+                    if useMatchedBounds {
+                        guard let bounds = self.matchedLabelBounds(target, in: candidate) else { return nil }
+                        b = bounds
+                    } else {
+                        b = observation.boundingBox
+                    }
                     let frame = NSRect(x: b.minX * view.bounds.width, y: (1 - b.maxY) * view.bounds.height,
                                        width: b.width * view.bounds.width, height: b.height * view.bounds.height)
-                    return frame.midX >= afterX ? frame : nil
+                    return frame.midX >= afterX && frame.midY >= afterY && frame.midY < beforeY ? frame : nil
                 }
                 if let rect = matches.min(by: { abs($0.midY - (nearestY ?? 0)) < abs($1.midY - (nearestY ?? 0)) }) {
                     if press { try await click(x: rect.midX, y: rect.midY, in: view) }
@@ -4295,6 +4462,230 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(model.draft, otherDraft)
     }
 
+    func testConnectionsFourDestinationsAndRepeatedCollaborationClicks() async throws {
+        let root = try makeTempDirectory("connections-navigation")
+        let suite = "NolaConnectionsNavigation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: MacManagedNolaServer.tailcatEnabledKey)
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        let configs = MacRemoteHostConfigurationStore(
+            applicationPort: try MacApplicationPort(databaseURL: root.appendingPathComponent("client.db")),
+            userDefaults: defaults, usesEphemeralCredentials: true
+        )
+        let locale = Locale(identifier: "zh-Hans")
+        let relay = AppleRelayText(locale)
+        let worker = AppleWorkerText(locale)
+        for scheme in [ColorScheme.light, .dark] {
+            let navigation = MacConnectionsNavigation()
+            let page = MacConnectionsWorkspacePage(
+                navigation: navigation, managedServer: server, hostConfigurationStore: configs
+            )
+            .defaultAppStorage(defaults)
+            .environment(\.locale, locale)
+            .environment(\.scenePhase, .active)
+            try await renderHostedView(page, label: "ConnectionsNav_ReturnSharing",
+                                       size: NSSize(width: 1120, height: 940), colorScheme: scheme) { view in
+                @MainActor func press(_ key: String) async throws {
+                    let rect = try await self.desktopHandoffLabel(relay(key), in: view, press: true, useMatchedBounds: true)
+                    print("ConnectionsNav \(scheme) \(key) click=(\(rect.midX), \(rect.midY))")
+                    try await Task.sleep(for: .milliseconds(350))
+                }
+                @MainActor func verify(_ destination: MacConnectionsSection, _ content: String, _ label: String) async throws {
+                    XCTAssertEqual(navigation.section, destination, label)
+                    _ = try await self.desktopHandoffLabel(content, in: view)
+                    try self.captureDesktopHandoff(view, "ConnectionsNav_" + label, scheme)
+                }
+                try await verify(.sharing, relay("connections.steps.hero1"), "Sharing")
+                try await press("connections.nav.remoteHost")
+                try await verify(.remoteHost, relay("connections.remote.step1Title"), "Remote")
+                try await press("connections.nav.workerPairing")
+                try await verify(.dispatchTasks, relay("connections.steps.workerSend1"), "Dispatch")
+                // The badge is inside the same full-card button and remains distinct from the guidance.
+                try await press("connections.worker.roleWorkerBadge")
+                try await verify(.receiveTasks, worker("reviewPair"), "Receive")
+                try await press("connections.nav.workerPairing")
+                XCTAssertEqual(navigation.section, .receiveTasks)
+                try await press("connections.nav.workerPairing")
+                try await verify(.receiveTasks, worker("reviewPair"), "ReceiveRepeated")
+                try await press("connections.worker.roleHostTitle")
+                try await verify(.dispatchTasks, relay("connections.steps.workerSend1"), "BackToDispatch")
+                try await press("connections.nav.sharing")
+                XCTAssertEqual(navigation.section, .sharing)
+                _ = try await self.desktopHandoffLabel(relay("connections.steps.hero1"), in: view)
+            }
+        }
+        XCTAssertTrue(configs.listSavedHosts().isEmpty)
+        XCTAssertEqual(server.state, .stopped)
+    }
+
+    func testConnectedWorkerActivityOpensReceiveAndCanSwitchToDispatch() async throws {
+        let root = try makeTempDirectory("connections-worker").resolvingSymlinksInPath()
+        let suite = "NolaWorkerNavigation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: MacManagedNolaServer.tailcatEnabledKey)
+        let hostRoot = root.appendingPathComponent("host")
+        let receiverRoot = root.appendingPathComponent("receiver")
+        let host = MacAppEnvironment(applicationSupportRoot: hostRoot, cachesRoot: hostRoot)
+        let receiver = MacAppEnvironment(applicationSupportRoot: receiverRoot, cachesRoot: receiverRoot)
+        try host.prepare()
+        try receiver.prepare()
+        let binary = try XCTUnwrap(MacAgentHostExecutableLocator.resolve())
+        let children = MacOwnedChildProcessRegistry.shared
+
+        // The CLI places LaunchAgents under NOLA_REAL_HOME, independently of NOLA_HOME.
+        // Use only these two test homes and never run install/start via the app's user environment.
+        func command(_ environment: MacAppEnvironment, _ arguments: [String]) -> Process {
+            let process = Process()
+            process.executableURL = binary
+            process.currentDirectoryURL = environment.scratchWorkspaceURL
+            process.arguments = arguments
+            var variables = environment.launchAgentEnvironment(projectURL: environment.scratchWorkspaceURL)
+            variables["NOLA_REAL_HOME"] = environment.runtimeHome.path
+            variables["NOLA_EXTERNAL_EXECUTION_HOME"] = environment.runtimeHome.path
+            variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+            process.environment = variables
+            process.standardError = FileHandle.nullDevice
+            return process
+        }
+
+        // Direct server startup avoids syncing shared account credentials into this scenario.
+        let server = command(host, ["server", "--host", "127.0.0.1", "--port", "0", "--json"])
+        let input = Pipe(), output = Pipe()
+        server.standardInput = input
+        server.standardOutput = output
+        try server.run()
+        children.register(server)
+        defer {
+            try? input.fileHandleForWriting.close()
+            children.stop(server)
+        }
+        let startup = DispatchWorkItem { if server.isRunning { children.stop(server) } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: startup)
+        defer { startup.cancel() }
+        let first = try await Task.detached { [reader = output.fileHandleForReading] in
+            var lines = reader.bytes.lines.makeAsyncIterator()
+            return try await lines.next()
+        }.value
+        startup.cancel()
+        struct Startup: Decodable {
+            let type: String
+            let origin: URL
+            let access_token: String
+        }
+        let ready = try JSONDecoder().decode(Startup.self, from: Data(try XCTUnwrap(first).utf8))
+        guard ready.type == "server.started", ready.origin.host == "127.0.0.1", !ready.access_token.isEmpty else {
+            return XCTFail("Expected an isolated loopback host")
+        }
+        let client = AppleRemoteHostEndpoint(baseURL: ready.origin, token: ready.access_token,
+                                             clientName: "Nola Mac", useMobilePrefix: true)
+        let invitation = try await AppleWorkerPairingAPI.issue(
+            client, target: AppleWorkerTarget(os: "macos", modelSource: "host", name: "Navigation-Mac")
+        )
+        guard invitation.address.hasPrefix("127.0.0.1:") else { return XCTFail("Refusing a non-loopback invitation") }
+        let pairing = try JSONSerialization.data(withJSONObject: [
+            "address": invitation.address, "code": invitation.code, "fingerprint": invitation.fingerprint,
+            "source": invitation.target.modelSource, "tasks": "commands", "slots": 1
+        ])
+        func manage(_ action: String, data: Data? = nil) throws {
+            let process = command(receiver, ["worker", action, "--desktop"] + (data == nil ? [] : ["--stdin"]))
+            let pipe = Pipe()
+            process.standardInput = pipe
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            children.register(process)
+            defer { children.stop(process) }
+            let timeout = DispatchWorkItem { if process.isRunning { children.stop(process) } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timeout)
+            defer { timeout.cancel() }
+            if let data { try pipe.fileHandleForWriting.write(contentsOf: data) }
+            try pipe.fileHandleForWriting.close()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                XCTFail("Isolated worker \(action) failed (exit \(process.terminationStatus))")
+                throw MacApplicationPortError.invalidResponse
+            }
+        }
+        let agents = receiver.runtimeHome.appendingPathComponent("Library/LaunchAgents")
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        defer {
+            do {
+                try manage("uninstall")
+                XCTAssertNil(try FileManager.default.contentsOfDirectory(atPath: agents.path).first)
+            } catch { XCTFail("Isolated worker cleanup failed: \(error)") }
+        }
+        try manage("install", data: pairing)
+        let files = try FileManager.default.contentsOfDirectory(atPath: agents.path)
+        guard files.count == 1, files[0].hasPrefix("com.nola.worker.") else {
+            return XCTFail("Expected one isolated worker LaunchAgent")
+        }
+        try manage("start")
+        let deadline = ContinuousClock.now + .seconds(25)
+        while await MacWorkerInfo.activity(environment: receiver)?.connected != true {
+            guard ContinuousClock.now < deadline else { return XCTFail("No connected desktop worker heartbeat") }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let status = try await MacWorkerInfo.request("status", environment: receiver)
+        XCTAssertTrue(status.installed && status.enabled && status.running && status.connected)
+        XCTAssertEqual(status.tasks, "commands")
+        XCTAssertEqual(status.fingerprint, invitation.fingerprint)
+
+        // On the receiving Mac the local server is stopped. The activity button reads the
+        // desktop worker's own heartbeat and emits its actual destination to the hosted page.
+        let local = MacManagedNolaServer(environment: receiver, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { local.stop() }
+        let configs = MacRemoteHostConfigurationStore(
+            applicationPort: try MacApplicationPort(databaseURL: root.appendingPathComponent("client.db")),
+            userDefaults: defaults, usesEphemeralCredentials: true
+        )
+        let locale = Locale(identifier: "zh-Hans")
+        let relay = AppleRelayText(locale)
+        let worker = AppleWorkerText(locale)
+        for scheme in [ColorScheme.light, .dark] {
+            let navigation = MacConnectionsNavigation()
+            var requests: [MacConnectionsSection] = []
+            let content = VStack(spacing: 0) {
+                MacDeviceActivityButton(server: local, session: nil, selected: false) { request in
+                    guard case .connections(let destination) = request else { return XCTFail("Unexpected workspace tab") }
+                    requests.append(destination)
+                    navigation.section = destination
+                }
+                .frame(width: 48, height: 48)
+                MacConnectionsWorkspacePage(navigation: navigation, managedServer: local, hostConfigurationStore: configs)
+            }
+            .background(MacDesignColor.canvas)
+            .defaultAppStorage(defaults)
+            .environment(\.locale, locale)
+            .environment(\.scenePhase, .active)
+            try await renderHostedView(content, label: "ConnectionsActivity_ReceiveAgain",
+                                       size: NSSize(width: 1120, height: 980), colorScheme: scheme) { view in
+                @MainActor func openFromIndicator(_ count: Int) async throws {
+                    try await self.click(x: view.bounds.midX, y: 24, in: view)
+                    XCTAssertEqual(requests, Array(repeating: .receiveTasks, count: count))
+                    XCTAssertEqual(navigation.section, .receiveTasks)
+                    _ = try await self.desktopHandoffLabel(worker("workerOnline"), in: view)
+                }
+                _ = try await self.desktopHandoffLabel(relay("connections.steps.hero1"), in: view)
+                // Yield after synchronous Vision recognition so the button can apply its own CLI reading.
+                try await Task.sleep(for: .milliseconds(500))
+                try await openFromIndicator(1)
+                _ = try await self.desktopHandoffLabel(worker("commandsOnly"), in: view)
+                try self.captureDesktopHandoff(view, "ConnectionsActivity_Receive", scheme)
+                try await openFromIndicator(2)
+                try self.captureDesktopHandoff(view, "ConnectionsActivity_ReceiveRepeated", scheme)
+                _ = try await self.desktopHandoffLabel(relay("connections.worker.roleHostTitle"), in: view, press: true)
+                try await Task.sleep(for: .milliseconds(350))
+                XCTAssertEqual(navigation.section, .dispatchTasks)
+                _ = try await self.desktopHandoffLabel(relay("connections.steps.workerSend1"), in: view)
+                try self.captureDesktopHandoff(view, "ConnectionsActivity_Dispatch", scheme)
+                try await openFromIndicator(3)
+            }
+        }
+    }
+
     func testConnectionsGuideAgainstLocalServer() async throws {
         let root = try makeTempDirectory("connections-guide")
         let suite = "NolaConnections." + UUID().uuidString
@@ -4357,7 +4748,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertTrue(configs.listSavedHosts().isEmpty)
         }
         let sharing = MacConnectionSharing(info: info)
-        let page = MacConnectionsWorkspacePage(managedServer: server, initialSharing: sharing)
+        let page = MacConnectionsWorkspacePage(navigation: .init(.sharing), managedServer: server, initialSharing: sharing)
             .environment(\.locale, Locale(identifier: "zh-Hans"))
             .defaultAppStorage(defaults)
         try await renderHostedView(page, label: "ConnectionsGuide_NoInvite", colorScheme: .light) { _ in
@@ -4371,7 +4762,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertFalse(sharing.worker.loaded)
             XCTAssertTrue(sharing.worker.entries.isEmpty)
         }
-        let workerPage = MacConnectionsWorkspacePage(managedServer: server, preferWorker: true)
+        let workerPage = MacConnectionsWorkspacePage(navigation: .init(.dispatchTasks), managedServer: server)
             .environment(\.locale, Locale(identifier: "zh-Hans"))
             .defaultAppStorage(defaults)
             .redacted(reason: .privacy)
@@ -4485,7 +4876,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertTrue(invite.localOnly)
         XCTAssertTrue(sharing.worker.canShareLAN(invite.id), "The listener still accepts local pairing")
         XCTAssertFalse(sharing.canShareLANWorker(invite.id), "Another computer cannot use this listener")
-        let pairPage = MacConnectionsWorkspacePage(managedServer: server, preferWorker: true, initialSharing: sharing)
+        let pairPage = MacConnectionsWorkspacePage(navigation: .init(.dispatchTasks), managedServer: server, initialSharing: sharing)
             .environment(\.locale, Locale(identifier: "zh-Hans"))
             .defaultAppStorage(defaults)
             .redacted(reason: .privacy)
@@ -4684,8 +5075,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 .background(MacDesignColor.canvas)
                 Divider()
                 MacConnectionsWorkspacePage(
-                    managedServer: server,
-                    requestedSection: .sharing
+                    navigation: .init(.sharing),
+                    managedServer: server
                 )
                 .redacted(reason: .privacy)
             }
@@ -4698,20 +5089,20 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 colorScheme: scheme
             )
             if ProcessInfo.processInfo.environment["NOLA_MAC_VISUAL_AUDIT_DIR"] != nil {
-                let auditCases: [(String, MacConnectionsSection, Bool, String?, Bool, Bool)] = [
-                    ("ConnectionsAudit_SharingAdvanced", .sharing, true, nil, false, false),
-                    ("ConnectionsAudit_RemoteQuick", .remoteHost, false, "quick", false, false),
-                    ("ConnectionsAudit_RemoteLan", .remoteHost, false, "quick", false, true),
-                    ("ConnectionsAudit_RemoteManual", .remoteHost, false, "manual", true, false),
-                    ("ConnectionsAudit_AsWorker", .workerPairing, false, "asWorker", false, false),
-                    ("ConnectionsAudit_PairComputer", .workerPairing, false, nil, false, false),
+                let auditCases: [(String, MacConnectionsSection, Bool, MacConnectionsWorkspacePage.RemoteConnectMode, Bool, Bool)] = [
+                    ("ConnectionsAudit_SharingAdvanced", .sharing, true, .quick, false, false),
+                    ("ConnectionsAudit_RemoteQuick", .remoteHost, false, .quick, false, false),
+                    ("ConnectionsAudit_RemoteLan", .remoteHost, false, .quick, false, true),
+                    ("ConnectionsAudit_RemoteManual", .remoteHost, false, .manual, true, false),
+                    ("ConnectionsAudit_AsWorker", .receiveTasks, false, .quick, false, false),
+                    ("ConnectionsAudit_PairComputer", .dispatchTasks, false, .quick, false, false),
                 ]
-                for (auditLabel, sec, advExp, modeRaw, cliExp, showLan) in auditCases {
+                for (auditLabel, sec, advExp, mode, cliExp, showLan) in auditCases {
                     let page = MacConnectionsWorkspacePage(
+                        navigation: .init(sec),
                         managedServer: server,
-                        requestedSection: sec,
                         initialAdvancedShareExpanded: advExp,
-                        initialRemoteModeRaw: modeRaw,
+                        initialRemoteMode: mode,
                         initialCliGuideExpanded: cliExp,
                         initialShowsLanDiscovery: showLan
                     )

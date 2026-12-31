@@ -53,7 +53,8 @@
     import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import WorkspaceWorktreesPanel from './WorkspaceWorktreesPanel.svelte';
     import { trapTab } from '../lib/workspaceLayout';
-    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import DocumentPreview from './DocumentPreview.svelte';
+    import { originalUrl, type InspectorPreviewItem } from '../lib/inspectorPreview';
     import {
         INSPECTOR_REGIONS,
         normalizeInspectorTab,
@@ -1278,32 +1279,27 @@
             </div>
         </header>
         <div class="inspector-body inspector-preview-body" data-testid="inspector-inline-preview">
-            {#if activePreview.kind === 'image' && activePreview.imageUrl}
+            {#if originalUrl(activePreview)}
+                {@const source = originalUrl(activePreview)}
                 <div class="inspector-pdf-actions">
-                    <a class="pdf-toolbar-pill" href={activePreview.imageUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
-                    <a class="pdf-toolbar-pill" href={activePreview.imageUrl} download={activePreview.title}>{t($locale, 'chatResource.downloadFile')}</a>
+                    {#if activePreview.kind === 'image' || activePreview.kind === 'pdf'}
+                        <a class="pdf-toolbar-pill" href={source} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
+                    {/if}
+                    <a class="pdf-toolbar-pill" href={source} download={activePreview.title}>{t($locale, activePreview.kind === 'pdf' ? 'chatResource.download' : 'chatResource.downloadFile')}</a>
                 </div>
+            {/if}
+            {#if activePreview.kind === 'image' && activePreview.imageUrl}
                 <div class="inspector-image-stage">
                     <img class="inspector-image-full" class:pixel-crisp={Boolean(previewImageDims && previewImageDims.width <= 64 && previewImageDims.height <= 64)} src={activePreview.imageUrl} alt={activePreview.title} onload={e => { const img = e.currentTarget as HTMLImageElement; if (img.naturalWidth > 0 && img.naturalHeight > 0) previewImageDims = { width: img.naturalWidth, height: img.naturalHeight }; }} />
                     {#if previewImageDims}<span class="image-dims-badge">{previewImageDims.width} × {previewImageDims.height} px</span>{/if}
                 </div>
             {:else if activePreview.kind === 'video' && activePreview.videoUrl}
-                <div class="inspector-pdf-actions">
-                    <a class="pdf-toolbar-pill" href={activePreview.videoUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
-                    <a class="pdf-toolbar-pill" href={activePreview.videoUrl} download={activePreview.title}>{t($locale, 'chatResource.downloadFile')}</a>
-                </div>
                 <div class="inspector-image-stage">
                     <!-- svelte-ignore a11y_media_has_caption -->
                     <video class="inspector-image-full" src={activePreview.videoUrl} controls playsinline preload="metadata"></video>
                 </div>
-            {:else if activePreview.kind === 'pdf' && activePreview.pdfUrl}
-                <div class="inspector-pdf-actions">
-                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
-                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} download={activePreview.title}>{t($locale, 'chatResource.download')}</a>
-                </div>
-                <iframe class="inspector-pdf-frame" title={activePreview.title} src={activePreview.pdfUrl}></iframe>
             {:else}
-                <pre class="inspector-text-preview">{activePreview.text ?? activePreview.path ?? ''}</pre>
+                <DocumentPreview item={activePreview} pdfUrl={activePreview.pdfUrl} inline />
             {/if}
         </div>
     {/if}
@@ -1828,12 +1824,6 @@
         transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
     }
     .pdf-toolbar-pill:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
-    .inspector-pdf-frame { width: 100%; flex: 1; min-height: 480px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface-subtle); }
-    .inspector-text-preview {
-        margin: 0; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); color: var(--content);
-        font-family: var(--font-code); font-size: var(--text-caption); line-height: 1.55; tab-size: 4; white-space: pre; overflow-x: auto; user-select: text;
-    }
-
     /* Drawer shell & header */
     .inspector-scrim { display: none; }
     .inspector-drawer {

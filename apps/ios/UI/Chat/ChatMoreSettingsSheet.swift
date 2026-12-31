@@ -278,25 +278,15 @@ struct ChatMoreSettingsSheet: View {
             if selectedModel?.isWebBackend == true {
                 Text(String(localized: "execution.scope.host")).font(.callout).foregroundStyle(.primary)
                 if let rawURL = selectedModel?.baseURL, let url = URL(string: rawURL), hostCheck?.url == url {
-                    let verified = hostCheck?.pairing != nil
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: verified ? "desktopcomputer.and.macbook" : "exclamationmark.triangle")
-                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
-                            .frame(width: 38, height: 38)
-                            .background((verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(hostDisplayName(url)).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 6)
-                        Label(
-                            verified ? tr("chat.host_pairing.verified", "Verified", comment: "Verified host identity status") : tr("chat.host_pairing.unverified", "Not verified", comment: "Unverified host identity status"),
-                            systemImage: verified ? "checkmark.shield.fill" : "exclamationmark.shield"
-                        )
-                        .font(.caption.weight(.semibold)).foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
-                    }
-                    .padding(.vertical, 6).listRowSeparator(.hidden).accessibilityElement(children: .combine).accessibilityIdentifier("chat.host.connection.summary")
+                    IOSPairedHostSummaryRow(
+                        displayName: hostDisplayName(url),
+                        transportTitle: iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)),
+                        verified: hostCheck?.pairing != nil,
+                        verifiedLabel: tr("chat.host_pairing.verified", "Verified", comment: "Verified host identity status"),
+                        unverifiedLabel: tr("chat.host_pairing.unverified", "Not verified", comment: "Unverified host identity status")
+                    )
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("chat.host.connection.summary")
                 }
                 if let pairing = hostCheck?.pairing, selectedModel?.baseURL.flatMap(URL.init(string:)) == pairing.url {
                     if let executionBackendPicker { executionBackendPicker }

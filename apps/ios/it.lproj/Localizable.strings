@@ -852,6 +852,8 @@
 "model.web_host.scan.choose_another" = "Usa un altro codice";
 "model.web_host.scan.trust" = "Confronta questo ID con quello mostrato sul computer. Connettiti solo se corrispondono e ti fidi di quel computer.";
 "model.web_host.scan.failed" = "Impossibile connettersi. Verifica che entrambi i dispositivi siano online. Se l'invito è scaduto o è stato revocato, apri Connessioni in Nola sul computer, consenti ad altri dispositivi di controllarlo e genera un nuovo codice mobile da scansionare.";
+"model.web_host.scan.access_failed" = "Impossibile verificare l’accesso. Lascia Nola aperta sul computer e riprova.";
+"model.web_host.scan.models_failed" = "Accesso verificato, ma non è stato possibile caricare le impostazioni dei modelli dal computer. Riprova.";
 "model.web_host.title" = "Connettiti a Nola su un computer";
 "model.web_host.url" = "Link di abbinamento o indirizzo del computer";
 "model.web_host.token" = "Token di accesso";

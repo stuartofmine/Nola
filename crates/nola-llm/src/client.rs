@@ -3,17 +3,19 @@
 //! interruptible cancellation, 1-shot transactional `REPETITIVE_REASONING`
 //! resample, streaming SSE, and optional audit request logging.
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use zeroize::Zeroize;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nola_types::{
-    GenerationParams, ModelProtocol, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse,
-    StructuredModelRequest,
+    ChatTokenLimit, GenerationParams, ModelProtocol, ModelRouteConfig, ModelStreamDelta,
+    NormalizedModelResponse, StructuredModelRequest,
 };
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -198,9 +200,8 @@ pub struct CallParams {
     pub fallbacks: Vec<ModelRouteConfig>,
     /// Cancellation checked during connection setup, HTTP reads and retry waits.
     pub cancel: Option<Arc<AtomicBool>>,
-    /// Optional hook invoked right before a transactional 1-shot resample after
-    /// `LlmError::RepetitiveReasoning` or before switching to a fallback route after
-    /// partial streaming, so callers can reset buffered text/reasoning UI.
+    /// Discard provisional tool fragments before a retry or fallback, or clear
+    /// repetitive reasoning before its one permitted resample.
     pub on_stream_reset: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Optional hook invoked immediately before a retry backoff sleep or fallback switch.
     pub on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
@@ -281,10 +282,45 @@ fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
-/// The stream ended early or carried an event that cannot be read. Skipping the
-/// event could lose part of the reply, so the request is sent again.
+/// The stream ended early or carried an event that cannot be read. Only an
+/// attempt without published output can be transparently replayed.
 fn is_broken_stream(err: &LlmError) -> bool {
     matches!(err, LlmError::Json(_)) || matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely"))
+}
+
+/// A reset can discard provisional tool arguments. It cannot restore the
+/// user's first answer if the replacement stream fails or is cancelled.
+#[derive(Default)]
+struct StreamProgress {
+    committed: bool,
+    reasoning: bool,
+    pending_tool: bool,
+}
+
+impl StreamProgress {
+    fn observe(&mut self, delta: &ModelStreamDelta) {
+        match delta {
+            ModelStreamDelta::Text(t) => self.committed |= !t.is_empty(),
+            ModelStreamDelta::Reasoning(r) => self.reasoning |= !r.is_empty(),
+            ModelStreamDelta::ToolCallStart { .. } | ModelStreamDelta::ToolCallArgsDelta { .. } => {
+                self.pending_tool = true;
+            }
+            ModelStreamDelta::HostedToolStarted { .. } => self.committed = true,
+        }
+    }
+
+    fn can_restart(&self, params: &CallParams) -> bool {
+        !self.committed && !self.reasoning && (!self.pending_tool || params.on_stream_reset.is_some())
+    }
+
+    fn reset(&mut self, params: &CallParams) {
+        if self.pending_tool || self.reasoning {
+            if let Some(reset) = &params.on_stream_reset {
+                reset();
+            }
+        }
+        *self = Self::default();
+    }
 }
 
 /// A spent quota does not come back within a turn.
@@ -362,6 +398,65 @@ fn should_try_fallback(err: &LlmError) -> bool {
     }
 }
 
+// Only auto-selected Chat routes can negotiate a field. A gateway can serve
+// different contracts on different paths, including under one connection id.
+#[derive(Clone, PartialEq, Eq)]
+struct ChatLimitRoute {
+    connection: String,
+    model: String,
+    scope: Option<u64>,
+    endpoint: u64,
+    data_tier: Option<nola_types::DataTrustTier>,
+}
+
+impl ChatLimitRoute {
+    fn automatic(client: &LlmClient, route: &ModelRouteConfig, generation: &GenerationParams) -> Option<Self> {
+        if route.protocol != ModelProtocol::OpenAiChat
+            || generation.chat_output_token_field.is_some()
+            || route.capabilities.chat_output_token_field.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            connection: route.connection_id.clone(),
+            model: route.model.clone(),
+            scope: client.chat_limit_scope,
+            // Use a client-local hash over the actual account and gateway
+            // configuration. Retain neither credentials nor custom headers.
+            endpoint: client.chat_limit_keys.hash_one((&route.endpoint, &route.api_key, &route.headers)),
+            data_tier: route.data_tier,
+        })
+    }
+}
+
+/// Only successful switches to max_completion_tokens are remembered. Shared
+/// by clones of one client, never persisted or refreshed just by a cache hit.
+#[derive(Default)]
+struct ChatLimits(Mutex<VecDeque<(ChatLimitRoute, Instant)>>);
+
+impl ChatLimits {
+    fn confirmed(&self, key: &ChatLimitRoute) -> bool {
+        const TTL: Duration = Duration::from_secs(30 * 60);
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while entries.front().is_some_and(|(_, at)| at.elapsed() >= TTL) {
+            entries.pop_front();
+        }
+        entries.iter().any(|(route, _)| route == key)
+    }
+
+    fn update(&self, key: ChatLimitRoute, confirmed: bool) {
+        const CAPACITY: usize = 64;
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|(route, _)| route != &key);
+        if confirmed {
+            if entries.len() >= CAPACITY {
+                entries.pop_front();
+            }
+            entries.push_back((key, Instant::now()));
+        }
+    }
+}
+
 /// Concrete HTTP transport client for executing `StructuredModelRequest`s.
 #[derive(Clone)]
 pub struct LlmClient {
@@ -369,6 +464,9 @@ pub struct LlmClient {
     http_loopback: Arc<OnceLock<Client>>,
     transport: reqwest::Client,
     transport_loopback: reqwest::Client,
+    chat_limits: Arc<ChatLimits>,
+    chat_limit_keys: RandomState,
+    chat_limit_scope: Option<u64>,
     connect_timeout: Duration,
     request_timeout: Duration,
     max_retries: usize,
@@ -483,6 +581,9 @@ impl LlmClient {
             http_loopback: Arc::new(OnceLock::new()),
             transport,
             transport_loopback,
+            chat_limits: Arc::default(),
+            chat_limit_keys: RandomState::new(),
+            chat_limit_scope: None,
             connect_timeout,
             request_timeout,
             max_retries: 5,
@@ -499,6 +600,13 @@ impl LlmClient {
 
     pub fn request_timeout(&self) -> Duration {
         self.request_timeout
+    }
+
+    /// Partition learned Chat fields by the owning application store. This
+    /// scopes just this clone, leaving the shared client template untouched.
+    pub fn with_chat_limit_scope(mut self, scope: u64) -> Self {
+        self.chat_limit_scope = Some(scope);
+        self
     }
 
     /// Select the proxy-bypassing client for loopback URLs (`127.0.0.1`, `localhost`, `::1`),
@@ -616,36 +724,20 @@ impl LlmClient {
         let mut last_err: Option<LlmError> = None;
         for (route_idx, candidate) in routes.iter().enumerate() {
             check_cancelled(cancel)?;
-            let mut emitted_any_delta = false;
-            let mut tracked_delta = |delta: ModelStreamDelta| {
-                if matches!(&delta, ModelStreamDelta::Text(t) if !t.is_empty())
-                    || matches!(&delta, ModelStreamDelta::Reasoning(r) if !r.is_empty())
-                    || matches!(
-                        &delta,
-                        ModelStreamDelta::ToolCallStart { .. }
-                            | ModelStreamDelta::ToolCallArgsDelta { .. }
-                    )
-                {
-                    emitted_any_delta = true;
-                }
-                on_delta(delta);
-            };
+            let mut progress = StreamProgress::default();
             match self.complete_single_route(
                 RouteAccess::Shared(candidate),
                 req,
                 call_params,
                 stream,
-                &mut tracked_delta,
+                &mut progress,
+                on_delta,
             ) {
                 Ok(resp) => return Ok(resp),
                 Err(err) => {
                     let has_more_routes = route_idx + 1 < routes.len();
-                    if has_more_routes && should_try_fallback(&err) {
-                        if emitted_any_delta {
-                            if let Some(reset_cb) = &call_params.on_stream_reset {
-                                reset_cb();
-                            }
-                        }
+                    if has_more_routes && progress.can_restart(call_params) && should_try_fallback(&err) {
+                        progress.reset(call_params);
                         if let Some(retry_cb) = &call_params.on_retry {
                             let next_route = routes[route_idx + 1];
                             let status = match &err {
@@ -685,7 +777,8 @@ impl LlmClient {
             return Err(LlmError::Wire("Ephemeral credentials require a single HTTP attempt".into()));
         }
         let result = self.complete_single_route(
-            RouteAccess::Once(route), req, &CallParams::default(), false, &mut |_| {},
+            RouteAccess::Once(route), req, &CallParams::default(), false,
+            &mut StreamProgress::default(), &mut |_| {},
         );
         route.api_key.zeroize();
         result
@@ -697,6 +790,7 @@ impl LlmClient {
         req: &StructuredModelRequest,
         call_params: &CallParams,
         stream: bool,
+        progress: &mut StreamProgress,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         let cancel = call_params.cancel.as_ref();
@@ -714,10 +808,14 @@ impl LlmClient {
         let mut did_repetitive_resample = false;
         let mut did_compat_downgrade = false;
         let mut compat_strips: Vec<&'static str> = Vec::new();
-        let mut swap_max_tokens_to_completion = false;
+        let mut retry_limit: Option<(ChatLimitRoute, ChatTokenLimit)> = None;
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
+            let mut tracked_delta = |delta: ModelStreamDelta| {
+                progress.observe(&delta);
+                on_delta(delta);
+            };
             let mut active_route = access.get().clone();
             let mut checked;
             let req = if let Some(check) = &call_params.before_send {
@@ -728,20 +826,33 @@ impl LlmClient {
                 req
             };
             let route = &active_route;
-            let sanitized = if self.privacy_redaction {
+            let mut sanitized = if self.privacy_redaction {
                 PrivacyRedactor::request_for_route(route, req)
             } else {
                 req.clone()
             };
+            crate::media_input::project_request_media(&mut sanitized, route);
             if route.protocol == ModelProtocol::AntigravityAcp {
                 return crate::antigravity_acp::complete_antigravity_acp(
                     route,
                     &sanitized,
                     cancel,
-                    on_delta,
+                    &mut tracked_delta,
                 );
             }
-            let generation = call_params.generation.for_route(route);
+            let mut generation = call_params.generation.for_route(route);
+            let limit_route = ChatLimitRoute::automatic(self, route, &generation);
+            let retry_field = retry_limit
+                .as_ref()
+                .filter(|(key, _)| Some(key) == limit_route.as_ref())
+                .map(|(_, field)| *field);
+            let learned = retry_field.is_none()
+                && limit_route.as_ref().is_some_and(|key| self.chat_limits.confirmed(key));
+            if learned {
+                generation.chat_output_token_field = Some(ChatTokenLimit::MaxCompletionTokens);
+            } else if retry_field.is_some() {
+                generation.chat_output_token_field = retry_field;
+            }
             let mut built = adapter.build_request_with_params(route, &sanitized, &generation, stream)?;
             if let Some(obj) = built.body.as_object_mut() {
                 for key in &compat_strips {
@@ -752,11 +863,6 @@ impl LlmClient {
                         }
                     } else if *key == "cache_control" {
                         strip_cache_control_recursive(obj);
-                    }
-                }
-                if swap_max_tokens_to_completion {
-                    if let Some(v) = obj.remove("max_tokens") {
-                        obj.insert("max_completion_tokens".into(), v);
                     }
                 }
             }
@@ -844,6 +950,14 @@ impl LlmClient {
                     check_cancelled(cancel)?;
                     let status = resp.status().as_u16();
                     if (200..300).contains(&status) {
+                        // A 2xx alone can still carry an error or a truncated stream.
+                        let confirm_limit = |_: &NormalizedModelResponse| {
+                            if retry_field == Some(ChatTokenLimit::MaxCompletionTokens) {
+                                if let Some(key) = limit_route {
+                                    self.chat_limits.update(key, true);
+                                }
+                            }
+                        };
                         let is_sse = resp
                             .headers()
                             .get("content-type")
@@ -853,13 +967,6 @@ impl LlmClient {
                         if is_sse {
                             let mut reader =
                                 ResponseReader::new(runtime, resp, self.request_timeout, cancel);
-                            let mut emitted_text_delta = false;
-                            let mut tracked_delta = |delta: ModelStreamDelta| {
-                                if matches!(&delta, ModelStreamDelta::Text(t) if !t.is_empty()) {
-                                    emitted_text_delta = true;
-                                }
-                                on_delta(delta);
-                            };
                             let parsed = adapter.parse_sse_stream_cancellable(
                                 route,
                                 &mut reader,
@@ -867,26 +974,23 @@ impl LlmClient {
                                 &mut tracked_delta,
                             );
                             check_cancelled(cancel)?;
-                            match parsed {
+                            match parsed.inspect(confirm_limit) {
                                 Ok(parsed) => return Ok(parsed),
                                 Err(LlmError::RepetitiveReasoning)
-                                    if !emitted_text_delta
+                                    if !progress.committed
+                                        && call_params.on_stream_reset.is_some()
                                         && has_tools
                                         && attempt == 0
                                         && !did_repetitive_resample
                                         && self.max_retries > 0 =>
                                 {
                                     did_repetitive_resample = true;
-                                    if let Some(reset_cb) = &call_params.on_stream_reset {
-                                        reset_cb();
-                                    }
+                                    progress.reset(call_params);
                                     sleep_interruptible(Duration::from_millis(500), cancel)?;
                                     continue;
                                 }
                                 Err(err)
-                                    if (!emitted_text_delta
-                                        || (is_broken_stream(&err)
-                                            && call_params.on_stream_reset.is_some()))
+                                    if progress.can_restart(call_params)
                                         && attempt < self.max_retries
                                         && match &err {
                                             LlmError::Io(io_err) => {
@@ -917,9 +1021,7 @@ impl LlmClient {
                                     };
                                     let delay_ms = asked.unwrap_or_else(|| retry_backoff_ms(attempt));
                                     last_err = Some(err);
-                                    if let Some(reset_cb) = &call_params.on_stream_reset {
-                                        reset_cb();
-                                    }
+                                    progress.reset(call_params);
                                     self.notify_and_sleep_retry(call_params, route, attempt, status, delay_ms)?;
                                     continue;
                                 }
@@ -932,24 +1034,34 @@ impl LlmClient {
                         let body: Value = result.map_err(|e| {
                             LlmError::Http(format!("response json decode failed: {e}"))
                         })?;
-                        return adapter.decode_response(route, &body);
+                        return adapter.decode_response(route, &body).inspect(confirm_limit);
                     }
                     let headers = resp.headers().clone();
                     let body = transport::wait(runtime, self.request_timeout, cancel, resp.text())
                         .unwrap_or_default();
                     check_cancelled(cancel)?;
-                    if !did_compat_downgrade
-                        && matches!(status, 400 | 422)
-                        && attempt < self.max_retries
-                        && detect_compat_downgrade(
-                            &body,
-                            &mut compat_strips,
-                            &mut swap_max_tokens_to_completion,
-                        )
-                    {
-                        did_compat_downgrade = true;
-                        last_err = Some(LlmError::Status { status, body });
-                        continue;
+                    if !did_compat_downgrade && matches!(status, 400 | 422) {
+                        if let Some(key) = limit_route {
+                            if learned && rejects_chat_limit(&body, "max_completion_tokens") {
+                                // A gateway may change its backend during the TTL.
+                                self.chat_limits.update(key.clone(), false);
+                                if body.contains("max_tokens") {
+                                    retry_limit = Some((key, ChatTokenLimit::MaxTokens));
+                                }
+                            } else if built.body.get("max_tokens").is_some()
+                                && rejects_chat_limit(&body, "max_tokens")
+                                && body.contains("max_completion_tokens")
+                            {
+                                retry_limit = Some((key, ChatTokenLimit::MaxCompletionTokens));
+                            }
+                        }
+                        if attempt < self.max_retries
+                            && (retry_limit.is_some() || detect_compat_downgrade(&body, &mut compat_strips))
+                        {
+                            did_compat_downgrade = true;
+                            last_err = Some(LlmError::Status { status, body });
+                            continue;
+                        }
                     }
                     let retryable = is_retryable_status(status) && !is_quota_exhausted(status, &body);
                     let requested_delay = requested_delay_ms(&headers, &body);
@@ -1051,13 +1163,8 @@ fn strip_cache_control_recursive(obj: &mut serde_json::Map<String, Value>) {
     }
 }
 
-fn detect_compat_downgrade(
-    error_body: &str,
-    compat_strips: &mut Vec<&'static str>,
-    swap_max_tokens_to_completion: &mut bool,
-) -> bool {
-    let lower = error_body.to_ascii_lowercase();
-    let mentions_reject = lower.contains("unsupported")
+fn mentions_rejection(lower: &str) -> bool {
+    lower.contains("unsupported")
         || lower.contains("not supported")
         || lower.contains("not permitted")
         || lower.contains("unknown parameter")
@@ -1067,18 +1174,25 @@ fn detect_compat_downgrade(
         || lower.contains("extra inputs")
         || lower.contains("unrecognized")
         || lower.contains("invalid parameter")
-        || lower.contains("not allowed");
-    if !mentions_reject {
+        || lower.contains("not allowed")
+}
+
+fn rejects_chat_limit(body: &str, field: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains(field) || !mentions_rejection(&lower) {
+        return false;
+    }
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    parsed.as_ref().and_then(|v| v.pointer("/error/param")).and_then(Value::as_str)
+        .is_none_or(|param| param == field)
+}
+
+fn detect_compat_downgrade(error_body: &str, compat_strips: &mut Vec<&'static str>) -> bool {
+    let lower = error_body.to_ascii_lowercase();
+    if !mentions_rejection(&lower) {
         return false;
     }
     let mut changed = false;
-    if lower.contains("max_tokens")
-        && lower.contains("max_completion_tokens")
-        && !*swap_max_tokens_to_completion
-    {
-        *swap_max_tokens_to_completion = true;
-        changed = true;
-    }
     for (needle, key) in [
         ("stream_options", "stream_options"),
         ("reasoning_effort", "reasoning_effort"),

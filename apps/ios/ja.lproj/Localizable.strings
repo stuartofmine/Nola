@@ -945,6 +945,8 @@
 "model.web_host.scan.choose_another" = "別のコードを使う";
 "model.web_host.scan.trust" = "パソコンに表示された招待番号と照合してください。番号が一致し、信頼できるパソコンの場合だけ接続してください。";
 "model.web_host.scan.failed" = "接続できません。両方の端末の通信状態を確認してください。招待の期限が切れた場合や取り消された場合は、パソコンの Nola の「接続」でほかの端末からの操作を許可し、新しいモバイル用コードを作成して読み取ってください。";
+"model.web_host.scan.access_failed" = "アクセス権を確認できませんでした。パソコンで Nola を開いたまま、もう一度お試しください。";
+"model.web_host.scan.models_failed" = "アクセス権は確認できましたが、パソコンのモデル設定を読み込めませんでした。もう一度お試しください。";
 "model.web_host.title" = "パソコンの Nola に接続";
 "chat.permission.hybrid.run_format" = "このデバイスで%@を実行";
 "chat.tool_activity.running_format" = "%d 件実行中";

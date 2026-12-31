@@ -32,7 +32,8 @@ use super::crypto::{
 };
 use super::nats_ws::{relay_ws_to_http_origin, NatsEvent, NatsWsClient};
 use super::{
-    load_or_create_desktop_identity, load_paired_devices, load_relay_config, change_devices,
+    change_devices, load_or_create_desktop_identity, load_paired_devices, load_relay_config,
+    record_daily_relay_traffic, relay_traffic_json,
 };
 
 pub(super) const DESKTOP_DEVICE_ID: &str = "desktop";
@@ -44,6 +45,19 @@ pub(super) const MAX_HTTP_CHUNKS: usize = MAX_HTTP_RESPONSE_BYTES.div_ceil(MAX_H
 const RECENT_LOG_RING_SIZE: usize = 20;
 const MAX_CONCURRENT_RELAY_DISPATCH: usize = 64;
 const BUNDLE_HELPER_READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+// The managed host may surface these fixed fields without enabling raw stderr.
+// Only log authenticated probes, never the URL, invitation, peer or error text.
+fn log_mobile_probe(node: usize, phase: &'static str, result: &str, start: Instant) {
+    if std::env::var_os("NOLA_RELAY_DIAGNOSTICS").as_deref() == Some("1".as_ref()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "nola-relay {phase} node={} result={result} elapsed_ms={}",
+            node + 1,
+            start.elapsed().as_millis()
+        );
+    }
+}
 
 pub(super) fn is_worker_http_path(path: &str) -> bool {
     path.starts_with("/api/workers/") || path.starts_with("/api/mobile/workers/")
@@ -188,6 +202,11 @@ pub struct DesktopRelayBridge {
     active_bundle_hosts: Arc<Mutex<HashMap<String, ActiveBundleHost>>>,
     in_flight_dispatches: Arc<AtomicUsize>,
     dispatch_seq: AtomicU64,
+    session_tx_bytes: AtomicU64,
+    session_rx_bytes: AtomicU64,
+    pending_tx_bytes: AtomicU64,
+    pending_rx_bytes: AtomicU64,
+    last_traffic_flush_ms: AtomicU64,
 }
 
 impl DesktopRelayBridge {
@@ -200,7 +219,59 @@ impl DesktopRelayBridge {
             active_bundle_hosts: Arc::new(Mutex::new(HashMap::new())),
             in_flight_dispatches: Arc::new(AtomicUsize::new(0)),
             dispatch_seq: AtomicU64::new(1),
+            session_tx_bytes: AtomicU64::new(0),
+            session_rx_bytes: AtomicU64::new(0),
+            pending_tx_bytes: AtomicU64::new(0),
+            pending_rx_bytes: AtomicU64::new(0),
+            last_traffic_flush_ms: AtomicU64::new(now_ms().max(0) as u64),
         })
+    }
+
+    fn record_tx_bytes(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.session_tx_bytes.fetch_add(bytes, Ordering::Relaxed);
+        let pending = self.pending_tx_bytes.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes);
+        self.maybe_flush_traffic(pending);
+    }
+
+    fn record_rx_bytes(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.session_rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+        let pending = self.pending_rx_bytes.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes);
+        self.maybe_flush_traffic(pending);
+    }
+
+    fn maybe_flush_traffic(&self, recent_pending: u64) {
+        let now = now_ms().max(0) as u64;
+        let last = self.last_traffic_flush_ms.load(Ordering::Relaxed);
+        if recent_pending >= 65_536 || now.saturating_sub(last) >= 10_000 {
+            if self
+                .last_traffic_flush_ms
+                .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                self.flush_traffic_to_store();
+            }
+        }
+    }
+
+    fn flush_traffic_to_store(&self) -> super::RelayDailyTraffic {
+        let tx = self.pending_tx_bytes.swap(0, Ordering::AcqRel);
+        let rx = self.pending_rx_bytes.swap(0, Ordering::AcqRel);
+        record_daily_relay_traffic(&self.ctx.store, tx, rx)
+    }
+
+    pub fn live_traffic_json(&self) -> Value {
+        let daily = self.flush_traffic_to_store();
+        relay_traffic_json(
+            &daily,
+            self.session_tx_bytes.load(Ordering::Relaxed),
+            self.session_rx_bytes.load(Ordering::Relaxed),
+        )
     }
 
     /// Reconciles live background multi-homed relay connections with persisted `RelayConfig`.
@@ -265,6 +336,7 @@ impl DesktopRelayBridge {
     }
 
     pub fn stop_current_generation(&self) {
+        let _ = self.flush_traffic_to_store();
         if let Some(prev) = self.generation.lock().unwrap_or_else(|e| e.into_inner()).take() {
             prev.stop.store(true, Ordering::SeqCst);
         }
@@ -394,10 +466,12 @@ impl DesktopRelayBridge {
                         // Drain all pending outbound frames immediately with 0ms delay.
                         let mut write_err = None;
                         while let Ok(out) = rx.try_recv() {
+                            let bytes = out.payload.len() as u64;
                             if let Err(e) = client.publish(&out.subject, &out.payload) {
                                 write_err = Some(e);
                                 break;
                             }
+                            self.record_tx_bytes(bytes);
                         }
                         if let Some(e) = write_err {
                             self.set_health(&gen, idx, false, Some(e));
@@ -613,11 +687,10 @@ impl DesktopRelayBridge {
         )?;
         let wire = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
         if let Some(tx) = gen.senders.get(relay_idx) {
-            let _ = tx.send(OutboundNatsMsg {
+            return tx.send(OutboundNatsMsg {
                 subject: subject.to_string(),
                 payload: wire,
-            });
-            return Ok(());
+            }).map_err(|_| "relay sender stopped".to_owned());
         }
         Err("no active relay sender for peer".into())
     }
@@ -629,6 +702,7 @@ impl DesktopRelayBridge {
         subject: &str,
         raw: &[u8],
     ) {
+        self.record_rx_bytes(raw.len() as u64);
         let Ok(frame) = serde_json::from_slice::<RelayEncryptedFrame>(raw) else {
             return;
         };
@@ -682,9 +756,13 @@ impl DesktopRelayBridge {
                     return;
                 }
                 match payload.get("kind").and_then(Value::as_str) {
-                    Some("mobile.hello") => bridge.handle_mobile_hello(&gen, &sender_id, &payload),
+                    Some("mobile.hello") => {
+                        let start = Instant::now();
+                        let sent = bridge.handle_mobile_hello(&gen, &sender_id, &payload);
+                        log_mobile_probe(relay_idx, "hello", if sent.is_ok() { "queued" } else { "failed" }, start);
+                    }
                     Some("http.request") => {
-                        bridge.handle_mobile_http_request(&gen, &sender_id, is_approve_subject, &payload);
+                        bridge.handle_mobile_http_request(relay_idx, &gen, &sender_id, is_approve_subject, &payload);
                     }
                     Some("http.abort") => {
                         if let Some(req_id) = payload.get("req_id").and_then(Value::as_str) {
@@ -706,7 +784,7 @@ impl DesktopRelayBridge {
         }
     }
 
-    fn handle_mobile_hello(&self, gen: &BridgeGeneration, peer_id: &str, payload: &Value) {
+    fn handle_mobile_hello(&self, gen: &BridgeGeneration, peer_id: &str, payload: &Value) -> Result<(), String> {
         let active_conv = payload
             .get("active_conversation_id")
             .and_then(Value::as_str)
@@ -747,11 +825,12 @@ impl DesktopRelayBridge {
             "recent_events": recent_events,
             "server_time_ms": now_ms(),
         });
-        let _ = self.send_encrypted_to_peer(gen, peer_id, &state_subject, &reply, false);
+        self.send_encrypted_to_peer(gen, peer_id, &state_subject, &reply, false)
     }
 
     fn handle_mobile_http_request(
         &self,
+        relay_idx: usize,
         gen: &BridgeGeneration,
         peer_id: &str,
         is_approve_subject: bool,
@@ -878,7 +957,19 @@ impl DesktopRelayBridge {
             builder = builder.body(body_str.to_string());
         }
 
-        let resp = match builder.send() {
+        let start = Instant::now();
+        let upstream = builder.send();
+        let probe = match (method.as_str(), path) {
+            ("GET", "/api/me" | "/api/mobile/me") => Some("access"),
+            ("GET", "/api/agent/settings?view=models" | "/api/mobile/agent/settings?view=models") => Some("models"),
+            _ => None,
+        };
+        if let Some(phase) = probe {
+            let result = upstream.as_ref().map(|r| r.status().as_u16().to_string())
+                .unwrap_or_else(|_| "failed".to_owned());
+            log_mobile_probe(relay_idx, phase, &result, start);
+        }
+        let resp = match upstream {
             Ok(r) => r,
             Err(e) => {
                 let err_json = json!({ "error": "relay_upstream_failed", "message": e.to_string() }).to_string();
@@ -1473,6 +1564,7 @@ impl DesktopRelayBridge {
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;
+        let sealed_len = sealed.len() as u64;
         let resp = client
             .put(&blob_url)
             .header("Authorization", format!("Bearer {auth_token}"))
@@ -1483,6 +1575,7 @@ impl DesktopRelayBridge {
         if !resp.status().is_success() {
             return Err(format!("relay blob upload returned {}", resp.status()));
         }
+        self.record_tx_bytes(sealed_len);
 
         Ok(json!({
             "ok": true,

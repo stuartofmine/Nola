@@ -10,7 +10,7 @@
     import { pushToast } from '../lib/toast';
     import { listV2ConversationArtifacts, type V2Artifact, type V2Message } from '../lib/v2Chat';
     import { attachmentItemKey } from '../lib/interactionQueue';
-    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { attachmentPreview, formatFileSize, previewSubtitle, type InspectorPreviewItem } from '../lib/inspectorPreview';
 
     let { conversationId, messages, active = true, streaming = false, actions, refreshToken = 0, onpreview }: {
         conversationId: string;
@@ -73,11 +73,14 @@
                     continue;
                 }
                 const key = attachmentItemKey(msg.id, index, att.name);
+                const preview = attachmentPreview(att, conversationId);
                 append({
                     id: att.id ?? key, title: att.name,
                     kind: att.mimeType.startsWith('image/') ? 'image' : 'attachment',
                     mimeType: att.mimeType, content: att.text,
-                    imageUrl: att.dataUrl, preview: att.text?.slice(0, 200), messageId: msg.id,
+                    size: att.byteCount, downloadUrl: preview.downloadUrl, imageUrl: preview.imageUrl,
+                    videoUrl: preview.videoUrl, pdfUrl: preview.pdfUrl,
+                    preview: att.text?.slice(0, 200), messageId: msg.id,
                 }, JSON.stringify(['att', msg.id, att.id, index]), msg.role === 'user');
             }
             for (const tc of msg.toolCalls ?? []) {
@@ -149,14 +152,13 @@
         const kind = art.imageUrl ? 'image' : art.videoUrl ? 'video' : art.pdfUrl ? 'pdf' : art.kind === 'file' ? 'file' : 'text';
         onpreview?.({
             title: displayTitle(art),
-            subtitle: [art.mimeType || localizedKindLabel($locale, art.kind), art.path, formatSize(art.size)].filter(Boolean).join(' · '),
+            subtitle: previewSubtitle(art.title, art.mimeType, art.size, art.path, localizedKindLabel($locale, art.kind)),
+            downloadUrl: art.downloadUrl,
             kind, mimeType: art.mimeType, path: art.path,
             imageUrl: art.imageUrl, videoUrl: art.videoUrl, pdfUrl: art.pdfUrl,
-            text: kind === 'image' || kind === 'video' || kind === 'pdf' ? undefined : art.content ?? art.preview ?? art.path ?? '',
+            text: kind === 'image' || kind === 'video' ? undefined : art.content ?? art.preview ?? art.path ?? '',
         });
     }
-
-    const formatSize = (bytes?: number) => !bytes ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
     let lastRefresh = -1;
     let lastStreaming = false;
@@ -204,7 +206,7 @@
         {#if art.path || art.size || art.createdAt}
             <div class="art-meta">
                 {#if art.path && art.path !== art.title}<code>{art.path}</code>{/if}
-                {#if art.size}<span>{formatSize(art.size)}</span>{/if}
+                {#if art.size}<span>{formatFileSize(art.size)}</span>{/if}
                 {#if art.createdAt}<span>{art.createdAt}</span>{/if}
             </div>
         {/if}

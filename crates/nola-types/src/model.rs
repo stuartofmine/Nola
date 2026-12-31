@@ -366,6 +366,31 @@ pub struct MediaAttachment {
     pub bytes_base64: String,
     pub sha256: String,
     pub raw_bytes_len: usize,
+    /// Additional context retained with this media in Core history only.
+    /// Old attachments and ordinary media have no extra serialized fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentMedia>,
+}
+
+/// Limit inline extracted text, including fallbacks for routes without native PDF.
+pub const INLINE_DOCUMENT_CHARS: usize = 16_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentMedia {
+    /// A source label immediately preceding this particular embedded image.
+    ImageCaption(String),
+    /// Only used when a physical route cannot receive the PDF.
+    TextFallback(String),
+}
+
+impl MediaAttachment {
+    pub fn image_caption(&self) -> Option<&str> {
+        match &self.document {
+            Some(DocumentMedia::ImageCaption(caption)) => Some(caption),
+            _ => None,
+        }
+    }
 }
 
 /// Structured tool invocation emitted by the model.

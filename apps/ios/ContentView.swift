@@ -5,7 +5,6 @@
 import SwiftUI
 
 struct ContentView: View {
-    @EnvironmentObject private var container: ServiceContainer
     @AppStorage("hasCompletedOnboarding") private var completed = false
     @AppStorage("onboarding.guide.version") private var guideVersion = 0
     @AppStorage("onboarding.modelSetupRequested") private var modelSetupRequested = false
@@ -23,10 +22,7 @@ struct ContentView: View {
                 modelSetupRequested = true
             }, skip: finish)
             .sheet(isPresented: $modelSetupRequested) {
-                ModelsView(initialSection: setupSection) { model in
-                    container.chatManager.selectModel(model, persistAsDefault: false)
-                    finish()
-                }
+                ModelsView(initialSection: setupSection) { _ in finish() }
             }
         }
     }

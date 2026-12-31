@@ -41,24 +41,23 @@ final class IOSDispatchModel {
     fileprivate var confirm: @MainActor () -> Void = {}
 
     func perform(_ action: String, id: String, title: String = "", prompt: String? = nil,
-                 control: @escaping @MainActor (String, String, String?) async throws -> AgentCoreJSONValue, changed: @escaping @MainActor () -> Void) {
+                 control: @MainActor (String, String, String?) async throws -> AgentCoreJSONValue,
+                 changed: @MainActor () -> Void) async {
         guard busyID == nil else { return }
         (busyID, failure) = (id, nil)
-        Task {
-            defer { busyID = nil }
-            do {
-                let answer = try await control(action, id, prompt)
-                if action == "diff" {
-                    let report = try AppleJSONCodec.decoder.decode(Report.self, from: AppleJSONCodec.encoder.encode(answer))
-                    changes = Changes(id: id, title: title, report: report)
-                } else {
-                    if action == "continue" { (continuingID, instruction) = (nil, "") }
-                    NolaHaptics.success()
-                    changed()
-                }
-            } catch is CancellationError {
-            } catch { failure = (id, error.localizedDescription) }
-        }
+        defer { busyID = nil }
+        do {
+            let answer = try await control(action, id, prompt)
+            if action == "diff" {
+                let report = try AppleJSONCodec.decoder.decode(Report.self, from: AppleJSONCodec.encoder.encode(answer))
+                changes = Changes(id: id, title: title, report: report)
+            } else {
+                if action == "continue" { (continuingID, instruction) = (nil, "") }
+                NolaHaptics.success()
+                changed()
+            }
+        } catch is CancellationError {
+        } catch { failure = (id, error.localizedDescription) }
     }
 }
 
@@ -105,7 +104,10 @@ struct IOSDispatchedWork: View {
     }
 
     private func perform(_ action: String, _ id: String, prompt: String? = nil) {
-        model.perform(action, id: id, title: tasks.first { $0.id == id }?.title ?? "", prompt: prompt, control: control, changed: changed)
+        let title = tasks.first { $0.id == id }?.title ?? ""
+        Task {
+            await model.perform(action, id: id, title: title, prompt: prompt, control: control, changed: changed)
+        }
     }
 
     private func choose(_ action: AppleCoreAction, _ id: String) {

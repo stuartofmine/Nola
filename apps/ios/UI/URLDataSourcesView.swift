@@ -4,17 +4,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct AddURLDataSourceSheet: View {
-    private struct IMAPProviderPreset: Identifiable {
-        let id, label, host, mailbox: String
-        static let all: [IMAPProviderPreset] = [
-            .init(id: "gmail", label: "Gmail", host: "imap.gmail.com:993", mailbox: "INBOX"),
-            .init(id: "outlook", label: "Outlook", host: "outlook.office365.com:993", mailbox: "INBOX"),
-            .init(id: "icloud", label: "iCloud", host: "imap.mail.me.com:993", mailbox: "INBOX"),
-            .init(id: "qq", label: "QQ", host: "imap.qq.com:993", mailbox: "INBOX"),
-            .init(id: "163", label: "163", host: "imap.163.com:993", mailbox: "INBOX")
-        ]
-    }
-
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -23,6 +12,7 @@ struct AddURLDataSourceSheet: View {
 
     private enum EditorField { case name, url, imapUsername, imapMailbox, imapPassword }
     @FocusState private var focusedField: EditorField?
+    @State private var imapPresets: [AppleConnectorPreset] = []
     @State private var name: String
     @State private var url: String
     @State private var imapUsername: String
@@ -104,7 +94,7 @@ struct AddURLDataSourceSheet: View {
             .pickerStyle(.menu)
             .accessibilityIdentifier("data.center.editor.kind")
 
-            if selectedKind == .imap { imapProviderPresetBar }
+            if selectedKind == .imap && !imapPresets.isEmpty { imapProviderPresetBar }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.commonName).font(.subheadline.weight(.medium))
@@ -302,6 +292,15 @@ struct AddURLDataSourceSheet: View {
                 }
             }
             .onAppear { if initialEditorSnapshot.isEmpty { initialEditorSnapshot = editorSnapshot } }
+            .task {
+                if imapPresets.isEmpty {
+                    let runtime = container.applicationRuntime
+                    let loaded = await Task.detached(priority: .userInitiated) {
+                        ((try? runtime.listDataSourcePresets()) ?? []).filter { $0.kind == "imap" }
+                    }.value
+                    if !loaded.isEmpty { imapPresets = loaded }
+                }
+            }
             .onChange(of: imapUsername) { _, _ in imapAppPassword = "" }
             .onChange(of: url) { _, newValue in
                 imapAppPassword = ""
@@ -347,15 +346,15 @@ struct AddURLDataSourceSheet: View {
                 .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(IMAPProviderPreset.all) { preset in
+                    ForEach(imapPresets) { preset in
                         let isSelected = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.host.lowercased()
                         Button {
-                            if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = preset.label }
+                            if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = preset.name }
                             url = preset.host; imapMailbox = preset.mailbox
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "envelope.fill").font(.caption2.weight(.semibold))
-                                Text(preset.label).font(.subheadline.weight(.medium))
+                                Text(preset.name).font(.subheadline.weight(.medium))
                             }
                             .foregroundColor(isSelected ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
                             .padding(.horizontal, 12).padding(.vertical, 7)

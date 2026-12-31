@@ -813,12 +813,16 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         AppleRemoteHostURL.hostSettingsURL(baseURL: baseURL, useMobilePrefix: false, modelsOnly: false)
     }
 
-    public static func fetchHostAgentSettings(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, modelsOnly: Bool = false, expectedHostID: String? = nil) async throws -> HostAgentSettings {
+    public static func fetchHostAgentSettings(
+        baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil,
+        modelsOnly: Bool = false, expectedHostID: String? = nil, retry: Bool = false
+    ) async throws -> HostAgentSettings {
         try await withTransientEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, expectedHostID: expectedHostID) { ep in
-            try await IOSHostReadGate.read(from: baseURL) {
-                let decoded = try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: ep, modelsOnly: modelsOnly, timeout: 45)
-                return try AppleJSONCodec.decoder.decode(HostAgentSettings.self, from: JSONSerialization.data(withJSONObject: decoded))
-            }
+            // The shared request owns the origin probe. An outer read would wait on itself.
+            let decoded = try await AppleRemoteHostAPI.fetchSettingsObject(
+                endpoint: ep, modelsOnly: modelsOnly, timeout: 45, retry: retry
+            )
+            return try AppleJSONCodec.decoder.decode(HostAgentSettings.self, from: JSONSerialization.data(withJSONObject: decoded))
         }
     }
 
@@ -828,10 +832,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public static func parseDocumentAttachment(baseURL: URL, token: String, filename: String, mimeType: String, base64Data: String, pinnedCertificateSHA256: String? = nil) async throws -> String {
+    public static func parseDocumentAttachment(baseURL: URL, token: String, filename: String, mimeType: String, base64Data: String, pinnedCertificateSHA256: String? = nil, allowUnextracted: Bool = false) async throws -> String {
         try await withEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, registerPairedTailcat: false) { ep in
             let decoded = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: ep, url: ep.url(path: "attachments/parse"), method: "POST", timeout: 120, jsonBody: ["filename": filename, "mime_type": mimeType, "data_base64": base64Data], encryptBody: true)
-            if (decoded["extracted"] as? Bool) == false { throw NolaError.llm(.invalidResponse(reason: "Host parser could not extract text from this document")) }
+            if (decoded["extracted"] as? Bool) == false {
+                if allowUnextracted { return "" }
+                throw NolaError.llm(.invalidResponse(reason: "Host parser could not extract text from this document"))
+            }
             guard let text = decoded["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NolaError.llm(.invalidResponse(reason: "Host parser returned empty text"))
             }
@@ -909,12 +916,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public struct ActivePairedHostCredentials: Sendable, Equatable {
+        public let hostID: String
         public let baseURL: URL
         public let token: String
         public let pinnedCertificateSHA256: String?
         public let displayName: String
-        public init(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, displayName: String) {
-            self.baseURL = baseURL; self.token = token; self.pinnedCertificateSHA256 = pinnedCertificateSHA256; self.displayName = displayName
+        public init(hostID: String = "", baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, displayName: String) {
+            self.hostID = hostID; self.baseURL = baseURL; self.token = token; self.pinnedCertificateSHA256 = pinnedCertificateSHA256; self.displayName = displayName
         }
     }
 
@@ -922,15 +930,16 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         var candidates = IOSPairedHostRoster.activeProfile().map { [$0] } ?? []
         for profile in IOSPairedHostRoster.loadProfiles() where !candidates.contains(where: { $0.id == profile.id }) { candidates.append(profile) }
         for profile in candidates {
-            if let url = profile.baseURL, ModelSelectionManager.pairedWebHostIdentity(for: url) != nil,
+            if let url = profile.baseURL, let identity = ModelSelectionManager.pairedWebHostIdentity(for: url),
                let token = IOSPairedHostRoster.token(for: profile), !token.isEmpty {
-                return ActivePairedHostCredentials(baseURL: url, token: token, pinnedCertificateSHA256: profile.tlsCertificateSHA256, displayName: profile.displayName)
+                let resolvedID = profile.hostID.isEmpty ? identity : profile.hostID
+                return ActivePairedHostCredentials(hostID: resolvedID, baseURL: url, token: token, pinnedCertificateSHA256: profile.tlsCertificateSHA256, displayName: profile.displayName)
             }
         }
         for model in ModelSelectionManager.getAvailableModels() where model.isWebBackend {
-            if let raw = model.baseURL, let url = URL(string: raw), ModelSelectionManager.pairedWebHostIdentity(for: url) != nil,
+            if let raw = model.baseURL, let url = URL(string: raw), let identity = ModelSelectionManager.pairedWebHostIdentity(for: url),
                let token = model.resolvedAPIKey, !token.isEmpty {
-                return ActivePairedHostCredentials(baseURL: url, token: token, pinnedCertificateSHA256: model.tlsCertificateSHA256, displayName: model.name)
+                return ActivePairedHostCredentials(hostID: identity, baseURL: url, token: token, pinnedCertificateSHA256: model.tlsCertificateSHA256, displayName: model.name)
             }
         }
         return nil
@@ -1532,6 +1541,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return config.baseURL == url && config.pinnedCertificateSHA256 == Config.normalizedFingerprint(certificateSHA256)
     }
 
+    func conversationResourceEndpoint(hostID: String) throws -> AppleRemoteHostEndpoint {
+        guard config.expectedHostId == hostID else { throw IOSApplicationRuntimeError.invalidResponse }
+        return endpoint()
+    }
+
     var journalSourceHostID: String? { config.expectedHostId }
     var uiIntentSource: AppleUIIntentSource {
         AppleUIIntentSource(hostID: config.expectedHostId, address: config.baseURL.absoluteString,
@@ -2015,9 +2029,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         try Self.checkQueuedCommand(payload)
         struct Query: Encodable { let operation = "prepare"; let identity: IOSRemoteSubmissionIdentity; let request: AgentCoreJSONValue }
         nonisolated struct Prepared: Decodable, Sendable { let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
+        // Only a submission can carry the full attachments. Leave journal reads
+        // at 64 KiB and reserve room for AES-GCM + base64 in the 64 MiB HTTP body.
+        let hasAttachments = (payload["attachments"] as? [Any])?.isEmpty == false
         let prepared: Prepared = try await pairedReadRequest(Query(identity: identity,
             request: AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))),
-            path: "chat/conversations/\(conversation)")
+            path: "chat/conversations/\(conversation)",
+            requestByteLimit: hasAttachments ? 48 * 1024 * 1024 - 1024 : 64 * 1024)
         guard prepared.identity == identity else { throw IOSApplicationRuntimeError.rejected("Submission preparation owner changed") }
         guard prepared.request_digest.utf8.count == 64,
               prepared.request_digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
@@ -2029,7 +2047,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private func streamEvents(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue?, continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation) async throws {
         try Self.requireAllowedTransport(config.baseURL)
-        let v2ConvID = input.userPrefs["host_conversation_id"] ?? input.userPrefs["conversation_id"] ?? "default"
+        let requestedID = Self.requestedConversationID(input)
         let timeout: TimeInterval = input.userPrefs["request_timeout_seconds"].flatMap(TimeInterval.init).flatMap { $0 > 0 ? $0 : nil } ?? 60
         var payload: [String: Any]
         if let frozenPayload {
@@ -2047,6 +2065,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             payload = preparedPayload; digest = prepared.digest
         }
+        // A standalone submission allocates its conversation while preparing
+        // the request. Post the attachments to the same owner as the digest.
+        guard let v2ConvID = payload["conversationId"] as? String, !v2ConvID.isEmpty,
+              requestedID == nil || requestedID == v2ConvID else { throw IOSApplicationRuntimeError.invalidResponse }
         payload["request_digest"] = digest
         let request = try AppleRemoteHostHTTP.makeRequest(
             url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(v2ConvID)/messages"),
@@ -2186,6 +2208,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         ]
     }
 
+    private static func requestedConversationID(_ input: ModelInput) -> String? {
+        ["host_conversation_id", "conversation_id"]
+            .compactMap { input.userPrefs[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
     public static func makeHostAgentPayload(input: ModelInput) -> [String: Any] {
         let message = input.userPrefs["message"] ?? ""
         let maxIterations = max(0, Int(input.userPrefs["web_agent_max_iterations"] ?? "") ?? defaultMaxIterations)
@@ -2210,9 +2238,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             "expected_parent_message_id": input.userPrefs["expected_parent_message_id"].map { $0 as Any } ?? NSNull(),
         ]
         if !input.attachments.isEmpty {
-            payload["attachments"] = input.attachments.map { a -> [String: String] in
-                a.text.map { ["name": a.name, "mimeType": a.mimeType, "text": $0] } ?? ["name": a.name, "mimeType": a.mimeType, "data_base64": a.base64Data]
-            }
+            payload["attachments"] = input.attachments.map(\.corePayload)
         }
         if let selected = input.selectedExperts, !selected.isEmpty {
             if let mentions = input.expertMentions {
@@ -2225,8 +2251,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 ["agent_id": e.agentID, "agent_revision": e.agentRevision, "participant_id": e.participantID as Any? ?? NSNull(), "context_conversation_id": e.contextConversationID as Any? ?? NSNull()]
             }
         }
+        payload["conversationId"] = requestedConversationID(input)
         let trimmedPairs: [(String, String)] = [
-            ("host_conversation_id", "conversationId"), ("submission_id", "submission_id"),
+            ("submission_id", "submission_id"),
             ("user_message_id", "user_message_id"), ("assistant_message_id", "assistant_message_id"),
             ("execution_backend", "execution_backend"), ("external_session_id", "external_session_id"),
             ("native_app_host_id", "native_app_host_id"),

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
-    import type { DataSource, SourceUsage } from '../lib/dataSources';
+    import type { DataSource, ImapProviderPreset, SourceUsage } from '../lib/dataSources';
     import type { CoreProfileItem, MemoryRecord } from '../lib/memoryCenter';
     import type { ConversationKnowledge } from '../lib/chatKnowledge';
     import PluginOrigin from '../components/PluginOrigin.svelte';
@@ -12,7 +12,7 @@
     import { listV2ConversationKnowledge } from '../lib/v2Chat';
     import { searchKnowledge } from '../lib/chatKnowledge';
     import { memoryRecords, memoryView } from '../lib/memoryCenter';
-    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
+    import { DataSourceError, newSourceId, parseImapPresets, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, replaceSource, sourcePolicies, sourceKinds, mobileInformationTabs } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
@@ -45,6 +45,7 @@
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
     let sources = $state<DataSource[]>([]), usage = $state<SourceUsage[]>([]);
+    let imapPresets = $state<ImapProviderPreset[]>([]), imapPresetsLoaded = false;
     let memories = $state.raw<MemoryRecord[]>([]), conversations = $state.raw<ConversationKnowledge[]>([]);
     let profile = $state.raw<CoreProfileItem[]>([]), memoriesFailed = $state(false), memoriesVersion = 0;
     let memoriesLoaded = $state(false), conversationsLoaded = $state(false), conversationsFailed = $state(false);
@@ -215,9 +216,16 @@
         selectTab(item, true, knowledgeId); focusSection('overview');
         if (!pageLocation.key) window.scrollTo(0, 0);
     }
-    function applyImapPreset(preset: typeof imapProviderPresets[number]) {
+    function applyImapPreset(preset: ImapProviderPreset) {
         if (!draft.name.trim()) draft.name = preset.label;
         draft.location = preset.host; draft.imapMailbox = preset.mailbox;
+    }
+    async function loadImapPresets() {
+        if (imapPresetsLoaded || disposed) return;
+        try {
+            const presets = parseImapPresets(await api('/api/data-sources/presets'));
+            if (!disposed && presets.length) { imapPresets = presets; imapPresetsLoaded = true; }
+        } catch { /* Non-fatal: presets stay empty until Core responds. */ }
     }
     async function loadSources() {
         if (disposed) return;
@@ -298,6 +306,7 @@
         ++editorVersion; existing = source ? structuredClone($state.snapshot(source)) : undefined;
         try { editorId = source?.id ?? newSourceId(); } catch (cause) { formError = cause; notice = 'data_sources.error.mutation'; return; }
         draft = sourceDraft(source); baseline = JSON.stringify(draft); formError = undefined; notice = '';
+        void loadImapPresets();
         await tick(); if (!disposed) dialog.showModal();
     }
     function closeNow() {
@@ -640,8 +649,8 @@
                     bind:this={freshnessInput} bind:value={draft.maximumAgeMinutes} required
                     aria-invalid={invalidFreshness} aria-describedby={invalidFreshness ? 'source-form-error' : undefined}
                     oninput={() => { if (invalidFreshness) formError = undefined; }} /></label></div>
-                {#if draft.kind === 'imap'}
-                    <div class="imap-presets"><span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span><div class="imap-preset-pills">{#each imapProviderPresets as preset}<button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host} onclick={() => applyImapPreset(preset)}>{preset.label}</button>{/each}</div></div>
+                {#if draft.kind === 'imap' && imapPresets.length > 0}
+                    <div class="imap-presets"><span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span><div class="imap-preset-pills">{#each imapPresets as preset (preset.id)}<button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host.toLowerCase()} onclick={() => applyImapPreset(preset)}>{preset.label}</button>{/each}</div></div>
                 {/if}
                 <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholders[draft.kind] ?? ''} /></label>
                 {#if draft.kind === 'imap'}

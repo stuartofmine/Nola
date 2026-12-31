@@ -91,6 +91,7 @@
         "read_content_upload_chunk",
         "read_conversation_export_range",
         "read_conversation_part_derivation",
+        "read_conversation_resource_chunk",
         "read_conversation_text_range",
         "read_conversation_tool_source_range",
         "read_conversation_tool_sources",
@@ -276,6 +277,7 @@
             "get",
             "get_conversation_override",
             "list",
+            "list_presets",
             "list_usage",
             "resolve_for_conversation"
         ],

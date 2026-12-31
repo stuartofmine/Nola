@@ -94,6 +94,7 @@ internal fun VerifyNodesStatusIndicator(
     var runs by remember { mutableStateOf<List<VerifyRunSummary>?>(null) }
     var expanded by remember { mutableStateOf(false) }
     var refreshDecision by remember { mutableStateOf(false) }
+    var retryPending by remember(target) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var nodeFailed by remember { mutableStateOf(false) }
     var runsFailed by remember { mutableStateOf(false) }
@@ -115,15 +116,17 @@ internal fun VerifyNodesStatusIndicator(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var failures = 0
             while (isActive) {
+                val retry = retryPending
+                retryPending = false
                 loading = true
                 try {
-                    val next = withTimeout(12_000) { viewModel.verifyNodes(target) }
+                    val next = withTimeout(12_000) { viewModel.verifyNodes(target, retry = retry) }
                     ensureActive()
                     status = next
                     nodeFailed = false
                     if (expanded && hasConversation) {
                         try {
-                            val checks = withTimeout(12_000) { viewModel.verifyRuns(target) }
+                            val checks = withTimeout(12_000) { viewModel.verifyRuns(target, retry = retry) }
                             ensureActive()
                             runs = checks
                             runsFailed = false
@@ -297,7 +300,7 @@ internal fun VerifyNodesStatusIndicator(
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             IconButton(
-                onClick = { refresh++; refreshDecision = actionFailed; actionFailed = false },
+                onClick = { retryPending = true; refresh++; refreshDecision = actionFailed; actionFailed = false },
                 enabled = !loading && !actionBusy,
                 modifier = Modifier.testTag("chat.verify.refresh"),
             ) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { connectionHref } from '../lib/connectionRoutes';
     import FilePreviewModal from './FilePreviewModal.svelte';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import { onMount, tick, untrack } from 'svelte';
@@ -637,7 +638,7 @@
                 </button>
             {/if}
             <!-- Computers are paired in one place, where every pairing can also be ended. -->
-            <a class="button" class:primary={!!hostInfo && !available} href="/connections?section=sharing&target=worker">{t($locale, 'verifyRuntime.pairWorker')}</a>
+            <a class="button" class:primary={!!hostInfo && !available} href={connectionHref('workerPairing')}>{t($locale, 'verifyRuntime.pairWorker')}</a>
             <RefreshButton {loading} label={t($locale, 'verifyRuntime.refresh')} refresh={() => void refresh()} />
         </div>
     </header>

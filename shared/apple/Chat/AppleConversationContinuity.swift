@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
+import Observation
 
 nonisolated struct AppleHostConversation: Decodable, Identifiable, Hashable, Sendable {
     struct Handoff: Decodable, Hashable, Sendable { let active: Bool }
@@ -395,5 +396,108 @@ nonisolated struct AppleTranscriptPage: Decodable, Sendable {
               offset >= 0, next_offset >= offset,
               next_offset - offset == Int64(text.utf8.count), !has_more || next_offset > offset
         else { throw AppleContinuityError.invalid }
+    }
+}
+
+/// Shared state machine for temporary `/btw` side questions across macOS and iOS.
+@MainActor
+@Observable
+final class AppleSideQuestionController {
+    var prompt = ""
+    var answer = ""
+    var failureKey: String?
+    var asking = false
+    var promoting = false
+    var copied = false
+    private var started = false
+    private var task: Task<Void, Never>?
+
+    var canSubmit: Bool {
+        !asking && !promoting && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canPromote: Bool {
+        !asking && !promoting
+            && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func start(
+        initial: String,
+        onNeedsFocus: () -> Void,
+        ask: @escaping (String) async throws -> String,
+        mapError: @escaping (Error, String) -> String,
+        onAnswered: (() -> Void)?
+    ) {
+        guard !started else { return }
+        started = true
+        prompt = initial
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onNeedsFocus()
+        } else {
+            submit(ask: ask, mapError: mapError, onAnswered: onAnswered)
+        }
+    }
+
+    func submit(
+        ask: @escaping (String) async throws -> String,
+        mapError: @escaping (Error, String) -> String,
+        onAnswered: (() -> Void)?,
+        onBeforeSubmit: () -> Void = {}
+    ) {
+        let value = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asking, !promoting, !value.isEmpty else { return }
+        onBeforeSubmit()
+        asking = true
+        answer = ""
+        copied = false
+        failureKey = nil
+        task = Task { [weak self] in
+            defer {
+                self?.asking = false
+                self?.task = nil
+            }
+            do {
+                let result = try await ask(value)
+                guard !Task.isCancelled, let self else { return }
+                self.answer = result
+                onAnswered?()
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.failureKey = mapError(error, "answerFailed")
+            }
+        }
+    }
+
+    func promote(
+        run: @escaping (String, String) async throws -> String,
+        mapError: @escaping (Error, String) -> String,
+        onSuccess: @escaping (String) -> Void
+    ) {
+        let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asking, !promoting, !q.isEmpty, !a.isEmpty else { return }
+        promoting = true
+        failureKey = nil
+        task = Task { [weak self] in
+            defer {
+                self?.promoting = false
+                self?.task = nil
+            }
+            do {
+                let conversationID = try await run(q, a)
+                guard !Task.isCancelled, let self else { return }
+                _ = self
+                onSuccess(conversationID)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.failureKey = mapError(error, "promoteFailed")
+            }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
     }
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
-use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
+use nola_llm::{CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{extract_bilingual_terms, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_tools::turn_activity::{Activity, TurnActivities};
@@ -922,16 +922,16 @@ impl AgentEngine {
             })
         })?;
 
-        if cfg.resume { sanitize_history_media_for_route(&mut history, &cfg.route); }
         self.emit_and_persist(&session_id, AgentEvent::SessionStarted { session_id: session_id.clone(), model: cfg.route.model.clone() }, &mut on_event);
         if let Some(ref atif) = self.atif {
             if !atif.is_subagent() { atif.set_session_id(&session_id); atif.record_user_step(user_prompt); }
         }
 
-        let uploaded = SavedDocument::capture(&run_ctx, user_prompt, history.len());
+        let question = HistoryMessage::User { content: user_prompt.to_string(), media: user_media };
+        let uploaded = SavedDocument::capture(&run_ctx, &question, history.len());
         for doc in &documents { doc.restore(&mut run_ctx, &history); }
         documents.extend(uploaded);
-        history.push(HistoryMessage::User { content: user_prompt.to_string(), media: user_media });
+        history.push(question);
 
         active_policy.apply_durable_grants(&self.store, &session_id, &run_ctx.workspace_root);
         if self.store.get_kv(&format!("plan_mode:{session_id}")).ok().flatten().is_some() {
@@ -1319,9 +1319,8 @@ impl AgentEngine {
                         request.max_output_tokens = budget.clamp_output_limit_for_input((components.total() as f64 * token_calibration).ceil() as usize);
                         step_streamed_text = false; step_streamed_trailing_newlines = 0;
                     }
-                    Err(error) if !retried_image_fallback && active_route.capabilities.image_input && request_has_image_media(&request) && nola_llm::is_image_input_unsupported_error(&error) => {
+                    Err(error) if !retried_image_fallback && active_route.capabilities.image_input && nola_llm::request_has_image_media(&request) && nola_llm::is_image_input_unsupported_error(&error) => {
                         active_route.capabilities.image_input = false;
-                        sanitize_history_media_for_route(&mut history, &active_route);
                         if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
                         checkpoint(&mut history, "", "")?;
                         request.history = history.clone();
@@ -1541,8 +1540,6 @@ impl AgentEngine {
                             compact
                         } else { out.result.payload.clone() }
                     } else { out.result.payload.clone() };
-                    let (accepted_media, omitted_notes) = filter_media_for_route(&out.result.media, &active_route);
-                    let effective_payload = if omitted_notes.is_empty() { effective_payload } else { attach_media_omission_notes(effective_payload, &omitted_notes) };
 
                     // A later cancellation must never recolor an earlier failed sibling.
                     let tool_cancelled = out.result.payload.reports_cancellation(out.result.is_error);
@@ -1551,7 +1548,7 @@ impl AgentEngine {
                         cancelled: tool_cancelled,
                         summary: effective_payload.ui_summary().to_string(), effects: out.result.effects.clone(), full_output_ref,
                     }, &mut on_event);
-                    finished.push((index, out, effective_payload, accepted_media));
+                    finished.push((index, out, effective_payload));
                 };
                 if let Some(Err(reason)) = &grouped {
                     receive(0, err_outcome("invalid_params", reason));
@@ -1567,7 +1564,7 @@ impl AgentEngine {
                 // Provider history, effects and verification stay in request order.
                 // A workspace switch takes effect exactly once, before the next call.
                 finished.sort_unstable_by_key(|entry| entry.0);
-                for (index, out, effective_payload, accepted_media) in finished {
+                for (index, out, mut effective_payload) in finished {
                     let tc = &chunk[index];
                     if tc.name == "tool_search" && !out.result.is_error {
                         if let Some(arr) = out.result.payload.to_model_value().get("activate_names").and_then(Value::as_array) {
@@ -1603,9 +1600,11 @@ impl AgentEngine {
                             if private_tool_result(&tc.name) { "private_result_not_retained".into() } else { effective_payload.to_model_string() },
                             out.result.is_error, task_id.as_deref());
                     }
+                    let mut media = out.result.media.clone();
+                    nola_llm::bound_tool_media(&mut media, &mut effective_payload, &active_route);
                     history.push(HistoryMessage::Tool {
                         call_id: tc.call_id.clone(), tool_name: tc.name.clone(), payload: effective_payload,
-                        is_error: out.result.is_error, media: accepted_media,
+                        is_error: out.result.is_error, media,
                     });
                     if grouped.is_some() {
                         // Preserve all original provider call IDs, including signed
@@ -1747,78 +1746,6 @@ fn poll_store_cancel_flag(store: &Store, key: &str, cancel: &AtomicBool, started
     if requested { cancel.store(true, Ordering::SeqCst); let _ = store.delete_kv_if_unchanged(key, &value); true } else { false }
 }
 
-fn filter_media_for_route(media: &[MediaAttachment], route: &ModelRouteConfig) -> (Vec<MediaAttachment>, Vec<String>) {
-    if media.is_empty() { return (Vec::new(), Vec::new()); }
-    let limits = adapter_for(route.protocol).media_limits();
-    let (mut accepted, mut notes) = (Vec::new(), Vec::new());
-    for att in media {
-        let mime = att.mime_type.trim().to_ascii_lowercase();
-        let is_image = matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp");
-        let is_pdf = mime == "application/pdf";
-        let is_audio = nola_llm::is_supported_audio_mime(&mime);
-        let is_video = nola_llm::is_supported_video_mime(&mime);
-        if !is_image && !is_pdf && !is_audio && !is_video {
-            notes.push(format!("Omitted media '{}' ({}): unsupported mime type", att.filename, att.mime_type));
-        } else if is_audio && !limits.supports_audio {
-            notes.push(format!("Omitted audio '{}' ({}): protocol {:?} does not support audio input", att.filename, att.mime_type, route.protocol));
-        } else if is_video && !limits.supports_video {
-            notes.push(format!("Omitted video '{}' ({}): protocol {:?} does not support video input", att.filename, att.mime_type, route.protocol));
-        } else if is_image && !route.capabilities.image_input {
-            notes.push(format!("Omitted image '{}' ({} bytes): active model '{}' does not support image_input", att.filename, att.raw_bytes_len, route.model));
-        } else if is_pdf && !route.capabilities.native_pdf_input {
-            notes.push(format!("Omitted PDF '{}' ({} bytes): active model '{}' does not support native_pdf_input", att.filename, att.raw_bytes_len, route.model));
-        } else if att.raw_bytes_len > limits.max_bytes_per_item {
-            notes.push(format!("Omitted media '{}' ({} bytes): exceeds {:?} protocol limit ({} bytes)", att.filename, att.raw_bytes_len, route.protocol, limits.max_bytes_per_item));
-        } else if accepted.len() >= limits.max_items_per_request {
-            notes.push(format!("Omitted media '{}': exceeds protocol attachment count cap ({})", att.filename, limits.max_items_per_request));
-        } else {
-            accepted.push(att.clone());
-        }
-    }
-    (accepted, notes)
-}
-
-fn attach_media_omission_notes(payload: ToolModelPayload, notes: &[String]) -> ToolModelPayload {
-    if notes.is_empty() { return payload; }
-    let summary = payload.ui_summary().to_string();
-    match payload {
-        ToolModelPayload::Structured { mut model_data, .. } => {
-            if let Some(obj) = model_data.as_object_mut() { obj.insert("media_omitted".into(), json!(notes)); }
-            else { model_data = json!({"result": model_data, "media_omitted": notes}); }
-            ToolModelPayload::structured(model_data, summary)
-        }
-        ToolModelPayload::Text(mut text) => {
-            if !text.is_empty() { text.push('\n'); }
-            text.push_str(&format!("[Media omitted: {}]", notes.join("; ")));
-            ToolModelPayload::Text(text)
-        }
-    }
-}
-
-fn sanitize_history_media_for_route(history: &mut [HistoryMessage], route: &ModelRouteConfig) {
-    for msg in history.iter_mut() {
-        match msg {
-            HistoryMessage::Tool { payload, media, .. } if !media.is_empty() => {
-                let (accepted, notes) = filter_media_for_route(media, route);
-                if !notes.is_empty() {
-                    *media = accepted;
-                    let cur = std::mem::replace(payload, ToolModelPayload::text(""));
-                    *payload = attach_media_omission_notes(cur, &notes);
-                }
-            }
-            HistoryMessage::User { content, media } if !media.is_empty() => {
-                let (accepted, notes) = filter_media_for_route(media, route);
-                if !notes.is_empty() {
-                    *media = accepted;
-                    if !content.is_empty() { content.push('\n'); }
-                    content.push_str(&format!("[Media omitted: {}]", notes.join("; ")));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 pub(crate) fn evict_stale_tool_media(history: &mut [HistoryMessage], max_active: usize) {
     let total: usize = history.iter().map(|m| match m { HistoryMessage::Tool { media, .. } => media.len(), _ => 0 }).sum();
     if total <= max_active { return; }
@@ -1832,13 +1759,6 @@ pub(crate) fn evict_stale_tool_media(history: &mut [HistoryMessage], max_active:
             }
         }
     }
-}
-
-fn request_has_image_media(req: &StructuredModelRequest) -> bool {
-    req.history.iter().any(|msg| {
-        let media = match msg { HistoryMessage::User { media, .. } | HistoryMessage::Tool { media, .. } => media.as_slice(), _ => &[] };
-        media.iter().any(|a| matches!(a.mime_type.trim().to_ascii_lowercase().as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"))
-    })
 }
 
 fn is_context_overflow_error(err: &LlmError) -> bool {

@@ -41,7 +41,7 @@ nonisolated struct MacLocalSubmissionFailure: Equatable, Sendable {
 
 @MainActor
 @Observable
-final class MacWorkspaceModel {
+final class MacWorkspaceModel: MacConversationResourceReading {
     var conversations: [MacConversation]
     private(set) var modelConfigurationRevision = 0
     /// Resolve from persisted source provenance, never the currently selected model.
@@ -1151,7 +1151,7 @@ final class MacWorkspaceModel {
         if ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] != nil {
             if ProcessInfo.processInfo.environment["NOLA_CAPTURE_CHAT_STATE"] == "empty" {
                 let emptyConversation = MacConversation(id: "nola-visual-snapshot-empty",
-                    title: String(localized: "New Conversation"), preview: "", updatedAt: .now, isPinned: false)
+                    title: "", preview: "", updatedAt: .now, isPinned: false)
                 conversations = [emptyConversation]
                 selectedConversationID = emptyConversation.id
                 messagesByConversation = [emptyConversation.id: []]
@@ -1229,12 +1229,12 @@ final class MacWorkspaceModel {
            let archived = archives.first(where: { $0.conversation.id == initialConversationID }) {
             initial = archived.conversation
         } else if let initialConversationID, createMissingConversation {
-            initial = MacConversation(id: initialConversationID, title: String(localized: "New Conversation"), preview: "",
+            initial = MacConversation(id: initialConversationID, title: "", preview: "",
                 updatedAt: .now, isPinned: false, isPersisted: true)
         } else if initialConversationID == nil, let archived = archives.first {
             initial = archived.conversation
         } else {
-            initial = MacConversation(title: String(localized: "New Conversation"), preview: "", updatedAt: .now, isPinned: false)
+            initial = MacConversation(title: "", preview: "", updatedAt: .now, isPinned: false)
         }
         var restoredConversations = archives.map(\.conversation)
         if !restoredConversations.contains(where: { $0.id == initial.id }) { restoredConversations.insert(initial, at: 0) }
@@ -1271,9 +1271,7 @@ final class MacWorkspaceModel {
     }
 
     var selectedConversationDisplayTitle: String {
-        selectedConversation.map {
-            MacConversationTitlePolicy.displayTitle($0.title, conversationID: $0.id)
-        } ?? "Nola"
+        selectedConversation?.displayTitle ?? "Nola"
     }
 
     var configuredModelOptions: [MacChatModelOption] {
@@ -3259,7 +3257,7 @@ final class MacWorkspaceModel {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return conversations }
         return conversations.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.preview.localizedCaseInsensitiveContains(query)
+            $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.preview.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -3363,8 +3361,6 @@ final class MacWorkspaceModel {
         }
         updateUserInputWaits(durable + live, for: owner)
     }
-
-    private func isDefaultConversationTitle(_ title: String) -> Bool { MacConversationTitlePolicy.isDefault(title) }
 
     var activeModelName: String { selectedModelOption?.displayName ?? String(localized: "Not configured") }
 
@@ -3568,10 +3564,7 @@ final class MacWorkspaceModel {
     func ensureConversationPresent(id: String) {
         guard !conversations.contains(where: { $0.id == id }) else { return }
         guard let stored = try? canonicalRepository?.load(conversationID: id) else { return }
-        var conversation = stored.conversation
-        if isDefaultConversationTitle(conversation.title) {
-            conversation.title = String(localized: "New Conversation")
-        }
+        let conversation = stored.conversation
         conversations.insert(conversation, at: 0)
         adoptFormerWorkspaces()
         messagesByConversation[conversation.id] = stored.messages
@@ -3653,9 +3646,6 @@ final class MacWorkspaceModel {
                 conversations[index] = protectedConversation
             } else { conversations.append(protectedConversation) }
         }
-        for index in conversations.indices where isDefaultConversationTitle(conversations[index].title) {
-            conversations[index].title = String(localized: "New Conversation")
-        }
         messagesByConversation = Dictionary(uniqueKeysWithValues: archives.map { ($0.conversation.id, $0.messages) })
         if let protectedConversationID, let protectedMessages {
             messagesByConversation[protectedConversationID] = protectedMessages
@@ -3702,8 +3692,7 @@ final class MacWorkspaceModel {
         let listed = Set(conversations.filter(\.isPersisted).map(\.id))
         guard let update = try? await canonicalRepository.sidebarChanges(), !Task.isCancelled else { return }
         var rows = conversations, reconfigured = false
-        for var row in update.changed where !deletingConversationIDs.contains(row.id) {
-            if isDefaultConversationTitle(row.title) { row.title = String(localized: "New Conversation") }
+        for row in update.changed where !deletingConversationIDs.contains(row.id) {
             if let index = rows.firstIndex(where: { $0.id == row.id }) {
                 // A rename in progress types into its own draft.
                 rows[index].title = row.title
@@ -3752,39 +3741,31 @@ final class MacWorkspaceModel {
 
     func beginRenaming(_ conversation: MacConversation) {
         renamingConversationID = conversation.id
-        renameDraft = MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id)
+        renameDraft = conversation.title
     }
 
     func commitRename() {
         guard let renamingConversationID else { return }
-        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty, let index = conversations.firstIndex(where: { $0.id == renamingConversationID }) {
-            do {
-                try canonicalRepository?.rename(conversationID: renamingConversationID, title: title)
-            } catch {
-                conversationOperationError = error.localizedDescription
-                return
-            }
-            conversations[index].title = title
-            scheduleArchiveSave(conversationID: renamingConversationID)
-        }
+        guard renameConversation(id: renamingConversationID, to: renameDraft) else { return }
         self.renamingConversationID = nil
         renameDraft = ""
     }
 
-    func renameConversation(id conversationID: String, to value: String) {
-        guard !continuity.locked(conversationID) else { return }
-        guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+    @discardableResult
+    func renameConversation(id conversationID: String, to value: String) -> Bool {
+        guard !continuity.locked(conversationID),
+              let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return false }
         let title = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty else { return true }
+        // Even an identical title can be an explicit choice to keep the current name.
         do {
             try canonicalRepository?.rename(conversationID: conversationID, title: title)
         } catch {
             conversationOperationError = error.localizedDescription
-            return
+            return false
         }
         conversations[index].title = title
-        scheduleArchiveSave(conversationID: conversationID)
+        return true
     }
 
     /// Pin or archive. The list moves at once and then shows what Core saved.
@@ -3992,9 +3973,6 @@ final class MacWorkspaceModel {
             if loadedDraftIDs.contains(selectedConversationID) || editedBrowserSnapshotIDs.contains(selectedConversationID) {
                 updated.browserSnapshot = current.browserSnapshot
             }
-            if isDefaultConversationTitle(updated.title), !isDefaultConversationTitle(current.title) {
-                updated.title = current.title
-            }
             if current != updated {
                 conversations[index] = updated
             }
@@ -4131,6 +4109,55 @@ final class MacWorkspaceModel {
         scheduleArchiveSave(conversationID: selectedConversationID)
     }
 
+    func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
+                              expected: MacCanonicalPresentationSource?) async throws -> AppleConversationResource {
+        guard let repository = canonicalRepository, selectedConversationID == conversationID else {
+            throw MacEditedResendError.sourceUnavailable
+        }
+        let databaseURL = repository.databaseURL
+        let source = try repository.conversationSourceOwner(conversationID: conversationID)
+        guard expected == nil || expected == MacCanonicalPresentationSource(databaseURL: databaseURL, sourceOwner: source) else {
+            throw MacEditedResendError.sourceUnavailable
+        }
+        let endpoint = try uiRemoteTarget(conversationID: conversationID).map { target in
+            AppleRemoteHostEndpoint(baseURL: target.configuration.baseURL, token: target.configuration.token,
+                                    clientName: "nola-macos", useMobilePrefix: false)
+        }
+        let file = try await AppleConversationResource.resolve(part, conversationID: conversationID, databaseURL: databaseURL,
+            source: source, endpoint: endpoint) { query in
+                try MacApplicationPort.pooled(databaseURL: databaseURL).executeCommand(query)
+            }
+        try Task.checkCancellation()
+        guard selectedConversationID == conversationID, canonicalRepository?.databaseURL == databaseURL,
+              try repository.conversationSourceOwner(conversationID: conversationID) == source else {
+            throw MacEditedResendError.sourceUnavailable
+        }
+        return file
+    }
+
+    func preservedAttachmentsForEditedMessage(_ draft: AppleMessageEditDraft) async throws -> [MacAttachment] {
+        guard let repository = canonicalRepository, let owner = draft.sourceConversationID else {
+            throw MacEditedResendError.sourceUnavailable
+        }
+        let projection = try await repository.displayProjectionAsync(conversationID: owner)
+        guard projection.activeRun == nil, let original = projection.messages.first(where: { $0.messageID == draft.sourceMessageID }),
+              original.role == .user, original.revision == draft.expectedMessageRevision else { throw MacEditedResendError.sourceUnavailable }
+        let source = MacCanonicalPresentationSource(databaseURL: repository.databaseURL,
+            sourceOwner: try repository.conversationSourceOwner(conversationID: owner))
+        var restored: [MacAttachment] = []
+        for case .attachment(let part) in original.parts {
+            let file = try await conversationResource(part, conversationID: owner, expected: source)
+            let extracted = try await MacAttachmentPipeline.shared.extract(file.url)
+            guard extracted.digest == file.digest, extracted.byteCount == file.size,
+                  extracted.method == "Image" || AppleAttachmentDocument(format: extracted.method, filename: part.name) != nil else {
+                throw MacEditedResendError.sourceUnavailable
+            }
+            restored.append(MacAttachment(url: file.url, status: .ready, extractedText: extracted.text,
+                extractionMethod: extracted.method, byteCount: file.size, digest: file.digest))
+        }
+        return restored
+    }
+
     func editedResendDraft(conversationID: String, message: MacChatMessage) async throws -> AppleMessageEditDraft {
         guard message.role == .user, let repository = canonicalRepository else { throw MacEditedResendError.sourceUnavailable }
         let projection = try await repository.displayProjectionAsync(conversationID: conversationID)
@@ -4139,12 +4166,17 @@ final class MacWorkspaceModel {
                 || MacCanonicalMessageIdentity.stableID(candidate.messageID) == message.id
         }
         guard projection.activeRun == nil, candidates.count == 1, let original = candidates.first,
-              original.role == .user, original.state == .completed, original.parts.count == 1,
+              original.role == .user, original.state == .completed,
               let conversation = try await repository.loadCanonicalConversationAsync(conversationID: conversationID) else {
             throw MacEditedResendError.sourceUnavailable
         }
+        let body = original.parts.filter {
+            if case .attachment(let part) = $0 { return !AppleConversationResource.isOriginal(part) }
+            return true
+        }
+        guard body.count == 1 else { throw MacEditedResendError.sourceUnavailable }
         let text: String
-        switch original.parts[0] {
+        switch body[0] {
         case .text(let part) where part.isFinal: text = part.markdown
         case .historical(let part):
             let p = part.projection
@@ -4164,23 +4196,30 @@ final class MacWorkspaceModel {
             throw MacEditedResendError.sourceUnavailable
         }
         let port = modelApplication
+        func prepare() throws -> ApplePreparedInPlaceResend {
+            let prepared = try port.prepareInPlaceResend(input)
+            guard prepared.input == input else { throw MacApplicationPortError.invalidResponse }
+            return prepared
+        }
         if try port.activeRunIdentity(conversationID: input.conversation_id)?.runID == input.operation_id
             || port.canonicalRunTerminal(conversationID: input.conversation_id, runID: input.operation_id) != nil {
-            let prepared = try port.prepareInPlaceResend(input)
+            let prepared = try prepare()
             try await publishAdmittedRewind(prepared, repository: repository)
             return
         }
         guard !isRunning, remoteRunRecovery == nil else { throw MacEditedResendError.sourceUnavailable }
         guard repository.databaseURL.standardizedFileURL == port.databaseURL.standardizedFileURL,
               selectedConversationID == input.conversation_id else { throw MacEditedResendError.sourceUnavailable }
-        let prepared = try port.prepareInPlaceResend(input)
+        let originals = try await preservedAttachmentsForEditedMessage(draft)
+        try Task.checkCancellation()
+        guard !isRunning, remoteRunRecovery == nil, selectedConversationID == input.conversation_id,
+              canonicalRepository?.databaseURL == repository.databaseURL else { throw MacEditedResendError.sourceUnavailable }
+        let prepared = try prepare()
         // Keep the original conversation and its composer selected while Core
         // admits the replacement. Rebuilding the sidebar between truncation
         // and admission can redirect an edit to a different conversation.
-        send(preassignedSubmissionID: prepared.run_id,
-            canonicalUserMessageID: prepared.user_message_id, preassignedText: input.edited_text, isInPlaceResend: true,
-            defersSubmissionOverlay: true, editedMentions: input.expert_mentions,
-            selectedExperts: input.selected_experts ?? [])
+        send(preassignedSubmissionID: nil, editedTurn: prepared, editedAttachments: originals,
+            selectedExperts: prepared.input.selected_experts ?? [])
         guard let ticket = runCoordinator.submissionTicket,
               ticket.identity.submissionID == prepared.run_id else { throw MacEditedResendError.admissionUnconfirmed }
         let deadline = Date().addingTimeInterval(30)
@@ -4255,7 +4294,12 @@ final class MacWorkspaceModel {
         send(preassignedSubmissionID: nil, selectedExperts: selectedExperts, expertSelectionSourceEpoch: expertSelectionSourceEpoch)
     }
 
-    private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil, queuedMessageID: String? = nil, canonicalUserMessageID: String? = nil, preassignedText: String? = nil, isInPlaceResend: Bool = false, defersSubmissionOverlay: Bool = false, editedMentions: AppleExpertMentions? = nil, selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
+    private func send(preassignedSubmissionID: String?, queuedUserCommandID: String? = nil,
+        queuedMessageID: String? = nil, preassignedText queuedText: String? = nil,
+        editedTurn: ApplePreparedInPlaceResend? = nil, editedAttachments: [MacAttachment] = [],
+        selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil
+    ) {
+        let preassignedText = editedTurn?.input.edited_text ?? queuedText
         guard !selectedHandoffLocked, preassignedText != nil || temporarySideInput == nil else { return }
         guard !selectedModelConfigurationPending, !selectedPermissionHasUncommittedChanges, !selectedWorkspaceSaveFailed else { return }
         leaveFollowedRun()
@@ -4289,14 +4333,14 @@ final class MacWorkspaceModel {
         }
         let submittedDraft = preassignedText ?? (queuedUserCommandID == nil ? draft : "")
         let submittedMentions = preassignedText == nil && queuedUserCommandID == nil ? (selectedConversationID.map(draftMentions) ?? []) : []
-        let mentionSegments = editedMentions ?? AppleDraftMention.segments(submittedMentions, in: submittedDraft)
+        let mentionSegments = editedTurn?.input.expert_mentions ?? AppleDraftMention.segments(submittedMentions, in: submittedDraft)
         let text = preassignedText ?? (queuedUserCommandID == nil ? (mentionSegments == nil ? submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines) : submittedDraft) : String(localized: "Submit"))
         let submitsComposerAttachments = queuedUserCommandID == nil && preassignedText == nil
-        guard !isRunning, (!text.isEmpty || !attachments.isEmpty),
+        guard !isRunning, (!text.isEmpty || !(submitsComposerAttachments ? attachments : editedAttachments).isEmpty),
               (!submitsComposerAttachments || (!hasExtractingAttachments && !hasFailedAttachments)),
               let selectedConversationID else { return }
         if localSubmissionFailure?.conversationID == selectedConversationID { localSubmissionFailure = nil }
-        let submissionID = preassignedSubmissionID ?? UUID().uuidString
+        let submissionID = editedTurn?.run_id ?? preassignedSubmissionID ?? UUID().uuidString
         let recordPreDispatchFailure: (String, String, String) -> Void = { [self] code, title, detail in
             activityConversationID = selectedConversationID
             updateActivity(title: title, detail: detail, state: .failed)
@@ -4326,8 +4370,15 @@ final class MacWorkspaceModel {
         } catch { recordPreDispatchFailure("prompt_template_error", String(localized: "Prompt Library"), error.localizedDescription); return }
         let runRemoteTarget: MacRemoteSubmissionTarget?
         do {
-            runRemoteTarget = runExecutionHost == .remote
-                ? (queuedUserCommandID == nil ? try remoteHost.captureSubmissionTarget() : try uiRemoteTarget(conversationID: selectedConversationID)) : nil
+            if editedTurn?.replacement != nil {
+                guard runExecutionHost == .remote, let source = try uiRemoteTarget(conversationID: selectedConversationID) else {
+                    throw MacEditedResendError.sourceUnavailable
+                }
+                runRemoteTarget = source
+            } else {
+                runRemoteTarget = runExecutionHost == .remote
+                    ? (queuedUserCommandID == nil ? try remoteHost.captureSubmissionTarget() : try uiRemoteTarget(conversationID: selectedConversationID)) : nil
+            }
         } catch { recordPreDispatchFailure("remote_target_unavailable", String(localized: "Response failed", table: "Chat"), error.localizedDescription); return }
         let runRemoteModelIntent: MacRemoteModelIntent?
         do { runRemoteModelIntent = try remoteModelIntentForSubmission() }
@@ -4416,15 +4467,16 @@ final class MacWorkspaceModel {
         v2CompactionSummary = nil; isRunning = true; activeConversationID = selectedConversationID
         activeRunExecutionLocation = executionLocation; conversationLoadRevision &+= 1; activeRunStartedAt = .now
 
-        let submittedAttachments = queuedUserCommandID == nil && preassignedText == nil ? attachments : []
+        let submittedAttachments = submitsComposerAttachments ? attachments : editedAttachments
         let attachmentNames = submittedAttachments.map(\.name)
         let attachmentURLs = submittedAttachments.map(\.url)
         let preparedAttachments = submittedAttachments.map(\.prepared)
-        let userMessageID = canonicalUserMessageID.flatMap { MacCanonicalMessageIdentity.stableID($0) }
-            ?? queuedUserCommandID.flatMap { MacCanonicalMessageIdentity.stableID("ui:\($0):user") }
-            ?? preassignedSubmissionID.flatMap(UUID.init(uuidString:)) ?? UUID()
+        // A SwiftUI row UUID is a one-way projection, never the ID to send back to Core.
+        let canonicalUserMessageID = editedTurn?.user_message_id ?? queuedUserCommandID.map { "ui:\($0):user" }
+            ?? (preassignedSubmissionID.flatMap(UUID.init(uuidString:)) ?? UUID()).uuidString
         let canonicalAssistantMessageID = "\(submissionID):assistant"
-        guard let assistantMessageID = MacCanonicalMessageIdentity.stableID(canonicalAssistantMessageID),
+        guard let userMessageID = MacCanonicalMessageIdentity.stableID(canonicalUserMessageID),
+              let assistantMessageID = MacCanonicalMessageIdentity.stableID(canonicalAssistantMessageID),
               conversations.contains(where: { $0.id == selectedConversationID }) else {
             isRunning = false; activeConversationID = nil; return
         }
@@ -4433,7 +4485,7 @@ final class MacWorkspaceModel {
             modelID: MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend) ? runModelID : externalModelID)
         let pendingAssistantMessage = MacChatMessage(id: assistantMessageID, role: .assistant, text: "", createdAt: .now,
             presentation: .processing(), deliveryState: .running, replyAttribution: pendingAttribution)
-        if !defersSubmissionOverlay {
+        if editedTurn == nil {
             var presentationOverlay = presentationOverlays[selectedConversationID] ?? MacConversationPresentationOverlay()
             presentationOverlay.beginSubmission(MacPendingSubmissionOverlay(submissionID: submissionID, userMessage: message, assistantMessage: pendingAssistantMessage))
             presentationOverlays[selectedConversationID] = presentationOverlay
@@ -4448,14 +4500,6 @@ final class MacWorkspaceModel {
             let preview = text.isEmpty ? attachmentNames.joined(separator: ", ") : text
             conversations[index].preview = String(preview.prefix(120))
             conversations[index].updatedAt = .now
-            let titleSource = text.isEmpty ? attachmentNames.first ?? "" : text
-            if !isInPlaceResend, let title = MacConversationTitlePolicy.automaticTitle(
-                currentTitle: conversations[index].title, conversationID: selectedConversationID,
-                botName: conversations[index].botReplyIdentity?.name,
-                messages: overlayMessages(conversationID: selectedConversationID), latestSource: titleSource
-            ), (try? canonicalRepository?.adoptMessageTitle(conversationID: selectedConversationID, title: title)) == true {
-                conversations[index].title = title
-            }
         }
         conversations.sort { $0.isPinned != $1.isPinned ? ($0.isPinned && !$1.isPinned) : ($0.updatedAt > $1.updatedAt) }
         scheduleArchiveSave(conversationID: selectedConversationID)
@@ -4512,10 +4556,6 @@ final class MacWorkspaceModel {
         if !userPreferences.isEmpty {
             capturedComponents.append(MacCoreContextComponent(kind: "user_preference", id: "macos:user-preferences", content: userPreferences))
         }
-        for attachment in preparedAttachments where !attachment.extractedText.isEmpty {
-            capturedComponents.append(MacCoreContextComponent(kind: "attachment", id: "macos:attachment:\(attachment.name)",
-                content: attachment.extractedText, source: .init(uri: attachment.url.absoluteString, title: attachment.name)))
-        }
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
         // Core cannot know the models of another computer and counts them as cloud models.
         let runModelName = runRemoteTarget == nil ? runSelectedModel?.id : "connectedHost:"
@@ -4530,7 +4570,8 @@ final class MacWorkspaceModel {
             workspaceURL: workspaceURL,
             remoteTarget: runRemoteTarget,
             queuedUserCommandID: queuedUserCommandID, queuedMessageID: queuedMessageID,
-            canonicalUserMessageID: canonicalUserMessageID, ownsComposerDraft: preassignedText == nil, mentions: submittedMentions)
+            canonicalUserMessageID: canonicalUserMessageID, replacement: editedTurn?.replacement,
+            ownsComposerDraft: preassignedText == nil, mentions: submittedMentions)
         preparingSubmission = snapshot
         runCoordinator.replaceTask(Task {
           do {
@@ -4539,7 +4580,7 @@ final class MacWorkspaceModel {
             try submissionTicket.checkPreparation()
             guard generationID == activeGenerationID else { return }
             if runExecutionHost == .remote {
-                await runRemotely(conversationID: selectedConversationID, submissionID: submissionID, userMessageID: userMessageID,
+                await runRemotely(conversationID: selectedConversationID, submissionID: submissionID,
                     prompt: prompt, contextComponents: coreComponents, modelID: runModelID ?? "",
                     modelIntent: runRemoteModelIntent, memoryEnabled: runMemoryEnabled, snapshot: snapshot,
                     submissionTicket: submissionTicket, executionBackend: runExecutionBackend, assistantMessageID: assistantMessageID, generationID: generationID)
@@ -4547,7 +4588,7 @@ final class MacWorkspaceModel {
                 await runLocally(reasoningPreference: runReasoningPreference, reasoningConfiguration: runReasoningConfiguration,
                     modelParameters: runModelParameters, wireProtocol: runWireProtocol, permissionMode: runPermissionMode,
                     isPlanMode: runIsPlanMode, conversationID: selectedConversationID,
-                    submissionID: submissionID, userMessageID: userMessageID, prompt: prompt, contextComponents: coreComponents,
+                    submissionID: submissionID, prompt: prompt, contextComponents: coreComponents,
                     attachmentURLs: attachmentURLs, modelID: runModelID ?? "", provider: runRemoteConfiguration,
                     snapshot: snapshot, submissionTicket: submissionTicket, executionBackend: runExecutionBackend,
                     memoryEnabled: runMemoryEnabled, assistantMessageID: assistantMessageID, generationID: generationID)
@@ -4650,6 +4691,7 @@ final class MacWorkspaceModel {
                     attachment.extractedText = $0.text
                     attachment.extractionMethod = $0.method
                     attachment.byteCount = $0.byteCount
+                    attachment.digest = $0.digest
                     // Restoring a reference never grants filesystem access or
                     // restarts extraction. Only already extracted text is ready.
                     attachment.status = $0.ready ? .ready : .failed
@@ -4687,7 +4729,7 @@ final class MacWorkspaceModel {
         let revision = draftEditRevisions[conversationID, default: 0]
         let record = MacConversationDraftRecord(conversationID: conversationID, text: draftsByConversation[conversationID] ?? "",
             attachments: (attachmentsByConversation[conversationID] ?? []).map {
-                .init(url: $0.url, text: $0.extractedText, method: $0.extractionMethod, byteCount: $0.byteCount, ready: $0.status == .ready)
+                .init(url: $0.url, text: $0.extractedText, method: $0.extractionMethod, byteCount: $0.byteCount, ready: $0.status == .ready, digest: $0.digest)
             }, browserSnapshot: conversation.browserSnapshot, mentions: mentionsByConversation[conversationID])
         pendingDraftSaveTasks[conversationID]?.cancel()
         let shouldDebounce = textChanged && !attachmentsChanged && !record.text.isEmpty
@@ -4761,6 +4803,7 @@ final class MacWorkspaceModel {
                 let stagingDir = stagedRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 let stagedURL = stagingDir.appendingPathComponent(standardized.lastPathComponent)
                 do {
+                    _ = try AppleValidatedAttachmentFile.inspect(standardized)
                     try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
                     try FileManager.default.copyItem(at: standardized, to: stagedURL)
                     stagedEntries.append((MacAttachment(url: stagedURL), true))
@@ -4793,6 +4836,7 @@ final class MacWorkspaceModel {
                     attachmentsByConversation[conversationID]?[index].extractedText = extraction.text
                     attachmentsByConversation[conversationID]?[index].extractionMethod = extraction.method
                     attachmentsByConversation[conversationID]?[index].byteCount = extraction.byteCount
+                    attachmentsByConversation[conversationID]?[index].digest = extraction.digest
                     persistDraft(conversationID: conversationID, textChanged: false, attachmentsChanged: true)
                 } catch {
                     guard let index = attachmentsByConversation[conversationID]?.firstIndex(where: {
@@ -5621,7 +5665,7 @@ final class MacWorkspaceModel {
 
     private func runLocally(reasoningPreference: String, reasoningConfiguration: MacReasoningConfiguration,
         modelParameters: ModelParameters, wireProtocol: MacModelWireProtocol, permissionMode: ApplePermissionMode,
-        isPlanMode: Bool, conversationID: String, submissionID: String, userMessageID: UUID, prompt: String,
+        isPlanMode: Bool, conversationID: String, submissionID: String, prompt: String,
         contextComponents: [MacCoreContextComponent], attachmentURLs: [URL], modelID: String,
         provider: MacAppleChatConfiguration?, snapshot: MacRunSubmissionSnapshot, submissionTicket: MacRunSubmissionTicket,
         executionBackend: String, memoryEnabled: Bool, assistantMessageID: UUID, generationID: UInt64
@@ -5667,11 +5711,11 @@ final class MacWorkspaceModel {
             }
             let request = MacLocalAgentRunRequest(conversationID: conversationID, submissionID: submissionID,
                 queuedUserCommandID: snapshot.queuedUserCommandID,
-                userMessageID: snapshot.canonicalUserMessageID ?? snapshot.queuedUserCommandID.map { "ui:\($0):user" } ?? userMessageID.uuidString,
+                userMessageID: snapshot.canonicalUserMessageID,
                 assistantMessageID: snapshot.canonicalAssistantMessageID, prompt: prompt,
                 contextComponents: contextComponents,
                 projectURL: snapshot.workspaceURL ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: conversationID),
-                attachmentURLs: attachmentURLs,
+                attachments: snapshot.preparedAttachments,
                 modelID: effectiveModelID, modelProfileID: provider?.profileID, siwcProfile: provider?.siwcProfile,
                 localModelEndpoint: localModelEndpoint, endpoint: provider?.baseURL.absoluteString, apiKey: provider?.apiKey,
                 contextWindowTokens: modelParameters.maxContextLength, reasoningConfiguration: reasoningConfiguration,
@@ -5897,15 +5941,11 @@ final class MacWorkspaceModel {
                 presentationOverlays[conversationID] = overlay.isEmpty ? nil : overlay
             }
             if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
-                let currentTitle = conversations[index].title
                 let browser = conversations[index].browserSnapshot
                 conversations[index] = archive.conversation
                 conversations[index].workspaceRoot = Self.normalizedConversationWorkspaceRoot(archive.conversation.workspaceRoot)
                 if loadedDraftIDs.contains(conversationID) || editedBrowserSnapshotIDs.contains(conversationID) {
                     conversations[index].browserSnapshot = browser
-                }
-                if isDefaultConversationTitle(archive.conversation.title), !isDefaultConversationTitle(currentTitle) {
-                    conversations[index].title = currentTitle
                 }
             }
         } catch {
@@ -6244,7 +6284,7 @@ final class MacWorkspaceModel {
         }
     }
 
-    private func runRemotely(conversationID: String, submissionID: String, userMessageID: UUID, prompt: String,
+    private func runRemotely(conversationID: String, submissionID: String, prompt: String,
         contextComponents: [MacCoreContextComponent], modelID: String,
         modelIntent: MacRemoteModelIntent?, memoryEnabled: Bool, snapshot: MacRunSubmissionSnapshot,
         submissionTicket: MacRunSubmissionTicket, executionBackend: String, assistantMessageID: UUID, generationID: UInt64
@@ -6256,17 +6296,19 @@ final class MacWorkspaceModel {
             try submissionTicket.checkPreparation()
             guard let target = snapshot.remoteTarget else { throw MacRemoteHostError.notConfigured }
             let stream = await remoteHost.run(conversationID: conversationID, submissionID: submissionID,
-                userMessageID: snapshot.queuedUserCommandID.map { "ui:\($0):user" } ?? userMessageID.uuidString,
-                assistantMessageID: "\(submissionID):assistant", prompt: prompt, contextComponents: contextComponents,
+                userMessageID: snapshot.canonicalUserMessageID,
+                assistantMessageID: snapshot.canonicalAssistantMessageID, prompt: prompt, contextComponents: contextComponents,
                 modelID: modelID, modelIntent: modelIntent, memoryEnabled: memoryEnabled, executionBackend: executionBackend,
                 submission: MacRemoteSubmissionControl(queuedUserCommandID: snapshot.queuedUserCommandID,
-                    queuedMessageID: snapshot.queuedMessageID, target: target, ticket: submissionTicket,
+                    queuedMessageID: snapshot.queuedMessageID, replacement: snapshot.replacement,
+                    attachments: snapshot.preparedAttachments,
+                    target: target, ticket: submissionTicket,
                     beforeDispatch: { [weak self] in
                         guard let self, generationID == self.activeGenerationID,
                               let repository = self.canonicalRepository else { throw CancellationError() }
                         try repository.prepareRemoteSubmission(conversation: snapshot.conversation,
                             userMessage: snapshot.userMessage, assistantMessage: snapshot.assistantMessage,
-                            runID: snapshot.submissionID,
+                            runID: snapshot.submissionID, canonicalUserMessageID: snapshot.canonicalUserMessageID,
                             sourceHostID: target.configuration.expectedHostID ?? "", clientID: target.clientID,
                             queuedUserCommandID: snapshot.queuedUserCommandID, queuedMessageID: snapshot.queuedMessageID)
                         if let index = self.conversations.firstIndex(where: { $0.id == conversationID }) {
@@ -6345,8 +6387,7 @@ final class MacWorkspaceModel {
               identity.assistantMessageID == assistantMessageID, let runID = identity.runID,
               case .confirmedTerminal(let status) = runCoordinator.state else { return }
         guard notifiedRunIDsByConversation[conversationID, default: []].insert(runID).inserted else { return }
-        let rawTitle = conversations.first(where: { $0.id == conversationID })?.title ?? "Conversation"
-        let title = MacConversationTitlePolicy.displayTitle(rawTitle, conversationID: conversationID)
+        let title = conversations.first(where: { $0.id == conversationID })?.displayTitle ?? "Conversation"
         let output = renderedMessage(conversationID: conversationID, messageID: assistantMessageID
         )?.text ?? ""
         activityStore.recordConversationRun(title: title, conversationID: conversationID, execution: execution,

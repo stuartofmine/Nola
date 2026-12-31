@@ -217,18 +217,6 @@ pub(super) const WORKSPACE: [&str; 14] = [
     "Рабочая область", "Workspace", "مساحة العمل", "Area di lavoro", "वर्कस्पेस", "Ruang kerja",
 ];
 
-pub(super) const NEW: [&str; 14] = [
-    "New conversation",
-    "新会话",
-    "新對話",
-    "新しい会話",
-    "새 대화",
-    "Neue Unterhaltung",
-    "Nueva conversación",
-    "Nouvelle conversation",
-    "Новый диалог", "Nova conversa", "محادثة جديدة", "Nuova conversazione", "नई बातचीत", "Percakapan baru",
-];
-
 pub(super) const DEFAULT: [&str; 14] = [
     "Default",
     "默认",

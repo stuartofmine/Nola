@@ -164,7 +164,7 @@ pub(crate) fn config_connection_to_canonical_record(
             // Only what a person declared. Everything else is still read from the model's name.
             "execution_capabilities":model.capabilities.as_ref().map(|said| json!({
                 "toolCalls":said.tool_calls, "imageInput":said.image_input, "reasoning":said.reasoning, "samplingParameters":said.sampling_parameters,
-                "imageGeneration":caps.image_generation, "videoGeneration":caps.video_generation,
+                "imageGeneration":caps.image_generation, "videoGeneration":caps.video_generation, "nativePdfInput":caps.native_pdf_input,
                 "samplingRequiresNoReasoning":model.sampling_requires_no_reasoning, "chatOutputTokenField":model.chat_output_token_field,
             })),
         })
@@ -198,18 +198,67 @@ pub(crate) fn configured_connection_record(store: &Store, cfg: &crate::config::A
         .map(|conn| config_connection_to_canonical_record(store, cfg, conn))
 }
 
+fn record_endpoint(record: &Value) -> Option<&str> {
+    record.str_non_empty(&["base_url", "endpoint", "baseURL"])
+}
+
+// The saved catalog owns model order and provider metadata. The configured
+// route contains only enabled models, and can include manual additions.
+// Do not attach an old catalog (or verification) to a changed endpoint.
+fn project_connection(
+    store: &Store, cfg: &crate::config::AppliedConfig, conn: &crate::config::ConnectionConfig, saved: Option<Value>,
+) -> Value {
+    let Some(mut record) = saved.filter(|row| record_endpoint(row).is_some_and(|url| conn.matches_endpoint(url))) else {
+        return config_connection_to_canonical_record(store, cfg, conn);
+    };
+    let protocol = conn.model_protocol().as_str();
+    let known: std::collections::HashSet<_> = record["catalog"].arr_any(&["models"]).into_iter().flatten()
+        .filter(|m| crate::model_catalog::wire_protocol(m.str_or(&["protocol"], protocol)) == protocol)
+        .filter_map(|m| m["model_id"].as_str()).collect();
+    let missing: std::collections::HashSet<_> = conn.models.iter().map(|m| m.id.as_str())
+        .filter(|id| !known.contains(id)).collect();
+    if !missing.is_empty() {
+        let mut extra = config_connection_to_canonical_record(store, cfg, conn);
+        if let Some(rows) = extra["catalog"]["models"].as_array_mut() {
+            rows.retain(|m| missing.contains(m.str_or(&["model_id"], "")));
+            if let Some(models) = record.pointer_mut("/catalog/models").and_then(Value::as_array_mut) {
+                models.append(rows);
+            } else {
+                record["catalog"] = extra["catalog"].take();
+            }
+        }
+    }
+    record
+}
+
+pub(crate) fn connection_records(store: &Store, cfg: &crate::config::AppliedConfig) -> Result<Vec<Value>, StoreError> {
+    let mut records: std::collections::BTreeMap<_, _> = store.list_module_records::<Value>("model_connection")?
+        .into_iter().filter_map(|row| Some((row.str_non_empty(&["id"])?.to_owned(), row))).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for conn in &cfg.llm.connections {
+        if conn.id.is_empty() || !seen.insert(&conn.id) { continue; }
+        result.push(project_connection(store, cfg, conn, records.remove(&conn.id)));
+    }
+    result.extend(records.into_values());
+    Ok(result)
+}
+
 pub(crate) fn connection_record(store: &Store, cfg: &crate::config::AppliedConfig, id: &str)
     -> Result<Option<Value>, StoreError>
 {
-    Ok(store.get_module_record::<Value>("model_connection", id)?
-        .or_else(|| configured_connection_record(store, cfg, id)))
+    let saved = store.get_module_record::<Value>("model_connection", id)?;
+    Ok(match cfg.connection(id) {
+        Some(conn) => Some(project_connection(store, cfg, conn, saved)),
+        None => saved,
+    })
 }
 
 pub(super) fn write_record(tx: &nola_store::StoreTx<'_>, id: &str, mut record: Value) -> Result<(), StoreError> {
     if let Some(mut existing) = tx.get_module_record::<Value>("model_connection", id)? {
         record["revision"] = json!(existing.i64_any(&["revision"]).unwrap_or(1).checked_add(1)
             .ok_or_else(|| StoreError::Other("revision_conflict".into()))?);
-        let same_endpoint = existing["base_url"] == record["base_url"];
+        let same_endpoint = record_endpoint(&record).is_some_and(|url| record_endpoint(&existing) == Some(url));
         let proto = record["protocols"][0].clone();
         if same_endpoint && existing["protocols"].as_array().is_some_and(|v| v.contains(&proto)) {
             if let Some(rows) = existing["catalog"]["models"].as_array() {
@@ -457,7 +506,7 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     let version = ConnectionVersion::read(store, &id, payload, args)?;
     let previous = &version.stored;
     let old = previous.as_ref().unwrap_or(&Value::Null);
-    let endpoint = input.str_non_empty(&["base_url", "endpoint", "baseURL"]);
+    let endpoint = record_endpoint(input);
     let was_off = old["enabled"] == false;
     let online = input["enabled"].as_bool().unwrap_or(!was_off);
     let config = (preview || endpoint.is_some()).then(|| config::load_active_config(store));
@@ -502,6 +551,7 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
         record["protocols"] = json!([default]);
     }
     let clear_catalog = pick_bool(&[input, payload], &["clear_catalog"]) == Some(true);
+    let activate = import && payload["enable_models"] == true;
     for key in ["catalog", "capability_assessments"] {
         if clear_catalog {
             record.as_object_mut().unwrap().remove(key);
@@ -510,7 +560,27 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
         }
     }
     if import && !models.is_empty() {
-        record["catalog"] = json!({"observed_at_ms":ts,"source":input.str_or(&["source"],"manual"),"models":models});
+        // Adding a model changes the selection only for the incoming keys.
+        // Keep the rest of this endpoint's catalog, including deselected rows.
+        let mut catalog = if activate && !clear_catalog && endpoint.is_some()
+            && endpoint == record_endpoint(old)
+            && old["protocols"] == record["protocols"]
+        {
+            old["catalog"]["models"].as_array().cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let index: std::collections::HashMap<_, _> = catalog.iter().enumerate()
+            .map(|(i, m)| ((m["protocol"].clone(), m["model_id"].clone()), i)).collect();
+        for model in &models {
+            let key = (model["protocol"].clone(), model["model_id"].clone());
+            if let Some(&i) = index.get(&key) {
+                catalog[i] = model.clone();
+            } else {
+                catalog.push(model.clone());
+            }
+        }
+        record["catalog"] = json!({"observed_at_ms":ts,"source":input.str_or(&["source"],"manual"),"models":catalog});
     }
     let account = AccountEdit::read(store, payload, old)?;
     let clear_key = pick_bool(&[input, payload], &["clear_api_key", "clearApiKey"]) == Some(true);
@@ -535,12 +605,11 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     let replacing = clear_key || key.is_some() || env.is_some()
         || account.as_ref().is_some_and(|edit| edit.changes_reference() && edit.reference().is_some());
     if !replacing && old["account_id"].is_string() && old["account_id"] == record["account_id"]
-        && endpoint.is_some_and(|url| old.str_non_empty(&["base_url", "endpoint"]).is_some_and(|old| url != old))
+        && endpoint.is_some_and(|url| record_endpoint(old).is_some_and(|old| url != old))
     {
         return Err(("invalid_credential_binding", "connection address changed".into()));
     }
     strip_credentials(&mut record);
-    let activate = import && payload["enable_models"] == true;
     // Clearing the catalog is a single revision change. Never publish the new
     // endpoint with an old selection while a client makes a second write.
     let reset_route = !import && clear_catalog && endpoint.is_some();

@@ -4,6 +4,7 @@
 
 import AppKit
 import Foundation
+import ImageIO
 import Quartz
 import SwiftUI
 
@@ -16,7 +17,27 @@ final class MacQuickLookController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var scopedURLs: [URL] = []
 
+    func preview(_ file: AppleConversationResource, mimeType: String?) async throws {
+        // Import may normalize a large PNG to JPEG while preserving its original name.
+        // Quick Look can then select the wrong decoder from the filename.
+        let image = try await Self.staticImage(file, mimeType: mimeType)
+        try Task.checkCancellation()
+        preview([file.url], image: image)
+    }
+
+    @concurrent private static func staticImage(_ file: AppleConversationResource, mimeType: String?) async throws -> CGImage? {
+        guard mimeType == "image/png" || mimeType == "image/jpeg" else { return nil }
+        let data = try file.contents()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1 else { return nil }
+        return AppleInlineImage.thumbnail(data: data, maxPixels: 4096)
+    }
+
     func preview(_ urls: [URL], startingAt index: Int = 0) {
+        preview(urls, startingAt: index, image: nil)
+    }
+
+    private func preview(_ urls: [URL], startingAt index: Int = 0, image: CGImage?) {
         let requestedURL = urls.indices.contains(index) ? urls[index] : nil
         window?.close()
         let localURLs = urls.filter { MacFilePreviewPolicy.isLocalFileURL($0) }
@@ -36,7 +57,7 @@ final class MacQuickLookController: NSObject, NSWindowDelegate {
         previewURLs = readableURLs
         currentIndex = requestedURL.flatMap { readableURLs.firstIndex(of: $0) } ?? 0
         let preview = NSHostingView(rootView: MacDocumentPreviewGallery(
-            urls: readableURLs, index: currentIndex, close: { [weak self] in self?.window?.close() }
+            urls: readableURLs, index: currentIndex, image: image, close: { [weak self] in self?.window?.close() }
         ) { [weak self] index in
             self?.currentIndex = index
             self?.window?.title = readableURLs[index].lastPathComponent
@@ -69,6 +90,7 @@ final class MacQuickLookController: NSObject, NSWindowDelegate {
 private struct MacDocumentPreviewGallery: View {
     let urls: [URL]
     @State var index: Int
+    let image: CGImage?
     let close: () -> Void
     let onSelectionChanged: (Int) -> Void
     @State private var copiedPath = false
@@ -78,7 +100,7 @@ private struct MacDocumentPreviewGallery: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if MacFilePreviewPolicy.isMarkdown(currentURL) {
+            if image == nil && MacFilePreviewPolicy.isMarkdown(currentURL) {
                 if urls.count > 1 {
                     navigation.padding(8)
                 }
@@ -189,6 +211,11 @@ private struct MacDocumentPreviewGallery: View {
 
         Divider()
 
-        MacNativeDocumentPreview(url: currentURL).id(currentURL)
+        if let image {
+            Image(image, scale: 1, label: Text(currentURL.lastPathComponent))
+                .resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            MacNativeDocumentPreview(url: currentURL).id(currentURL)
+        }
     }
 }

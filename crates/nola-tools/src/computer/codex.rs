@@ -587,6 +587,7 @@ fn image_attachment(encoded: &str, input: &Value, output: &mut Value) -> Option<
     Some(MediaAttachment {
         sha256: sha256_hex(&bytes),
         raw_bytes_len: bytes.len(),
+        document: None,
         bytes_base64: BASE64.encode(bytes),
         mime_type: "image/png".into(),
         filename: "window.png".into(),

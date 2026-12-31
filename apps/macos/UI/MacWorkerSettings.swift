@@ -280,15 +280,9 @@ struct MacWorkerSettings: View {
         return 30
     }
 
-    private var pairingPath: String {
-        let relayLabel = AppleRelayText(locale)
-        return [relayLabel("connections.tabTitle"), relayLabel("connections.nav.workerPairing"),
-                relayLabel("connections.share.kind.workerTitle")].joined(separator: " → ")
-    }
-
     private var entry: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(workerLabel("workerIntro", ["path": pairingPath])).fixedSize(horizontal: false, vertical: true)
+            Text(workerLabel("workerIntro")).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
                 Text(workerLabel("workerHost")).fontWeight(.semibold)
                 TextField(workerLabel("workerHost"), text: $address, prompt: Text(verbatim: "192.168.1.2:42351"))

@@ -46,7 +46,6 @@ interface ConversationRepository {
     ): RemoteSubmissionIntent
     suspend fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject): RemoteSubmissionIntent
     suspend fun readRemoteSubmissionIntent(conversationId: String): RemoteSubmissionIntent?
-    suspend fun readRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, requestDigest: String): JsonObject
     suspend fun acceptRemoteSubmissionReceipt(receipt: RemoteSubmissionReceipt): RemoteSubmissionIntent
     suspend fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity): RemoteSubmissionIntent
     suspend fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt)
@@ -206,7 +205,6 @@ class ConversationRepositoryImpl @Inject constructor(
     }
     override suspend fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject) = io { applicationRuntime.bindRemoteSubmissionRequest(identity, request) }
     override suspend fun readRemoteSubmissionIntent(conversationId: String) = io { applicationRuntime.readRemoteSubmissionIntent(conversationId) }
-    override suspend fun readRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, requestDigest: String) = io { applicationRuntime.readRemoteSubmissionRequest(identity, requestDigest) }
     override suspend fun acceptRemoteSubmissionReceipt(receipt: RemoteSubmissionReceipt) = io { applicationRuntime.acceptRemoteSubmissionReceipt(receipt) }
     override suspend fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity) = io { applicationRuntime.abandonPreparedRemoteSubmission(identity) }
     override suspend fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) = io { applicationRuntime.adoptObservedRemoteRun(receipt) }

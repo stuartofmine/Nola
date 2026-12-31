@@ -35,7 +35,7 @@ nonisolated extension ModelInfo {
         let prompt: String
         let displayText: String
         let metadata: [String: String]?
-        let attachments: [ModelInput.Attachment]
+        let attachments: [ChatAttachmentDraft]
         let responseStyle: PromptResponseStyle
         let preferredHostID: String
         let hybridToolsEnabled: Bool
@@ -109,6 +109,10 @@ nonisolated extension ModelInfo {
             }
             let result: Result<String, Error>
             do {
+                let attachments = try await Task.detached(priority: .userInitiated) { [drafts = input.attachments] in
+                    try ChatAttachmentDraft.modelAttachments(for: drafts)
+                }.value
+                try Task.checkCancellation()
                 let current = try workspace.conversationForSubmission(owner)
                 try prepared.expectedModel.requireSameChatTarget(current.selectedModelInfo)
                 guard current.configurationRevision == prepared.configurationRevision else {
@@ -116,7 +120,7 @@ nonisolated extension ModelInfo {
                 }
                 result = .success(try await execution.processMessage(
                     input.prompt, displayMessage: input.displayText, userMessageMeta: input.metadata,
-                    attachments: input.attachments, userMessageID: prepared.identity.visibleUserMessageID,
+                    attachments: attachments, userMessageID: prepared.identity.visibleUserMessageID,
                     assistantMessageID: identity, responseStyle: input.responseStyle,
                     selectedExperts: input.selectedExperts, expertMentions: input.expertMentions,
                     expertSelectionSourceEpoch: input.expertSelectionSourceEpoch,
@@ -463,7 +467,6 @@ public final class ChatManager: ObservableObject {
         let pendingInteractions = snapshot.pendingInteractions.filter {
             AppleRemoteHostAPI.sameOwner($0.conversationID, snapshot.conversationID)
         }
-        let head = pendingInteractions.first
         // Restored questions must be routed through the same execution as live
         // stream events. Preserve full FIFO order instead of truncating to 1.
         if let owner = isConversationExecution ? self : selectedExecution, owner.currentConversationId == currentID {

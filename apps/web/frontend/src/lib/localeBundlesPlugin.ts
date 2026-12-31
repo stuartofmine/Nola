@@ -135,6 +135,20 @@ async function compileAllLocaleBundles(cacheBust = 0): Promise<Map<SupportedLoca
     const toolNames = JSON.parse(readFileSync(toolNamesPath, 'utf8')) as ToolNamesPayload;
     const bundles = new Map<SupportedLocale, CompiledLocaleBundle>();
     for (const locale of SUPPORTED_LOCALES) {
+        const messages = mergedByLocale.get(locale)!;
+        const connectionLabel = (key: string) => {
+            const label = messages['settings.connections.' + key];
+            if (!label) throw new Error('Missing pairing label ' + locale + ' ' + key);
+            return label;
+        };
+        const path = messages['verifyRuntime.pairingPath']
+            .replace('{0}', 'Nola')
+            .replace('{1}', connectionLabel('tabTitle'))
+            .replace('{2}', connectionLabel('nav.workerPairing'));
+        for (const guide of ['verifyRuntime.pairGuideMac', 'verifyRuntime.pairGuideWindows', 'verifyRuntime.workerIntro']) {
+            const role = guide === 'verifyRuntime.workerIntro' ? 'worker.roleHostTitle' : 'worker.roleWorkerTitle';
+            messages[guide] = messages[guide].replace('{0}', path.replace('{3}', connectionLabel(role)));
+        }
         const toolLabels: Record<string, string> = {};
         for (const [toolId, labelsByLang] of Object.entries(toolNames.labels)) {
             const label = labelsByLang[locale];
@@ -143,7 +157,7 @@ async function compileAllLocaleBundles(cacheBust = 0): Promise<Map<SupportedLoca
             }
         }
         bundles.set(locale, {
-            messages: mergedByLocale.get(locale)!,
+            messages,
             toolLabels,
             ...(locale === 'en' ? { toolAliases: toolNames.aliases } : {}),
         });

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation titles come from visible user text, before model context expansion.
 use nola_store::{StoreError, StoreTx};
-use nola_types::data_tier::mobile_attachment_caption;
-use serde_json::{Value, json};
+use nola_types::data_tier::{mobile_attachment_caption, prompt_without_attachments};
+use serde_json::{json, Value};
 
 pub fn user_display_text(payload: &Value) -> &str {
     let original = payload
@@ -65,52 +65,68 @@ pub fn first_title(seq: i64, payload: &Value) -> Option<(String, String)> {
     Some((title, owner))
 }
 
-fn placeholder(t: &str) -> bool {
-    let trimmed = t.trim();
-    trimmed.is_empty()
-        || matches!(
-            trimmed,
-            "New Conversation"
-                | "New conversation"
-                | "New Chat"
-                | "New chat"
-                | "新对话"
-                | "新對話"
-                | "新しい会話"
-                | "새 대화"
-                | "Neue Unterhaltung"
-                | "Nueva conversación"
-                | "Nouvelle conversation"
-                | "Новый диалог"
-        )
+pub const NEW_CONVERSATION: [&str; 14] = [
+    "New conversation",
+    "新会话",
+    "新對話",
+    "新しい会話",
+    "새 대화",
+    "Neue Unterhaltung",
+    "Nueva conversación",
+    "Nouvelle conversation",
+    "Новый диалог", "Nova conversa", "محادثة جديدة", "Nuova conversazione", "नई बातचीत", "Percakapan baru",
+];
+
+fn placeholder(title: &str) -> bool {
+    let title = title.trim();
+    title.is_empty() || NEW_CONVERSATION.contains(&title)
+        || matches!(title, "New Conversation" | "New Chat" | "New chat" | "新对话")
 }
 
-fn is_bot_name_placeholder(tx: &StoreTx<'_>, id: &str, current: &str) -> Result<bool, StoreError> {
-    let trimmed = current.trim();
-    if trimmed.is_empty() {
-        return Ok(false);
+/// Stop at the first user event even when its caption is empty. A later
+/// message or the expanded document prompt must never supply that caption.
+pub fn first_caption(_: i64, payload: &Value) -> Option<String> {
+    Some(message_title(payload).unwrap_or_default())
+}
+
+pub fn manual_title(settings: &Value, meta: &Value) -> bool {
+    [settings, meta]
+        .iter()
+        .any(|v| matches!(v["titleSource"].as_str(), Some("user" | "manual")))
+}
+
+/// Only a validated edit may retire the automatic name. A deliberate rename
+/// can have exactly the same spelling as the first question.
+pub fn prepare_title_for_edit(tx: &StoreTx<'_>, id: &str, from: i64) -> Result<(), StoreError> {
+    let Some((seq, title)) = tx.first_user_value(id, |seq, payload| {
+        message_title(payload).map(|title| (seq, title))
+    })?
+    else {
+        return Ok(());
+    };
+    if seq < from {
+        return Ok(());
     }
-    let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
+    let Some(mut session) = tx.get_session(id)?.filter(|s| s.title == title) else {
+        return Ok(());
+    };
+    let key = format!("conv_settings:{id}");
+    let mut settings = read_settings(tx, &key)?;
     let meta = read_settings(tx, &format!("conv_meta:{id}"))?;
-    let bot_name = settings["botName"]
-        .as_str()
-        .or_else(|| settings["bot_name"].as_str())
-        .or_else(|| meta["botName"].as_str())
-        .or_else(|| meta["bot_name"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    Ok(bot_name.is_some_and(|bn| trimmed.eq_ignore_ascii_case(bn) || trimmed == bn))
+    if manual_title(&settings, &meta) {
+        return Ok(());
+    }
+    if let Some(fields) = settings.as_object_mut() {
+        if fields.remove("titleOwnerMessageId").is_some() {
+            fields.insert("titleSource".into(), json!("automatic"));
+            tx.set_kv(&key, &json!(settings.to_string()))?;
+        }
+    }
+    session.title.clear();
+    tx.upsert_session(&session)
 }
 
-fn is_manual_title(tx: &StoreTx<'_>, id: &str) -> Result<bool, StoreError> {
-    let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
-    let meta = read_settings(tx, &format!("conv_meta:{id}"))?;
-    Ok(matches!(settings["titleSource"].as_str(), Some("user" | "manual"))
-        || matches!(meta["titleSource"].as_str(), Some("user" | "manual")))
-}
-
-/// Returns a replacement title when the session currently holds an empty/localized
-/// placeholder or its Bot's bare default name (and the user has not manually renamed it).
+/// Return a replacement for an automatic placeholder or the Bot's default name.
 pub fn auto_title_if_placeholder(
     tx: &StoreTx<'_>,
     id: &str,
@@ -118,18 +134,26 @@ pub fn auto_title_if_placeholder(
     prompt: &str,
 ) -> Result<Option<String>, StoreError> {
     if let Some(title) = current {
-        if !placeholder(title) && !is_bot_name_placeholder(tx, id, title)? {
+        let settings = read_settings(tx, &format!("conv_settings:{id}"))?;
+        let meta = read_settings(tx, &format!("conv_meta:{id}"))?;
+        if manual_title(&settings, &meta) {
             return Ok(None);
         }
-        if is_manual_title(tx, id)? {
+        let bot_name = settings["botName"]
+            .as_str()
+            .or_else(|| settings["bot_name"].as_str())
+            .or_else(|| meta["botName"].as_str())
+            .or_else(|| meta["bot_name"].as_str());
+        if !placeholder(title)
+            && !bot_name.is_some_and(|n| title.trim().eq_ignore_ascii_case(n.trim()))
+        {
             return Ok(None);
-        }
-        if let Some(caption) = tx.first_user_value(id, |_, payload| Some(message_title(payload)))? {
-            return Ok(caption.filter(|c| !c.trim().is_empty()));
         }
     }
-    Ok(normalized(mobile_attachment_caption(prompt).unwrap_or(prompt))
-        .filter(|t| !t.trim().is_empty()))
+    if let Some(caption) = tx.first_user_value(id, first_caption)? {
+        return Ok((!caption.is_empty()).then_some(caption));
+    }
+    Ok(normalized(prompt_without_attachments(prompt)))
 }
 
 pub(crate) fn run_title(
@@ -138,18 +162,6 @@ pub(crate) fn run_title(
     current: Option<&str>,
     prompt: &str,
 ) -> Result<String, StoreError> {
-    if let Some(title) = current {
-        if !placeholder(title) && !is_bot_name_placeholder(tx, id, title)? {
-            return Ok(title.to_owned());
-        }
-        if is_manual_title(tx, id)? {
-            return Ok(title.to_owned());
-        }
-        // An empty attachment caption is authoritative. Do not fall through
-        // to a prompt containing extracted document text.
-        if let Some(caption) = tx.first_user_value(id, |_, payload| Some(message_title(payload)))? {
-            return Ok(caption.unwrap_or_else(|| title.to_owned()));
-        }
-    }
-    Ok(normalized(mobile_attachment_caption(prompt).unwrap_or(prompt)).unwrap_or_default())
+    Ok(auto_title_if_placeholder(tx, id, current, prompt)?
+        .unwrap_or_else(|| current.unwrap_or_default().to_owned()))
 }

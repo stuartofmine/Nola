@@ -661,7 +661,7 @@ struct PersonalCapabilitiesLibraryView: View {
             // permission protocol. Reopening a saved Host verifies its identity afresh.
             if justPairedIdentity != identity {
                 let settings = try await WebAgentProvider.fetchHostAgentSettings(baseURL: url, token: token,
-                    pinnedCertificateSHA256: model.tlsCertificateSHA256, modelsOnly: true)
+                    pinnedCertificateSHA256: model.tlsCertificateSHA256, modelsOnly: true, expectedHostID: identity, retry: true)
                 guard settings.host_identity?.id == identity else { throw URLError(.userAuthenticationRequired) }
             }
             let target = try await WebAgentProvider.requestWebManagementURL(baseURL: url, token: token, target: "/capabilities?tab=plugins", pinnedCertificateSHA256: model.tlsCertificateSHA256)

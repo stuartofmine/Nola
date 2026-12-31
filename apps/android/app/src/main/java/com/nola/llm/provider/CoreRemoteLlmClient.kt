@@ -8,6 +8,7 @@ import com.nola.core.obj
 import com.nola.core.str
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.domain.model.ModelInput
+import com.nola.domain.model.coreAttachments
 import com.nola.domain.model.ModelWireProtocol
 import com.nola.domain.model.providerMessages
 import com.nola.llm.LlmRequestException
@@ -22,7 +23,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -75,25 +75,18 @@ internal object CoreRemoteLlmClient {
             putJsonObject("capabilities") {
                 put("toolCalls", config.executionCapabilities.toolCalls)
                 put("imageInput", config.executionCapabilities.imageInput)
+                config.executionCapabilities.nativePdfInput?.let { put("nativePdfInput", it) }
                 put("imageGeneration", config.executionCapabilities.imageGeneration)
                 put("videoGeneration", config.executionCapabilities.videoGeneration)
                 put("reasoning", config.executionCapabilities.reasoning)
                 put("samplingParameters", config.executionCapabilities.samplingParameters)
+                put("samplingRequiresNoReasoning", config.executionCapabilities.samplingRequiresNoReasoning)
                 put("streamReasoning", true)
                 put("supportsReasoningSummary", config.reasoningSummarySupported == true)
             }
             put("messages", JsonArray(input.copy(attachments = emptyList()).providerMessages()))
             if (input.attachments.isNotEmpty()) {
-                put("attachments", buildJsonArray {
-                    input.attachments.forEach { att ->
-                        add(buildJsonObject {
-                            put("name", att.name)
-                            put("mime_type", att.mimeType)
-                            att.text?.let { put("text", it) }
-                            if (att.base64Data.isNotBlank()) put("base64_data", att.base64Data)
-                        })
-                    }
-                })
+                put("attachments", input.attachments.coreAttachments())
             }
             if (input.tools.isNotEmpty()) {
                 put("tools", JsonArray(input.tools))
@@ -108,7 +101,7 @@ internal object CoreRemoteLlmClient {
             input.providerContinuation?.let { put("provider_continuation", it) }
             putJsonObject("generation") {
                 put("enableThinking", enableThinking)
-                put("chatOutputTokenField", config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl))
+                config.executionCapabilities.chatOutputTokenField.explicitKey?.let { put("chatOutputTokenField", it) }
                 if (enableThinking && budget != null) put("thinkingBudget", budget)
                 config.seed?.let { put("seed", it) }
                 val stops = config.stopSequences.lines().map(String::trim).filter(String::isNotEmpty)

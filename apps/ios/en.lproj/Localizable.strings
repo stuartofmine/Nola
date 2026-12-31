@@ -991,6 +991,8 @@
 "model.web_host.scan.choose_another" = "Use Another Code";
 "model.web_host.scan.trust" = "Compare this ID with the one shown on the computer. Connect only if they match and you trust that computer.";
 "model.web_host.scan.failed" = "Couldn’t connect. Check both devices are online. If the invitation expired or was revoked, open Connections in Nola on the computer, allow other devices to control it and generate a new mobile code to scan.";
+"model.web_host.scan.access_failed" = "Couldn’t verify access. Keep Nola open on the computer and try again.";
+"model.web_host.scan.models_failed" = "Access verified, but the computer’s model settings couldn’t be loaded. Try again.";
 "model.web_host.title" = "Connect to Nola on a computer";
 "model.web_host.url" = "Pairing link or computer address";
 "model.web_host.token" = "Access token";

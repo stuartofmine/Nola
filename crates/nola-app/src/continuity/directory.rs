@@ -48,13 +48,8 @@ pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, E
                 }
                 let end = deadline(&json!({"expires_at_ms": row.expires_at_ms}), now);
                 // Even the fallback topic must not reveal a message behind a lock.
-                let title = web_api::session_display_title(&s, &row.meta, &bot, end == 0, || {
-                    view.first_user_value(&s.id, |_, p| {
-                        Some(nola_engine::conversation_title::message_title(p))
-                    })
-                    .ok()
-                    .flatten()
-                    .flatten()
+                let title = bot.display_title(&s, &row.meta, end == 0 && row.last_user_message_at_ms.is_some(), || {
+                    view.first_user_value(&s.id, nola_engine::conversation_title::first_caption).ok().flatten()
                 });
                 let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, s.created_at_ms);
                 let mut entry = json!({

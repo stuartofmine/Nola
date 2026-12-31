@@ -78,6 +78,7 @@ fn png_attachment(filename: &str, bytes: &[u8], pre_b64: Option<&str>) -> MediaA
         filename: filename.into(),
         sha256: sha256_hex(bytes),
         raw_bytes_len: bytes.len(),
+        document: None,
         bytes_base64: pre_b64.map(ToString::to_string).unwrap_or_else(|| B64.encode(bytes)),
     }
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
     import { api } from '../lib/api';
+    import { discoverRemoteCatalog } from '../lib/remoteCatalogDraft';
     import { inferReasoningFromModelId } from '../lib/corePresentationPolicy';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import SearchField from './SearchField.svelte';
@@ -8,7 +9,7 @@
     import { workspaceDialog, workspaceUnloadScope } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
-    import { importExecutionCapabilities, type RemoteProfile } from '../lib/modelProfiles';
+    import { discoveredReasoning, importExecutionCapabilities, type DiscoveredModel, type RemoteProfile } from '../lib/modelProfiles';
     import { endpointAddress, endpointLabel, providerPresetsFromCore, validEndpointURL, type ModelProviderPreset } from '../lib/modelEndpoints';
     import { isValidCredentialToken } from '../lib/endpointCredentials';
     import { newSourceId } from '../lib/dataSources';
@@ -19,6 +20,8 @@
     const executionFlags = [
         ['toolCalls', 'remote.execution.tool_calls'],
         ['imageInput', 'remote.execution.image_input'],
+        ['imageGeneration', 'remote.execution.image_generation'],
+        ['videoGeneration', 'remote.execution.video_generation'],
         ['reasoning', 'remote.execution.reasoning'],
         ['samplingParameters', 'remote.execution.sampling'],
     ] as const;
@@ -52,22 +55,28 @@
     let priority = $state(50), temperature = $state<number | null>(null), topP = $state<number | null>(null), topK = $state<number | null>(null);
     let executionCapabilities = $state(importExecutionCapabilities());
     let reasoningTouched = $state(false);
-    let modelFromList = false;
+    let chosen = $state.raw<DiscoveredModel>();
+    let catalogLimit = $state(60);
     let discovering = $state(false), discoverError = $state(''), discoverSearch = $state('');
-    type CatalogEntry = { model_id: string; display_name?: string; context_window?: number; execution_capabilities?: Record<string, unknown> };
-    let discoveredCatalog = $state<CatalogEntry[]>([]);
+    let discoveryOpen = $state(false);
+    let discoveredCatalog = $state.raw<DiscoveredModel[]>([]);
     let advancedOpen = $state(false), opened = $state(false), baseline = $state(''), saving = $state(false), submitError = $state('');
 
     $effect(() => {
         if (!reasoningTouched) executionCapabilities.reasoning = inferReasoningFromModelId(modelName);
     });
 
-    function invalidateDiscovery() {
+    function stopDiscovery() {
         discoveryRequest?.abort();
         discoveryRequest = undefined;
         discovering = false;
         discoverError = '';
+    }
+
+    function invalidateDiscovery() {
+        stopDiscovery();
         discoverSearch = '';
+        discoveryOpen = false;
         discoveredCatalog = [];
     }
 
@@ -84,27 +93,18 @@
         discovering = true;
         discoverError = '';
         try {
-            const data = await api<{ catalog?: CatalogEntry[]; models?: string[] }>('/api/model-endpoints/discover', {
-                method: 'POST', signal: request.signal,
-                body: JSON.stringify({
-                    base_url: baseURL.trim(),
-                    wire_protocol: wireProtocol,
-                    api_key: apiKey.trim(),
-                    endpoint_id: endpointId || undefined,
-                }),
-            });
+            const rows = await discoverRemoteCatalog(api, { id: endpointId, baseURL, wireProtocol }, apiKey, request.signal);
             if (request.signal.aborted) return;
-            const rows = data.catalog ?? data.models?.map(model_id => ({ model_id }));
-            if (!Array.isArray(rows) || !rows.every(row => typeof row?.model_id === 'string' && row.model_id.trim())) {
-                throw new Error('Invalid model catalog');
+            if (!rows) {
+                discoverError = t($locale, 'remote.refresh_failed');
+                return;
             }
-            const existing = new Set(profiles.filter(p => p.endpoint.id === endpointId).map(p => p.modelName.toLowerCase()));
-            discoveredCatalog = [...new Map(rows.map(row => [row.model_id, row])).values()]
-                .filter(row => !existing.has(row.model_id.toLowerCase()));
+            discoveredCatalog = availableModels(rows);
             discoverSearch = '';
+            discoveryOpen = discoveredCatalog.length > 0;
             if (discoveredCatalog.length) keyCleared = false;
             if (!discoveredCatalog.length) discoverError = t($locale, rows.length ? 'remote.discovery_empty' : 'remote.no_results_manual');
-            else if (discoveredCatalog.length === 1 && !modelName.trim()) selectDiscoveredModel(discoveredCatalog[0]);
+            else if (discoveredCatalog.length === 1 && !modelName.trim()) applyModel(discoveredCatalog[0]);
         } catch {
             if (!request.signal.aborted) discoverError = t($locale, 'remote.refresh_failed');
         } finally {
@@ -119,25 +119,40 @@
         }
     }
 
-    function selectDiscoveredModel(entry: CatalogEntry) {
-        modelName = entry.model_id;
-        modelFromList = true;
-        const caps = entry.execution_capabilities;
-        if (caps && typeof caps === 'object') {
-            executionCapabilities = {
-                toolCalls: typeof caps.tool_calls === 'boolean' ? caps.tool_calls : executionCapabilities.toolCalls,
-                imageInput: typeof caps.image_input === 'boolean' ? caps.image_input : executionCapabilities.imageInput,
-                reasoning: typeof caps.reasoning === 'boolean' ? caps.reasoning : executionCapabilities.reasoning,
-                samplingParameters: typeof caps.sampling_parameters === 'boolean' ? caps.sampling_parameters : executionCapabilities.samplingParameters,
-            };
-            reasoningTouched = typeof caps.reasoning === 'boolean';
-        }
+    function availableModels(rows: DiscoveredModel[]) {
+        const existing = new Set(profiles.filter(p => p.endpoint.id === endpointId).map(p => p.modelName.toLowerCase()));
+        return rows.filter(row => !existing.has(row.model_id.toLowerCase()));
     }
 
+    function selectDiscoveredModel(entry: DiscoveredModel) {
+        // A late refresh must not reopen the picker after a choice.
+        stopDiscovery();
+        applyModel(entry);
+        // Keep keyboard focus on a visible control without reopening the mobile keyboard.
+        dialog.querySelector<HTMLElement>('[data-discovery-result] summary')?.focus({ preventScroll: true });
+    }
+
+    function applyModel(entry: DiscoveredModel) {
+        discoveryOpen = false;
+        discoverSearch = '';
+        modelName = entry.model_id;
+        chosen = entry;
+        executionCapabilities = importExecutionCapabilities(entry.execution_capabilities);
+        reasoningTouched = typeof entry.execution_capabilities?.reasoning === 'boolean';
+    }
+
+    function editModelID() {
+        if (!chosen) return;
+        chosen = undefined;
+        executionCapabilities = importExecutionCapabilities();
+        reasoningTouched = false;
+    }
+
+    $effect(() => { discoverSearch; discoveredCatalog; catalogLimit = 60; });
     const filteredDiscovered = $derived.by(() => {
         const q = discoverSearch.trim().toLowerCase();
-        if (!q) return discoveredCatalog.slice(0, 60);
-        return discoveredCatalog.filter(m => m.model_id.toLowerCase().includes(q) || (m.display_name ?? '').toLowerCase().includes(q)).slice(0, 60);
+        if (!q) return discoveredCatalog;
+        return discoveredCatalog.filter(m => m.model_id.toLowerCase().includes(q) || (m.display_name ?? '').toLowerCase().includes(q));
     });
 
     const suggestedEndpointName = $derived(validEndpointURL(baseURL) ? new URL(baseURL.trim()).host : '');
@@ -149,9 +164,9 @@
     const activeSuggestedModels = $derived(activePreset?.suggested_models ?? []);
 
     function resetRoute() {
-        if (modelFromList) {
+        if (chosen) {
             modelName = '';
-            modelFromList = false;
+            chosen = undefined;
             executionCapabilities = importExecutionCapabilities();
             reasoningTouched = false;
         }
@@ -199,15 +214,18 @@
 
     $effect(() => { if (opened && priorityInvalid) advancedOpen = true; });
 
-    export function open(endpoint?: RemoteProfile['endpoint'], initialModelName = '', initialEndpointName = '') {
+    export function open(endpoint?: RemoteProfile['endpoint'], initialModelName = '', initialEndpointName = '', initialCatalog: DiscoveredModel[] = []) {
         endpointId = endpoint?.id ?? ''; endpointName = endpoint?.name ?? initialEndpointName;
         baseURL = endpoint?.baseURL ?? ''; apiKey = ''; showApiKey = false;
         wireProtocol = endpoint?.wireProtocol ?? 'chat_completions';
-        modelName = initialModelName; modelFromList = false; displayName = ''; priority = 50;
+        modelName = initialModelName; chosen = undefined; displayName = ''; priority = 50;
         temperature = null; topP = null; topK = null;
         executionCapabilities = importExecutionCapabilities();
         reasoningTouched = false;
         cancelRequests();
+        discoveredCatalog = availableModels(initialCatalog);
+        const initial = discoveredCatalog.find(entry => entry.model_id === initialModelName);
+        if (initial) applyModel(initial);
         void loadPresets();
         advancedOpen = false; keyCleared = false; submitError = ''; baseline = draftSnapshot(); opened = true;
         void tick().then(() => {
@@ -238,15 +256,21 @@
             id: newSourceId(), name: endpointName.trim() || suggestedEndpointName, baseURL: baseURL.trim(), wireProtocol,
             enabled: true, order: new Set(profiles.map(p => p.endpoint.id)).size,
         };
+        const picked = chosen?.model_id === modelName.trim() ? chosen : undefined;
+        const execution = importExecutionCapabilities(executionCapabilities);
         const profile: RemoteProfile = {
             id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
             order: profiles.filter(p => p.endpoint.id === endpoint.id).length,
-            capabilities: ['chat'], executionCapabilities: { ...executionCapabilities }, reasoning: null,
-            parameters: { temperature, topP, topK, maxOutputTokens: 16384, presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' },
+            capabilities: ['chat'], executionCapabilities: execution, reasoning: discoveredReasoning(picked, wireProtocol, execution),
+            parameters: {
+                temperature, topP, topK, maxOutputTokens: picked?.output_limit ?? 16384,
+                ...(picked?.context_window ? { maxContextLength: picked.context_window } : {}),
+                presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '',
+            },
         };
         saving = true;
-        discoveryRequest?.abort();
+        stopDiscovery();
         try {
             const failure = await onCreate(profile, (!endpointId ? apiKey.trim() : '') || undefined);
             if (failure) { submitError = failure; return; }
@@ -325,7 +349,7 @@
             {/if}
             <label>{t($locale, 'remote.model_id')}
                 <div class="secret-input-row model-id-row">
-                    <input data-model-id bind:value={modelName} oninput={() => (modelFromList = false)} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint || t($locale, 'remote.model_id_hint')} required />
+                    <input data-model-id bind:value={modelName} oninput={editModelID} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint || t($locale, 'remote.model_id_hint')} required />
                     {#if validEndpointURL(baseURL)}
                         <button type="button" class="toggle-secret-btn" data-model-discover disabled={discovering || saving || needsKey || apiKeyInvalid} onclick={() => void fetchDiscoveredModels()}>
                             {discovering ? t($locale, 'chatPage.loading') : t($locale, 'remote.refresh_models')}
@@ -335,22 +359,28 @@
             </label>
             {#if discoverError}
                 <p class="validation-hint" data-discovery-result role="alert">{discoverError}</p>
-            {:else if discoveredCatalog.length > 0}
-                <div class="discovered-box" data-discovery-result>
-                    <strong role="status">{t($locale, 'remote.discovery_count', { count: discoveredCatalog.length })}</strong>
-                    {#if discoveredCatalog.length > 8}
-                        <SearchField bind:value={discoverSearch} label={t($locale, 'models.searchPlaceholder')} />
-                    {/if}
-                    <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
-                        {#each filteredDiscovered as item (item.model_id)}
-                            <button type="button" class="preset-chip" aria-pressed={modelName.trim() === item.model_id} onclick={() => selectDiscoveredModel(item)}>
-                                {item.model_id}{#if item.context_window} · {Math.round(item.context_window / 1000)}k{/if}
-                            </button>
-                        {:else}
-                            <span role="status">{t($locale, 'remote.no_matches')}</span>
-                        {/each}
+            {/if}
+            {#if discoveredCatalog.length > 0}
+                <details class="disclosure" data-discovery-result bind:open={discoveryOpen}>
+                    <summary>{t($locale, 'remote.discovery_count', { count: discoveredCatalog.length })}</summary>
+                    <div class="discovered-box">
+                        {#if discoveredCatalog.length > 8}
+                            <SearchField bind:value={discoverSearch} label={t($locale, 'models.searchPlaceholder')} />
+                        {/if}
+                        <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
+                            {#each filteredDiscovered.slice(0, catalogLimit) as item (item.model_id)}
+                                <button type="button" class="preset-chip" aria-pressed={modelName.trim() === item.model_id} onclick={() => selectDiscoveredModel(item)}>
+                                    {item.model_id}{#if item.context_window} · {Math.round(item.context_window / 1000)}k{/if}
+                                </button>
+                            {:else}
+                                <span role="status">{t($locale, 'remote.no_matches')}</span>
+                            {/each}
+                            {#if catalogLimit < filteredDiscovered.length}
+                                <button type="button" class="preset-chip" onclick={() => catalogLimit += 60}>{t($locale, 'activity.loadMore')}</button>
+                            {/if}
+                        </div>
                     </div>
-                </div>
+                </details>
             {/if}
             <details class="disclosure" bind:open={advancedOpen}>
                 <summary>{t($locale, 'remote.advanced')}</summary>
@@ -361,6 +391,9 @@
                         {#each executionFlags as [key, labelKey]}
                             <label><input type="checkbox" role="switch" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
                         {/each}
+                        {#if chosen && executionCapabilities.reasoning && executionCapabilities.samplingParameters && ['responses', 'siwc_responses', 'chat_completions'].includes(wireProtocol)}
+                            <label><input type="checkbox" role="switch" bind:checked={executionCapabilities.samplingRequiresNoReasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
+                        {/if}
                     </div>
                     <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
                     {#if !endpointId}

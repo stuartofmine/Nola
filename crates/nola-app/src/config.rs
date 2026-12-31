@@ -821,6 +821,9 @@ impl ConnectionConfig {
     pub(crate) fn model_capabilities(&self, id: &str, model: Option<&ModelEntry>, allow_net: bool) -> ModelCapabilities {
         let declared = model.and_then(|m| m.capabilities.as_ref());
         let mut caps = crate::model_catalog::infer_model_capabilities(id, declared);
+        if declared.is_none() {
+            caps.native_pdf_input = crate::model_catalog::model_accepts_pdf(&self.endpoint, id, allow_net);
+        }
         let (reasoning, levels) = crate::model_catalog::resolve_reasoning_capability(
             declared, &self.endpoint, id, caps.reasoning, &caps.supported_reasoning_levels, allow_net,
         );
@@ -833,9 +836,11 @@ impl ConnectionConfig {
             model.is_some_and(ModelEntry::sets_sampling),
             allow_net,
         );
+        caps.sampling_requires_no_reasoning = declared.is_none()
+            && crate::model_catalog::conditional_sampling_default(self.model_protocol(), caps.reasoning, caps.sampling_parameters);
         if let Some(model) = model {
             caps.chat_output_token_field = model.chat_output_token_field;
-            caps.sampling_requires_no_reasoning = model.sampling_requires_no_reasoning;
+            caps.sampling_requires_no_reasoning |= model.sampling_requires_no_reasoning;
             caps.thinking_budgets = model.thinking_budgets;
         }
         caps
@@ -981,19 +986,7 @@ impl AppliedConfig {
         route.data_tier = self.data_tiers.get(&conn.id).copied();
         if let Some(value) = self.capability_override(&conn.id, route.protocol.as_str(), model) {
             let caps = &mut route.capabilities;
-            caps.chat_output_token_field = serde_json::from_value(value["chatOutputTokenField"].clone()).ok();
-            caps.sampling_requires_no_reasoning = value["samplingRequiresNoReasoning"] == true;
-            caps.tool_calls = value["toolCalls"] == true;
-            caps.image_input = value["imageInput"] == true;
-            if let Some(img_gen) = value.get("imageGeneration").or_else(|| value.get("image_generation")).and_then(Value::as_bool) {
-                caps.image_generation = img_gen;
-            }
-            if let Some(vid_gen) = value.get("videoGeneration").or_else(|| value.get("video_generation")).and_then(Value::as_bool) {
-                caps.video_generation = vid_gen;
-            }
-            caps.sampling_parameters = value["samplingParameters"] == true;
-            caps.reasoning = value["reasoning"] == true;
-            caps.stream_reasoning = caps.reasoning;
+            crate::model_catalog::apply_execution_flags(caps, value);
             if !caps.reasoning {
                 route.reasoning_effort = None;
                 caps.supported_reasoning_levels.clear();
@@ -1234,16 +1227,49 @@ pub(crate) fn resolve_requested_model_selection(store: &Store, cfg: &AppliedConf
     Some((conn_id, served_model))
 }
 
-static SHARED_LLM_CLIENT_300: OnceLock<nola_llm::LlmClient> = OnceLock::new();
-
 pub(crate) fn shared_llm_client(timeout: u64) -> Result<nola_llm::LlmClient, nola_llm::LlmError> {
-    if timeout == 300 {
-        if let Some(client) = SHARED_LLM_CLIENT_300.get() { return Ok(client.clone()); }
-        let client = nola_llm::LlmClient::new(timeout)?;
-        let _ = SHARED_LLM_CLIENT_300.set(client.clone());
-        return Ok(SHARED_LLM_CLIENT_300.get().cloned().unwrap_or(client));
+    use std::collections::VecDeque;
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::Mutex;
+
+    // Cache only pristine clients. Per-call routes, credentials, fallbacks and
+    // retry settings must never be written back to these templates.
+    const CAPACITY: usize = 4;
+    static CLIENTS: OnceLock<Mutex<VecDeque<nola_llm::LlmClient>>> = OnceLock::new();
+    static ENVIRONMENT: OnceLock<(RandomState, u64)> = OnceLock::new();
+    let timeout = timeout.max(10);
+    let environment = |state: &RandomState| {
+        state.hash_one([
+            "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+            "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "NOLA_EVAL_REQUEST_AUDIT_DIR",
+        ].map(std::env::var_os))
+    };
+    let (state, original) = ENVIRONMENT.get_or_init(|| {
+        let state = RandomState::new();
+        let fingerprint = environment(&state);
+        (state, fingerprint)
+    });
+    if environment(state) != *original || std::env::var_os("NOLA_EVAL_REQUEST_AUDIT_DIR").is_some() {
+        return nola_llm::LlmClient::new(timeout);
     }
-    nola_llm::LlmClient::new(timeout)
+    let clients = CLIENTS.get_or_init(Mutex::default);
+    let take = |pool: &mut VecDeque<nola_llm::LlmClient>| {
+        let i = pool.iter().position(|client| client.request_timeout().as_secs() == timeout)?;
+        pool.remove(i)
+    };
+    let mut pool = clients.lock().unwrap_or_else(|e| e.into_inner());
+    let client = if let Some(client) = take(&mut pool) {
+        client
+    } else {
+        // TLS initialization must not hold up existing streams on other threads.
+        drop(pool);
+        let new = nola_llm::LlmClient::new(timeout)?;
+        pool = clients.lock().unwrap_or_else(|e| e.into_inner());
+        take(&mut pool).unwrap_or(new)
+    };
+    pool.push_front(client.clone());
+    pool.truncate(CAPACITY);
+    Ok(client)
 }
 
 pub fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {

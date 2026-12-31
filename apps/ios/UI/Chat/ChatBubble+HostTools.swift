@@ -1572,7 +1572,7 @@ private struct ChatArtifactVideoPreview: View {
         } else {
             throw URLError(.userAuthenticationRequired)
         }
-        _ = try await WebAgentProvider.makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pin)
+        _ = try WebAgentProvider.makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pin)
         for (idx, url) in targetURLs.enumerated() {
             do {
                 return try await WebAgentProvider.downloadHostResourceToFile(from: url, destination: cached, token: token, pinnedCertificateSHA256: pin)

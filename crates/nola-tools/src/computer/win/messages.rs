@@ -1,23 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The worker emits stable codes. The caller chooses the locale for every turn.
 pub(crate) fn message(locale: &str, code: &str) -> &'static str {
-    let lang = match locale {
-        "zh-Hans" => 1,
-        "zh-Hant" => 2,
-        "ja" => 3,
-        "ko" => 4,
-        "de" => 5,
-        "es" => 6,
-        "fr" => 7,
-        "ru" => 8,
-        "pt-BR" => 9,
-        "ar" => 10,
-        "it" => 11,
-        "hi" => 12,
-        "id" => 13,
-        _ => 0,
-    };
-    let messages:[&str;14]=match code{
+    let lang = nola_types::locale::text_column(locale);
+    let messages: [&str; nola_types::locale::LOCALE_CODES.len()] = match code {
         "desktop"=>[
             "On the Windows host, sign in, unlock the desktop and handle any system prompts locally.",
             "请在执行操作的 Windows 主机上登录并解锁桌面，在本机处理系统确认提示。",

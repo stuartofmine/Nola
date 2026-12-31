@@ -175,6 +175,7 @@ struct MacAttachment: Identifiable, Hashable {
     var extractedText = ""
     var extractionMethod = ""
     var byteCount: Int64 = 0
+    var digest: String?
     var errorMessage: String?
 
     var name: String { url.lastPathComponent }
@@ -188,7 +189,7 @@ struct MacAttachment: Identifiable, Hashable {
             name: name,
             url: url,
             extractedText: extractedText,
-            extractionMethod: extractionMethod
+            extractionMethod: extractionMethod, byteCount: byteCount, digest: digest
         )
     }
 }

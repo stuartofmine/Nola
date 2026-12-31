@@ -77,6 +77,7 @@ internal fun WorkerTaskEditor(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
+    var retryPending by remember(target) { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var issue by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -85,12 +86,14 @@ internal fun WorkerTaskEditor(
     var confirmation by remember { mutableStateOf<WorkerTask?>(null) }
 
     LaunchedEffect(target, revision) {
+        val retry = retryPending
+        retryPending = false
         loading = true
         var error = "unavailable"
         try {
             val (current, folder) = supervisorScope {
                 val projectRead = async { withTimeout(12_000) { viewModel.conversationProject(target) } }
-                val devices = withTimeout(12_000) { viewModel.verifyNodes(target) }
+                val devices = withTimeout(12_000) { viewModel.verifyNodes(target, retry = retry) }
                 error = "projectUnavailable"
                 devices to projectRead.await()
             }
@@ -173,7 +176,7 @@ internal fun WorkerTaskEditor(
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             )
             if (preview == null) IconButton(
-                onClick = { issue = null; revision++ },
+                onClick = { retryPending = true; issue = null; revision++ },
                 enabled = !busy && !loading, modifier = Modifier.testTag("worker.task.refresh"),
             ) { Icon(NolaIcons.Refresh, contentDescription = copy("refresh")) }
             TextButton(onClick = ::back, enabled = !busy, modifier = Modifier.testTag("worker.task.back")) {

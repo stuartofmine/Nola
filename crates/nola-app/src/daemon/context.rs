@@ -752,12 +752,25 @@ fn projection_response(
                 obj.insert("state".into(), json!(state));
                 obj.insert("status".into(), json!(state));
                 obj.insert("ordinal".into(), json!(ordinal));
-                obj.insert("revision".into(), json!(1));
+                obj.insert("revision".into(), json!(nola_types::STORED_MESSAGE_REVISION));
                 obj.insert("created_at_ms".into(), json!(created_at_ms));
                 obj.insert(
                     "parts".into(),
                     if strict_projection_v1 {
                         let mut parts: Vec<Value> = Vec::new();
+                        if role == "user" {
+                            for (i, file) in obj.get("attachments").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                                let Some(id) = file.str_non_empty(&["resourceId"])
+                                    .filter(|id| nola_types::is_question_resource_id(id)) else { continue };
+                                let Some(name) = file.str_non_empty(&["name", "filename"]) else { continue };
+                                parts.push(json!({
+                                    "kind": "attachment", "part_id": numbered(&msg_id, "attachment", i),
+                                    "attachment_id": id, "revision": 1, "name": name,
+                                    "mime_type": file["mimeType"],
+                                    "uri": crate::conversation_resources::preview_url(&sess.id, id)
+                                }));
+                            }
+                        }
                         // The same order and part names as the live journal, so a
                         // reply keeps its layout when it is committed.
                         let failed_only = failure.as_deref() == Some(content.as_str());

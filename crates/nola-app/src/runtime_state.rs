@@ -1074,6 +1074,7 @@ pub(crate) fn configure_with_settings(
             if !creating {
                 let key = format!("conv_settings:{id}");
                 let mut settings = read_settings(tx, &key)?;
+                let manual = nola_engine::conversation_title::manual_title(&settings, &meta);
                 let fields = settings.as_object_mut().ok_or_else(|| {
                     nola_store::StoreError::Other("invalid conversation settings".into())
                 })?;
@@ -1082,8 +1083,8 @@ pub(crate) fn configure_with_settings(
                 if source == "first_message" {
                     let origin = fields.str_any(&["titleSource"]);
                     if title.is_none() {
-                        let eligible = origin == Some("automatic")
-                            || (matches!(origin, None | Some("first_message")) && session.title.trim().is_empty());
+                        let eligible = !manual && (origin == Some("automatic")
+                            || (matches!(origin, None | Some("first_message")) && session.title.trim().is_empty()));
                         let first = if eligible { tx.first_user_value(id, first_title)? } else { None };
                         let Some((text, message_id)) = first else {
                             result = Some((session, current));
@@ -1091,10 +1092,12 @@ pub(crate) fn configure_with_settings(
                         };
                         title = Some(text);
                         owner = Some(message_id);
-                    } else if matches!(origin, Some("user" | "manual")) {
+                    } else if manual {
                         return Err(abort("conflict", "cannot overwrite manual conversation title with first_message".into()));
                     }
                 }
+                // Directory-only projections read meta, native settings also carry the source.
+                meta["titleSource"] = json!(source);
                 fields.insert("titleSource".into(), json!(source));
                 if let Some(owner) = owner {
                     fields.insert("titleOwnerMessageId".into(), json!(owner));

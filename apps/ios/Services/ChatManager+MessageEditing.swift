@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
-import UniformTypeIdentifiers
 
 extension ChatManager {
     /// Rewind the existing owner; the regular execution path rebuilds current authority.
@@ -15,16 +14,17 @@ extension ChatManager {
             NotificationCenter.default.post(name: .nolaConversationRewound, object: owner)
             return owner
         }
+        let preserved = try await preservedAttachmentsForEditedMessage(
+            conversationID: input.conversation_id,
+            messageID: input.message_id,
+            runtime: runtime
+        )
+        try Task.checkCancellation()
         guard execution.canBeginNewMessage, editedResendJobs[owner] == nil else { throw DeviceAgentCoordinatorError.alreadyRunning }
         // Check the same execution owner that will send, before Core notes the edit.
         guard let model = execution.getCurrentModel() else { throw ChatManagerError.noModelSelected }
         try expectedModel?.requireSameChatTarget(model)
         try execution.validateEditedResend(model: model, owner: owner)
-        let preserved = preservedAttachmentsForEditedMessage(
-            conversationID: input.conversation_id,
-            messageID: input.message_id,
-            runtime: runtime
-        )
         let encoded = try JSONDecoder().decode(AgentCoreJSONValue.self, from: JSONEncoder().encode(input))
         let result = try runtime.executeAgentCommand(.object(["type": .string("prepare_in_place_resend"), "input": encoded]))
         let prepared = try JSONDecoder().decode(ApplePreparedInPlaceResend.self, from: JSONEncoder().encode(result))
@@ -88,37 +88,84 @@ extension ChatManager {
         _ = try IOSPreparedRunModel.prepare(model: model, parameters: parameters, using: runtime)
     }
 
+    func conversationResource(_ part: AppleConversationResource.Part, conversationID: String,
+                              runtime: IOSApplicationRuntime) async throws -> AppleConversationResource {
+        let source = try runtime.conversationSourceOwner(conversationID: conversationID)
+        let endpoint: AppleRemoteHostEndpoint?
+        switch source {
+        case .local: endpoint = nil
+        case .remote(let host, _):
+            guard let id = UUID(uuidString: conversationID), let provider = try uiProvider(conversationID: id) else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            endpoint = try provider.conversationResourceEndpoint(hostID: host)
+        case .unavailable: throw IOSApplicationRuntimeError.invalidResponse
+        }
+        let file = try await AppleConversationResource.resolve(part, conversationID: conversationID, databaseURL: runtime.databaseURL,
+            source: source, endpoint: endpoint) { query in try await runtime.executeQueryAsync(query) }
+        try Task.checkCancellation()
+        guard try runtime.conversationSourceOwner(conversationID: conversationID) == source else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        return file
+    }
+
+    @concurrent private static func restoredAttachment(_ file: AppleConversationResource,
+                                                       part: AppleConversationResource.Part) async throws -> ModelInput.Attachment {
+        let data = try file.contents()
+        let mime = try part.mimeType ?? AppleValidatedAttachmentFile.inspect(file.url).mimeType
+        // The indexed bytes have already gone through import. Re-encoding an image
+        // here would change its digest on every edit.
+        let text = mime.hasPrefix("image/") ? nil : AppleDocumentExtraction.parse(data, name: part.name, mime: mime)?.text ?? ""
+        return .init(name: part.name, mimeType: mime, base64Data: data.base64EncodedString(), text: text)
+    }
+
     func preservedAttachmentsForEditedMessage(
         conversationID: String,
         messageID: String,
         runtime: IOSApplicationRuntime
-    ) -> (attachments: [ModelInput.Attachment], metadata: [String: String]?) {
-        guard let conversation = try? runtime.loadConversation(id: conversationID),
-              let original = conversation.messages.first(where: { $0.id == messageID }) else {
-            return ([], nil)
+    ) async throws -> (attachments: [ModelInput.Attachment], metadata: [String: String]?) {
+        // load_conversation may contain just the text row. Resource ownership is
+        // carried by the canonical projection, even after a cold start.
+        let projection = try await runtime.loadConversationProjectionV1Async(id: conversationID)
+        guard IOSCommittedAssistantProjection.sameConversation(projection.conversationID, conversationID),
+              let row = projection.messages.first(where: { $0.messageID == messageID }), row.role == .user else {
+            throw IOSApplicationRuntimeError.invalidResponse
         }
+        let parts = row.parts.compactMap { part -> AppleConversationResource.Part? in
+            guard case .attachment(let value) = part, AppleConversationResource.isOriginal(value) else { return nil }
+            return value
+        }
+        if !parts.isEmpty {
+            var attachments: [ModelInput.Attachment] = []
+            var items: [ChatAttachmentMessagePayload.Item] = []
+            for part in parts {
+                let file = try await conversationResource(part, conversationID: conversationID, runtime: runtime)
+                attachments.append(try await Self.restoredAttachment(file, part: part))
+                items.append(.init(name: part.name, url: file.url.absoluteString, sizeBytes: file.size))
+            }
+            let payload = try AppleJSONCodec.encoder.encode(ChatAttachmentMessagePayload(version: 1, items: items))
+            return (attachments, [ChatAttachmentMessagePayload.metadataKey: String(decoding: payload, as: UTF8.self),
+                                  "attachmentCount": String(attachments.count)])
+        }
+        // A legacy import may only reopen this app's cache on a local conversation.
+        guard try runtime.conversationSourceOwner(conversationID: conversationID) == .local,
+              let conversation = try await runtime.loadConversationAsync(id: conversationID),
+              let original = conversation.messages.first(where: { $0.id == messageID }) else { return ([], nil) }
 
         var preservedMeta: [String: String] = [:]
-        var attachments: [ModelInput.Attachment] = []
-        var seenURIs = Set<String>()
+        var cached: [(name: String, url: URL, digest: String)] = []
+        var seen = Set<String>()
 
-        func loadAttachment(name: String, uriString: String, explicitMimeType: String?) -> ModelInput.Attachment? {
-            guard !seenURIs.contains(uriString),
-                  let url = URL(string: uriString),
-                  url.isFileURL,
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  let data = try? Data(contentsOf: url) else {
-                return nil
-            }
-            seenURIs.insert(uriString)
-            let mimeType = explicitMimeType
-                ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                ?? "application/octet-stream"
-            return ModelInput.Attachment(
-                name: name,
-                mimeType: mimeType,
-                base64Data: data.base64EncodedString()
-            )
+        // Only resolve app-owned imports. A Host projection cannot grant
+        // access to an arbitrary file URL on the phone.
+        func preserve(name: String, uri: String) {
+            guard let url = URL(string: uri), url.isFileURL else { return }
+            let digest = url.deletingLastPathComponent().lastPathComponent
+            guard digest.count == 64, digest.allSatisfy(\.isHexDigit),
+                  let owned = ChatAttachmentStorage.existingURL(digest: digest, filename: name),
+                  seen.insert(owned.path).inserted else { return }
+            cached.append((name, owned, digest))
         }
 
         if let textPart = original.parts.first(where: { $0.kind == "text" }) ?? original.parts.first,
@@ -131,23 +178,31 @@ extension ChatManager {
                 preservedMeta["attachmentCount"] = count
             }
             for item in ChatAttachmentMessagePayload.decode(from: meta) {
-                guard let urlString = item.url,
-                      let attachment = loadAttachment(name: item.name, uriString: urlString, explicitMimeType: nil) else {
-                    continue
-                }
-                attachments.append(attachment)
+                if let uri = item.url { preserve(name: item.name, uri: uri) }
             }
         }
 
         for part in original.parts where part.kind == "attachment" {
             guard let contentJSON = part.contentJSON,
-                  let decoded = try? JSONDecoder().decode(IOSConversationProjectionV1.AttachmentPart.self, from: Data(contentJSON.utf8)),
-                  let attachment = loadAttachment(name: decoded.name, uriString: decoded.uri, explicitMimeType: decoded.mimeType) else {
-                continue
-            }
-            attachments.append(attachment)
+                  let decoded = try? JSONDecoder().decode(IOSConversationProjectionV1.AttachmentPart.self, from: Data(contentJSON.utf8)) else { continue }
+            preserve(name: decoded.name, uri: decoded.uri)
         }
 
+        let attachments = try await Task.detached(priority: .userInitiated) { [cached] in
+            try cached.map { item -> ModelInput.Attachment in
+                let file = try AppleValidatedAttachmentFile.inspect(item.url)
+                let data = try ChatAttachmentStorage.cachedFile(item.url, size: file.byteCount, digest: item.digest)
+                if file.isImage {
+                    let image = try ChatAttachmentPipeline.normalizedImagePayload(data: data, contentType: file.contentType)
+                    return .init(name: item.name, mimeType: image.mimeType, base64Data: image.data.base64EncodedString())
+                }
+                let parsed = AppleDocumentExtraction.parse(data, name: item.name, mime: file.mimeType)
+                let text = parsed?.text ?? ""
+                let document = AppleAttachmentDocument(format: parsed?.format, filename: item.name)
+                return .init(name: item.name, mimeType: document?.mimeType ?? file.mimeType,
+                             base64Data: try document?.original(data, text: text) ?? "", text: text)
+            }
+        }.value
         return (attachments, preservedMeta.isEmpty ? nil : preservedMeta)
     }
 }

@@ -1120,7 +1120,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let feed = try installQueryFixture(runtime: runtime, owner: owner)
         let fetcher = URLFetcherService(logger: Logger(), applicationRuntime: runtime)
         manager.urlFetcher = fetcher
-        let tools = IOSDataSourceTools(fetcher: fetcher, disclosesToCloud: true)
+        let tools = IOSDataSourceTools(fetcher: fetcher, model: cfg.model_id)
         XCTAssertTrue(try tools.schemas(owner: other.uuidString, runtime: runtime).isEmpty)
         let active = try await prepare(owner)
         XCTAssertFalse(active.contains { $0.contextSourceID != nil })
@@ -1352,12 +1352,25 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             _ = try await pins.conversationPins([owner])
             XCTFail("Directory pins bypassed backoff")
         } catch { XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost) }
-        do {
-            _ = try await provider.hostAgentSettings()
-            XCTFail("Settings bypassed the refusal on the same origin")
-        } catch { XCTAssertFalse(error is CancellationError) }
-
-        _ = try await provider.hostAgentSettings(retry: true)
+        for modelsOnly in [false, true] {
+            do {
+                if modelsOnly {
+                    _ = try await WebAgentProvider.fetchHostAgentSettings(baseURL: base, token: cfg.token, modelsOnly: true)
+                } else {
+                    _ = try await provider.hostAgentSettings()
+                }
+                XCTFail("A background settings read bypassed the refusal on the same origin")
+            } catch NolaError.llm(.network(let cause)) {
+                XCTAssertEqual((cause as NSError).code, URLError.cannotConnectToHost.rawValue)
+            }
+        }
+        let settings = try await WebAgentProvider.fetchHostAgentSettings(
+            baseURL: base, token: cfg.token, modelsOnly: true, retry: true
+        )
+        let identity = try XCTUnwrap(settings.host_identity?.id)
+        XCTAssertFalse(identity.isEmpty)
+        let live = try await provider.hostAgentSettings(retry: true)
+        XCTAssertEqual(live.host_identity?.id, identity)
         let recovered = await WebAgentProvider.probeHostLatency(baseURL: base, token: cfg.token)
         XCTAssertTrue(recovered.isReachable)
         let denied = await WebAgentProvider.probeHostLatency(baseURL: base, token: UUID().uuidString)
@@ -2471,14 +2484,10 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertTrue(sawTurn2Completed, "Turn 2 must complete cleanly after approval")
         XCTAssertTrue(turn2Text.contains("TOOL_APPROVAL_FLOW_VERIFIED"), "Turn 2 must complete tool execution, got: \(turn2Text)")
 
-        // 6. Verify real `IOSCoreAgentTurnRunner.buildMediaPayloads` preserves the transcoded JPEG
-        let coreMedia = IOSCoreAgentTurnRunner.buildMediaPayloads(
-            attachments: [ModelInput.Attachment(name: "iphone_photo.jpg", mimeType: normalized.mimeType, base64Data: jpegB64)],
-            userContentJSON: nil
-        )
-        XCTAssertEqual(coreMedia.count, 1)
-        XCTAssertEqual(coreMedia.first?["mime_type"] as? String, "image/jpeg")
-        XCTAssertEqual(coreMedia.first?["bytes_base64"] as? String, jpegB64)
+        // 6. The ordered Core upload must preserve the transcoded JPEG.
+        let photo = ModelInput.Attachment(name: "iphone_photo.jpg", mimeType: normalized.mimeType, base64Data: jpegB64)
+        XCTAssertEqual(photo.corePayload["mimeType"], "image/jpeg")
+        XCTAssertEqual(photo.corePayload["dataBase64"], jpegB64)
 
         // 7. Turn 3: Real mid-stream cancellation preserves partial text and unblocks Host cleanly
         let turn3Req = try buildEncryptedMobileRequest(
@@ -3116,7 +3125,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
 
         // Immediately simulate 30 post-stream scroll frames and verify 120Hz (< 8.33ms, target p95 < 4.0ms) layout budget!
         let scrollView = try XCTUnwrap(window.subviews.first.flatMap { root -> UIScrollView? in
-            func findScroll(_ v: UIView) -> UIScrollView? {
+            @MainActor func findScroll(_ v: UIView) -> UIScrollView? {
                 if let sv = v as? UIScrollView, !(sv is UITextView) { return sv }
                 for s in v.subviews { if let found = findScroll(s) { return found } }
                 return nil

@@ -17,7 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -71,6 +71,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.local.CorePresentationPolicy
 import com.nola.data.local.OnCoreChange
+import com.nola.data.local.ApiModelCatalog
+import com.nola.data.local.parseModelNames
 import com.nola.ui.screen.failureMessageWithDetail
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.remote.dto.HostModelProfileDto
@@ -86,7 +88,7 @@ import com.nola.llm.local.DeviceModelCatalogEntry
 import com.nola.llm.local.DeviceModelFit
 import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.local.LocalModelDownloadSource
-import com.nola.llm.provider.discoverRemoteModelIdsViaCore
+import com.nola.llm.provider.discoverRemoteModelsViaCore
 import com.nola.ui.components.*
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
@@ -288,8 +290,8 @@ fun ModelsScreen(
             loadPresets = viewModel::providerPresets,
             currentEndpoint = editing.endpoint, currentApiKey = editing.apiKey, currentModel = editing.model,
             currentWireProtocol = editing.wireProtocol, saving = state.savingEndpoint || state.activatingModelId != null,
-            error = state.endpointSaveError,
-            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { viewModel.dismissEditApiModel() } },
+            error = state.endpointSaveError, onClearError = viewModel::clearEndpointSaveError,
+            onSave = { form -> viewModel.saveApiEndpoint(form) { viewModel.dismissEditApiModel() } },
             onDismiss = { if (!state.savingEndpoint) viewModel.dismissEditApiModel() },
         )
     }
@@ -352,7 +354,7 @@ fun ModelsScreen(
                         NolaIconButton(
                             label = refreshLabel, enabled = !state.isLoading,
                             onClick = {
-                                viewModel.loadModels()
+                                viewModel.loadModels(retry = true)
                                 if (sourceTab == ConnectionSection.Providers) viewModel.loadProviderInformation()
                             },
                             modifier = Modifier.size(48.dp).testTag("models.refresh").semantics {
@@ -443,7 +445,8 @@ fun ModelsScreen(
                                             initialWireProtocol = ModelWireProtocol.ChatCompletions,
                                             saving = state.savingEndpoint || state.activatingModelId != null,
                                             error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
-                                            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
+                                            onClearError = viewModel::clearEndpointSaveError,
+                                            onSave = { form -> viewModel.saveApiEndpoint(form) { showAddApiForm = false } },
                                         )
                                     }
                                 }
@@ -780,7 +783,15 @@ private fun ModelExecutionCapabilitiesSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = requestDismiss, enabled = !saving) { Text(stringResource(R.string.common_cancel)) }
                 NolaActionButton(
-                    onClick = { onSave(initial.copy(toolCalls = toolCalls, imageInput = imageInput, imageGeneration = imageGeneration, videoGeneration = videoGeneration, reasoning = reasoning, samplingParameters = samplingParameters, chatOutputTokenField = outputField)) },
+                    onClick = {
+                        onSave(initial.copy(
+                            toolCalls = toolCalls, imageInput = imageInput,
+                            imageGeneration = imageGeneration, videoGeneration = videoGeneration,
+                            reasoning = reasoning, samplingParameters = samplingParameters,
+                            samplingRequiresNoReasoning = initial.samplingRequiresNoReasoning && reasoning && samplingParameters,
+                            chatOutputTokenField = outputField,
+                        ))
+                    },
                     enabled = (dirty || !model.executionCapabilitiesDeclared) && !saving, modifier = Modifier.heightIn(min = 44.dp),
                 ) { Text(stringResource(R.string.common_save)) }
             }
@@ -967,8 +978,8 @@ internal fun ModelInferenceTestSheet(
 private fun EndpointConfigSheet(
     loadPresets: suspend () -> List<ModelProviderPreset>,
     currentEndpoint: String, currentApiKey: String, currentModel: String, currentWireProtocol: ModelWireProtocol,
-    onSave: (String, String, String, ModelWireProtocol) -> Unit, onDismiss: () -> Unit,
-    saving: Boolean = false, error: String? = null,
+    onSave: (EndpointConfigDraft) -> Unit, onDismiss: () -> Unit,
+    saving: Boolean = false, error: String? = null, onClearError: () -> Unit,
 ) {
     var editorDirty by remember { mutableStateOf(false) }
     GuardedEditorSheet(busy = saving, dirty = editorDirty, onDismiss = onDismiss) { requestDismiss ->
@@ -987,7 +998,7 @@ private fun EndpointConfigSheet(
             // into the scrolling content or behind the navigation bar.
             EndpointConfigFields(
                 currentEndpoint, currentApiKey, currentModel, currentWireProtocol, saving, error, onSave, loadPresets,
-                onDirtyChange = { editorDirty = it },
+                onDirtyChange = { editorDirty = it }, onClearError = onClearError,
                 fieldsModifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             )
         }
@@ -999,6 +1010,7 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
     var key by mutableStateOf(key)
     var model by mutableStateOf(model)
         private set
+    var catalog by mutableStateOf<ApiModelCatalog?>(null)
     private var modelFromList = false
     var protocol by mutableStateOf(protocol)
     val hasChanges: Boolean
@@ -1014,6 +1026,7 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
     }
 
     fun reset() {
+        catalog = null
         key = ""
         endpoint = ""
         setModelID("")
@@ -1111,19 +1124,19 @@ internal fun isDirectGgufUrlQuery(query: String): Boolean {
     return (q.startsWith("https://", ignoreCase = true) || q.startsWith("http://", ignoreCase = true)) && q.contains(".gguf", ignoreCase = true)
 }
 
-private fun discoverRemoteModels(endpoint: String, apiKey: String, protocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions, invalidEndpointMessage: String): List<String> {
+private fun discoverRemoteModels(endpoint: String, apiKey: String, protocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions, invalidEndpointMessage: String): ApiModelCatalog {
     val base = endpoint.trim().trimEnd('/')
     require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
-    return discoverRemoteModelIdsViaCore(base, apiKey, protocol)
+    return discoverRemoteModelsViaCore(base, apiKey, protocol)
 }
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun EndpointConfigFields(
     initialEndpoint: String, initialApiKey: String, initialModel: String, initialWireProtocol: ModelWireProtocol,
-    saving: Boolean, error: String?, onSave: (String, String, String, ModelWireProtocol) -> Unit,
+    saving: Boolean, error: String?, onSave: (EndpointConfigDraft) -> Unit,
     loadPresets: suspend () -> List<ModelProviderPreset>,
-    onDirtyChange: (Boolean) -> Unit = {},
+    onClearError: () -> Unit, onDirtyChange: (Boolean) -> Unit = {},
     draft: EndpointConfigDraft = remember { EndpointConfigDraft(initialEndpoint, initialApiKey, initialModel, initialWireProtocol) },
     fieldsModifier: Modifier = Modifier,
 ) {
@@ -1134,11 +1147,22 @@ private fun EndpointConfigFields(
     var showAdvanced by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var discovering by remember { mutableStateOf(false) }
-    var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    val discoveredModels = remember(draft.catalog) { draft.catalog?.models?.keys?.toList().orEmpty() }
+    val selectedIds = remember(draft.model) { parseModelNames(draft.model) }
+    var choicesExpanded by remember(draft.endpoint, draft.protocol) { mutableStateOf(selectedIds.isEmpty()) }
+    var addingModels by remember(draft.endpoint, draft.protocol) { mutableStateOf(false) }
+    val multiple = addingModels || (choicesExpanded && selectedIds.size > 1)
     var discoveryError by remember { mutableStateOf<String?>(null) }
     var discoveryJob by remember { mutableStateOf<Job?>(null) }
     val endpointInvalid = draft.endpoint.isNotBlank() && !RemoteModelEndpointURL.isValid(draft.endpoint)
-    fun invalidateDiscovery() { discoveryJob?.cancel(); discoveryJob = null; discovering = false; discoveredModels = emptyList(); discoveryError = null }
+    fun invalidateDiscovery() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        discovering = false
+        draft.catalog = null
+        discoveryError = null
+        addingModels = false
+    }
     fun changeEndpoint(value: String) {
         if (value == draft.endpoint) return
         invalidateDiscovery()
@@ -1170,7 +1194,10 @@ private fun EndpointConfigFields(
         presets.firstOrNull { it.endpoint.isNotEmpty() && address == it.endpoint.trimEnd('/') && draft.protocol == it.protocol }
     }
     val needsKey = selectedPreset?.requiresKey == true && draft.key.isBlank()
+    var observingDraft by remember(draft) { mutableStateOf(false) }
     LaunchedEffect(draft.endpoint, draft.key, draft.model, draft.protocol) {
+        if (observingDraft && error != null) onClearError()
+        observingDraft = true
         onDirtyChange(draft.endpoint != initialEndpoint || draft.key != initialApiKey || draft.model != initialModel || draft.protocol != initialWireProtocol)
     }
     @Composable
@@ -1304,8 +1331,13 @@ private fun EndpointConfigFields(
                         try {
                             val found = withContext(Dispatchers.IO) { discoverRemoteModels(targetEndpoint, targetKey, targetProtocol, invalidEndpointMsg) }
                             if (!current()) return@launch
-                            discoveredModels = found.distinct()
-                            if (found.isEmpty()) discoveryError = discoverEmptyMsg else keyCleared = false
+                            if (found.models.isEmpty()) {
+                                discoveryError = discoverEmptyMsg
+                            } else {
+                                draft.catalog = found
+                                keyCleared = false
+                                choicesExpanded = true
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
@@ -1322,20 +1354,41 @@ private fun EndpointConfigFields(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(if (discoveredModels.isEmpty()) R.string.models_discover else R.string.models_chatgpt_refresh))
             }
-            if (discovering) TextButton(onClick = ::invalidateDiscovery) { Text(stringResource(R.string.common_cancel)) }
+            if (discovering) {
+                TextButton(onClick = { discoveryJob?.cancel() }) { Text(stringResource(R.string.common_cancel)) }
+            } else if (addingModels || (discoveredModels.isNotEmpty() && selectedIds.isNotEmpty())) {
+                TextButton(
+                    enabled = !saving,
+                    onClick = {
+                        addingModels = !multiple
+                        choicesExpanded = addingModels
+                    },
+                ) { Text(stringResource(if (multiple) R.string.common_done else R.string.chat_add_model_cta)) }
+            }
         }
         discoveryError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         val modelChoices = discoveredModels.ifEmpty { selectedPreset?.suggestedModels.orEmpty() }
         if (modelChoices.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    stringResource(if (discoveredModels.isEmpty()) R.string.models_suggested_choices else R.string.models_discovered_choose),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(modelChoices, key = { it }) { id ->
-                        NolaChoiceFilterChip(selected = draft.model.trim() == id, enabled = !saving, onClick = { draft.setModelID(id, fromList = true) }, label = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            NolaDisclosureBar(
+                title = stringResource(if (discoveredModels.isEmpty()) R.string.models_suggested_choices else R.string.models_discovered_choose),
+                expanded = choicesExpanded, onToggle = {
+                    choicesExpanded = !choicesExpanded
+                    if (!choicesExpanded) addingModels = false
+                },
+                enabled = !saving && !discovering, modifier = Modifier.testTag("model.setup.choices"),
+            )
+            if (choicesExpanded) {
+                ApiModelChoices(modelChoices, selectedIds, multiple, enabled = !saving && !discovering) { id ->
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    if (multiple) {
+                        // Keep the first selection as the default when adding more models.
+                        val next = if (id in selectedIds) selectedIds - id else selectedIds + id
+                        draft.setModelID(next.joinToString(", "), fromList = true)
+                        addingModels = true
+                    } else {
+                        draft.setModelID(id, fromList = true)
+                        choicesExpanded = false
                     }
                 }
             }
@@ -1367,12 +1420,55 @@ private fun EndpointConfigFields(
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     NolaActionButton(
-        onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(draft.endpoint.trim(), draft.key, draft.model.trim(), draft.protocol) },
-        enabled = !saving && !needsKey && RemoteModelEndpointURL.isValid(draft.endpoint) && draft.model.isNotBlank(),
+        onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(draft) },
+        enabled = !saving && !discovering && !needsKey && RemoteModelEndpointURL.isValid(draft.endpoint) && draft.model.isNotBlank(),
         modifier = Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag("model.setup.save"),
     ) {
         if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
         else Text(stringResource(R.string.models_save_and_use))
+    }
+}
+
+@Composable
+private fun ApiModelChoices(
+    models: List<String>, selected: List<String>, multiple: Boolean, enabled: Boolean, onChoose: (String) -> Unit,
+) {
+    var search by remember(models) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    if (models.size > 5) {
+        NolaListSearch(
+            value = search, placeholder = stringResource(R.string.common_search),
+            onValueChange = { search = it }, onSearch = { focus.clearFocus() }, onClear = { search = "" },
+            modifier = Modifier.testTag("model.setup.search"),
+        )
+    }
+    // Pin the current selection on opening, without moving rows under a multi-select tap.
+    val ordered = remember(models) { selected.filter { it in models } + models.filterNot { it in selected } }
+    val query = search.trim()
+    val matches = remember(ordered, query) {
+        if (query.isEmpty()) ordered else ordered.filter { it.contains(query, ignoreCase = true) }
+    }
+    if (matches.isEmpty()) {
+        Text(stringResource(R.string.chat_no_search_results), style = MaterialTheme.typography.bodyMedium)
+    } else key(query, models) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+            items(matches, key = { it }) { id ->
+                val checked = id in selected
+                if (multiple) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
+                            .toggleable(checked, enabled, Role.Checkbox) { onChoose(id) }
+                            .heightIn(min = 48.dp).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked, null, enabled = enabled, colors = nolaCheckboxColors())
+                        Text(id, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else {
+                    NolaRadioOption(id, checked, enabled) { onChoose(id) }
+                }
+            }
+        }
     }
 }
 
@@ -1394,6 +1490,10 @@ internal fun HostPairingSheet(
         },
         onCancelConnection = viewModel::cancelWebHostConnection, onVerified = onVerified, onDismiss = onDismiss,
         selectAsDefault = selectAsDefault,
+        lanDiscoverySearching = state.lanDiscoverySearching,
+        discoveredLanHosts = state.discoveredLanHosts,
+        onToggleLanDiscovery = viewModel::toggleLanDiscovery,
+        onStopLanDiscovery = viewModel::stopLanDiscovery,
     )
 }
 
@@ -1403,6 +1503,10 @@ fun WebHostConfigSheet(
     onSave: (String, String, String, String?, () -> Unit, (Boolean, String) -> Unit) -> Unit, onDismiss: () -> Unit,
     onCancelConnection: () -> Unit = {}, onVerified: (String) -> Unit = { onDismiss() }, initialImportedHostId: String? = null,
     selectAsDefault: Boolean = true,
+    lanDiscoverySearching: Boolean = false,
+    discoveredLanHosts: List<com.nola.data.remote.DiscoveredLanHost> = emptyList(),
+    onToggleLanDiscovery: (() -> Unit)? = null,
+    onStopLanDiscovery: (() -> Unit)? = null,
 ) {
     // A pasted URL can be a complete relay invitation. Keep credentials out of saved instance state.
     var url by remember { mutableStateOf(currentUrl) }
@@ -1424,8 +1528,8 @@ fun WebHostConfigSheet(
     val dirty = url != currentUrl || token.isNotBlank() || certificateSha256 != currentCertificateSha256
     val canUseSavedToken = currentToken.isNotBlank() && sameWebHostDestination(currentUrl, url)
     val hasExistingConnection = currentUrl.isNotBlank() && currentToken.isNotBlank()
-    var manualEntry by rememberSaveable { mutableStateOf(currentUrl.isNotBlank() || currentCertificateSha256.isNotBlank()) }
-    val showManual = !isRelayLink && (hasExistingConnection || manualEntry)
+    val showManual = !isRelayLink
+    val mobileStrings = rememberConnectionStrings("share.mobile")
 
     GuardedEditorSheet(busy = isConnecting, dirty = dirty, onDismiss = onDismiss) { requestDismiss ->
         val focus = LocalFocusManager.current
@@ -1447,7 +1551,6 @@ fun WebHostConfigSheet(
                     inlineError = context.getString(R.string.models_web_host_invalid_setup)
                     return
                 }
-                manualEntry = true
                 importedSetupOrigin = setup.origin
                 importedSetupHostId = setup.hostId
                 url = setup.origin
@@ -1466,6 +1569,7 @@ fun WebHostConfigSheet(
 
         DisposableEffect(Unit) {
             onDispose {
+                onStopLanDiscovery?.invoke()
                 if (isConnecting) {
                     connectionGeneration++
                     if (!saving) onCancelConnection()
@@ -1502,50 +1606,6 @@ fun WebHostConfigSheet(
             ) {
                 Text(stringResource(if (selectAsDefault) R.string.models_host_direction else R.string.handoff_directory_hint),
                     style = MaterialTheme.typography.bodyMedium)
-                if (!isRelayLink) {
-                    // Manual entry has its own LAN instructions. Keep just the
-                    // active method's guidance above the scrollable form.
-                    if (!showManual) {
-                        Text(stringResource(R.string.models_web_host_setup_start), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    HostQrActions(
-                        enabled = editing,
-                        onReading = { readingPhoto = it },
-                        onCode = { importPairing(it, allowSetup = false) },
-                        onError = { inlineError = context.getString(it) },
-                    )
-                    if (readingPhoto) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    TextButton(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag("models.host.paste"),
-                        enabled = editing,
-                        onClick = {
-                            val text = runCatching { clipboard.getText()?.text }.getOrNull()
-                            importPairing(text.orEmpty(), allowSetup = true)
-                        },
-                    ) {
-                        Icon(NolaIcons.Clipboard, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.models_web_host_paste_setup), textAlign = TextAlign.Center)
-                    }
-                    if (!hasExistingConnection) {
-                        NolaDisclosureBar(
-                            stringResource(R.string.models_web_host_setup_title),
-                            expanded = manualEntry,
-                            modifier = Modifier.testTag("models.host.manual"),
-                            enabled = editing,
-                            onToggle = {
-                                focus.clearFocus()
-                                keyboard?.hide()
-                                showToken = false
-                                manualEntry = !manualEntry
-                                inlineError = null
-                            },
-                        )
-                        if (manualEntry) {
-                            Text(stringResource(R.string.models_web_host_setup_lan), style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
                 var showAdvancedTls by rememberSaveable { mutableStateOf(certificateSha256.isNotBlank()) }
                 val preview = invitation
                 if (preview != null) {
@@ -1568,61 +1628,128 @@ fun WebHostConfigSheet(
                             inlineError = null
                         },
                     ) { Text(stringResource(R.string.models_web_host_clear_link)) }
-                } else if (showManual) {
-                    NolaTextField(
-                        value = url, enabled = editing, singleLine = true,
-                        onValueChange = {
-                            if ('#' in it || it.trimStart().startsWith("{") || it.startsWith("nola-worker-relay:", true)) {
-                                importPairing(it, allowSetup = true)
-                            } else {
-                                if (!sameWebHostDestination(url, it)) {
-                                    token = ""; certificateSha256 = ""; importedSetupOrigin = null; importedSetupHostId = null
-                                }
-                                url = it
-                                inlineError = null
+                } else {
+                    // Peer Card 1: Cross-network Encrypted Relay (QR / Photo / Paste link)
+                    ConnectionGroup(Modifier.testTag("models.host.sheet.peer.relay")) {
+                        Column(Modifier.fillMaxWidth().padding(NolaSpacing.lg), verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
+                            PeerConnectionCardHeader(
+                                icon = NolaIcons.Shield,
+                                title = mobileStrings("relayTitle"),
+                                badge = mobileStrings("relayBadge"),
+                                description = mobileStrings("relayDesc"),
+                                accentColor = MaterialTheme.colorScheme.primary,
+                            )
+                            HostQrActions(
+                                enabled = editing,
+                                onReading = { readingPhoto = it },
+                                onCode = { importPairing(it, allowSetup = false) },
+                                onError = { inlineError = context.getString(it) },
+                            )
+                            if (readingPhoto) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag("models.host.paste"),
+                                enabled = editing,
+                                onClick = {
+                                    val text = runCatching { clipboard.getText()?.text }.getOrNull()
+                                    importPairing(text.orEmpty(), allowSetup = true)
+                                },
+                            ) {
+                                Icon(NolaIcons.Clipboard, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.models_web_host_paste_setup), textAlign = TextAlign.Center)
                             }
-                        },
-                        label = { Text(stringResource(R.string.models_host_url)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(onNext = { tokenFocus.requestFocus() }),
-                        modifier = Modifier.fillMaxWidth().testTag("models.host.url"),
-                    )
-                    NolaTextField(
-                        value = token, enabled = editing, singleLine = true,
-                        onValueChange = {
-                            if ('#' in it && "psk=" in it) importPairing(it, allowSetup = false)
-                            else { token = it; inlineError = null }
-                        }, label = { Text(stringResource(R.string.models_access_token)) },
-                        supportingText = if (token.isBlank() && (canUseSavedToken || url.isNotBlank())) ({
-                            Text(stringResource(if (canUseSavedToken) R.string.models_host_token_keep else R.string.models_host_token_new))
-                        }) else null,
-                        trailingIcon = { SecretVisibilityToggle(showToken, editing) { showToken = !showToken } },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = if (showCertificate && showAdvancedTls) ImeAction.Next else ImeAction.Done),
-                        keyboardActions = KeyboardActions(onNext = { pinFocus.requestFocus() }, onDone = { submit() }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(tokenFocus).testTag("models.host.token"),
-                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                    )
-                }
-                if (showManual && showCertificate) {
-                    NolaDisclosureBar(stringResource(R.string.models_advanced_tls), expanded = showAdvancedTls,
-                        onToggle = { showAdvancedTls = !showAdvancedTls }, modifier = Modifier.testTag("models.host.advancedTls"), enabled = editing)
-                    AnimatedVisibility(visible = showAdvancedTls, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                        NolaTextField(
-                            value = certificateSha256, enabled = editing, singleLine = true,
-                            onValueChange = {
-                                if ('#' in it || it.trimStart().startsWith("{")) {
-                                    importPairing(it, allowSetup = true)
-                                    return@NolaTextField
+                        }
+                    }
+
+                    // Peer Card 2: Same-Wi-Fi Direct LAN (Expanded by default — Bonjour/NSD discovery + direct fields)
+                    ConnectionGroup(Modifier.testTag("models.host.sheet.peer.lan")) {
+                        Column(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.lg, top = NolaSpacing.lg, bottom = NolaSpacing.xs)) {
+                            PeerConnectionCardHeader(
+                                icon = NolaIcons.Wifi,
+                                title = mobileStrings("lanPeerTitle"),
+                                badge = mobileStrings("lanPeerBadge"),
+                                description = mobileStrings("lanPeerDesc"),
+                                accentColor = NolaColors.success,
+                            )
+                        }
+                        if (onToggleLanDiscovery != null) {
+                            LanDiscoveryRows(
+                                searching = lanDiscoverySearching,
+                                discoveredHosts = discoveredLanHosts,
+                                onToggleScan = onToggleLanDiscovery,
+                                onPairDiscovered = { host ->
+                                    onStopLanDiscovery?.invoke()
+                                    url = host.origin
+                                    importedSetupOrigin = host.origin
+                                    importedSetupHostId = host.hostId
+                                    token = ""
+                                    certificateSha256 = ""
+                                    inlineError = null
+                                    tokenFocus.requestFocus()
+                                },
+                                enabled = editing,
+                            )
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.lg, top = NolaSpacing.sm, bottom = NolaSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                        ) {
+                            NolaTextField(
+                                value = url, enabled = editing, singleLine = true,
+                                onValueChange = {
+                                    if ('#' in it || it.trimStart().startsWith("{") || it.startsWith("nola-worker-relay:", true)) {
+                                        importPairing(it, allowSetup = true)
+                                    } else {
+                                        if (!sameWebHostDestination(url, it)) {
+                                            token = ""; certificateSha256 = ""; importedSetupOrigin = null; importedSetupHostId = null
+                                        }
+                                        url = it
+                                        inlineError = null
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.models_host_url)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { tokenFocus.requestFocus() }),
+                                modifier = Modifier.fillMaxWidth().testTag("models.host.url"),
+                            )
+                            NolaTextField(
+                                value = token, enabled = editing, singleLine = true,
+                                onValueChange = {
+                                    if ('#' in it && "psk=" in it) importPairing(it, allowSetup = false)
+                                    else { token = it; inlineError = null }
+                                }, label = { Text(stringResource(R.string.models_access_token)) },
+                                supportingText = if (token.isBlank() && (canUseSavedToken || url.isNotBlank())) ({
+                                    Text(stringResource(if (canUseSavedToken) R.string.models_host_token_keep else R.string.models_host_token_new))
+                                }) else null,
+                                trailingIcon = { SecretVisibilityToggle(showToken, editing) { showToken = !showToken } },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = if (showCertificate && showAdvancedTls) ImeAction.Next else ImeAction.Done),
+                                keyboardActions = KeyboardActions(onNext = { pinFocus.requestFocus() }, onDone = { submit() }),
+                                modifier = Modifier.fillMaxWidth().focusRequester(tokenFocus).testTag("models.host.token"),
+                                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            )
+                            if (showCertificate) {
+                                NolaDisclosureBar(stringResource(R.string.models_advanced_tls), expanded = showAdvancedTls,
+                                    onToggle = { showAdvancedTls = !showAdvancedTls }, modifier = Modifier.testTag("models.host.advancedTls"), enabled = editing)
+                                AnimatedVisibility(visible = showAdvancedTls, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                                    NolaTextField(
+                                        value = certificateSha256, enabled = editing, singleLine = true,
+                                        onValueChange = {
+                                            if ('#' in it || it.trimStart().startsWith("{")) {
+                                                importPairing(it, allowSetup = true)
+                                                return@NolaTextField
+                                            }
+                                            certificateSha256 = it; inlineError = null
+                                            if (it.isBlank() && !Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true)) { focus.clearFocus(); keyboard?.hide() }
+                                        },
+                                        label = { Text(stringResource(R.string.models_certificate_sha256_optional)) },
+                                        supportingText = { Text(stringResource(R.string.models_certificate_sha256_help)) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                                        modifier = Modifier.fillMaxWidth().focusRequester(pinFocus).testTag("models.host.certificateSha256"),
+                                    )
                                 }
-                                certificateSha256 = it; inlineError = null
-                                if (it.isBlank() && !Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true)) { focus.clearFocus(); keyboard?.hide() }
-                            },
-                            label = { Text(stringResource(R.string.models_certificate_sha256_optional)) },
-                            supportingText = { Text(stringResource(R.string.models_certificate_sha256_help)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submit() }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(pinFocus).testTag("models.host.certificateSha256"),
-                        )
+                            }
+                        }
                     }
                 }
                 Row(

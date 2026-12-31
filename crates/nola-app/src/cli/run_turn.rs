@@ -36,9 +36,11 @@ pub(super) struct HostRunOverrides {
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
     pub(super) image_input: Option<bool>,
+    pub(super) native_pdf_input: Option<bool>,
     pub(super) reasoning_supported: Option<bool>,
     pub(super) tool_calls_supported: Option<bool>,
     pub(super) sampling_parameters: Option<bool>,
+    pub(super) sampling_requires_no_reasoning: Option<bool>,
     pub(super) stream_reasoning: Option<bool>,
     pub(super) selected_experts: Vec<Value>,
     pub(super) expert_mentions: Vec<Value>,
@@ -198,9 +200,11 @@ pub(super) fn handle_run_subcommand(
             max_iterations: req.u64_any(&["max_iterations", "maxIterations"]).map(|n| n as usize),
             context_window_tokens: req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"]).map(|n| n as usize),
             image_input: mc.and_then(|c| c.bool_any(&["vision_input", "image_input", "imageInput"])).or_else(|| req.bool_any(&["vision_input"])),
+            native_pdf_input: mc.and_then(|c| c.bool_any(&["native_pdf_input", "nativePdfInput"])),
             reasoning_supported: mc.and_then(|c| c.bool_any(&["reasoning"])),
             tool_calls_supported: mc.and_then(|c| c.bool_any(&["native_tool_calls", "tool_calls", "toolCalls"])),
             sampling_parameters: mc.and_then(|c| c.bool_any(&["sampling_parameters", "samplingParameters"])),
+            sampling_requires_no_reasoning: mc.and_then(|c| c.bool_any(&["sampling_requires_no_reasoning", "samplingRequiresNoReasoning"])),
             stream_reasoning: mc.and_then(|c| c.bool_any(&["stream_reasoning", "streamReasoning"])),
             selected_experts: req.arr_any(&["selected_experts", "selectedExperts"]).cloned().unwrap_or_default(),
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
@@ -289,11 +293,15 @@ fn enrich_route_from_overrides_and_catalog(
         if let Some(v) = ov.max_output_tokens { route.max_output_tokens = Some(v); }
         if let Some(v) = ov.context_window_tokens { route.context_window = v; }
         if let Some(v) = ov.image_input { route.capabilities.image_input = v; }
+        if let Some(v) = ov.native_pdf_input { route.capabilities.native_pdf_input = v; }
         if let Some(v) = ov.reasoning_supported { route.capabilities.reasoning = v; }
         if let Some(v) = ov.tool_calls_supported { route.capabilities.tool_calls = v; }
         if let Some(sp) = ov.sampling_parameters {
             route.capabilities.sampling_parameters = sp;
             if !sp { route.temperature = None; route.top_p = None; route.top_k = None; }
+        }
+        if let Some(conditional) = ov.sampling_requires_no_reasoning {
+            route.capabilities.sampling_requires_no_reasoning = conditional;
         }
         if let Some(v) = ov.stream_reasoning { route.capabilities.stream_reasoning = v; }
     }
@@ -659,7 +667,7 @@ pub(super) fn execute_agent_turn(
     }
     let mut input = crate::turn_attachments::TurnAttachments::prepare(
         Vec::new(), overrides.as_ref().map_or(&[][..], |ov| ov.attachments.as_slice()),
-        &|mime| if is_external_backend_override { mime != "application/pdf" } else { nola_llm::takes_media(&route, mime) }, true,
+        (!is_external_backend_override).then_some(&route), true,
     );
     append_expert_and_host_context_blocks(store, prompt, overrides.as_ref(), &mut frozen_blocks, &mut input)?;
     if let Some(lease) = overrides.as_ref().and_then(|ov| ov.automation_execution_lease.as_ref()) {
@@ -700,7 +708,7 @@ pub(super) fn execute_agent_turn(
 
     store.append_event(&effective_session_id, "chat_user", json!({"content": prompt}), nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE)
         .map_err(|e| e.to_string())?;
-    let effective_prompt = input.render(prompt, attachment_reads.then_some(&mut ctx));
+    let (effective_prompt, user_media) = input.finish(prompt, attachment_reads.then_some(&mut ctx));
     let out_lock_ev = Arc::clone(&stdout_lock);
     let pin_new_model = !is_external_backend_override && (
         opts.model.as_deref().is_some_and(|name| !name.trim().is_empty())
@@ -760,7 +768,7 @@ pub(super) fn execute_agent_turn(
             None, json_mode, emit_cli_event,
         )
     } else {
-        engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, emit_cli_event)
+        engine.run_with_model_selection(&ctx, &effective_prompt, user_media, run_cfg, None, pin_new_model, emit_cli_event)
     };
     printer.finish();
     drop(rows);
@@ -914,6 +922,11 @@ fn run_canonical_mac_host_turn(
         .and_then(|l| l.str_non_empty(&["occurrence_id"]))
         .map(ToString::to_string);
     let owner_key = format!("current_run:{conv_id}");
+    let user_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
+    let mut question = json!({"id": user_id, "message_id": user_id, "run_id": run_id, "content": prompt});
+    let originals = crate::conversation_resources::QuestionAttachments::native(
+        conv_id, &mut question, &ov.attachments, &[],
+    );
     store.with_write_tx(|tx| {
         if let Some(owner) = tx.get_kv(&owner_key)?.filter(|o| !o.is_null()) {
             let prev = owner["run_id"].as_str().unwrap_or_default();
@@ -927,21 +940,20 @@ fn run_canonical_mac_host_turn(
             nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
         }
         if let Some(lease) = ov.automation_execution_lease.as_ref().filter(|_| automation_occ_id.is_some()) {
-            let user = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
             crate::daemon::automation_run::bind(tx, lease, &crate::daemon::automation_run::ScheduledTurn {
-                conversation: conv_id, run: &run_id, user_message: &user, assistant_message: &assistant_msg_id, config_digest: &inv_digest,
+                conversation: conv_id, run: &run_id, user_message: &user_id, assistant_message: &assistant_msg_id, config_digest: &inv_digest,
             })?;
         }
         if tx.conversation_deleted(conv_id)? { return Err(nola_store::StoreError::Other("conversation_deleted".into())); }
         let now = now_ms();
-        crate::daemon::host_run::record_admitted(tx, conv_id, &run_id, &assistant_msg_id, now)?;
+        crate::daemon::host_run::record_admitted(tx, conv_id, &run_id, &assistant_msg_id, now, &user_id, prompt)?;
         // The question joins the chat with the run that answers it, so neither is ever there alone.
-        if !prompt.trim().is_empty() {
-            let id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
+        if !prompt.trim().is_empty() || !ov.attachments.is_empty() {
+            originals.save(tx, conv_id)?;
             crate::daemon::host_run::append_question(tx, nola_types::Session {
                 id: conv_id.to_string(), title: String::new(), workspace_root: workspace.to_string_lossy().to_string(),
                 model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
-            }, "chat_user", json!({"id": id, "message_id": id, "run_id": run_id, "content": prompt}))?;
+            }, "chat_user", question)?;
         }
         tx.set_kv(&owner_key, &json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
@@ -949,7 +961,10 @@ fn run_canonical_mac_host_turn(
             "host_worker_birth": crate::daemon::host_worker_birth(std::process::id()), "started_at_ms": now_ms(),
             "automation_occurrence_id": automation_occ_id
         }))
-    }).map_err(|e| e.to_string())?;
+    }).map_err(|e| {
+        let locale = TuiLocale::from_env_or_override(ov.locale.as_deref().or(effective_lang), None);
+        crate::reasons::admission_conflict(&e, locale).unwrap_or_else(|| e.to_string())
+    })?;
 
     let (trace_id, trace_seq) = (format!("trace-{run_id}"), std::sync::atomic::AtomicU64::new(0));
     let emit_line = |val: &Value| {
@@ -988,7 +1003,7 @@ fn run_canonical_mac_host_turn(
     let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
     let (mut visible_text_acc, mut committed_visible_text_len) = (String::new(), 0usize);
 
-    let effective_prompt = input.render(prompt, attachment_reads.then_some(ctx));
+    let (effective_prompt, user_media) = input.finish(prompt, attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
         json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
@@ -1113,7 +1128,7 @@ fn run_canonical_mac_host_turn(
             norm_effort.as_deref(), &permissions, &cancel, false, on_event,
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {
-        engine.run_identified(ctx, &effective_prompt, input.media, run_cfg, Some(&run_id), on_event)
+        engine.run_identified(ctx, &effective_prompt, user_media, run_cfg, Some(&run_id), on_event)
     };
     let run_res = match execution.map(|lease| lease.finish(&run_res, max_steps)) {
         Some(Err(error)) if run_res.is_ok() =>

@@ -196,6 +196,7 @@ nonisolated extension AppleApplicationCommandExecutor {
     func setDataSourceDefaultEnabled(id: String, expectedRevision: Int64, enabled: Bool, updatedAtMs: Int64) throws -> AppleCanonicalDataSource { try executeCommand(AppleDomainEnvelope.dataSource(AppleSetDataSourceEnabledCommand(id: id, expected_revision: expectedRevision, enabled: enabled, updated_at_ms: updatedAtMs))) }
     func dataSource(id: String) throws -> AppleCanonicalDataSource? { try executeOptionalCommand(AppleDomainEnvelope.dataSource(AppleIDCommand(type: "get", id: id))) }
     func listDataSources() throws -> [AppleCanonicalDataSource] { try executeListCommand(AppleDomainEnvelope.dataSource(AppleTypedCommand(type: "list")), wrapperKeys: ["sources", "data_sources", "items", "records"]) }
+    func listDataSourcePresets() throws -> [AppleConnectorPreset] { try executeListCommand(AppleDomainEnvelope.dataSource(AppleTypedCommand(type: "list_presets")), wrapperKeys: ["presets", "items"]) }
     @discardableResult func deleteDataSource(_ id: String, expectedRevision: Int64, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.dataSource(AppleRevisionDeleteCommand(type: "delete", id: id, expected_revision: expectedRevision, deleted_at_ms: deletedAtMs))) }
     @discardableResult func deleteDataSource(id: String, expectedRevision: Int64, deletedAtMs: Int64) throws -> Bool { try deleteDataSource(id, expectedRevision: expectedRevision, deletedAtMs: deletedAtMs) }
 

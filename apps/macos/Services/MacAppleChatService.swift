@@ -17,6 +17,7 @@ nonisolated enum MacChatOutputTokenField: String, Codable, CaseIterable, Sendabl
 nonisolated struct MacModelExecutionCapabilities: Codable, Hashable, Sendable {
     var toolCalls = false
     var imageInput = false
+    var nativePdfInput: Bool?
     var reasoning = false
     var samplingParameters = false
     var samplingRequiresNoReasoning = false
@@ -26,9 +27,10 @@ nonisolated struct MacModelExecutionCapabilities: Codable, Hashable, Sendable {
     var reasoningSummarySupported: Bool? = nil
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case toolCalls, imageInput, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField, imageGeneration, videoGeneration
+        case toolCalls, imageInput, nativePdfInput, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField, imageGeneration, videoGeneration
     }
     private enum SnakeCodingKeys: String, CodingKey {
+        case nativePdfInput = "native_pdf_input"
         case imageGeneration = "image_generation"
         case videoGeneration = "video_generation"
     }
@@ -40,6 +42,8 @@ extension MacModelExecutionCapabilities {
         let snakeValues = try decoder.container(keyedBy: SnakeCodingKeys.self)
         toolCalls = try values.decode(Bool.self, forKey: .toolCalls)
         imageInput = try values.decode(Bool.self, forKey: .imageInput)
+        nativePdfInput = try values.decodeIfPresent(Bool.self, forKey: .nativePdfInput)
+            ?? snakeValues.decodeIfPresent(Bool.self, forKey: .nativePdfInput)
         reasoning = try values.decode(Bool.self, forKey: .reasoning)
         samplingParameters = try values.decode(Bool.self, forKey: .samplingParameters)
         samplingRequiresNoReasoning = values.contains(.samplingRequiresNoReasoning) ? try values.decode(Bool.self, forKey: .samplingRequiresNoReasoning) : false
@@ -569,7 +573,8 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
                 guard !model.id.isEmpty, profileIDs.insert(model.id).inserted, !model.modelName.isEmpty, modelNames.insert(model.modelName).inserted,
                       !model.executionCapabilities.samplingRequiresNoReasoning
                         || (model.executionCapabilities.samplingParameters && model.executionCapabilities.reasoning
-                            && endpoint.wireProtocol == .responses && model.reasoning?.control == .effort && model.reasoning?.efforts.contains("none") == true)
+                            && (endpoint.wireProtocol.usesResponsesTransport || endpoint.wireProtocol == .chatCompletions)
+                            && model.reasoning?.control == .effort && model.reasoning?.efforts.contains("none") == true)
                 else { throw ConfigurationError.invalidModel }
                 if var reasoning = model.reasoning {
                     reasoning.responses = endpoint.wireProtocol.usesResponsesTransport

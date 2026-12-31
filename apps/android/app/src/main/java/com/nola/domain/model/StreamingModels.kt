@@ -59,18 +59,16 @@ data class ModelAttachment(
     val mimeType: String,
     val base64Data: String,
     val text: String? = null,
-)
-
-fun List<ModelAttachment>.documentAttachments(): JsonArray = buildJsonArray {
-    for (attachment in this@documentAttachments) {
-        val text = attachment.text ?: continue
-        add(buildJsonObject {
-            put("name", attachment.name)
-            put("mimeType", attachment.mimeType)
-            put("text", text)
-        })
+) {
+    internal fun corePayload() = buildJsonObject {
+        put("name", name)
+        put("mimeType", mimeType)
+        text?.let { put("text", it) }
+        if (base64Data.isNotBlank()) put("dataBase64", base64Data)
     }
 }
+
+internal fun List<ModelAttachment>.coreAttachments() = JsonArray(map { it.corePayload() })
 
 fun ModelInput.providerMessages(): List<JsonObject> {
     val baseMessages = if (canonicalMessages.isNotEmpty()) canonicalMessages else buildList {

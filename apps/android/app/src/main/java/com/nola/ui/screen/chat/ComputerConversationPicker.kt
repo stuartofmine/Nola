@@ -103,7 +103,7 @@ internal fun ComputerConversationPicker(
     val locale = LocalConfiguration.current.locales[0]
     val format = remember(locale) { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale) }
 
-    fun load(older: ComputerDirectory? = null, target: String? = selectedHost) {
+    fun load(older: ComputerDirectory? = null, target: String? = selectedHost, retry: Boolean = false) {
         if (submitting || selection != null) return
         reading?.cancel()
         if (target != selectedHost) {
@@ -125,7 +125,7 @@ internal fun ComputerConversationPicker(
                         ?: throw WebHostStatusException(409, "host_identity_mismatch")
                 }
                 if (source != null) selectedHost = source.hostId
-                val next = source?.let { actions.directory(it, older) }
+                val next = source?.let { actions.directory(it, older, retry = retry) }
                 ensureActive()
                 directory = next
                 loading = false
@@ -221,7 +221,7 @@ internal fun ComputerConversationPicker(
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.handoff_directory), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                        IconButton({ finishSearch(); load() }, enabled = !loading && !submitting, modifier = Modifier.testTag("chat.handoff.refresh")) {
+                        IconButton({ finishSearch(); load(retry = true) }, enabled = !loading && !submitting, modifier = Modifier.testTag("chat.handoff.refresh")) {
                             Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh))
                         }
                         IconButton(dismiss, enabled = !submitting, modifier = Modifier.testTag("chat.handoff.close")) {
@@ -232,7 +232,7 @@ internal fun ComputerConversationPicker(
                     if (sourceName != null || computers.isNotEmpty()) {
                         ComputerSourceRow(computers, selectedHost, sourceName, manage) { host ->
                             finishSearch()
-                            load(target = host)
+                            load(target = host, retry = true)
                         }
                     }
                     if (page != null && (page.conversations.isNotEmpty() || page.nextOffset != null)) {
@@ -263,7 +263,7 @@ internal fun ComputerConversationPicker(
                         }
                         if (errorMessage != null) item("failed") {
                             Text(errorMessage, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.error)
-                            NolaActionButton({ load(page) }, Modifier.fillMaxWidth().testTag("chat.handoff.retry")) {
+                            NolaActionButton({ load(page, retry = true) }, Modifier.fillMaxWidth().testTag("chat.handoff.retry")) {
                                 Text(stringResource(R.string.common_retry))
                             }
                             if (page == null && computers.isEmpty()) TextButton(manage, Modifier.fillMaxWidth()) {

@@ -15,14 +15,14 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    finalize_response, format_tail_reminders, join_frozen_system_prefix,
+    format_tail_reminders, is_openai_api, join_frozen_system_prefix,
     normalized_wire_reasoning_effort, parse_tool_arguments, BuiltHttpRequest, LlmError,
-    ProtocolMediaLimits, ProviderWireAdapter,
+    ProtocolMediaLimits, ProviderWireAdapter, ResponseTextMode,
 };
 use crate::openai_chat::parse_openai_usage;
 use crate::streaming::{
     allows_tool_calls, bearer_headers, build_continuation, finalize_partial_tool_calls,
-    for_each_sse_frame, non_empty_string, normalized_media_mime, owned_str, reported_error, resolve_v1_endpoint,
+    non_empty_string, normalized_media_mime, owned_str, read_sse_frames, reported_error, resolve_v1_endpoint,
     str_field, validate_request_media, SseFrame, SseResponseAccumulator,
 };
 
@@ -48,6 +48,9 @@ fn responses_media_parts(text: &str, media: &[MediaAttachment]) -> Vec<Value> {
         parts.push(json!({"type": "input_text", "text": text}));
     }
     for att in media {
+        if let Some(caption) = att.image_caption() {
+            parts.push(json!({"type": "input_text", "text": caption}));
+        }
         let mime = normalized_media_mime(&att.mime_type);
         let data_url = format!("data:{mime};base64,{}", att.bytes_base64);
         if mime == "application/pdf" {
@@ -111,7 +114,17 @@ pub(crate) fn build_responses_body(
                 ..
             } => {
                 if let Some(cont) = continuation.as_ref().filter(|c| {
-                    c.protocol == protocol && c.model == route.model && !c.items.is_empty()
+                    // Older turns can contain calls extracted from plain text.
+                    // Replay canonical history if the provider items would leave
+                    // a function_call_output without its matching function_call.
+                    c.protocol == protocol
+                        && c.model == route.model
+                        && !c.items.is_empty()
+                        && c.items
+                            .iter()
+                            .filter(|item| item["type"] == "function_call")
+                            .map(|item| str_field(item, "call_id"))
+                            .eq(tool_calls.iter().map(|tc| Some(tc.call_id.as_str())))
                 }) {
                     // Previously compacted sessions may still have server-bound message
                     // or function IDs after their associated reasoning items were pruned.
@@ -201,10 +214,7 @@ pub(crate) fn build_responses_body(
     body.insert("input".into(), Value::Array(input));
     body.insert("max_output_tokens".into(), json!(req.max_output_tokens));
     body.insert("stream".into(), Value::Bool(stream));
-    let official_openai = url::Url::parse(&route.endpoint)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.openai.com")))
-        .unwrap_or(false);
+    let official_openai = url::Url::parse(&route.endpoint).as_ref().is_ok_and(is_openai_api);
     if force_store_false {
         body.insert("store".into(), Value::Bool(false));
     }
@@ -376,16 +386,16 @@ fn decode_responses_body_with_default_stop(
         cont_items,
         stop_reason,
     );
-    Ok(finalize_response(
+    Ok(ResponseTextMode::for_openai(route).finalize(NormalizedModelResponse {
         response_id,
         response_model,
         content,
-        non_empty_string(reasoning),
+        reasoning: non_empty_string(reasoning),
         tool_calls,
         stop_reason,
-        parse_openai_usage(body.get("usage")),
+        usage: parse_openai_usage(body.get("usage")),
         continuation,
-    ))
+    }))
 }
 
 pub(crate) fn parse_responses_sse(
@@ -395,16 +405,19 @@ pub(crate) fn parse_responses_sse(
     cancel: Option<Arc<AtomicBool>>,
     on_delta: &mut dyn FnMut(ModelStreamDelta),
 ) -> Result<NormalizedModelResponse, LlmError> {
-    let mut acc = SseResponseAccumulator::new();
+    let mode = ResponseTextMode::for_openai(route);
+    let structured = mode == ResponseTextMode::Structured;
+    let mut acc = SseResponseAccumulator::with_text_mode(mode);
     let mut final_response_obj: Option<Value> = None;
     let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut call_index: HashMap<String, usize> = HashMap::new();
     let mut item_id_to_call_id: HashMap<String, String> = HashMap::new();
 
-    for_each_sse_frame(reader, cancel, |frame| {
+    read_sse_frames(reader, cancel, structured, |frame| {
         let (event, payload) = match frame {
             SseFrame::Done => {
-                acc.saw_terminal = true;
+                // [DONE] alone carries no Responses status or final call list.
+                acc.saw_terminal |= !structured;
                 return Ok(());
             }
             SseFrame::Json { event, payload } => (event, payload),

@@ -610,6 +610,35 @@ pub fn set_locale(window: WebviewWindow, locale: String) -> Result<(), String> {
     Ok(())
 }
 
+// Only called with a fixed workspace path or a checked local Connections URL.
+// Let the mounted workspace select its existing tab before falling back to a load.
+pub fn open_workspace(app: &AppHandle, href: &str) {
+    show(app);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let origin = super::lock_unpoisoned(&app.state::<super::Desktop>().origin).clone();
+    let Some(origin) = origin else { return };
+    let Ok(target) =
+        url::Url::parse(&origin.ascii_serialization()).and_then(|base| base.join(href))
+    else {
+        return;
+    };
+    if target.origin() != origin || !target.username().is_empty() || target.password().is_some() {
+        return;
+    }
+    // Bootstrap consumes relay fragments before routing. Never embed them in a tab URL.
+    if target.fragment().is_none()
+        && should_soft_navigate_to_host(window.url().ok().as_ref(), &origin)
+        && window
+            .eval(&workspace_navigation_dispatch_script(href))
+            .is_ok()
+    {
+        return;
+    }
+    let _ = window.navigate(target);
+}
+
 pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = build_tray_menu(app)?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
@@ -618,30 +647,7 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show(app),
-            "settings" => {
-                show(app);
-                if let Some(window) = app.get_webview_window("main") {
-                    if let Some(origin) =
-                        super::lock_unpoisoned(&app.state::<super::Desktop>().origin).clone()
-                    {
-                        let on_host_origin =
-                            should_soft_navigate_to_host(window.url().ok().as_ref(), &origin);
-                        let navigated = on_host_origin
-                            && window
-                                .eval(&workspace_navigation_dispatch_script("/settings"))
-                                .is_ok();
-                        if !navigated {
-                            if let Ok(url) = origin
-                                .ascii_serialization()
-                                .parse::<url::Url>()
-                                .and_then(|base| base.join("/settings"))
-                            {
-                                let _ = window.navigate(url);
-                            }
-                        }
-                    }
-                }
-            }
+            "settings" => open_workspace(app, "/settings"),
             "logs" => handle_tray_folder_action(app, TrayFolderAction::Logs),
             "licenses" => handle_tray_folder_action(app, TrayFolderAction::Licenses),
             "workspace" => handle_tray_folder_action(app, TrayFolderAction::Workspace),

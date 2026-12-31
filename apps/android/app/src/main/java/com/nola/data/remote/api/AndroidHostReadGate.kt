@@ -10,13 +10,13 @@ import java.nio.channels.UnresolvedAddressException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Coalesces concurrent reachability probes per host origin and suppresses repeated
  * automatic background retries against an unreachable host for 30 seconds.
- * Manual user retries (`retry = true`) and explicit write actions always probe immediately.
+ * Manual retries can bypass an offline result or share one follow-up to an in-flight probe.
  */
 object AndroidHostReadGate {
     private const val COOLDOWN_NANOS = 30_000_000_000L
@@ -36,14 +36,14 @@ object AndroidHostReadGate {
     private sealed interface State {
         data class Probing(val ticket: UUID, val signal: CompletableDeferred<Unit>) : State
         data class Ready(val ticket: UUID, val recordedNano: Long) : State
-        data class Offline(val message: String, val recordedNano: Long) : State
+        data class Offline(val ticket: UUID, val message: String, val recordedNano: Long) : State
     }
 
     private fun isFresh(recordedNano: Long, nowNano: Long): Boolean {
         return nowNano - recordedNano in 0 until COOLDOWN_NANOS
     }
 
-    private val mutex = Mutex()
+    private val lock = Any()
     private val origins = HashMap<Origin, State>()
 
     fun isOfflineException(error: Throwable): Boolean {
@@ -77,6 +77,7 @@ object AndroidHostReadGate {
         val origin = Origin.parse(baseUrl) ?: return operation()
         val ticket = acquire(origin, retry)
         return try {
+            currentCoroutineContext().ensureActive()
             val value = operation()
             finish(origin, ticket, null)
             value
@@ -87,20 +88,25 @@ object AndroidHostReadGate {
     }
 
     private suspend fun acquire(origin: Origin, retry: Boolean): UUID {
-        var mayRetry = retry
+        // Only the first waiter may replace the failed probe it joined. Other waiters
+        // see the replacement ticket, even if that probe finished before they woke.
+        var joined: UUID? = null
         while (true) {
+            currentCoroutineContext().ensureActive()
             var waitOn: CompletableDeferred<Unit>? = null
-            val acquired: UUID? = mutex.withLock {
+            val acquired: UUID? = synchronized(lock) {
                 val now = System.nanoTime()
                 when (val state = origins[origin]) {
                     is State.Ready -> if (isFresh(state.recordedNano, now)) state.ticket else null
                     is State.Offline -> {
+                        val mayRetry = retry && (joined == null || joined == state.ticket)
                         if (isFresh(state.recordedNano, now) && !mayRetry) {
                             throw ConnectException(state.message)
                         }
                         null
                     }
                     is State.Probing -> {
+                        if (joined == null) joined = state.ticket
                         waitOn = state.signal
                         null
                     }
@@ -121,30 +127,30 @@ object AndroidHostReadGate {
                 }
             }
             if (acquired != null) return acquired
-            mayRetry = false
             waitOn?.await()
         }
     }
 
-    private suspend fun finish(origin: Origin, ticket: UUID, error: Throwable?) {
+    // Cleanup cannot suspend: even a cancelled probe must release its waiters.
+    private fun finish(origin: Origin, ticket: UUID, error: Throwable?) {
         val offline = error != null && isOfflineException(error)
         var toWake: CompletableDeferred<Unit>? = null
-        mutex.withLock {
+        synchronized(lock) {
             val now = System.nanoTime()
             when (val current = origins[origin]) {
                 is State.Probing -> if (current.ticket == ticket) {
                     toWake = current.signal
                     origins[origin] = when {
-                        offline -> State.Offline(error?.message ?: "Host unreachable", now)
+                        offline -> State.Offline(ticket, error?.message ?: "Host unreachable", now)
                         error == null -> State.Ready(ticket, now)
                         else -> {
                             origins.remove(origin)
-                            return@withLock
+                            return@synchronized
                         }
                     }
                 }
                 is State.Ready -> if (current.ticket == ticket && offline) {
-                    origins[origin] = State.Offline(error?.message ?: "Host unreachable", now)
+                    origins[origin] = State.Offline(ticket, error?.message ?: "Host unreachable", now)
                 }
                 else -> Unit
             }

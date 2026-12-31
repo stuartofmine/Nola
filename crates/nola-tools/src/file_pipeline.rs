@@ -307,7 +307,10 @@ pub fn ensure_regular_file(path: &Path) -> Result<fs::Metadata, String> {
 /// resides inside `workspace_root`.
 pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
     let root = canonicalize_clean(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let resolved = canonicalize_nearest_ancestor(target);
+    path_starts_with(&canonicalize_nearest_ancestor(target), &root)
+}
+
+fn path_starts_with(resolved: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
         let (mut rc, mut tc) = (root.components(), resolved.components());
@@ -324,11 +327,33 @@ pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
         }
     }
     #[cfg(not(windows))]
-    resolved.starts_with(&root)
+    resolved.starts_with(root)
+}
+
+/// Absolute external paths are subject to the normal file-access policy. A
+/// workspace-relative read must not silently redirect to an external file.
+pub(crate) fn resolve_read_path(ctx: &ToolContext, raw: &str) -> ToolResult<PathBuf> {
+    let path = resolve_path(&ctx.workspace_root, raw);
+    let resolved = canonicalize_clean(&path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            err_res("not_found", format!("path does not exist: {}", path.display()))
+        } else {
+            err_res("io_error", format!("cannot resolve '{}': {e}", path.display()))
+        }
+    })?;
+    if ctx.permission_profile != PermissionProfile::AllowAll {
+        let root = canonicalize_clean(&ctx.workspace_root).unwrap_or_else(|_| ctx.workspace_root.clone());
+        if !path_starts_with(&resolved, &root)
+            && (!Path::new(raw).is_absolute() || path_starts_with(&path, &ctx.workspace_root) || path_starts_with(&path, &root))
+        {
+            return Err(err_res("workspace_escape", format!("read target '{}' escapes workspace boundary", path.display())));
+        }
+    }
+    Ok(resolved)
 }
 
 #[derive(Debug)]
-pub(crate) enum BoundedReadError {
+pub enum BoundedReadError {
     NotRegularFile(String),
     TooLarge(String),
     Io(String),
@@ -352,12 +377,19 @@ fn check_size_limit(path: &Path, len: u64, max_bytes: u64) -> Result<(), Bounded
     Ok(())
 }
 
-/// Safely open and read a regular file up to `max_bytes`, checking `stat`, `fstat`,
-/// and bounding the read with `Read::take(max_bytes + 1)` to prevent OOM or TOCTOU swaps.
-pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<(fs::Metadata, Vec<u8>), BoundedReadError> {
+/// Check both the path and the open file. Nonblocking mode also prevents a
+/// concurrent replacement with a named pipe from hanging a worker on open.
+pub fn open_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<(fs::Metadata, fs::File), BoundedReadError> {
     let meta = ensure_regular_file(path).map_err(BoundedReadError::NotRegularFile)?;
     check_size_limit(path, meta.len(), max_bytes)?;
-    let file = fs::File::open(path).map_err(|e| BoundedReadError::Io(format!("failed to open '{}': {e}", path.display())))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| BoundedReadError::Io(format!("failed to open '{}': {e}", path.display())))?;
     let fmeta = file.metadata().map_err(|e| BoundedReadError::Io(format!("failed to fstat '{}': {e}", path.display())))?;
     if !fmeta.file_type().is_file() {
         return Err(BoundedReadError::NotRegularFile(format!(
@@ -366,6 +398,12 @@ pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<(
         )));
     }
     check_size_limit(path, fmeta.len(), max_bytes)?;
+    Ok((fmeta, file))
+}
+
+/// Bound the read itself as well, in case the file grows after opening.
+pub fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<(fs::Metadata, Vec<u8>), BoundedReadError> {
+    let (fmeta, file) = open_regular_file_bounded(path, max_bytes)?;
     let mut buf = Vec::with_capacity((fmeta.len() as usize).min(64 * 1024));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -513,10 +551,7 @@ impl ReadFileTool {
             })?;
             return crate::binary_docs::search::read_attachment(text, &args);
         }
-        let path = resolve_path(&ctx.workspace_root, raw_path);
-        if !path.exists() {
-            return Err(err_res("not_found", format!("file does not exist: {}", path.display())));
-        }
+        let path = resolve_read_path(ctx, raw_path)?;
         if path.is_dir() {
             return Err(err_res("is_directory", format!("path is a directory, use list_dir instead: {}", path.display())));
         }

@@ -569,24 +569,25 @@ pub(super) fn handle_auxiliary_dispatch(store: &Store, suite: &Arc<ModulesSuite>
 pub(super) fn dispatch_selected_experts_parallel(
     suite: &Arc<ModulesSuite>, caller: Arc<dyn ModelCaller>, route: nola_types::ModelRouteConfig,
     policy: EffectivePolicy, workspace_root: &Path, conversation_id: &str,
-    requested_room_id: Option<&str>, selected_expert_ids: &[String], prompt: &str, cancel: Arc<AtomicBool>,
+    requested_room_id: Option<&str>, selected_expert_ids: &[String], prompt: &str,
+    media: &[nola_types::MediaAttachment], cancel: Arc<AtomicBool>,
 ) -> Result<(String, Vec<Value>), String> {
     let builtins = built_in_role_templates();
-    let (mut participant_ids, mut mention_names, now) = (Vec::new(), Vec::new(), now_ms());
+    let (mut participant_ids, now) = (Vec::new(), now_ms());
     for raw_eid in selected_expert_ids {
         if let Some((exp, _)) = nola_engine::subagents::find_callable_expert(&suite.store, raw_eid)? {
-            if !participant_ids.contains(&exp.id) { participant_ids.push(exp.id.clone()); mention_names.push(exp.name.clone()); }
+            if !participant_ids.contains(&exp.id) { participant_ids.push(exp.id); }
         } else if let Some(tpl) = builtins.iter().find(|t| t.str_any(&["id"]) == Some(raw_eid.as_str()) || t.str_any(&["name"]).is_some_and(|n| n.eq_ignore_ascii_case(raw_eid))) {
             let id = tpl.str_any(&["id"]).unwrap_or(raw_eid).to_string();
             let name = tpl.str_any(&["name"]).unwrap_or(&id).to_string();
             let peer = ExpertPeer {
-                id: id.clone(), name: name.clone(), role: tpl.str_or(&["role"], "Expert").to_string(),
+                id: id.clone(), name, role: tpl.str_or(&["role"], "Expert").to_string(),
                 system_prompt: tpl.str_or(&["system_prompt"], "You are a helpful domain expert.").to_string(),
                 model_override: None, allowed_tools: Vec::new(), execution_backend: None,
                 default_workspace_mode: None, default_verify_cmd: None, updated_at_ms: now,
             };
             suite.upsert_record("expert_peer", &peer.id, &peer).map_err(|e| e.to_string())?;
-            if !participant_ids.contains(&id) { participant_ids.push(id); mention_names.push(name); }
+            if !participant_ids.contains(&id) { participant_ids.push(id); }
         } else {
             return Err(format!("expert '{raw_eid}' not found"));
         }
@@ -599,7 +600,8 @@ pub(super) fn dispatch_selected_experts_parallel(
     if !canonical_ws.is_dir() { return Err(format!("workspace '{}' is not a directory", workspace_root.display())); }
 
     let room_id = requested_room_id.map(ToString::to_string).unwrap_or_else(|| format!("conv-room-{conversation_id}"));
-    let mut room = suite.get_record::<AgentRoom>("agent_room", &room_id).ok().flatten().unwrap_or_else(|| AgentRoom {
+    let mut room = suite.get_record::<AgentRoom>("agent_room", &room_id)
+        .map_err(|e| e.to_string())?.unwrap_or_else(|| AgentRoom {
         id: room_id.clone(), name: format!("Conversation {conversation_id}"),
         workspace_root: canonical_ws.display().to_string(), participant_expert_ids: participant_ids.clone(),
         session_id: conversation_id.to_string(), created_at_ms: now, updated_at_ms: now,
@@ -609,7 +611,9 @@ pub(super) fn dispatch_selected_experts_parallel(
     room.workspace_root = canonical_ws.display().to_string();
     room.updated_at_ms = now;
     suite.upsert_record("agent_room", &room.id, &room).map_err(|e| e.to_string())?;
-    let target = (participant_ids.len() == 1).then(|| mention_names.first().map(String::as_str)).flatten();
-    let replies = RoomRuntime::send_message_with_parallel_cancellable(suite, caller, route, policy, &room.id, prompt, target, true, cancel)?;
+    let input = nola_modules::rooms_peers::RoomInput::Selected {
+        text: prompt, expert_ids: &participant_ids, media,
+    };
+    let replies = RoomRuntime::deliver(suite, caller, route, policy, &room.id, input, true, cancel)?;
     Ok((room.id, replies))
 }

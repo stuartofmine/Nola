@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nola_store::{bilingual_jaccard, Store};
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
+use nola_types::locale::{text_column, LOCALE_CODES};
 use nola_types::{
     estimate_text_tokens, new_id, now_ms, CapabilityDomain, MemoryItem, ToolExecutionResult, ToolSpec,
 };
@@ -801,17 +802,19 @@ impl ToolHandler for ConversationRecallTool {
         let permitted = || !scope_id.is_empty() && (!cross ||
             nola_store::conversation_access::can_read_history(&self.suite.store, &ctx.session_id, scope_id)
                 .unwrap_or(false));
-        let unavailable = || err_tool("history_unavailable", crate::notifications::pick9([
+        let column = text_column(ctx.locale);
+        let localized = |row: [&'static str; LOCALE_CODES.len()]| row[column];
+        let unavailable = || err_tool("history_unavailable", localized([
+            "Check the conversation ID and access.",
             "请检查会话 ID 和访问权限。",
             "請檢查對話 ID 和存取權限。",
-            "Check the conversation ID and access.",
             "会話 ID とアクセス権を確認してください。",
             "대화 ID와 접근 권한을 확인하세요.",
             "Prüfe die Chat-ID und die Zugriffsrechte.",
             "Comprueba el ID de conversación y los permisos.",
             "Vérifiez l’identifiant de la conversation et vos droits d’accès.",
             "Проверьте ID и права доступа к диалогу.", "Verifique o ID da sessão e as permissões de acesso.", "يرجى التحقق من معرّف الجلسة وأذونات الوصول.", "Verifica l'ID della sessione e le autorizzazioni di accesso.", "कृपया सत्र ID और एक्सेस अनुमतियों की जांच करें।", "Harap periksa ID sesi dan izin akses.",
-        ], ctx.locale));
+        ]));
         if !permitted() { return unavailable(); }
         let finish = |events: Vec<nola_types::SessionEvent>, mut payload: Value| {
             let mut items = Vec::new();
@@ -844,10 +847,10 @@ impl ToolHandler for ConversationRecallTool {
             payload["scope_id"] = json!(scope_id);
             payload["count"] = json!(count);
             payload["events"] = json!(items);
-            ok_json(payload, crate::notifications::pick9([
-                "会话历史", "對話歷史", "Conversation history", "会話履歴", "대화 기록",
+            ok_json(payload, localized([
+                "Conversation history", "会话历史", "對話歷史", "会話履歴", "대화 기록",
                 "Chatverlauf", "Historial de conversación", "Historique de conversation", "История диалога", "Histórico de conversas", "سجل المحادثات", "Cronologia delle conversazioni", "बातचीत का इतिहास", "Riwayat percakapan",
-            ], ctx.locale))
+            ]))
         };
         match action {
             "search" => {

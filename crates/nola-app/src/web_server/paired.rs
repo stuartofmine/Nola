@@ -582,20 +582,10 @@ pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
     reconciled
 }
 
-pub(super) fn percent_encode_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { out.push(b as char); }
-        else { out.push_str(&format!("%{:02X}", b)); }
-    }
-    out
-}
+pub(super) use crate::conversation_resources::percent_encode_path_segment;
 
 pub(super) fn resource_preview(owner: &str, mut meta: Value) -> Value {
-    let preview = format!("/api/chat/conversations/{}/resources/{}",
-        percent_encode_path_segment(owner),
-        percent_encode_path_segment(meta.str_or(&["resourceId", "resource_id", "id"], "")),
-    );
+    let preview = crate::conversation_resources::preview_url(owner, meta.str_or(&["resourceId", "resource_id", "id"], ""));
     meta["previewUrl"] = Value::String(preview);
     meta
 }

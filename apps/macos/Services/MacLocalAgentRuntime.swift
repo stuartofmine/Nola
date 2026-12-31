@@ -5,7 +5,6 @@
 import Foundation
 import Darwin
 import Observation
-import UniformTypeIdentifiers
 
 /// Signals read-only Plan Mode to Rust Core (`nola-engine::EffectivePolicy` +
 /// `kv["plan_mode:{session_id}"]`), which is the authoritative enforcer of
@@ -37,7 +36,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     let prompt: String
     let contextComponents: [MacCoreContextComponent]
     let projectURL: URL
-    let attachmentURLs: [URL]
+    let attachments: [MacPreparedAttachment]
     let modelID: String?
     /// Canonical profile identity, never the upstream model name.
     let modelProfileID: String?
@@ -68,7 +67,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     init(
         conversationID: String, submissionID: String = UUID().uuidString, queuedUserCommandID: String? = nil,
         userMessageID: String = UUID().uuidString, assistantMessageID: String? = nil,
-        prompt: String, contextComponents: [MacCoreContextComponent] = [], projectURL: URL, attachmentURLs: [URL] = [],
+        prompt: String, contextComponents: [MacCoreContextComponent] = [], projectURL: URL, attachments: [MacPreparedAttachment] = [],
         modelID: String? = nil, modelProfileID: String? = nil, siwcProfile: MacSiwcProfileSelection? = nil,
         localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil, endpoint: String? = nil, apiKey: String? = nil,
         contextWindowTokens: Int? = nil, modelTestMode: Bool = false, reasoningConfiguration: MacReasoningConfiguration? = nil,
@@ -82,7 +81,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         self.queuedUserCommandID = queuedUserCommandID; self.userMessageID = userMessageID
         self.assistantMessageID = assistantMessageID ?? "\(submissionID):assistant"
         self.prompt = prompt; self.contextComponents = contextComponents
-        self.projectURL = projectURL; self.attachmentURLs = attachmentURLs
+        self.projectURL = projectURL; self.attachments = attachments
         self.modelID = modelID; self.modelProfileID = modelProfileID; self.siwcProfile = siwcProfile
         self.localModelEndpoint = localModelEndpoint; self.endpoint = endpoint; self.apiKey = apiKey
         self.contextWindowTokens = contextWindowTokens; self.modelTestMode = modelTestMode
@@ -1413,22 +1412,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return arguments
     }
 
-    private static func attachment(_ url: URL) -> [String: Any]? {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let normalized = url.standardizedFileURL
-        guard normalized.isFileURL,
-              let values = try? normalized.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]),
-              values.isRegularFile == true else { return nil }
-        let contentType = values.contentType ?? UTType(filenameExtension: normalized.pathExtension) ?? .data
-        return [
-            "path": normalized.path,
-            "name": normalized.lastPathComponent,
-            "mime_type": contentType.preferredMIMEType ?? "application/octet-stream",
-            "byte_count": values.fileSize ?? 0,
-        ]
-    }
-
     /// The reasoning choice in the form that this model takes. Core decides it.
     private func reasoningSelection(for request: MacLocalAgentRunRequest, outputLimit: Int, supportsReasoning: Bool) throws -> Any? {
         let requested: MacCanonicalJSONValue
@@ -1464,14 +1447,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "submission_id": request.submissionID,
             "user_message_id": request.userMessageID,
             "assistant_message_id": request.assistantMessageID,
-            "context_components": try MacRemoteContextPayload.encode(request.contextComponents),
-            "expert_mentions": try MacRemoteContextPayload.mentions(request.contextComponents),
-            "selected_experts": try MacRemoteContextPayload.selectedExperts(request.contextComponents),
             "execution_backend": request.executionBackend,
             "vision_input": remoteCapabilities?.imageInput ?? true,
-            "attachments": request.attachmentURLs.compactMap(Self.attachment),
+            "attachments": try request.attachments.map { try $0.payload(local: true, environment: request.appEnvironment) },
             "locale": ComposerCommand.locale,
         ]
+        try MacRemoteContextPayload.apply(request.contextComponents, to: &payload)
         if let mode = request.permissionMode { payload["permission_profile"] = mode.rawValue }
         if let enabled = request.memoryEnabled { payload["memory_enabled"] = enabled }
         if let commandID = request.queuedUserCommandID { payload["queued_user_command_id"] = commandID }
@@ -1511,15 +1492,18 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             payload["api_key"] = apiKey
         }
         if let capabilities {
-            payload["model_capabilities"] = [
+            var flags = [
                 "native_tool_calls": capabilities.toolCalls,
                 "vision_input": capabilities.imageInput,
                 "reasoning": capabilities.reasoning,
                 "sampling_parameters": capabilities.samplingParameters,
+                "sampling_requires_no_reasoning": capabilities.samplingRequiresNoReasoning,
                 // The Host decodes public reasoning output independently of
                 // whether this model supports requesting reasoning generation.
                 "stream_reasoning": true,
             ]
+            flags["native_pdf_input"] = capabilities.nativePdfInput
+            payload["model_capabilities"] = flags
         }
         let outputLimit = request.modelParameters?.maxOutputTokens
             ?? request.reasoningConfiguration?.outputLimit ?? ModelParameters().maxOutputTokens
@@ -1529,19 +1513,29 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             payload["reasoning_selection"] = selection
             payload["max_output_tokens"] = outputLimit
         }
-        guard let parameters = request.modelParameters else { return }
+        var options: [String: Any] = [:]
+        if localEndpoint == nil, (request.wireProtocol ?? .chatCompletions) == .chatCompletions,
+           let field = capabilities?.chatOutputTokenField, field != .auto {
+            options["chatOutputTokenField"] = field.rawValue
+        }
+        guard let parameters = request.modelParameters else {
+            if !options.isEmpty { payload["generation_options"] = options }
+            return
+        }
         payload["max_output_tokens"] = parameters.maxOutputTokens
         // A local runtime keeps startup defaults for its lifetime. Always send the
         // resolved values, even when they happen to equal the UI defaults.
-        payload["temperature"] = parameters.temperature
-        payload["top_p"] = parameters.topP
-        var options: [String: Any] = [:]
+        let includeSampling = localEndpoint != nil || capabilities?.samplingParameters != false
+        if includeSampling {
+            payload["temperature"] = parameters.temperature
+            payload["top_p"] = parameters.topP
+        }
         if parameters.presencePenalty != 0 { options["presence_penalty"] = parameters.presencePenalty }
         if parameters.frequencyPenalty != 0 { options["frequency_penalty"] = parameters.frequencyPenalty }
         if let seed = parameters.seed { options["seed"] = seed }
         let stop = parameters.stopSequences.components(separatedBy: .newlines).filter { !$0.isEmpty }
         if !stop.isEmpty { options["stop"] = stop }
-        if let topK = parameters.topK {
+        if let topK = parameters.topK, includeSampling {
             payload["top_k"] = topK
             options["top_k"] = topK
         }

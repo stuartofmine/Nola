@@ -282,8 +282,8 @@ class WebAgentProvider @Inject constructor(
         { key -> webHostApi.resumeRemoteConversation(c.hostBaseUrl, c.token, remoteResumeRequest(c.expectedHostId, c.clientId, key), c.pinnedCertificateSha256) }
     }
 
-    suspend fun fetchHostAgentSettings(configuration: Config): AgentSettingsResponse? =
-        webHostApi.getAgentSettings(configuration.hostBaseUrl, configuration.token, configuration.pinnedCertificateSha256)
+    suspend fun fetchHostAgentSettings(configuration: Config, retry: Boolean = false): AgentSettingsResponse? =
+        webHostApi.getAgentSettings(configuration.hostBaseUrl, configuration.token, configuration.pinnedCertificateSha256, retry = retry)
 
     suspend fun submitHostPermissionDecision(payload: Map<String, Any>, configuration: Config? = config) = withConfig(configuration) {
         webHostApi.submitAgentPermissionDecision(it.hostBaseUrl, it.token, payload, it.pinnedCertificateSha256)
@@ -337,30 +337,42 @@ class WebAgentProvider @Inject constructor(
         queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null,
         expertMentions: JsonObject? = null, expertSourceEpoch: String? = null,
         mainAgentDispatch: Boolean = true, uiAction: JsonObject? = null, queuedMessageId: String? = null, replacement: JsonObject? = null,
+        replacementResourceIds: List<String>? = null, replacementEpoch: String? = null,
     ): JsonObject {
         val cfg = checkNotNull(configuration)
         require(selectedExperts.isNullOrEmpty() || !expertSourceEpoch.isNullOrBlank()) { "Expert directory source is unavailable" }
         require(cfg.expectedHostId.isNotBlank() && cfg.clientId.isNotBlank())
         val deviceBridge = if (hybridDeviceToolsEnabled) deviceBridgeAdvertisement(cfg, conversationId, hybridDeviceCapabilities, input.tools) else null
         val body = buildWebHostAgentRequestBody(
-            messages = input.providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
+            messages = input.copy(attachments = emptyList()).providerMessages(), conversationId = conversationId, allowLocalDevTools = cfg.allowLocalDevTools,
             maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language, agentMode = agentMode,
             responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
             deviceBridge = deviceBridge, executionBackend = executionBackend,
             submissionId = submissionId, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
         )
-        val documents = input.attachments.documentAttachments()
+        val attachments = input.attachments.coreAttachments()
         return JsonObject(buildMap {
             putAll(MobileCrypto.payloadJsonObject(body))
-            if (documents.isNotEmpty()) put("attachments", documents)
+            if (attachments.isNotEmpty()) put("attachments", attachments)
             put("expected_configuration_revision", expectedConfigurationRevision?.let(::JsonPrimitive) ?: JsonNull)
             put("expected_parent_message_id", expectedParentMessageId?.let(::JsonPrimitive) ?: JsonNull)
             if (mainAgentDispatch) put("expert_dispatch", JsonPrimitive("main_agent"))
             currentUserDisplayText?.let { put("current_user_display_text", JsonPrimitive(it)) }
             expertMentions?.let { put("expert_mentions", it) }
             uiAction?.let { put("ui_action", it) }
-            replacement?.let { put("replacement", it) }
+            replacement?.let { boundary ->
+                require(attachments.isEmpty())
+                put("replacement", boundary)
+                // An empty list explicitly replaces a text-only question. Never infer it on a failed read.
+                put("attachments", JsonArray(checkNotNull(replacementResourceIds).map { id ->
+                    buildJsonObject { put("resourceId", id) }
+                }))
+                replacementEpoch?.let { epoch ->
+                    require(expertSourceEpoch == null || epoch == expertSourceEpoch)
+                    put("expected_source_store_epoch", JsonPrimitive(epoch))
+                }
+            }
             selectedExperts?.takeIf { it.isNotEmpty() }?.let {
                 put("selected_experts", it); put("expected_source_store_epoch", JsonPrimitive(checkNotNull(expertSourceEpoch)))
             }
@@ -424,7 +436,10 @@ class WebAgentProvider @Inject constructor(
 
     suspend fun v2ChatHistory(
         localId: String, remoteId: String, cfg: Config, checkExists: Boolean, shown: com.nola.data.remote.api.WebHostChatHistory? = null,
-    ) = webHostApi.v2ChatHistory(cfg.hostBaseUrl, cfg.token, localId, remoteId, cfg.expectedHostId, cfg.pinnedCertificateSha256, checkExists, shown)
+    ) = webHostApi.v2ChatHistory(cfg, localId, remoteId, checkExists, shown)
+
+    internal suspend fun hostHistoryTitle(cfg: Config, id: String) = webHostApi.hostHistoryTitle(cfg, id)
+
     suspend fun v2CreateConversation(
         title: String = "Chat", configuration: Config? = config, permission: AndroidAgentPermissionMode? = null,
     ): String = withConfig(configuration) {
@@ -448,8 +463,8 @@ class WebAgentProvider @Inject constructor(
             webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot,
                 it.pinnedCertificateSha256, expectedHostId = it.expectedHostId)
         }
-    internal suspend fun workerAccess(config: Config): List<WorkerAccess> =
-        webHostApi.workerAccess(config.hostBaseUrl, config.token, config.pinnedCertificateSha256)
+    internal suspend fun workerAccess(config: Config, retry: Boolean): List<WorkerAccess> =
+        webHostApi.workerAccess(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, retry = retry)
 
     internal suspend fun issueWorkerCode(config: Config, target: WorkerTarget): WorkerInvitation =
         webHostApi.issueWorkerCode(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, target)
@@ -457,11 +472,11 @@ class WebAgentProvider @Inject constructor(
     internal suspend fun revokeWorker(config: Config, record: WorkerAccess) =
         webHostApi.revokeWorker(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, record)
 
-    internal suspend fun verifyNodes(config: Config): VerifyNodes =
-        webHostApi.verifyNodes(config.hostBaseUrl, config.token, config.pinnedCertificateSha256)
+    internal suspend fun verifyNodes(config: Config, retry: Boolean): VerifyNodes =
+        webHostApi.verifyNodes(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, retry = retry)
 
-    internal suspend fun verifyRuns(config: Config, owner: String): List<VerifyRunSummary> =
-        webHostApi.verifyRuns(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner)
+    internal suspend fun verifyRuns(config: Config, owner: String, retry: Boolean): List<VerifyRunSummary> =
+        webHostApi.verifyRuns(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner, retry = retry)
 
     internal suspend fun conversationProject(config: Config, owner: String): HostConversationProject =
         webHostApi.conversationProject(config.hostBaseUrl, config.token, config.pinnedCertificateSha256, owner)
@@ -512,7 +527,8 @@ class WebAgentProvider @Inject constructor(
         val conversationId = webHostApi.v2CreateConversation(cfg.hostBaseUrl, cfg.token, "Summary", cfg.pinnedCertificateSha256)
         try {
             var emittedAny = false
-            webHostApi.v2StreamMessage(cfg.hostBaseUrl, cfg.token, conversationId, prompt, cfg.pinnedCertificateSha256).collect { event ->
+            webHostApi.v2StreamMessage(cfg.hostBaseUrl, cfg.token, conversationId, prompt, cfg.pinnedCertificateSha256,
+                attachments = input.attachments.coreAttachments()).collect { event ->
                 when (event) {
                     is SseEvent.V2TextDelta -> if (event.delta.isNotEmpty()) { emittedAny = true; emit(event.delta) }
                     is SseEvent.V2TurnCompleted -> if (!emittedAny && event.finalText.isNotEmpty()) { emittedAny = true; emit(event.finalText) }

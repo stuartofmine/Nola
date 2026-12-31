@@ -760,7 +760,7 @@ struct MacConversationSidebar: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) { deletionTarget = nil }
         } message: { conversation in
-            Text(String(format: String(localized: "Delete the conversation “%@”? This cannot be undone. Generated workspace files are kept.", table: "Chat"), conversation.title))
+            Text(String(format: String(localized: "Delete the conversation “%@”? This cannot be undone. Generated workspace files are kept.", table: "Chat"), conversation.displayTitle))
         }
         .alert(String(localized: "Conversation"), isPresented: Binding(
             get: { model.conversationOperationError != nil },
@@ -931,7 +931,7 @@ struct MacConversationSidebar: View {
                     selectConversation(conversation.id)
                 } label: {
                     if locked {
-                        Label(MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id),
+                        Label(conversation.displayTitle,
                               systemImage: "lock.fill")
                             .font(.system(size: 13, weight: .medium)).lineLimit(1)
                             .foregroundStyle(.primary)

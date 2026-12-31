@@ -3,6 +3,7 @@ package com.nola.ui.screen.models
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -97,26 +100,127 @@ private fun HandoffRow(onClick: () -> Unit, hint: String? = null) {
 }
 
 @Composable
+internal fun PeerConnectionCardHeader(
+    icon: ImageVector,
+    title: String,
+    badge: String,
+    description: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = accentColor)
+            Text(
+                title,
+                Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
+            ) {
+                Text(
+                    badge,
+                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor,
+                )
+            }
+        }
+        Text(
+            description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun LanDiscoveryRows(
+    searching: Boolean,
+    discoveredHosts: List<DiscoveredLanHost>,
+    onToggleScan: () -> Unit,
+    onPairDiscovered: (DiscoveredLanHost) -> Unit,
+    enabled: Boolean = true,
+) {
+    ConnectionRow(
+        title = stringResource(if (searching) R.string.host_lan_discovering else R.string.host_lan_discover_button),
+        icon = {
+            if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+            else Icon(NolaIcons.Wifi, null, Modifier.size(21.dp))
+        },
+        onClick = onToggleScan,
+        modifier = Modifier.testTag("models.host.lan_discovery"),
+        enabled = enabled,
+        navigation = false,
+        actionLabel = if (searching) stringResource(R.string.models_stop) else null,
+    )
+    AnimatedVisibility(discoveredHosts.isNotEmpty(), enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+        Column(Modifier.fillMaxWidth().testTag("models.host.lan_results")) {
+            discoveredHosts.forEach { host ->
+                key(host.id) {
+                    RowDivider()
+                    ConnectionRow(
+                        title = host.displayName,
+                        detail = host.origin,
+                        icon = { Icon(painterResource(R.drawable.nola_host), null, Modifier.size(20.dp)) },
+                        onClick = { onPairDiscovered(host) },
+                        enabled = enabled,
+                        modifier = Modifier.testTag("models.host.lan_item." + host.id),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PairComputerSection(
     hasActive: Boolean, onAdd: () -> Unit, onChooseChat: (() -> Unit)?,
     searching: Boolean, discoveredHosts: List<DiscoveredLanHost>, onToggleScan: () -> Unit,
     onPairDiscovered: (DiscoveredLanHost) -> Unit,
 ) {
-    ConnectionGroup {
-        if (hasActive) {
+    val mobileStrings = rememberConnectionStrings("share.mobile")
+    if (hasActive) {
+        ConnectionGroup {
             ConnectionRow(
                 title = stringResource(R.string.host_add_button), icon = { Icon(NolaIcons.Plus, null) },
                 onClick = onAdd, modifier = Modifier.testTag("models.host.add"),
             )
-        } else {
+            RowDivider()
+            LanDiscoveryRows(
+                searching = searching,
+                discoveredHosts = discoveredHosts,
+                onToggleScan = onToggleScan,
+                onPairDiscovered = onPairDiscovered,
+            )
+            if (onChooseChat != null) {
+                RowDivider()
+                HandoffRow(onChooseChat, hint = stringResource(R.string.handoff_connect_hint))
+            }
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
+        // Peer Card 1: Cross-network Encrypted Relay (QR / Link)
+        ConnectionGroup(Modifier.testTag("models.host.peer.relay")) {
             Column(Modifier.fillMaxWidth().padding(NolaSpacing.lg), verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-                    Icon(painterResource(R.drawable.nola_host), null, Modifier.size(NolaSpacing.xl))
-                    Text(stringResource(R.string.chat_setup_host), style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold)
-                }
-                Text(stringResource(R.string.chat_setup_host_body), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                PeerConnectionCardHeader(
+                    icon = NolaIcons.Shield,
+                    title = mobileStrings("relayTitle"),
+                    badge = mobileStrings("relayBadge"),
+                    description = mobileStrings("relayDesc"),
+                    accentColor = MaterialTheme.colorScheme.primary,
+                )
                 NolaActionButton(onAdd, Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag(MODEL_HOST_CONNECTION_TEST_TAG)) {
                     Icon(NolaIcons.Scan, null, Modifier.size(19.dp))
                     Spacer(Modifier.width(NolaSpacing.sm))
@@ -124,33 +228,37 @@ internal fun PairComputerSection(
                 }
             }
         }
-        RowDivider()
-        ConnectionRow(
-            title = stringResource(if (searching) R.string.host_lan_discovering else R.string.host_lan_discover_button),
-            icon = {
-                if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                else Icon(NolaIcons.Wifi, null, Modifier.size(21.dp))
-            },
-            onClick = onToggleScan, modifier = Modifier.testTag("models.host.lan_discovery"), navigation = false,
-            actionLabel = if (searching) stringResource(R.string.models_stop) else null,
-        )
-        AnimatedVisibility(discoveredHosts.isNotEmpty(), enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-            Column(Modifier.fillMaxWidth().testTag("models.host.lan_results")) {
-                discoveredHosts.forEach { host ->
-                    key(host.id) {
-                        RowDivider()
-                        ConnectionRow(
-                            title = host.displayName, detail = host.origin,
-                            icon = { Icon(painterResource(R.drawable.nola_host), null, Modifier.size(20.dp)) },
-                            onClick = { onPairDiscovered(host) }, modifier = Modifier.testTag("models.host.lan_item." + host.id),
-                        )
-                    }
-                }
+
+        // Peer Card 2: Same-Wi-Fi Direct LAN (Expanded by default, zero relay / zero quota)
+        ConnectionGroup(Modifier.testTag("models.host.peer.lan")) {
+            Column(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.lg, top = NolaSpacing.lg, bottom = NolaSpacing.xs)) {
+                PeerConnectionCardHeader(
+                    icon = NolaIcons.Wifi,
+                    title = mobileStrings("lanPeerTitle"),
+                    badge = mobileStrings("lanPeerBadge"),
+                    description = mobileStrings("lanPeerDesc"),
+                    accentColor = NolaColors.success,
+                )
             }
-        }
-        if (onChooseChat != null) {
+            LanDiscoveryRows(
+                searching = searching,
+                discoveredHosts = discoveredHosts,
+                onToggleScan = onToggleScan,
+                onPairDiscovered = onPairDiscovered,
+            )
             RowDivider()
-            HandoffRow(onChooseChat, hint = stringResource(R.string.handoff_connect_hint))
+            ConnectionRow(
+                title = stringResource(R.string.models_web_host_setup_title),
+                icon = { Icon(NolaIcons.Link, null, Modifier.size(20.dp)) },
+                onClick = onAdd,
+                modifier = Modifier.testTag("models.host.lan_direct_entry"),
+            )
+        }
+
+        if (onChooseChat != null) {
+            ConnectionGroup {
+                HandoffRow(onChooseChat, hint = stringResource(R.string.handoff_connect_hint))
+            }
         }
     }
 }
