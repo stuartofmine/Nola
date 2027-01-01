@@ -530,7 +530,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 crate::set_conversation_source(store, suite, id, source, enabled, crate::tui::i18n::TuiLocale::detect())
                     .map_err(|(_, message)| message)?;
             }
-            let knowledge = crate::web_api::load_conversation_knowledge(store, id);
+            let knowledge = crate::conversation_knowledge::load(store, id);
             let mut usage = list_data_source_usage(store).map_err(|e| e.to_string())?;
             usage.retain(|item| item["conversation_id"].as_str() == Some(id));
             let events = store.read_event_range(id, 0, 2000).unwrap_or_default();

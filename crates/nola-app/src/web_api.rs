@@ -2,6 +2,7 @@
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
 use crate::bot_conversation::{BotIdentity, DirectoryBots};
+use crate::conversation_knowledge;
 use crate::json_args::{copy_non_null_fields, JsonValueExt, KvExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,7 +94,6 @@ pub(crate) fn session_is_archived(store: &Store, session: &Session) -> bool {
     ConversationShelf::read(&meta, store.last_user_message_at_ms(&session.id).ok().flatten(), session.created_at_ms).archived
 }
 
-pub fn conversation_knowledge_key(id: &str) -> String { format!("conv_knowledge:{id}") }
 
 /// Strictly normalize any persisted or caller-supplied permission profile name to
 /// `"workspace_auto"`, `"cautious"`, or `"allow_all"`, defaulting unknown/legacy values to `"workspace_auto"`.
@@ -270,39 +270,6 @@ pub(crate) fn apply_store_user_permission_rules(store: &Store, policy: &mut nola
     policy.apply_stored_user_rules(store);
 }
 
-/// Load a conversation's persisted knowledge document from `conv_knowledge:{id}`,
-/// returning a valid schema-complete object (never missing/null) so `InformationKnowledge.svelte`
-/// (`chatKnowledge.ts`) never throws `Missing knowledge document`.
-pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
-    let raw = store.get_kv(&conversation_knowledge_key(id)).ok().flatten(); format_conversation_knowledge(raw.as_ref())
-}
-
-/// Build the canonical `[Conversation Knowledge]` system block for a conversation,
-/// shared across Web/HTTP turns, native embedded Core turns, and external backends.
-pub fn conversation_knowledge_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
-    let knowledge = load_conversation_knowledge(store, id);
-    let summary = knowledge.str_or(&["summary"], "").trim();
-    let key_points = knowledge.str_or(&["keyPointsMarkdown"], "").trim();
-    let wiki = knowledge.str_or(&["wikiMarkdown"], "").trim();
-    let mut k_parts = Vec::new();
-    if !summary.is_empty() {
-        k_parts.push(format!("Summary:\n{summary}"));
-    }
-    if !key_points.is_empty() && key_points != summary {
-        k_parts.push(format!("Key Points:\n{key_points}"));
-    }
-    if !wiki.is_empty() {
-        k_parts.push(format!("Knowledge Notes:\n{wiki}"));
-    }
-    if k_parts.is_empty() {
-        return None;
-    }
-    Some(nola_types::FrozenSystemBlock {
-        id: "conversation_knowledge".into(),
-        text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")),
-    })
-}
-
 // Keep the published Rust entry points while all transports share one implementation.
 pub use crate::bot_conversation::{conversation_bot_context_block, conversation_bot_record, prepare_turn_bot_context};
 
@@ -393,16 +360,6 @@ pub fn available_subagent_experts_block(
     })
 }
 
-fn format_conversation_knowledge(raw: Option<&Value>) -> Value {
-    let obj = raw.and_then(|v| v.as_object());
-    let key_points = obj.and_then(|m| m.get("keyPointsMarkdown")).and_then(|v| v.as_str()).unwrap_or("");
-    let wiki = obj.and_then(|m| m.get("wikiMarkdown")).and_then(|v| v.as_str()).unwrap_or("");
-    let summary = obj.and_then(|m| m.get("summary")).and_then(|v| v.as_str()).unwrap_or(key_points);
-    let entries = obj.and_then(|m| m.get("entries")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let updated_at = obj.and_then(|m| m.get("updatedAt")).and_then(|v| v.as_i64()).map(|n| json!(n)).unwrap_or(Value::Null);
-    json!({"keyPointsMarkdown": key_points, "wikiMarkdown": wiki, "summary": summary, "entries": entries, "updatedAt": updated_at})
-}
-
 /// Project real persisted `TokenUsage` from `session_state:{session_id}` along with
 /// prompt-cache hit rate and active context breakdown.
 pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
@@ -474,7 +431,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
     let mut scopes = Vec::with_capacity(sessions.len());
     for s in sessions {
         kv_keys.push(session_meta_key(&s.id));
-        kv_keys.push(conversation_knowledge_key(&s.id));
+        kv_keys.push(conversation_knowledge::key(&s.id));
         if include_usage { kv_keys.push(format!("conv_settings:{}", s.id)); }
         scopes.push(s.id.clone());
     }
@@ -491,7 +448,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
         let count = history.as_ref().map(|h| h.total).or_else(|| rev.and_then(|(_, n)| (n == 0).then_some(0)));
         let header = session_header_json_inner(
             store, s, Some(default_profile), Some(auto_archive_days), Some((meta, &bot)),
-            Some(kv_map.get(&conversation_knowledge_key(&s.id))), Some(head),
+            Some(kv_map.get(&conversation_knowledge::key(&s.id))), Some(head),
             Some(last_user_map.get(&s.id).copied()), count, rev.map(|(stamp, _)| stamp),
         );
         let (Some(cfg), Some(history)) = (&cfg, history) else { return header };
@@ -765,8 +722,8 @@ fn session_header_json_inner(
         meta.str_non_empty(&["execution_backend", "executionBackend"]).unwrap_or("nola-v2")
     };
     let knowledge = match preloaded_knowledge {
-        Some(raw) => format_conversation_knowledge(raw),
-        None => load_conversation_knowledge(store, &s.id),
+        Some(raw) => conversation_knowledge::document(raw),
+        None => conversation_knowledge::load(store, &s.id),
     };
     let last_user_ms = match preloaded_last_user_ms { Some(ts) => ts, None => store.last_user_message_at_ms(&s.id).ok().flatten(), };
     let auto_archive_days = preloaded_auto_archive_days.unwrap_or_else(|| store.get_conversation_auto_archive_days());

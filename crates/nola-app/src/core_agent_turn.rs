@@ -389,7 +389,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         });
     }
     if !frozen_system_blocks.iter().any(|b| b.id == "conversation_knowledge") {
-        if let Some(block) = crate::web_api::conversation_knowledge_block(store, &conversation_id) {
+        if let Some(block) = crate::conversation_knowledge::block(store, &conversation_id) {
             frozen_system_blocks.push(block);
         }
     }

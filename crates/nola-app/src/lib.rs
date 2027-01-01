@@ -12,6 +12,7 @@ mod change_list;
 mod context_preparation;
 mod continuity;
 mod conversation_goals;
+mod conversation_knowledge;
 mod conversation_model;
 mod conversation_resources;
 pub mod core_agent_turn;

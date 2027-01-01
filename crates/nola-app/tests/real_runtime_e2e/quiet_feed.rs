@@ -86,6 +86,13 @@ fn a_page_that_is_told_of_a_change_reads_the_new_answer_e2e() {
     std::fs::create_dir(home.join("ws")).unwrap();
     let (_host, http, base) = isolated_conversation_web(&home, &home.join("host.db"), &home.join("ws"));
     let get = |path: &str| -> Value { http.get(format!("{base}{path}")).send().unwrap().json().unwrap() };
+    // A page asks for the feed while it loads. What changed in between is in the first answer.
+    let first = || get("/api/changes")["topics"].to_string();
+    assert!(!first().contains("data_sources"));
+    let source = json!({"name": "notes", "kind": "folder", "location": home.join("ws")});
+    let saved = http.post(format!("{base}/api/data-sources")).header("Origin", &base).json(&source).send().unwrap();
+    assert!(saved.status().is_success(), "{}", saved.text().unwrap());
+    assert!(first().contains("data_sources"));
     for round in 0..3 {
         let id = format!("broken_{round}");
         let server = || get("/api/agent/settings?view=capabilities")["mcp_servers"].as_array().unwrap().iter().find(|server| server["id"] == id.as_str()).cloned();

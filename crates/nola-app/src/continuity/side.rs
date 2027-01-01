@@ -449,6 +449,9 @@ pub(crate) fn promote_side_question(
                     }
                 }
             }
+            if let Some(notes) = tx.get_kv(&crate::conversation_knowledge::key(source_id))? {
+                tx.set_kv(&crate::conversation_knowledge::key(&new_id), &notes)?;
+            }
             if source_control.plan_mode {
                 tx.set_kv(&format!("plan_mode:{new_id}"), &json!(true))?;
             }

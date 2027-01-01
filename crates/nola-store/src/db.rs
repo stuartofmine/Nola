@@ -656,6 +656,7 @@ pub struct ConversationDirectoryEntry {
     pub session: Session,
     pub meta: Value,
     pub settings: Option<Value>,
+    pub knowledge: Option<Value>,
     pub last_user_message_at_ms: Option<i64>,
 }
 
@@ -1819,20 +1820,22 @@ impl Store {
         let rows = self.read_vec(
             &format!("SELECT page.*, m.value_json, c.value_json,
                         (SELECT MAX(created_at_ms) FROM events
-                         WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound'))
+                         WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound')), n.value_json
                       FROM (SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
                             ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?5) page
                       LEFT JOIN kv m ON m.key = 'conv_meta:' || page.id
                       LEFT JOIN kv c ON c.key = 'conv_settings:' || page.id
+                      LEFT JOIN kv n ON n.key = 'conv_knowledge:' || page.id
                       ORDER BY page.updated_at_ms DESC, page.id"),
             params![limit as i64, roots_only, roots_only, include_automation && !roots_only, offset as i64],
-            |row| Ok((row_to_session(row)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?, row.get(9)?)),
+            |row| Ok((row_to_session(row)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?, row.get(9)?, row.get::<_, Option<String>>(10)?)),
         )?;
-        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms)| {
+        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms, knowledge)| {
             Ok(ConversationDirectoryEntry {
                 session, last_user_message_at_ms,
                 meta: meta.as_deref().map(serde_json::from_str).transpose()?.unwrap_or(Value::Null),
                 settings: settings.as_deref().map(serde_json::from_str).transpose()?,
+                knowledge: knowledge.as_deref().map(serde_json::from_str).transpose()?,
             })
         }).collect()
     }

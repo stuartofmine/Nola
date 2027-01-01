@@ -281,7 +281,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         }
     };
     bind_store_vault_path(&store, &default_vault_path(&db_path))?;
-    if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
+    if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] chats were not converted yet: {e}"); }
     if let Err((code, e)) = crate::model_control::profiles::move_parameters_to_catalog(&store).and_then(|()| crate::model_control::profiles::share_declarations(&store)) { eprintln!("[Nola] model settings were not moved yet: {code}: {e}"); }
     let home = Some(default_home_dir());
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));

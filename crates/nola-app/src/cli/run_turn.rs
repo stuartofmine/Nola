@@ -677,7 +677,7 @@ pub(super) fn execute_agent_turn(
     } else if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
-    if let Some(block) = crate::web_api::conversation_knowledge_block(store, &effective_session_id) {
+    if let Some(block) = crate::conversation_knowledge::block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {

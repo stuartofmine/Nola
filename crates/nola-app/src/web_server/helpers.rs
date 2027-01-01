@@ -89,7 +89,7 @@ pub(super) fn collect_conversation_context_blocks(
     if let Some(block) = crate::web_api::conversation_goal_block(store, conversation_id) {
         extra.push(block);
     }
-    if let Some(block) = crate::web_api::conversation_knowledge_block(store, conversation_id) {
+    if let Some(block) = crate::conversation_knowledge::block(store, conversation_id) {
         extra.push(block);
     }
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {

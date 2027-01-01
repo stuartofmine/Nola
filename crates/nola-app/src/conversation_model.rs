@@ -556,10 +556,9 @@ pub(crate) fn discloses_to_cloud(store: &Store, conversation: Option<&str>, mode
 }
 
 pub(crate) fn projected_settings(store: &Store, id: &str, meta: &Value, settings: Option<String>) -> Option<String> {
-    match store.get_session(id).ok().flatten() {
-        Some(session) => Selections::default().project_with(store, &session, meta, settings, |id, _| bot_model(store, id)),
-        None => settings,
-    }
+    let Some(session) = store.get_session(id).ok().flatten() else { return settings };
+    let settings = Selections::default().project_with(store, &session, meta, settings, |id, _| bot_model(store, id));
+    crate::conversation_knowledge::show(store.get_kv(&crate::conversation_knowledge::key(id)).ok().flatten().as_ref(), settings)
 }
 
 /// Turn the model named by a native edit into the row fields of `patch`.
@@ -659,7 +658,8 @@ fn settle_levels(store: &Store) -> Result<(), StoreError> {
 /// Web nor a Core run understood it. Resolve those once.
 pub(crate) fn settle(store: &Store) -> Result<(), StoreError> {
     settle_models(store)?;
-    settle_levels(store)
+    settle_levels(store)?;
+    crate::conversation_knowledge::settle(store)
 }
 
 fn settle_models(store: &Store) -> Result<(), StoreError> {

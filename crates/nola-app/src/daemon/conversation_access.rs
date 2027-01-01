@@ -205,6 +205,9 @@ pub(super) fn initialize_settings(
             }
         }
     }
+    if let Some(notes) = settings.as_object_mut().and_then(crate::conversation_knowledge::take) {
+        crate::conversation_knowledge::write(tx, owner, &notes)?;
+    }
     tx.set_kv(&key, &json!(settings.to_string()))
 }
 

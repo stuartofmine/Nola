@@ -499,7 +499,7 @@ where
         session.is_some(),
         last_synced_seq,
     );
-    if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
+    if let Some(knowledge_block) = crate::conversation_knowledge::block(store, conv_id) {
         effective_prompt = format!("{}\n\n{effective_prompt}", knowledge_block.text);
     }
     if let Some(bot_block) = crate::bot_conversation::external_bot_context(store, conv_id, recall_query, &effective_prompt) {
@@ -649,7 +649,7 @@ where
             // Begin a new conversation and tell the agent what this chat says.
             session = None;
             run_prompt = build_external_agent_history_prompt(store, conv_id, prompt, false, 0);
-            if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
+            if let Some(knowledge_block) = crate::conversation_knowledge::block(store, conv_id) {
                 run_prompt = format!("{}\n\n{run_prompt}", knowledge_block.text);
             }
             if let Some(bot_block) =

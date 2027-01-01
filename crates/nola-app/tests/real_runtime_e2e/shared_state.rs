@@ -1861,3 +1861,70 @@ fn real_paired_run_that_waits_for_permission_can_be_followed_e2e() {
     assert_eq!(std::fs::read_to_string(app.suite.workspace_root.join("note.txt")).unwrap().trim(), "hi");
     assert_eq!(*used.lock().unwrap(), [json!("model-b"), json!("model-b")]);
 }
+
+/// The notes of a chat are one text: for the Web, a phone, a list, a copy of the chat and the model.
+/// An edit that began from an older text does not replace what another client wrote since.
+#[test]
+fn notes_of_a_chat_are_one_text_everywhere_e2e() {
+    let app = App::new();
+    let text = |points: &str, wiki: &str| json!({"keyPointsMarkdown": points, "wikiMarkdown": wiki});
+    // A phone creates a chat with the notes that it already has.
+    let chat = "notes-chat";
+    app.native("create_conversation", json!({"id": chat, "title": "Notes", "settings_json": json!({"knowledge": text("made on a phone", "")}).to_string()}));
+    let path = format!("/api/chat/conversations/{chat}/configuration");
+    let web = || { let all = app.web(Method::GET, &path, Value::Null)["knowledge"].clone(); text(all["keyPointsMarkdown"].as_str().unwrap(), all["wikiMarkdown"].as_str().unwrap()) };
+    let listed = || {
+        let rows = app.native("list_root_conversations", json!({"query": {"directory_only": true}}))["conversations"].clone();
+        let row = rows.as_array().unwrap().iter().find(|row| row["id"] == chat).unwrap().clone();
+        serde_json::from_str::<Value>(row["settings_json"].as_str().unwrap()).unwrap()["knowledge"].clone()
+    };
+    let same = |wanted: Value| assert_eq!((web(), app.settings(chat)["knowledge"].clone(), listed()), (wanted.clone(), wanted.clone(), wanted));
+    same(text("made on a phone", ""));
+    app.web(Method::PATCH, &path, json!({"knowledge": {"keyPointsMarkdown": "from the Web"}}));
+    same(text("from the Web", ""));
+    // The phone still shows its first text. It edits only the wiki, and sends both.
+    let phone = |notes: Value| app.native("patch_conversation_configuration", json!({"conversation_id": chat, "patch_json": json!({"knowledge": notes}).to_string()}));
+    let edit = |points: &str, wiki: &str, base: Value| { let mut notes = text(points, wiki); notes["base"] = base; notes };
+    let saved = phone(edit("made on a phone", "a wiki", text("made on a phone", "")));
+    assert_eq!(saved["status"], "committed", "{saved}");
+    same(text("from the Web", "a wiki"));
+    // An edit of the older text is refused once, here and on the Web.
+    let refused = phone(edit("made on a phone too", "a wiki", text("made on a phone", "a wiki")));
+    assert_eq!((&refused["status"], &refused["field"]), (&json!("conflict"), &json!("knowledge")), "{refused}");
+    let refused = app.web(Method::PATCH, &path, json!({"knowledge": edit("old page", "a wiki", text("before", "a wiki"))}));
+    assert_eq!(refused["status"], "conflict", "{refused}");
+    same(text("from the Web", "a wiki"));
+    assert_eq!(phone(edit("harbour", "a wiki", text("from the Web", "a wiki")))["status"], "committed");
+    same(text("harbour", "a wiki"));
+    assert!(app.store.get_kv(&format!("conv_settings:{chat}")).unwrap().unwrap().as_str().unwrap().find("harbour").is_none());
+
+    // The model reads them once, in a run that a phone holds and in a copy of the chat.
+    let (address, seen) = curious_model();
+    let asked = |id: &str| {
+        seen.lock().unwrap().clear();
+        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+            "conversation_id": id, "prompt": "What did we note?", "mobile_safe_builtins": true,
+            "route": {"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k"},
+        })).unwrap();
+        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "error" | "eof")) {}
+        let bodies = seen.lock().unwrap();
+        bodies.iter().find(|body| body["messages"].to_string().contains("What did we note?")).unwrap().to_string().matches("harbour").count()
+    };
+    assert_eq!(asked(chat), 1);
+    let copy = app.native("branch_conversation", json!({"conversation_id": chat}));
+    let copy = copy["conversation"]["id"].as_str().or_else(|| copy["conversation_id"].as_str()).unwrap_or_else(|| panic!("{copy}")).to_owned();
+    assert_eq!((app.settings(&copy)["knowledge"].clone(), asked(&copy)), (text("harbour", "a wiki"), 1));
+
+    // Earlier versions kept a second copy for native clients. Nothing of either is lost.
+    app.store.set_kv(&format!("conv_settings:{chat}"), &json!(json!({"language": "de", "knowledge": text("harbour\nonly here", "another wiki")}).to_string())).unwrap();
+    app.store.set_kv(&format!("conv_settings:{copy}"), &json!(json!({"knowledge": text("harbour", "")}).to_string())).unwrap();
+    app.store.delete_kv("conversation_knowledge_settled").unwrap();
+    let command = || assert!(std::process::Command::new(env!("CARGO_BIN_EXE_nola")).args(["sessions", "--db"])
+        .arg(app._root.path().canonicalize().unwrap().join("chat.db")).env("HOME", app._root.path())
+        .stdout(std::process::Stdio::null()).status().unwrap().success());
+    command();
+    same(text("harbour\nonly here", "a wiki\n\nanother wiki"));
+    assert_eq!((&app.settings(chat)["language"], &app.settings(&copy)["knowledge"]), (&json!("de"), &text("harbour", "a wiki")));
+    command();
+    same(text("harbour\nonly here", "a wiki\n\nanother wiki"));
+}

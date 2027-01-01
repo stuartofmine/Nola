@@ -1788,7 +1788,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 let mut conversations = Vec::with_capacity(directory.len());
                 for row in directory {
                     let settings_json = bots.settings(store, &row.meta, row.settings.and_then(context::settings_json_string));
-                    let settings_json = models.project(store, &row.session, &row.meta, settings_json)
+                    let settings_json = models.project(store, &row.session, &row.meta, settings_json);
+                    let settings_json = crate::conversation_knowledge::show(row.knowledge.as_ref(), settings_json)
                         .unwrap_or_else(|| "{}".to_owned());
                     let mut session = row.session;
                     let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, session.created_at_ms);
@@ -3645,6 +3646,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                             }
                             crate::conversation_model::SentSettings::of(store, &fields).keep_differences(None, &mut fields);
                             crate::conversation_model::Selections::default().absorb(store, &mut session, &mut fields);
+                            if let Some(notes) = crate::conversation_knowledge::take(&mut fields) {
+                                store.with_write_tx(|tx| crate::conversation_knowledge::write(tx, &conv_id, &notes)).storage_err()?;
+                            }
                             let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(Value::Object(fields).to_string()));
                         }
                         store.upsert_session(&session).storage_err()?;
