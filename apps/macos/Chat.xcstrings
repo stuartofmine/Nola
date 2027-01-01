@@ -1,6 +1,273 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "mac.sources.approve" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "السماح لهذا المضيف بطلب بيانات من جهاز Mac هذا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesem Host erlauben, Daten von diesem Mac anzufordern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Let this Host request data from this Mac"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que este host solicite datos de este Mac"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser cet hôte à demander des données à ce Mac"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस होस्ट को इस Mac से डेटा माँगने दें"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Izinkan host ini meminta data dari Mac ini"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consenti a questo host di richiedere dati da questo Mac"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このホストにこの Mac のデータの要求を許可"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 호스트가 이 Mac에 데이터를 요청하도록 허용"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que este host solicite dados deste Mac"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить этому хосту запрашивать данные с этого Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许此主机请求本机数据"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許此主機要求讀取這台 Mac 的資料"
+          }
+        }
+      }
+    },
+    "mac.sources.consent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "اختر المصادر أدناه. سيُطلب إذنك قبل كل قراءة، وستُرسل النتيجة إلى هذا المضيف."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle unten die Quellen aus. Jeder Lesezugriff erfordert deine Zustimmung. Das Ergebnis geht an diesen Host."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose sources below. You’ll be asked before each read and results will go to this Host."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Elige las fuentes abajo. Se te pedirá permiso antes de cada lectura y se enviará el resultado a este host."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez les sources ci-dessous. Chaque lecture nécessite votre accord. Le résultat sera envoyé à cet hôte."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नीचे स्रोत चुनें। हर बार डेटा पढ़ने से पहले आपकी अनुमति माँगी जाएगी और परिणाम इस होस्ट को भेजा जाएगा।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pilih sumber di bawah. Setiap pembacaan memerlukan persetujuan Anda. Hasilnya akan dikirim ke host ini."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scegli le fonti qui sotto. Ogni lettura richiede il tuo consenso. Il risultato sarà inviato a questo host."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以下でデータソースを選択します。読み取りのたびに確認し、結果をこのホストに送信します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아래에서 데이터 소스를 선택하세요. 읽을 때마다 승인을 요청하고 결과를 이 호스트에 보냅니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha as fontes abaixo. Você precisará autorizar cada leitura. O resultado será enviado a este host."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выберите источники ниже. Перед каждым чтением потребуется ваше согласие. Результат получит этот хост."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在下方选择数据源。每次读取前都会询问你，结果会发给此主机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在下方選擇資料來源。每次讀取前都會詢問你，結果會傳給此主機。"
+          }
+        }
+      }
+    },
+    "mac.sources.share" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "هل تسمح لهذا المضيف بقراءة البيانات المحددة وتلقّي النتيجة؟"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Darf dieser Host die ausgewählten Daten lesen und das Ergebnis erhalten?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow this Host to read the selected data and receive the result?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Permitir que este host lea los datos seleccionados y reciba el resultado?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser cet hôte à lire les données sélectionnées et à recevoir le résultat ?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "क्या इस होस्ट को चुना हुआ डेटा पढ़ने और परिणाम पाने की अनुमति दें?"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Izinkan host ini membaca data yang dipilih dan menerima hasilnya?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consentire a questo host di leggere i dati selezionati e ricevere il risultato?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このホストに選択したデータの読み取りと結果の受信を許可しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 호스트가 선택한 데이터를 읽고 결과를 받도록 허용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir que este host leia os dados selecionados e receba o resultado?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить этому хосту прочитать выбранные данные и получить результат?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许此主机读取所选数据并接收结果吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允許此主機讀取所選資料並接收結果嗎？"
+          }
+        }
+      }
+    },
     "%lld completed tools" : {
       "localizations" : {
         "ar" : {

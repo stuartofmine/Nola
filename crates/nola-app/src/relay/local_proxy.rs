@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Ordered Single-Relay Client & Worker Connector (`r1 -> r2 -> r3`, 3s timeout + 0–500ms jitter +
-//! 5-min higher-priority failback probe) + Local Loopback HTTP/SSE Proxy for CLI, iOS, Android & macOS.
+//! Single active relay for clients and workers. Native clients race the authenticated
+//! desktop handshake. Worker subscriptions retain ordered failover.
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -43,7 +43,105 @@ enum ReplySink {
     },
 }
 
+fn small_http_body(payload: &Value) -> Option<Value> {
+    // A directory can request pin state for 256 UUIDs at a time.
+    let raw = payload["body_b64"].as_str().filter(|s| s.len() <= 16 * 1024)?;
+    serde_json::from_slice(&BASE64_STD.decode(raw).ok()?).ok()
+}
+
+fn conversation_route(route: &str) -> Option<(&str, &str)> {
+    let (id, action) = route.strip_prefix("chat/conversations/")?.split_once('/')?;
+    (!id.is_empty() && !action.contains('/')).then_some((id, action))
+}
+
+// Only an explicit read may interrupt a stalled path. Long polls and
+// mutations sharing these same URLs must not trigger a switch.
+pub(super) fn short_mobile_read(payload: &Value) -> Option<&'static str> {
+    let path = super::api_route(payload["path"].as_str()?)?;
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    match (payload["method"].as_str()?, route) {
+        ("GET", "me") => Some("access"),
+        ("GET", "agent/settings") if query == "view=models" => Some("models"),
+        ("GET", _) => match conversation_route(route)?.1 {
+            "messages" => Some("history"),
+            "handoff" => Some("ownership"),
+            "configuration" => Some("configuration"),
+            "runtime-snapshot" if !url::form_urlencoded::parse(query.as_bytes())
+                .any(|(key, _)| matches!(key.as_ref(), "follow" | "wait_ms")) => Some("snapshot"),
+            _ => None,
+        },
+        ("POST", _) => {
+            let action = if route == "chat/conversations" { "" } else { conversation_route(route)?.1 };
+            if !matches!(action, "" | "configuration" | "messages") { return None; }
+            let body = small_http_body(payload)?;
+            match action {
+                "" if body["operation"] == "list" && body["handoff_only"] == true => Some("directory"),
+                "configuration" if crate::web_server::is_paired_pin_read(&body) => Some("pins"),
+                "" | "messages" if crate::web_server::is_replayable_journal_read(&body) => Some("journal"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+// Both the list and the handoff endpoint accept writes. Only repeat a
+// known read. A lost acquire can be *checked* with the very same scoped key,
+// host and store epoch, but must never be issued a second time.
+#[derive(Clone, Copy, PartialEq)]
+enum ReadRetry { None, OnDisconnect, CheckPath, VerifyGrant }
+
+impl ReadRetry {
+    fn recovery(payload: &Value) -> (Self, Option<Value>) {
+        let none = (Self::None, None);
+        if payload["kind"] != "http.request" { return none; }
+        if short_mobile_read(payload).is_some() {
+            return (Self::CheckPath, Some(payload.clone()));
+        }
+        if payload["method"] == "GET" {
+            return (Self::OnDisconnect, Some(payload.clone()));
+        }
+        if payload["method"] != "POST" { return none; }
+        let path = payload["path"].as_str().unwrap_or_default();
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let Some((_, "handoff")) = super::api_route(route).and_then(conversation_route) else { return none };
+        let Some(body) = small_http_body(payload) else { return none };
+        if body["action"] != "acquire"
+            || payload["headers"]["x-nola-handoff-key"].as_str().is_none_or(str::is_empty)
+            || body["expected_host_id"].as_str().is_none_or(str::is_empty)
+        {
+            return none;
+        }
+        let mut params = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            if matches!(key.as_ref(), "expected_host_id" | "expected_source_store_epoch") {
+                if let Some(expected) = body[&*key].as_str() {
+                    if expected != value { return none; }
+                    continue;
+                }
+            }
+            params.append_pair(&key, &value);
+        }
+        for key in ["expected_host_id", "expected_source_store_epoch"] {
+            if let Some(value) = body[key].as_str() { params.append_pair(key, value); }
+        }
+        let mut check = payload.clone();
+        check["method"] = json!("GET");
+        check["path"] = json!(format!("{route}?{}", params.finish()));
+        check["body_b64"] = Value::Null;
+        (Self::VerifyGrant, Some(check))
+    }
+
+    fn confirms_grant(response: &Value) -> bool {
+        response["body_b64"].as_str()
+            .and_then(|raw| BASE64_STD.decode(raw).ok())
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .is_some_and(|lease| lease["active"] == true && lease["owned"] == true)
+    }
+}
+
 struct PendingReply {
+    retry: ReadRetry,
     sink: ReplySink,
     chunks: Option<ReplyChunks>,
     sent: Option<SentFrame>,
@@ -157,6 +255,12 @@ impl Read for ChunkedBodyReader {
     }
 }
 
+struct DesktopHello {
+    subject: String,
+    wire: Vec<u8>,
+    seq: u64,
+}
+
 /// Core E2EE NATS Relay Peer Session used by both `RelayClientTunnel` (mobile/CLI/native)
 /// and `nola worker --relay-stdin` (worker).
 pub struct RelayPeerSession {
@@ -173,7 +277,6 @@ pub struct RelayPeerSession {
     tx_seq: Arc<AtomicU64>,
     inbound_dedup: Mutex<super::desktop_bridge::SeqDedupWindow>,
     response_cache: Mutex<super::blocks::Cache>,
-    last_snapshot: Arc<Mutex<Option<Value>>>,
     dispatch_notify: Arc<Mutex<Option<mpsc::Sender<Value>>>>,
 }
 
@@ -263,7 +366,6 @@ impl RelayPeerSession {
         let first_seq = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| "invalid system time")?.as_micros() as u64;
         let tx_seq = Arc::new(AtomicU64::new(first_seq));
-        let last_snapshot = Arc::new(Mutex::new(None));
         let dispatch_notify = Arc::new(Mutex::new(None));
 
         let session = Arc::new(Self {
@@ -280,13 +382,14 @@ impl RelayPeerSession {
             tx_seq,
             inbound_dedup: Mutex::new(super::desktop_bridge::SeqDedupWindow::new()),
             response_cache: Mutex::default(),
-            last_snapshot,
             dispatch_notify,
         });
 
-        let initial_timeout = Duration::from_secs(
-            (session.pairing.relays.len() as u64 * 6).clamp(15, 28),
-        );
+        let initial_timeout = if session.pairing.role == "mobile" {
+            CONNECT_TIMEOUT + Duration::from_secs(4)
+        } else {
+            Duration::from_secs((session.pairing.relays.len() as u64 * 6).clamp(15, 28))
+        };
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let sess_clone = Arc::clone(&session);
         std::thread::Builder::new()
@@ -345,6 +448,7 @@ impl RelayPeerSession {
         subject: String,
         mut payload: Value,
         sink: ReplySink,
+        retry: ReadRetry,
     ) -> Result<PendingRequest, String> {
         let id = new_id();
         let obj = payload.as_object_mut().ok_or("invalid relay request")?;
@@ -370,7 +474,7 @@ impl RelayPeerSession {
             if self.stop.load(Ordering::Acquire) {
                 return Err("relay peer session closed".into());
             }
-            pending.insert(id.clone(), PendingReply { sink, chunks: None, sent: None });
+            pending.insert(id.clone(), PendingReply { sink, retry, chunks: None, sent: None });
         }
         let request = PendingRequest {
             id,
@@ -422,9 +526,10 @@ impl RelayPeerSession {
         let started = Instant::now();
         // A read that a dropped connection cut off is asked once more on the next one.
         // Anything else may have been carried out already.
-        let mut again = (payload["method"] == "GET").then(|| (subject.clone(), payload.clone()));
+        let (retry, recovery) = ReadRetry::recovery(&payload);
+        let mut again = recovery.map(|read| (subject.clone(), read));
         let (tx, mut rx) = mpsc::channel();
-        let mut _request = self.enqueue_request(subject, payload, ReplySink::Unary(tx))?;
+        let mut _request = self.enqueue_request(subject, payload, ReplySink::Unary(tx), retry)?;
         loop {
             let left = timeout.saturating_sub(started.elapsed());
             if left.is_zero() {
@@ -436,12 +541,15 @@ impl RelayPeerSession {
                 return Err("relay request cancelled".into());
             }
             match reply {
+                Ok(Ok(reply)) if retry == ReadRetry::VerifyGrant && again.is_none()
+                    && reply["status"] == 200 && !ReadRetry::confirms_grant(&reply) =>
+                    return Err("handoff ownership unconfirmed".into()),
                 Ok(result) => return result,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let (subject, payload) = again.take().ok_or("relay peer session closed")?;
                     let (tx, next) = mpsc::channel();
-                    (_request, rx) = (self.enqueue_request(subject, payload, ReplySink::Unary(tx))?, next);
+                    (_request, rx) = (self.enqueue_request(subject, payload, ReplySink::Unary(tx), ReadRetry::None)?, next);
                 }
             }
         }
@@ -459,7 +567,7 @@ impl RelayPeerSession {
         let request = self.enqueue_request(subject, payload, ReplySink::Stream {
             meta_tx: Some(meta_tx),
             chunk_tx,
-        })?;
+        }, ReadRetry::None)?;
         let (status, headers) = meta_rx.recv_timeout(timeout).map_err(|err| match err {
             mpsc::RecvTimeoutError::Timeout => "relay stream start timed out",
             mpsc::RecvTimeoutError::Disconnected => "relay peer session closed",
@@ -502,20 +610,16 @@ impl RelayPeerSession {
         Ok(client)
     }
 
-    /// Sends an E2EE `mobile.hello` and confirms the Desktop host is actively listening on
-    /// this relay before locking onto it. Prevents hanging 50-60s on a relay where the NATS
-    /// server is online but Desktop is only connected to a sibling relay.
-    fn probe_desktop_on_client(
-        &self,
-        client: &mut NatsWsClient,
-        wait_budget: Duration,
-    ) -> Result<bool, String> {
-        *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Race only this one read-only handshake. All paths publish the exact same
+    // sealed frame. Desktop deduplicates its sequence *before* changing the
+    // return route, so a late path cannot steal an HTTP reply or a live stream.
+    fn desktop_hello(&self) -> Result<DesktopHello, String> {
         let subject = format!("nola.r.{}.cmd", self.pairing.room_id);
         let seq = self.tx_seq.fetch_add(1, Ordering::Relaxed);
         let payload = json!({
             "kind": "mobile.hello",
             "last_seq": seq,
+            "path_probe": true,
             "active_conversation_id": Value::Null,
         });
         let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
@@ -529,37 +633,93 @@ impl RelayPeerSession {
             seq,
             &bytes,
         )?;
-        let wire = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
-        client.publish(&subject, &wire)?;
-
-        let deadline = Instant::now() + wait_budget;
-        while Instant::now() < deadline {
-            if self.stop.load(Ordering::Acquire) {
-                return Err("stopped".into());
-            }
-            match client.poll_event() {
-                Ok(Some(NatsEvent::Msg { subject, payload })) => {
-                    self.handle_inbound(&subject, &payload);
-                    if self
-                        .last_snapshot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                    {
-                        return Ok(true);
-                    }
-                }
-                Ok(Some(NatsEvent::Pong)) | Ok(None) => {}
-                Ok(Some(NatsEvent::Err(e))) => return Err(e),
-                Ok(Some(NatsEvent::Closed)) => return Err("relay closed during desktop probe".into()),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(false)
+        Ok(DesktopHello { subject, seq, wire: serde_json::to_vec(&frame).map_err(|e| e.to_string())? })
     }
 
-    fn connect_ordered(
+    fn open_mobile_path(
         &self,
+        idx: usize,
+        auth_token: &str,
+        hello: &DesktopHello,
+        finished: &AtomicBool,
+    ) -> Result<NatsWsClient, String> {
+        let stopped = || finished.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire);
+        if stopped() {
+            return Err("stopped".into());
+        }
+        let mut client = self.connect_and_subscribe(&self.pairing.relays[idx], auth_token)?;
+        if stopped() {
+            return Err("stopped".into());
+        }
+        client.publish(&hello.subject, &hello.wire)?;
+        let state = format!("nola.r.{}.state", self.pairing.room_id);
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline && !stopped() {
+            match client.poll_event()? {
+                Some(NatsEvent::Msg { subject, payload }) if subject == state => {
+                    if let Some(reply) = self.open_desktop_message(&subject, &payload) {
+                        // Older hosts answer the first arriving copy with a snapshot.
+                        // Current hosts reflect the same small ACK on each live path.
+                        if reply["kind"] == "state.snapshot"
+                            || (reply["kind"] == "state.path" && reply["request_seq"].as_u64() == Some(hello.seq))
+                        {
+                            return Ok(client);
+                        }
+                    }
+                }
+                Some(NatsEvent::Err(e)) => return Err(e),
+                Some(NatsEvent::Closed) => return Err("relay closed during desktop probe".into()),
+                _ => {}
+            }
+        }
+        Err("desktop host did not respond on this relay".into())
+    }
+
+    fn connect_mobile(
+        self: &Arc<Self>,
+        auth_token: &str,
+        start_idx: usize,
+    ) -> Result<(usize, NatsWsClient), String> {
+        let len = self.pairing.relays.len();
+        let hello = Arc::new(self.desktop_hello()?);
+        let finished = Arc::new(AtomicBool::new(false));
+        if len == 1 {
+            return self.open_mobile_path(0, auth_token, &hello, &finished).map(|c| (0, c));
+        }
+        // A pairing has at most eight validated relays. Don't join slow DNS or
+        // TLS attempts on the winning path. Late sockets are dropped unused.
+        let (tx, rx) = mpsc::channel();
+        let token = Arc::new(Zeroizing::new(auth_token.to_owned()));
+        let deadline = Instant::now() + CONNECT_TIMEOUT + Duration::from_secs(3);
+        let mut error = "no relays configured".to_owned();
+        for offset in 0..len {
+            let idx = (start_idx + offset) % len;
+            let (session, token, hello) = (self.clone(), token.clone(), hello.clone());
+            let (tx, done) = (tx.clone(), finished.clone());
+            if let Err(e) = std::thread::Builder::new().name("nola-relay-path".into()).spawn(move || {
+                // Preserve the advertised order as a tie-breaker for near-identical paths.
+                std::thread::sleep(Duration::from_millis(8 * offset as u64));
+                let open = session.open_mobile_path(idx, &token, &hello, &done);
+                let _ = tx.send(open.map(|client| (idx, client)));
+            }) {
+                error = e.to_string();
+            }
+        }
+        drop(tx);
+        let selected = loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(path)) => break Ok(path),
+                Ok(Err(e)) => error = e,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(error),
+                Err(mpsc::RecvTimeoutError::Timeout) => break Err("desktop relay handshake timed out".into()),
+            }
+        };
+        finished.store(true, Ordering::Release);
+        selected
+    }
+
+    fn connect_path(
+        self: &Arc<Self>,
         auth_token: &str,
         start_idx: usize,
     ) -> Result<(usize, NatsWsClient), String> {
@@ -567,42 +727,25 @@ impl RelayPeerSession {
         if len == 0 {
             return Err("no relays configured".into());
         }
+        if self.pairing.role == "mobile" {
+            return self.connect_mobile(auth_token, start_idx);
+        }
+        // Workers subscribe to dispatch. They must never race multiple subscriptions.
         let mut last_err = "no relays configured".to_string();
-        let verify_desktop = self.pairing.role == "mobile" && len > 1;
         for offset in 0..len {
             let idx = (start_idx + offset) % len;
-            let url = &self.pairing.relays[idx];
             if self.stop.load(Ordering::Acquire) {
                 return Err("stopped".into());
             }
-            // Small jitter on failover attempts to prevent thundering herd.
             if offset > 0 {
                 if let Ok(r) = random_bytes::<2>() {
-                    let jitter_ms = u64::from(u16::from_le_bytes(r)) % 250;
-                    std::thread::sleep(Duration::from_millis(jitter_ms));
+                    std::thread::sleep(Duration::from_millis(u64::from(u16::from_le_bytes(r)) % 250));
                 }
             }
-            let mut client = match self.connect_and_subscribe(url, auth_token) {
-                Ok(c) => c,
-                Err(e) => {
-                    last_err = format!("{url}: {e}");
-                    continue;
-                }
-            };
-            if verify_desktop {
-                match self.probe_desktop_on_client(&mut client, Duration::from_millis(2500)) {
-                    Ok(true) => return Ok((idx, client)),
-                    Ok(false) => {
-                        last_err = format!("desktop host did not respond on {url}");
-                        continue;
-                    }
-                    Err(e) => {
-                        last_err = format!("{url}: {e}");
-                        continue;
-                    }
-                }
+            match self.connect_and_subscribe(&self.pairing.relays[idx], auth_token) {
+                Ok(client) => return Ok((idx, client)),
+                Err(e) => last_err = e,
             }
-            return Ok((idx, client));
         }
         Err(last_err)
     }
@@ -630,6 +773,43 @@ impl RelayPeerSession {
         None
     }
 
+    // A suspended relay can keep TCP open well past the page deadline.
+    // Probe the actual desktop, not a relay health endpoint. Only detach
+    // waiters that can recover with a read, never a mutation or live stream.
+    fn stalled_path(
+        &self,
+        client: &mut NatsWsClient,
+        check: &mut Option<Instant>,
+    ) -> Result<bool, String> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let last = *self.last_reply.lock().unwrap_or_else(|e| e.into_inner());
+        let safe = pending.values().all(|p| p.retry != ReadRetry::None && p.unanswered());
+        let overdue = safe && pending.values().any(|p| {
+            matches!(p.retry, ReadRetry::CheckPath | ReadRetry::VerifyGrant)
+                && p.sent.as_ref().is_some_and(|s| s.at.elapsed() >= Duration::from_millis(900))
+        });
+        if !overdue {
+            *check = None;
+        } else if let Some(at) = *check {
+            if last >= at {
+                // A busy host may still be reading its history. Re-arm after
+                // another quiet interval in case the connection later stalls.
+                *check = None;
+                return Ok(false);
+            }
+            if at.elapsed() >= Duration::from_millis(900) {
+                pending.clear();
+                return Ok(true);
+            }
+        } else if last.elapsed() >= Duration::from_millis(900) {
+            drop(pending);
+            let hello = self.desktop_hello()?;
+            *check = Some(Instant::now());
+            client.publish(&hello.subject, &hello.wire)?;
+        }
+        Ok(false)
+    }
+
     fn io_loop(
         self: &Arc<Self>,
         out_rx: mpsc::Receiver<OutboundFrame>,
@@ -652,7 +832,7 @@ impl RelayPeerSession {
                     return;
                 }
             };
-            let (idx, mut client) = match self.connect_ordered(&auth_token, preferred_start_idx) {
+            let (idx, mut client) = match self.connect_path(&auth_token, preferred_start_idx) {
                 Ok(v) => v,
                 Err(e) => {
                     self.connected.store(false, Ordering::Release);
@@ -674,6 +854,8 @@ impl RelayPeerSession {
 
             let (mut last_probe, mut last_repeat) = (Instant::now(), Instant::now());
             let mut prefer_next_relay = false;
+            let mut path_check = None;
+            let mut reads_requeued = false;
 
             while !self.stop.load(Ordering::Acquire) {
                 if self.force_failover.swap(false, Ordering::AcqRel) {
@@ -720,6 +902,19 @@ impl RelayPeerSession {
                         }
                     }
                 }
+                if self.pairing.role == "mobile" && self.pairing.relays.len() > 1
+                    && last_probe.elapsed() >= Duration::from_millis(250)
+                {
+                    last_probe = Instant::now();
+                    match self.stalled_path(&mut client, &mut path_check) {
+                        Ok(false) => {}
+                        result => {
+                            reads_requeued = result.is_ok();
+                            prefer_next_relay = true;
+                            break;
+                        }
+                    }
+                }
                 if last_repeat.elapsed() >= Duration::from_secs(1) {
                     last_repeat = Instant::now();
                     let to_repeat: Vec<(String, Vec<u8>)> = {
@@ -744,8 +939,8 @@ impl RelayPeerSession {
                     prefer_next_relay = gone == Gone::Silent;
                     break;
                 }
-                // Background probe of higher-priority relays when degraded (r2/r3) and idle.
-                if idx > 0 && last_probe.elapsed() >= probe_interval {
+                // An HTTP health check cannot qualify a mobile path to the desktop.
+                if self.pairing.role == "worker" && idx > 0 && last_probe.elapsed() >= probe_interval {
                     last_probe = Instant::now();
                     let is_idle = self
                         .pending
@@ -776,8 +971,27 @@ impl RelayPeerSession {
             self.connected.store(false, Ordering::Release);
             // Disconnect/failover invalidates all in-flight unary and streaming requests;
             // drain every pending waiter so callers fail fast and reconcile instead of hanging 60s.
-            self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            if !reads_requeued {
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
         }
+    }
+
+    fn open_desktop_message(&self, subject: &str, raw: &[u8]) -> Option<Value> {
+        let frame = serde_json::from_slice::<RelayEncryptedFrame>(raw).ok()?;
+        let room = &self.pairing.room_id;
+        if frame.role != "desktop" || frame.sender_id != super::desktop_bridge::DESKTOP_DEVICE_ID
+            || frame.room_id != *room
+            || self.pairing.role == "worker" && subject != format!("nola.r.{room}.jobs.{}", self.pairing.device_id)
+        {
+            return None;
+        }
+        let plain = open_relay_frame(&self.session_key, subject, &frame).ok()?;
+        if !self.inbound_dedup.lock().unwrap_or_else(|e| e.into_inner()).accept(frame.seq) {
+            return None;
+        }
+        *self.last_reply.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        serde_json::from_slice(&plain).ok()
     }
 
     fn handle_inbound(&self, subject: &str, raw: &[u8]) {
@@ -798,36 +1012,9 @@ impl RelayPeerSession {
             return;
         }
 
-        let Ok(frame) = serde_json::from_slice::<RelayEncryptedFrame>(raw) else {
-            return;
-        };
-        if frame.role != "desktop" || frame.sender_id != super::desktop_bridge::DESKTOP_DEVICE_ID
-            || frame.room_id != *room
-            || worker && subject != format!("nola.r.{room}.jobs.{}", self.pairing.device_id)
-        {
-            return;
-        }
-        let Ok(plain) = open_relay_frame(&self.session_key, subject, &frame) else {
-            return;
-        };
-        if !self
-            .inbound_dedup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .accept(frame.seq)
-        {
-            return;
-        }
-        *self.last_reply.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let Ok(msg) = serde_json::from_slice::<Value>(&plain) else {
-            return;
-        };
+        let Some(msg) = self.open_desktop_message(subject, raw) else { return };
         let kind = msg.get("kind").and_then(Value::as_str).unwrap_or("");
         if worker != (kind == "worker.reply") {
-            return;
-        }
-        if kind == "state.snapshot" {
-            *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
             return;
         }
         let Some(req_id) = msg.get("req_id").and_then(Value::as_str) else {

@@ -51,9 +51,10 @@ internal class CanonicalDataSourceOverrides(
         conversationId: String,
         sourceId: String,
         value: CanonicalDataSourceOverride,
-        updatedAtMs: Long
+        updatedAtMs: Long,
+        model: String?
     ) {
-        check(command("set_conversation_override", conversationId, sourceId, value, updatedAtMs)
+        check(command("set_conversation_override", conversationId, sourceId, value, updatedAtMs, model)
             == JsonPrimitive(true)) { "Application did not acknowledge the data-source override" }
     }
 
@@ -62,7 +63,8 @@ internal class CanonicalDataSourceOverrides(
         conversationId: String,
         sourceId: String,
         value: CanonicalDataSourceOverride? = null,
-        updatedAtMs: Long? = null
+        updatedAtMs: Long? = null,
+        model: String? = null
     ): JsonElement {
         require(conversationId.isNotBlank() && sourceId.isNotBlank())
         return execute(buildJsonObject {
@@ -71,6 +73,7 @@ internal class CanonicalDataSourceOverrides(
                 put("type", type)
                 put("conversation_id", conversationId)
                 put("source_id", sourceId)
+                if (model != null) put("model", model)
                 if (value != null) put("value", Json.encodeToJsonElement(CanonicalDataSourceOverride.serializer(), value))
                 if (updatedAtMs != null) put("updated_at_ms", updatedAtMs)
             })
@@ -87,6 +90,7 @@ internal data class CanonicalDataSourceSelection(
     @SerialName("should_refresh") val shouldRefresh: Boolean,
     val reason: String,
     @SerialName("can_select") val canSelect: Boolean = false,
+    @SerialName("local_override") val localOverride: CanonicalDataSourceOverride? = null,
     @SerialName("local_only") val localOnly: Boolean = false,
     @SerialName("policy_reason") val policyReason: String? = null,
     @SerialName("content_reference") val contentReference: CanonicalSourceContentReference?,

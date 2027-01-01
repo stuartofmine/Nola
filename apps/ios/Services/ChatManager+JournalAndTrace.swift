@@ -119,36 +119,44 @@ extension ChatManager {
         return snapshot.belongs(to: owner)
     }
 
-    func refreshCommittedAssistant(owner: IOSCommittedAssistantOwner? = nil) {
+    func refreshCommittedAssistant(owner: IOSCommittedAssistantOwner? = nil,
+                                   startingAt window: IOSConversationProjectionWindowV1? = nil) async {
         guard let owner = owner ?? committedAssistantOwner,
               committedAssistantOwner == owner, activeGenerationId == owner.generation else { return }
+        if let window {
+            if let snapshot = IOSCommittedAssistantProjection(window: window, owner: owner) {
+                // applyLocalJournalWindow has already queued the visible heads.
+                publishCommittedAssistant(snapshot, owner: owner, refreshContent: false)
+                return
+            }
+            guard window.hasMore, window.beforeOrdinal != nil else { return }
+        }
         do {
-            guard let snapshot = try IOSCommittedAssistantProjection.load(
-                from: container.applicationRuntime, owner: owner
-            ), committedAssistantOwner == owner, activeGenerationId == owner.generation,
-               committedAssistantProjection.map({ snapshot.isNotOlder(than: $0) }) ?? true
-            else { return }
-            // Cursors fence repeat queries without deeply comparing large JSON.
-            if let cursor = snapshot.journalCursor { refreshJournalPresentations([cursor]) }
-            if committedAssistantProjection?.eventSequence == snapshot.eventSequence,
-               committedAssistantProjection?.message.revision == snapshot.message.revision,
-               committedAssistantProjection?.message.state == snapshot.message.state,
-               committedAssistantProjection?.activeRun == snapshot.activeRun { return }
-            committedAssistantProjection = snapshot
-        } catch {
+            guard let snapshot = try await IOSCommittedAssistantProjection.load(
+                from: container.applicationRuntime, owner: owner, beforeOrdinal: window?.beforeOrdinal
+            ), !Task.isCancelled else { return }
+            publishCommittedAssistant(snapshot, owner: owner)
+        } catch is CancellationError { return }
+        catch {
             logger.log(.warn, "ChatManager", "Failed to refresh committed assistant facts", metadata: [
                 "conversationId": owner.conversationID, "error": error.localizedDescription
             ])
         }
     }
 
-    func refreshInitialLocalAssistantMetadata(_ snapshot: AgentCoreSnapshot, runID: String) {
-        guard let owner = committedAssistantOwner,
-              currentConversationId.map({ IOSCommittedAssistantProjection.sameConversation($0.uuidString, owner.conversationID) }) == true,
-              owner.needsLocalMetadataRefresh(sessionID: snapshot.sessionId, runID: snapshot.turnId,
-                expectedRunID: runID, currentGeneration: activeGenerationId,
-                projection: committedAssistantProjection) else { return }
-        refreshCommittedAssistant(owner: owner)
+    func publishCommittedAssistant(_ snapshot: IOSCommittedAssistantProjection, owner: IOSCommittedAssistantOwner,
+                                   refreshContent: Bool = true) {
+        guard committedAssistantOwner == owner, activeGenerationId == owner.generation,
+              snapshot.belongs(to: owner),
+              committedAssistantProjection.map({ snapshot.isNotOlder(than: $0) }) ?? true else { return }
+        // Cursors fence repeat queries without deeply comparing large JSON.
+        if refreshContent, let cursor = snapshot.journalCursor { refreshJournalPresentations([cursor]) }
+        if committedAssistantProjection?.journalCursor?.identity == snapshot.journalCursor?.identity,
+           committedAssistantProjection?.eventSequence == snapshot.eventSequence,
+           committedAssistantProjection?.message.revision == snapshot.message.revision,
+           committedAssistantProjection?.message.state == snapshot.message.state,
+           committedAssistantProjection?.activeRun == snapshot.activeRun { return }
+        committedAssistantProjection = snapshot
     }
 
     func requireJournalSourceHost(_ provider: WebAgentProvider?) throws -> String {
@@ -172,30 +180,36 @@ extension ChatManager {
         } == true
     }
 
-    func refreshRemoteJournalPresentation(_ consumer: IOSAssistantJournalConsumer, forceWindow: Bool = false) async {
+    @discardableResult
+    func refreshRemoteJournalPresentation(_ consumer: IOSAssistantJournalConsumer, forceWindow: Bool = false, settling: IOSCommittedAssistantOwner? = nil) async -> IOSCommittedAssistantProjection? {
         guard let admission = consumer.admissionCursor, let conversation = currentConversationId,
-              IOSCommittedAssistantProjection.sameConversation(conversation.uuidString, admission.identity.conversation_id) else { return }
+              IOSCommittedAssistantProjection.sameConversation(conversation.uuidString, admission.identity.conversation_id) else { return nil }
         do {
             let generation = activeGenerationId
             let isCurrent = { self.activeGenerationId == generation && self.currentConversationId == conversation }
             if let window = try await remoteJournalPresentationCache.loadIfNeeded(admission: admission,
                 generation: generation, cursor: consumer.receivedAssistantCursor, force: forceWindow,
                 isCurrent: isCurrent, readWindow: { before in
-                    try self.container.applicationRuntime.loadConversationProjectionWindowV1(
+                    try await self.container.applicationRuntime.loadConversationProjectionWindowV1Async(
                         id: admission.identity.conversation_id, beforeOrdinal: before, limit: 80, contentByteLimit: 512_000)
                 }) {
-                guard isCurrent() else { return }
+                guard isCurrent() else { return nil }
                 committedJournalPresentation = IOSCommittedJournalPresentation(
                     conversationID: window.projection.conversationID, generation: activeGenerationId,
                     eventSequence: window.eventSequence, messages: window.projection.messages,
                     activeRun: window.projection.activeRun, surface: window.projection.surface)
+                if let settling {
+                    refreshJournalPresentations(window.assistantJournalHeads.filter { $0.identity.assistant_message_id != settling.assistantMessageID })
+                    return IOSCommittedAssistantProjection(window: window, owner: settling)
+                }
                 refreshJournalPresentations(window.assistantJournalHeads)
             }
-            guard isCurrent() else { return }
+            guard isCurrent() else { return nil }
             if let cursor = consumer.receivedAssistantCursor { refreshJournalPresentations([cursor]) }
         } catch {
             logger.log(.warn, "ChatManager", "Could not refresh committed journal owners", metadata: ["error": error.localizedDescription])
         }
+        return nil
     }
 
     func applyCommittedJournalText() {
@@ -230,6 +244,8 @@ extension ChatManager {
         for cursor in cursors {
             guard let conversation = currentConversationId,
                   IOSCommittedAssistantProjection.sameConversation(conversation.uuidString, cursor.identity.conversation_id) else { continue }
+            if let active = committedAssistantJournalContent?.cursor, active.identity == cursor.identity,
+               let seen = UInt64(active.sequence), let next = UInt64(cursor.sequence), next <= seen { continue }
             if let previous = pendingJournalCursors[cursor.identity],
                (UInt64(previous.sequence) ?? 0) >= (UInt64(cursor.sequence) ?? 0) { continue }
             pendingJournalCursors[cursor.identity] = cursor
@@ -267,8 +283,7 @@ extension ChatManager {
         guard !matching.isEmpty else { return }
         if let owner = committedAssistantOwner,
            let activeContent = matching.last(where: { $0.cursor.identity.assistant_message_id == owner.assistantMessageID }) {
-            committedAssistantJournalContent = activeContent
-            applyCommittedJournalText()
+            presentJournalContent(activeContent, generation: generation)
         }
         committedAssistantJournalBatch = matching
     }
@@ -276,6 +291,8 @@ extension ChatManager {
     func presentJournalContent(_ content: IOSJournalMessageContent, generation: UInt64) {
         guard generation == activeGenerationId, let selected = currentConversationId,
               IOSCommittedAssistantProjection.sameConversation(selected.uuidString, content.cursor.identity.conversation_id) else { return }
+        if let current = committedAssistantJournalContent?.cursor, current.identity == content.cursor.identity,
+           let previous = UInt64(current.sequence), let next = UInt64(content.cursor.sequence), next <= previous { return }
         committedAssistantJournalContent = content
         applyCommittedJournalText()
     }
@@ -297,7 +314,7 @@ extension ChatManager {
                     IOSCommittedAssistantProjection.sameConversation($0.uuidString, cursor.identity.conversation_id)
                 } == true
             }, readWindow: { before in
-                try self.container.applicationRuntime.loadConversationProjectionWindowV1(
+                try await self.container.applicationRuntime.loadConversationProjectionWindowV1Async(
                     id: cursor.identity.conversation_id, beforeOrdinal: before, limit: 80, contentByteLimit: 512_000)
             }) {
                 applyLocalJournalWindow(window)
@@ -312,21 +329,24 @@ extension ChatManager {
     }
 
     func refreshTerminalJournalWindow(conversationID: String, generation: UInt64) async throws {
-        _ = try await IOSLocalJournalWindowAdmission.read(isCurrent: {
+        // Load once, using the same revision for the visible rows and their
+        // assistant. Only page farther back if this run has an older root.
+        guard let window = try await IOSLocalJournalWindowAdmission.read(isCurrent: {
             generation == self.activeGenerationId && self.currentConversationId.map {
                 IOSCommittedAssistantProjection.sameConversation($0.uuidString, conversationID)
             } == true
-        }, operation: { try await self.refreshLocalJournalWindowAsync(conversationID: conversationID) })
-    }
-
-    func refreshLocalJournalWindowAsync(conversationID: String) async throws {
-        guard let selected = currentConversationId,
-              IOSCommittedAssistantProjection.sameConversation(selected.uuidString, conversationID) else { return }
-        let window = try await container.applicationRuntime.loadConversationProjectionWindowV1Async(
-            id: conversationID, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
-        guard let currentSelected = currentConversationId,
-              IOSCommittedAssistantProjection.sameConversation(currentSelected.uuidString, conversationID) else { return }
+        }, operation: {
+            try await self.container.applicationRuntime.loadConversationProjectionWindowV1Async(
+                id: conversationID, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
+        }) else {
+            if generation == activeGenerationId && !Task.isCancelled { await refreshCommittedAssistant() }
+            return
+        }
+        guard IOSCommittedAssistantProjection.sameConversation(window.projection.conversationID, conversationID) else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
         applyLocalJournalWindow(window)
+        await refreshCommittedAssistant(startingAt: window)
     }
 
     func refreshLocalJournalWindow(conversationID: String) throws {

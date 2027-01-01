@@ -3,25 +3,78 @@
 import Foundation
 
 @MainActor final class IOSAssistantJournalConsumer {
-    private let provider: WebAgentProvider
-    private let store: any ConversationRemoteTurnStore
-    private let conversationID: String
-    private let runID: String
-    private let assistantID: String
+    private let receiver: JournalReceiver
     private let sourceHostID: String
-    private(set) var terminalStatus: String?
-    private(set) var terminalResult: IOSRunResult?
-    private(set) var admissionCursor: IOSRunMessageAdmissionCursor?
-    private(set) var receivedAssistantMessageID: String?
-    private(set) var receivedAssistantCursor: IOSAssistantJournalCursor?
+    private let clientID: String
+    private var progress = Progress()
+    var admissionCursor: IOSRunMessageAdmissionCursor? { progress.admissionCursor }
+    var receivedAssistantCursor: IOSAssistantJournalCursor? { progress.receivedAssistantCursor }
+    var terminalSeal: IOSAssistantRunTerminalSeal? { progress.terminalSeal }
+    var terminalResult: IOSRunResult? { terminalSeal?.result }
+    var terminalStatus: String? { terminalResult == nil ? nil : "sealed" }
 
     init(provider: WebAgentProvider, store: any ConversationRemoteTurnStore,
          conversationID: String, runID: String, assistantID: String) throws {
         guard let source = provider.journalSourceHostID, !source.isEmpty else {
             throw IOSApplicationRuntimeError.rejected("Journal requires an authenticated paired Host")
         }
+        sourceHostID = source
+        clientID = provider.observationClientID
+        receiver = JournalReceiver(provider: provider, store: store, conversationID: conversationID,
+                            runID: runID, assistantID: assistantID, sourceHostID: source)
+    }
+
+    func hasCommittedSeal(provider: WebAgentProvider, conversation: String, run: String, assistant: String) -> Bool {
+        guard let owner = terminalSeal?.identity else { return false }
+        return sourceHostID == provider.journalSourceHostID && clientID == provider.observationClientID
+            && owner.conversation_id == conversation && owner.run_id == run && owner.assistant_message_id == assistant
+    }
+
+    func receiveHint(_ raw: AgentCoreJSONValue, terminal: Bool) async throws {
+        try await receiver.receiveHint(raw, terminal: terminal)
+        progress = await receiver.progress
+    }
+
+    func recover(contextUsage: IOSCommittedRunContextUsage? = nil) async throws {
+        try await receiver.recover(contextUsage: contextUsage)
+        progress = await receiver.progress
+    }
+
+    @discardableResult func recoverContextUsage(_ observed: IOSCommittedRunContextUsage? = nil) async throws -> IOSCommittedRunContextUsage? {
+        let usage = try await receiver.recoverContextUsage(observed)
+        progress = await receiver.progress
+        return usage
+    }
+
+    @discardableResult func recoverTerminal(expectedDigest: String? = nil,
+                                            contextUsage: IOSCommittedRunContextUsage? = nil) async throws -> Bool {
+        let received = try await receiver.recoverTerminal(expectedDigest: expectedDigest, contextUsage: contextUsage)
+        progress = await receiver.progress
+        return received
+    }
+
+    fileprivate nonisolated struct Progress: Sendable {
+        var admissionCursor: IOSRunMessageAdmissionCursor?
+        var receivedAssistantCursor: IOSAssistantJournalCursor?
+        var terminalSeal: IOSAssistantRunTerminalSeal?
+    }
+}
+
+/// Serialize transport validation and Core mutations off the UI executor.
+/// The presentation receives only the committed cursors and terminal result.
+private actor JournalReceiver {
+    private let provider: WebAgentProvider
+    private let store: any ConversationRemoteTurnStore
+    private let conversationID: String
+    private let runID: String
+    private let assistantID: String
+    private let sourceHostID: String
+    private(set) var progress = IOSAssistantJournalConsumer.Progress()
+
+    init(provider: WebAgentProvider, store: any ConversationRemoteTurnStore, conversationID: String,
+         runID: String, assistantID: String, sourceHostID: String) {
         self.provider = provider; self.store = store; self.conversationID = conversationID
-        self.runID = runID; self.assistantID = assistantID; sourceHostID = source
+        self.runID = runID; self.assistantID = assistantID; self.sourceHostID = sourceHostID
     }
     private func value<T: Encodable>(_ input: T) throws -> AgentCoreJSONValue {
         try JSONDecoder().decode(AgentCoreJSONValue.self, from: JSONEncoder().encode(input))
@@ -48,7 +101,7 @@ import Foundation
             try check(through)
             let existing: IOSAssistantJournalReceptionState? = try? command("assistant_journal_reception_state",
                 ["source_host_id": .string(sourceHostID), "through": try value(through)])
-            if admissionCursor == nil || existing?.after.sequence == "0" || existing == nil { try await recoverAdmissions() }
+            if progress.admissionCursor == nil || existing?.after.sequence == "0" || existing == nil { try await recoverAdmissions() }
             // Core validates the full cursor, including its owner and digest.
             // Catch-up may have advanced past several buffered notifications.
             let accepted: IOSAssistantJournalCursor?
@@ -58,8 +111,7 @@ import Foundation
                 accepted = try await catchUpLive(through)
             }
             if let accepted {
-                receivedAssistantMessageID = accepted.identity.assistant_message_id
-                receivedAssistantCursor = accepted
+                progress.receivedAssistantCursor = accepted
             }
         }
     }
@@ -88,8 +140,8 @@ import Foundation
     /// Core boundary. The notification's token counts are never authoritative.
     @discardableResult
     func recoverContextUsage(_ observed: IOSCommittedRunContextUsage? = nil) async throws -> IOSCommittedRunContextUsage? {
-        if admissionCursor == nil { try await recoverAdmissions() }
-        guard let owner = admissionCursor?.identity, owner.assistant_message_id == assistantID else { throw invalid() }
+        if progress.admissionCursor == nil { try await recoverAdmissions() }
+        guard let owner = progress.admissionCursor?.identity, owner.assistant_message_id == assistantID else { throw invalid() }
         let record: IOSCommittedRunContextUsage?
         if let observed { record = observed }
         else { record = try await provider.journalRequest(.contextUsage(owner)) }
@@ -115,7 +167,7 @@ import Foundation
         var after: IOSRunMessageAdmissionCursor = try command("run_message_admission_reception_state",
             ["source_host_id": .string(sourceHostID), "through": try value(through)])
         guard after.identity == through.identity, let start = UInt64(after.sequence) else { throw invalid() }
-        admissionCursor = after
+        progress.admissionCursor = after
         if start >= limit { return } // Core validates even an already covered historical cursor.
         while after != through {
             try Task.checkCancellation()
@@ -129,16 +181,16 @@ import Foundation
                 ["source_host_id": .string(sourceHostID), "page": try value(page)])
             guard received == page.next else { throw invalid() }
             after = received
-            admissionCursor = received
+            progress.admissionCursor = received
         }
     }
     private func catchUpLive(_ cursor: IOSAssistantJournalCursor) async throws -> IOSAssistantJournalCursor? {
-        try await AppleLiveJournalCatchUp.receive(cursor, synchronize: catchUp) { after in
+        try await AppleLiveJournalCatchUp.receive(cursor, synchronize: { try await self.catchUp($0, live: true) }) { after in
             try await self.provider.journalRequest(.heads(conversationID: self.conversationID,
                                                           runID: self.runID, afterMessageID: after))
         }
     }
-    @discardableResult private func catchUp(_ through: IOSAssistantJournalCursor) async throws -> IOSAssistantJournalCursor {
+    @discardableResult private func catchUp(_ through: IOSAssistantJournalCursor, live: Bool = false) async throws -> IOSAssistantJournalCursor {
         try check(through)
         func reception() throws -> IOSAssistantJournalReceptionState {
             try command("assistant_journal_reception_state", ["source_host_id": .string(sourceHostID), "through": try value(through)])
@@ -155,8 +207,8 @@ import Foundation
         var state = initial
         while !state.complete {
             try Task.checkCancellation()
-            let page: IOSAssistantJournalPage = try await provider.journalRequest(.records(after: state.after, through: through))
-            for record in try page.validatedRecords(after: state.after, through: through) {
+            let page: IOSAssistantJournalPage = try await provider.journalRequest(.records(after: state.after, through: through, live: live))
+            for record in try page.validatedRecords(after: state.after, through: through, live: live) {
                 try check(record.cursor)
                 _ = try await ingest(record)
             }
@@ -201,8 +253,10 @@ import Foundation
     /// EOF and reconnect re-read the source seal; EOF itself never completes a Run.
     @discardableResult func recoverTerminal(expectedDigest: String? = nil,
                                             contextUsage: IOSCommittedRunContextUsage? = nil) async throws -> Bool {
-        let seal: IOSAssistantRunTerminalSeal? = try await provider.journalRequest(.terminalSeal(conversationID: conversationID, runID: runID))
-        guard let seal else { return false }
+        let result: IOSAssistantRunTerminalRead? = try await provider.journalRequest(
+            .terminalSeal(conversationID: conversationID, runID: runID, includePage: true))
+        guard let read = result else { return false }
+        let seal = read.seal
         guard seal.protocol_version == 1,
               seal.identity.conversation_id == conversationID, seal.identity.run_id == runID,
               seal.result.conversation_id == conversationID, seal.result.run_id == runID,
@@ -212,36 +266,52 @@ import Foundation
         try await recoverAdmissions(through: seal.admission)
         let fields: [String: AgentCoreJSONValue] = ["source_host_id": .string(sourceHostID), "seal": try value(seal)]
         var state: IOSAssistantRunTerminalReception = try command("begin_receive_assistant_run_terminal", fields)
-        guard state.seal == seal else { throw invalid() }
+        guard state.seal == seal, let resumed = UInt64(state.next_entry), resumed <= total else { throw invalid() }
+        // Preserve manifest order and wait for Core to verify the entire digest.
+        // Only entries staged by an earlier attempt need another network read.
+        var stagedHeads = [IOSAssistantJournalCursor]()
         while !state.manifest_complete {
             try Task.checkCancellation()
-            let page: IOSAssistantRunTerminalManifestPage = try await provider.journalRequest(.terminalManifest(seal, afterEntry: state.next_entry))
+            let page = try await provider.terminalManifestPage(read, afterEntry: state.next_entry)
             guard page.seal == seal, page.after_entry == state.next_entry,
                   let next = UInt64(page.next_entry), let start = UInt64(page.after_entry),
                   next > start, next <= total, page.entries.count <= 64,
-                  UInt64(page.entries.count) == next-start else { throw invalid() }
+                  UInt64(page.entries.count) == next-start, page.complete == (next == total) else { throw invalid() }
             state = try command("stage_assistant_run_terminal_manifest", ["source_host_id": .string(sourceHostID), "page": try value(page)])
             guard state.seal == seal, state.next_entry == page.next_entry else { throw invalid() }
+            for case .assistant(let through, _, _, _, _) in page.entries { stagedHeads.append(through) }
         }
-        var after: UInt64 = 0
-        while after < total {
-            let page: IOSAssistantRunTerminalManifestPage = try await provider.journalRequest(.terminalManifest(seal, afterEntry: String(after)))
+        guard state.next_entry == seal.entry_count else { throw invalid() }
+        // A prior committed seal already proves its complete durable manifest.
+        var after: UInt64 = state.committed ? resumed : 0
+        while after < resumed {
+            try Task.checkCancellation()
+            let page = try await provider.terminalManifestPage(read, afterEntry: String(after))
             guard page.seal == seal, page.after_entry == String(after), let next = UInt64(page.next_entry),
-                  next > after, next <= total, UInt64(page.entries.count) == next-after else { throw invalid() }
-            for entry in page.entries {
+                  next > after, next <= total, UInt64(page.entries.count) == next-after,
+                  page.entries.count <= 64, page.complete == (next == total) else { throw invalid() }
+            for entry in page.entries.prefix(Int(min(next, resumed) - after)) {
                 if case .assistant(let through, _, _, _, _) = entry { try await catchUp(through) }
             }
             after = next
         }
+        for through in stagedHeads {
+            try Task.checkCancellation()
+            try await catchUp(through)
+        }
         // A lost usage notification must not leave a cold receiver without the
         // source's committed statistics once terminal recovery has completed.
-        _ = try await recoverContextUsage(contextUsage)
+        if let page = read.page {
+            // A bundled page also answers the usage read when the record is absent.
+            if let usage = page.context_usage ?? contextUsage { try await recoverContextUsage(usage) }
+        } else {
+            try await recoverContextUsage(contextUsage)
+        }
         try Task.checkCancellation()
         let committed: IOSAssistantRunTerminalReception = try command("commit_received_assistant_run_terminal", fields)
         guard committed.seal == seal, committed.committed, committed.manifest_complete,
               committed.next_entry == seal.entry_count else { throw invalid() }
-        terminalResult = seal.result
-        terminalStatus = "sealed"
+        progress.terminalSeal = seal
         return true
     }
 }

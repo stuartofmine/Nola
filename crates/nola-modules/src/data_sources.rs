@@ -11,14 +11,17 @@ use std::time::{Duration, Instant};
 use ignore::WalkBuilder;
 use nola_store::{DocChunkRecord, SourceDocument, Store};
 use nola_tools::web::{decode_web_text, extract_html_text, fetch_public, FetchedPage};
-use nola_tools::{parse_document, ToolContext, ToolHandler, ToolRegistry};
+use nola_tools::{parse_document, SourceReader, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, CapabilityDomain, DataSourceRecord, ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
 
-use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, unsupported_action, Args};
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, unsupported_action, Args};
 use crate::ModulesSuite;
+
+pub const SOURCE_PATH_MISSING: &str = "Check that the selected file or folder still exists and choose it again.";
+pub const SOURCE_READ_DENIED: &str = "Could not read the source. Check access permissions and retry.";
 
 pub const KIND_DATA_SOURCE: &str = "data_source";
 pub const KIND_DATA_SOURCE_USAGE: &str = "data_source_usage";
@@ -144,7 +147,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
         "localFile" => {
             let path = Path::new(location);
             if !packaged_file_allowed(record, path) || is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
-            if !path.exists() { return fail(format!("file does not exist: {location}")); }
+            if !path.exists() { return fail(SOURCE_PATH_MISSING.into()); }
             if !path.is_file() { return fail(format!("path is not a regular file: {location}")); }
             let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             match File::open(path) {
@@ -159,16 +162,16 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                                 "sizeBytes": size_bytes, "preview": preview, "latencyMs": start.elapsed().as_millis() as u64
                             })
                         }
-                        Err(e) => fail(format!("file unreadable: {e}")),
+                        Err(_) => fail(SOURCE_READ_DENIED.into()),
                     }
                 }
-                Err(e) => fail(format!("failed to open file: {e}")),
+                Err(_) => fail(SOURCE_READ_DENIED.into()),
             }
         }
         "localFolder" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
-            if !path.exists() { return fail(format!("directory does not exist: {location}")); }
+            if !path.exists() { return fail(SOURCE_PATH_MISSING.into()); }
             if !path.is_dir() { return fail(format!("path is not a directory: {location}")); }
             match fs::read_dir(path) {
                 Ok(entries) => {
@@ -182,7 +185,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                         "entryCount": count, "sampleEntries": sample, "latencyMs": start.elapsed().as_millis() as u64
                     })
                 }
-                Err(e) => fail(format!("directory unreadable: {e}")),
+                Err(_) => fail(SOURCE_READ_DENIED.into()),
             }
         }
         "http" => {
@@ -218,7 +221,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
         "sqlite" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
-            if !path.exists() { return fail(format!("SQLite database file does not exist: {location}")); }
+            if !path.exists() { return fail(SOURCE_PATH_MISSING.into()); }
             if !path.is_file() { return fail(format!("path is not a regular file: {location}")); }
             let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             match probe_sqlite_readonly(path) {
@@ -234,7 +237,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
         "git" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
-            if !path.exists() || !path.is_dir() { return fail(format!("git repository directory does not exist: {location}")); }
+            if !path.exists() || !path.is_dir() { return fail(SOURCE_PATH_MISSING.into()); }
             if !path.join(".git").exists() { return fail(format!("directory is not a git repository (missing .git): {location}")); }
             match probe_git_repo(path) {
                 Ok((branch, commits)) => json!({
@@ -400,11 +403,16 @@ pub fn record_data_source_usage(
 ) -> Result<(), nola_store::StoreError> {
     const REPEATED_WITHIN_MS: i64 = 30_000;
     const KEPT: usize = 500;
-    let conversation = conversation.map(str::trim).filter(|id| !id.is_empty());
-    let meta = conversation.and_then(|id| store.get_kv(&format!("conv_meta:{id}")).ok().flatten());
-    let automation = conversation.is_none_or(|id| id.starts_with("automation:")) || meta.is_some_and(|m| m["origin"] == "automation");
+    let lineage = conversation.map(str::trim).filter(|id| !id.is_empty())
+        .map(|id| nola_store::conversation_access::lineage(store, id)).transpose()?;
+    let conversation = lineage.as_ref().and_then(|owners| owners.last()).map(String::as_str);
     let now = now_ms();
     store.with_write_tx(|tx| {
+        let automation = match conversation {
+            None => true,
+            Some(id) => id.starts_with("automation:") || tx.get_kv(&format!("scheduled_sources:{id}"))?.is_some()
+                || tx.get_kv(&format!("conv_meta:{id}"))?.is_some_and(|m| m["origin"] == "automation"),
+        };
         let mut rows: Vec<Value> = tx.list_module_records(KIND_DATA_SOURCE_USAGE)?;
         rows.sort_by_key(|row| std::cmp::Reverse(row["used_at_ms"].as_i64().unwrap_or(0)));
         // Several searches for one answer are one use.
@@ -589,17 +597,26 @@ fn refresh_index(store: &Store, record: &Value, network_allowed: bool, cancel: O
     }
 }
 
-/// Read the source an automation is built on and turn it on for the run. Says what came of it.
-pub fn refresh_for_automation(store: &Store, conversation: &str, source_id: &str, network_allowed: bool) -> String {
-    let remote = store.get_module_record::<Value>(KIND_DATA_SOURCE, source_id).ok().flatten()
-        .is_some_and(|r| !is_local_source_kind(r["kind"].as_str().unwrap_or_default()));
-    if remote && !network_allowed {
-        return format!("\n\n[DataSource '{source_id}' refresh skipped: network access is disabled for this automation.]");
+/// A configured sync still refreshes on schedule, without changing any
+/// conversation switches or adding connector errors to the user's message.
+pub fn refresh_for_automation(
+    store: &Store, conversation: &str, source_id: &str, network_allowed: bool, cloud: bool,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> &'static str {
+    let Ok(Some(record)) = store.get_module_record::<Value>(KIND_DATA_SOURCE, source_id) else {
+        return "The scheduled source is unavailable.";
+    };
+    let kind = record["kind"].as_str().unwrap_or_default();
+    if !crate::source_access::conversation_source_allowed(store, conversation, source_id, cloud).unwrap_or(false)
+        || !is_indexable_kind(kind) {
+        return "The scheduled source is unavailable.";
     }
-    let _ = crate::source_access::set_conversation_override(store, conversation, source_id, &json!("enabled"));
-    match index_data_source(store, source_id) {
-        Ok(chunks) => format!("\n\n[DataSource '{source_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{source_id}' to inspect the latest content.]"),
-        Err(e) => format!("\n\n[DataSource '{source_id}' refresh note: {e}]"),
+    if !network_allowed && !is_local_source_kind(kind) {
+        return "Source sync skipped because network access is disabled.";
+    }
+    match build_index(store, source_id, record["revision"].as_u64(), false, cancel) {
+        Ok(_) => "Source sync completed. Use document_search to inspect its contents.",
+        Err(_) => "Source sync failed. Do not describe an older index as current.",
     }
 }
 
@@ -878,8 +895,15 @@ fn web_page_text(page: &FetchedPage) -> (String, bool) {
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
-    registry.register(Arc::new(DataSourceManageTool { suite: Arc::clone(suite) }));
-    registry.register(Arc::new(DocumentSearchTool { suite: Arc::clone(suite) }));
+    register_source_tools(suite, registry, true);
+}
+
+/// Mobile files, connectors and health data always require the owning device
+/// adapter. This also applies when a background worker restores its registry.
+pub fn register_source_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry, management: bool) {
+    if cfg!(any(target_os = "ios", target_os = "android")) { return; }
+    if management { registry.register(Arc::new(DataSourceManageTool { suite: Arc::clone(suite) })); }
+    registry.register(Arc::new(DocumentSearchTool::new(Arc::clone(suite))));
 }
 
 #[derive(Default)]
@@ -909,6 +933,8 @@ pub fn search_sources(
         if let Some(missing) = index_gaps(&record["metadata"]) { found.in_part.push(json!({"source_id": id, "missing": missing})); }
     }
     found.searched = current.len();
+    // Never let an empty authorized set mean "search the entire index".
+    if current.is_empty() { return Ok(found); }
     // One long document must not hide the others.
     const HITS_PER_DOCUMENT: usize = 3;
     let mut per_document = std::collections::HashMap::new();
@@ -937,7 +963,45 @@ impl DocumentSearchTool {
     pub fn new(suite: Arc<ModulesSuite>) -> Self { Self { suite } }
 }
 
+/// Check IDs from the actual rows, including partial-index notices. A search
+/// with no explicit ID can return rows from several independently revoked sources.
+fn result_allowed(store: &Store, owner: &str, cloud: bool, result: Option<(&Value, &Value)>) -> bool {
+    let Some((args, data)) = result else { return true };
+    let mut ids = std::collections::BTreeSet::new();
+    for field in ["hits", "not_current", "indexed_in_part", "usage", "data_sources"] {
+        if let Some(items) = data[field].as_array() {
+            for item in items {
+                let Some(id) = item[if field == "data_sources" { "id" } else { "source_id" }].as_str() else { return false };
+                ids.insert(id);
+            }
+        }
+    }
+    if matches!(args["action"].as_str(), Some("test" | "touch" | "index")) {
+        let Some(id) = args["id"].as_str() else { return false };
+        ids.insert(id);
+    }
+    let ids = ids.into_iter().collect::<Vec<_>>();
+    crate::source_access::readable_ids(store, owner, cloud, &ids)
+        .is_ok_and(|allowed| allowed.len() == ids.len())
+}
+
+impl SourceReader for DocumentSearchTool {
+    fn permits(&self, owner: &str, cloud: bool, result: Option<(&Value, &Value)>) -> bool {
+        result_allowed(&self.suite.store, owner, cloud, result)
+    }
+
+    fn permitted_context(&self, owner: &str, cloud: bool, ids: &[&str]) -> std::collections::BTreeSet<String> {
+        crate::source_access::readable_ids(&self.suite.store, owner, cloud, ids).unwrap_or_default()
+    }
+
+    fn context(&self, session: &str, cloud: bool) -> Vec<nola_types::FrozenSystemBlock> {
+        crate::source_access::conversation_source_blocks(&self.suite.store, session, cloud)
+    }
+}
+
 impl ToolHandler for DocumentSearchTool {
+    fn source_reader(&self) -> Option<&dyn SourceReader> { Some(self) }
+
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "document_search",
@@ -945,7 +1009,7 @@ impl ToolHandler for DocumentSearchTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Search query" },
+                    "query": { "type": "string", "maxLength": 512, "description": "Search query" },
                     "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of DataSource IDs to filter" },
                     "source_id": { "type": "string", "description": "Optional single DataSource ID shorthand" },
                     "limit": { "type": "integer", "description": "Maximum ranked chunks to return (default 10, max 50)" }
@@ -960,6 +1024,7 @@ impl ToolHandler for DocumentSearchTool {
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let a = Args(&args);
         let Some(query) = a.str_trimmed("query") else { return err_tool("missing_param", "missing non-empty 'query'"); };
+        if query.chars().count() > 512 { return err_tool("invalid_source_arguments", "Keep the search query within 512 characters."); }
         let limit = a.usize("limit", 10).clamp(1, 50);
         let mut source_ids = a.str_list_trimmed("source_ids");
         if let Some(single) = a.str_trimmed("source_id") {
@@ -968,17 +1033,19 @@ impl ToolHandler for DocumentSearchTool {
         let explicit = args.get("source_ids").is_some() || args.get("source_id").is_some();
         let search = || -> Result<_, String> {
             if ctx.session_id.is_empty() { return Ok(SourceSearch::default()); }
-            let access = crate::source_access::SourceAccess::load(&self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally())
-                .map_err(|(_, m)| m)?;
-            let records = self.suite.list_records::<Value>(KIND_DATA_SOURCE).map_err(|e| e.to_string())?;
-            let mut chosen = Vec::new();
-            for record in records {
-                let wanted = if explicit { source_ids.iter().any(|id| record["id"] == **id) } else { is_indexable_kind(record["kind"].as_str().unwrap_or_default()) };
-                if wanted && crate::source_access::source_validation_ready(&record) && access.disabled_reason(&record).map_err(|(_, m)| m)?.is_none() {
-                    chosen.push(record);
-                }
-            }
+            let ids = source_ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut chosen = crate::source_access::readable_sources(
+                &self.suite.store, &ctx.session_id, ctx.model_discloses_externally(), explicit.then_some(ids.as_slice()),
+            ).map_err(|e| e.to_string())?;
+            chosen.retain(|record| is_indexable_kind(record["kind"].as_str().unwrap_or_default()));
             let found = search_sources(&self.suite.store, &chosen, query, limit, ctx.network_allowed, ctx.cancel.as_ref())?;
+            // Refresh can involve network I/O. Authorization may have changed
+            // during it, before usage is recorded or data reaches the agent.
+            let ids = chosen.iter().filter_map(|s| s["id"].as_str()).collect::<Vec<_>>();
+            if !crate::source_access::readable_ids(&self.suite.store, &ctx.session_id, ctx.model_discloses_externally(), &ids)
+                .is_ok_and(|allowed| allowed.len() == ids.len()) {
+                return Err("source_revoked".into());
+            }
             for id in found.hits.iter().map(|hit| hit.source_id.as_str()).collect::<std::collections::BTreeSet<_>>() {
                 record_data_source_usage(&self.suite.store, id, None, Some(&ctx.session_id), ctx.model_discloses_externally()).map_err(|e| e.to_string())?;
             }
@@ -986,25 +1053,42 @@ impl ToolHandler for DocumentSearchTool {
         };
         match search() {
             Ok(found) => {
-                let (all, mut room) = (found.hits.len(), nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES * 3 / 4);
-                // A longer answer would be cut in the middle before the model reads it.
-                let hits: Vec<Value> = found.hits.into_iter().take_while(|h| {
-                    let fits = h.content.len() + 300 <= room;
-                    room = room.saturating_sub(h.content.len() + 300);
-                    fits
-                }).map(|h| json!({
-                    "source_id": h.source_id, "path": h.path, "chunk_index": h.chunk_index, "content": h.content,
-                    "score": h.score, "updated_at_ms": h.updated_at_ms,
-                })).collect();
-                let count = hits.len();
-                let mut out = json!({"query": query, "count": count, "searched_sources": found.searched, "hits": hits});
-                if all > count { out["more"] = json!(format!("{} weaker match(es) left out for length. Ask something narrower to see them.", all - count)); }
-                if found.searched == 0 && found.not_current.is_empty() { out["note"] = json!("No data source is turned on for this conversation, so nothing was searched."); }
-                if !found.not_current.is_empty() { out["not_current"] = json!(found.not_current); }
-                if !found.in_part.is_empty() { out["indexed_in_part"] = json!(found.in_part); }
-                ok_json(out, format!("Found {count} matching document chunk(s) for '{query}'"))
+                let mut remaining = nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES - 512 - json!(query).to_string().len();
+                let mut out = json!({"query": query, "searched_sources": found.searched});
+                if found.searched == 0 && found.not_current.is_empty() {
+                    out["note"] = json!("No indexable source is enabled for this search.");
+                }
+                // Charge serialized bytes, including escaped content. Keep connector
+                // URLs, absolute locations and refresh diagnostics out of model input.
+                let mut bounded_rows = |field: &str, rows: &mut dyn Iterator<Item = Value>| {
+                    let mut items = Vec::new();
+                    for row in rows {
+                        let size = row.to_string().len() + 1;
+                        if size > remaining {
+                            out["more"] = json!("Results omitted for length. Ask a narrower question.");
+                            break;
+                        }
+                        remaining -= size;
+                        items.push(row);
+                    }
+                    if !items.is_empty() || field == "hits" { out[field] = Value::Array(items); }
+                };
+                bounded_rows("hits", &mut found.hits.into_iter().map(|hit| {
+                    let path = if hit.path.contains("://") || Path::new(&hit.path).is_absolute() {
+                        "source"
+                    } else { hit.path.as_str() };
+                    json!({"source_id":hit.source_id, "path":path, "chunk_index":hit.chunk_index,
+                        "content":hit.content, "score":hit.score, "updated_at_ms":hit.updated_at_ms})
+                }));
+                bounded_rows("not_current", &mut found.not_current.into_iter().map(|note|
+                    json!({"source_id":note["source_id"], "searched":note["searched"], "reason":"refresh_failed"})));
+                bounded_rows("indexed_in_part", &mut found.in_part.into_iter());
+                let count = out["hits"].as_array().map_or(0, Vec::len);
+                out["count"] = json!(count);
+                ok_json(out, format!("Found {count} matching document chunk(s)"))
             }
-            Err(e) => err_tool("ds_search_error", e),
+            Err(e) if e == "source_revoked" => err_tool("source_revoked", "Source access changed. Check current access."),
+            Err(_) => err_tool("ds_search_error", "Could not search the current sources."),
         }
     }
 }
@@ -1031,9 +1115,40 @@ pub fn is_local_source_kind(kind: &str) -> bool {
     matches!(connector_kind(kind), "localFile" | "localFolder" | "sqlite" | "git")
 }
 
+/// Do not spill private records into the general-purpose tool output store.
+fn source_page(key: &str, rows: impl Iterator<Item = Value>, args: &Value) -> ToolExecutionResult {
+    let offset = Args(args).usize("offset", 0);
+    let limit = Args(args).usize("limit", 20).clamp(1, 50);
+    let mut items = Vec::new();
+    let mut more = false;
+    let mut remaining = nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES - 512;
+    for row in rows.skip(offset) {
+        let bytes = row.to_string().len() + 1;
+        if items.len() == limit || bytes > remaining {
+            more = true;
+            break;
+        }
+        remaining -= bytes;
+        items.push(row);
+    }
+    let count = items.len();
+    if more && count == 0 { return err_tool("source_result_too_large", "This source record exceeds the page size."); }
+    let mut out = json!({"count":count, (key):items});
+    if more { out["next_offset"] = json!(offset.saturating_add(count)); }
+    ok_json(out, format!("Listed {count} source record(s)"))
+}
+
 struct DataSourceManageTool { suite: Arc<ModulesSuite> }
 
+impl SourceReader for DataSourceManageTool {
+    fn permits(&self, owner: &str, cloud: bool, result: Option<(&Value, &Value)>) -> bool {
+        result_allowed(&self.suite.store, owner, cloud, result)
+    }
+}
+
 impl ToolHandler for DataSourceManageTool {
+    fn source_reader(&self) -> Option<&dyn SourceReader> { Some(self) }
+
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "data_source_manage",
@@ -1047,7 +1162,8 @@ impl ToolHandler for DataSourceManageTool {
                     "kind": { "type": "string", "description": "Data source kind: localFile, localFolder, http, rss, sqlite, git, or imap (Gmail/Email)." },
                     "location": { "type": "string" },
                     "query": { "type": "string" },
-                    "limit": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                    "offset": { "type": "integer", "minimum": 0, "description": "For list and usage use next_offset from the previous page." },
                     "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of source IDs for the search action only." },
                     "conversation_id": { "type": "string" },
                     "summary": { "type": "string" },
@@ -1105,38 +1221,27 @@ impl ToolHandler for DataSourceManageTool {
                     Ok(false) => err_tool("conflict", "Source ID already exists"),
                     Ok(true) => {
                         if !ctx.session_id.trim().is_empty() {
-                            let _ = crate::source_access::set_conversation_override(&self.suite.store, &ctx.session_id, &rec.id, &json!("enabled"));
+                            let _ = crate::source_access::set_conversation_override_for_model(
+                                &self.suite.store, &ctx.session_id, &rec.id, &json!("enabled"), ctx.model_discloses_externally(),
+                            );
                         }
-                        ok_val(&rec, format!("Registered data source '{}'", rec.name))
+                        ok_json(json!({"id":rec.id,"name":rec.name,"kind":rec.kind}), "Registered data source")
                     }
                     Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }
             "list" => {
-                let access = match crate::source_access::SourceAccess::load(&self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally()) {
-                    Ok(v) => v, Err((c, m)) => return err_tool(c, m),
+                let records = match crate::source_access::readable_sources(
+                    &self.suite.store, &ctx.session_id, ctx.model_discloses_externally(), None,
+                ) {
+                    Ok(records) => records,
+                    Err(_) => return err_tool("ds_error", "Could not read the source directory."),
                 };
-                match self.suite.list_records::<Value>(KIND_DATA_SOURCE) {
-                    Ok(records) => {
-                        let items: Vec<DataSourceRecord> = records.into_iter()
-                            .filter(|r| matches!(access.disabled_reason(r), Ok(None)))
-                            .filter_map(|mut r| {
-                                r["location"] = json!(source_location(&r));
-                                if let Some(meta) = r.get_mut("metadata").and_then(Value::as_object_mut) {
-                                    meta.remove("headers");
-                                    meta.remove("password");
-                                    meta.remove("secret");
-                                    meta.remove("apiKey");
-                                    meta.remove("api_key");
-                                }
-                                serde_json::from_value(r).ok()
-                            })
-                            .collect();
-                        let count = items.len();
-                        ok_json(json!({"count": count, "data_sources": items}), format!("Listed {count} data source(s)"))
-                    }
-                    Err(e) => err_tool("ds_error", e.to_string()),
-                }
+                let items = records.into_iter().map(|r| json!({
+                    "id": r["id"], "name": r.get("name").unwrap_or(&r["title"]),
+                    "kind": r["kind"], "updated_at_ms": r["updated_at_ms"],
+                }));
+                source_page("data_sources", items, &args)
             }
             "index" => {
                 let id = match a.req_str("id") { Ok(v) => v, Err(e) => return e };
@@ -1148,7 +1253,7 @@ impl ToolHandler for DataSourceManageTool {
                 }
                 match build_index(&self.suite.store, id, None, false, ctx.cancel.as_ref()) {
                     Ok(n) => ok_json(json!({"id": id, "indexed": true, "chunk_count": n}), format!("Indexed data source '{id}' ({n} chunk(s))")),
-                    Err(e) => err_tool("ds_index_error", e),
+                    Err(_) => err_tool("ds_index_error", "Source indexing failed. Check the connector in Data Center."),
                 }
             }
             "search" => {
@@ -1169,10 +1274,9 @@ impl ToolHandler for DataSourceManageTool {
                 }
                 let probe = test_data_source_connection_with_secret(&record, load_data_source_secret_from_store(&self.suite.store, id).as_deref());
                 if probe["ok"].as_bool() == Some(true) {
-                    ok_json(probe, "Data source connection verified")
+                    ok_json(json!({"ok":true,"source_id":id}), "Data source connection verified")
                 } else {
-                    let msg = probe["error"].as_str().unwrap_or("data source probe failed").to_string();
-                    ToolExecutionResult::err_structured("ds_probe_failed", msg, Some(probe))
+                    err_tool("ds_probe_failed", "Source connection failed. Check the connector in Data Center.")
                 }
             }
             "touch" => {
@@ -1184,13 +1288,16 @@ impl ToolHandler for DataSourceManageTool {
             }
             "usage" => {
                 let usage = match list_data_source_usage(&self.suite.store) { Ok(usage) => usage, Err(e) => return err_tool("ds_error", e.to_string()) };
-                let usage: Vec<_> = usage.into_iter().filter(|v| {
-                    v["conversation_id"] == ctx.session_id && v["source_id"].as_str().is_some_and(|id| {
-                        crate::source_access::conversation_source_allowed(&self.suite.store, &ctx.session_id, id, ctx.model_discloses_externally()).unwrap_or(false)
-                    })
-                }).collect();
-                let count = usage.len();
-                ok_json(json!({"count": count, "usage": usage}), format!("Listed {count} data source usage record(s)"))
+                let visible: Vec<_> = usage.into_iter().filter(|v| v["conversation_id"] == ctx.session_id).collect();
+                let ids = visible.iter().filter_map(|v| v["source_id"].as_str()).collect::<Vec<_>>();
+                let allowed = match crate::source_access::readable_ids(
+                    &self.suite.store, &ctx.session_id, ctx.model_discloses_externally(), &ids,
+                ) {
+                    Ok(allowed) => allowed,
+                    Err(_) => return err_tool("ds_error", "Could not read the source directory."),
+                };
+                let usage = visible.into_iter().filter(|v| v["source_id"].as_str().is_some_and(|id| allowed.contains(id)));
+                source_page("usage", usage, &args)
             }
             "delete" => {
                 let id = match a.req_str("id") { Ok(v) => v, Err(e) => return e };

@@ -72,7 +72,8 @@ final class MacPlatformDataService {
     static let shared = MacPlatformDataService()
 
     var snapshots: [MacDataSourceSnapshot] = []
-    var isRefreshing = false
+    private var refreshTask: Task<Void, Never>?
+    var isRefreshing: Bool { refreshTask != nil }
     private(set) var validatingKinds: Set<MacDataSourceSnapshot.Kind> = []
     private(set) var requestingAccess: Set<MacDataSourceSnapshot.Kind> = []
     private(set) var permissionRequestErrors: [MacDataSourceSnapshot.Kind: String] = [:]
@@ -112,9 +113,20 @@ final class MacPlatformDataService {
     }
 
     func refresh(synchronizeAutomations: Bool = true) async {
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        let task = Task { @MainActor in
+            defer { self.refreshTask = nil }
+            await self.performRefresh(synchronizeAutomations: synchronizeAutomations)
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func performRefresh(synchronizeAutomations: Bool) async {
         ensureMonitoringChanges()
-        guard !isRefreshing else { return }
-        isRefreshing = true; defer { isRefreshing = false }
         async let contacts = contactSnapshot()
         async let calendar = calendarSnapshot()
         async let reminders = reminderSnapshot()
@@ -149,6 +161,9 @@ final class MacPlatformDataService {
                 }
             }
         } catch { permissionRequestErrors[kind] = error.localizedDescription }
+        // A refresh started before the prompt closed may have read the old
+        // permission. Wait for it to publish before taking a new snapshot.
+        await refreshTask?.value
         await refresh()
     }
 
@@ -211,26 +226,6 @@ final class MacPlatformDataService {
         return kind
     }
 
-    func prepareAutomationSource(sourceID: String) async throws -> MacPlatformDataContext {
-        let kind = try Self.automationKind(for: sourceID)
-        guard isEnabled(kind, conversationID: nil), mayRead(kind) else {
-            throw NSError(domain: "MacAutomationDependency", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "Automation dependency is not authorized: \(sourceID)"])
-        }
-        await validate(kind)
-        let selection = MacPlatformContextSelection(
-            conversationID: nil, kinds: [kind],
-            stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true
-        )
-        let items = await contextItems(selection: selection)
-        guard isEnabled(kind, conversationID: nil), items.count == 1, let item = items.first,
-              item.sourceID == sourceID, item.authorization == .available, item.observedAt != nil else {
-            throw NSError(domain: "MacAutomationDependency", code: 3,
-                          userInfo: [NSLocalizedDescriptionKey: "Automation dependency returned no usable data: \(sourceID)"])
-        }
-        return item
-    }
-
     func captureContextSelection(conversationID: String?, model: String? = nil) -> MacPlatformContextSelection {
         let enabled = registry.enabledSourceIDs(conversationID: conversationID, model: model)
         return .init(
@@ -241,6 +236,15 @@ final class MacPlatformDataService {
             stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true,
             model: model
         )
+    }
+
+    var availableDeviceSources: [String] {
+        guard !Self.suppressesPersonalDataReadsForTests else { return [] }
+        return snapshots.compactMap { item in
+            guard item.kind.supportsChatContext, mayRead(item.kind) else { return nil }
+            if item.kind == .health && MacHealthSyncStore.shared.snapshot == nil { return nil }
+            return item.sourceID
+        }
     }
 
     private func mayRead(_ kind: MacDataSourceSnapshot.Kind) -> Bool {

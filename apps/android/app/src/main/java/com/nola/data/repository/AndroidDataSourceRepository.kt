@@ -486,11 +486,6 @@ class AndroidDataSourceRepository @Inject constructor(
     private fun CanonicalDataSourceSelection?.allows(source: CustomDataSourceConfig): Boolean =
         this != null && enabled && sourceRevision == source.canonicalRevision && (usable || shouldRefresh)
 
-    internal fun selectedSources(conversationId: String, model: String?): List<CustomDataSourceConfig> {
-        val selected = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
-        return store.dataSources(emptySet()).filter { selected[it.id].allows(it) }
-    }
-
     // Each run gets a new conversation. An opt-in for an existing chat never grants access here.
     internal suspend fun automationChoices(): List<AutomationSourceChoice> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -501,31 +496,22 @@ class AndroidDataSourceRepository @Inject constructor(
                 .sortedBy { it.name.lowercase() }
         }
 
-    suspend fun sourcesForConversation(
-        conversationId: String,
-        model: String?,
-        sourceId: String? = null,
-    ): List<CustomDataSourceConfig> {
-        val selections = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
-        val allowedBeforeRefresh = store.dataSources(emptySet()).filter { source ->
-            val selection = selections[source.id]
-            (sourceId == null || source.id == sourceId) && selection?.enabled == true && selection.sourceRevision == source.canonicalRevision
+    /** Only open the requested cache entry. Refresh may change its canonical revision. */
+    internal suspend fun readSource(
+        conversationId: String, model: String?, sourceId: String,
+    ): CustomDataSourceConfig {
+        fun resolve() = store.resolveDataSources(conversationId, model).single { it.sourceId == sourceId }
+        var selection = resolve()
+        if (selection.shouldRefresh) {
+            val source = store.dataSources(emptySet()).single { it.id == sourceId }
+            check(selection.allows(source))
+            refreshSource(source, enabledForRead = selection.enabled)
+            selection = resolve()
         }
-        allowedBeforeRefresh.forEach { source ->
-            val resolution = selections[source.id]
-            if (resolution?.shouldRefresh == true) {
-                refreshSource(source, enabledForRead = resolution.enabled)
-            }
-        }
-        val resolved = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
-        val current = store.dataSources(resolved.filter { (id, row) ->
-            (sourceId == null || id == sourceId) && row.enabled && row.usable
-        }.keys)
-        return current.filter { source ->
-            val selection = resolved[source.id]
-            (sourceId == null || source.id == sourceId) && selection?.enabled == true && selection.usable &&
-                selection.sourceRevision == source.canonicalRevision && source.cachedContent.isNotBlank()
-        }
+        check(selection.enabled && selection.usable)
+        val source = store.dataSources(setOf(sourceId)).single { it.id == sourceId }
+        check(selection.sourceRevision == source.canonicalRevision && source.cachedContent.isNotBlank())
+        return source
     }
 
     private suspend fun refreshSource(

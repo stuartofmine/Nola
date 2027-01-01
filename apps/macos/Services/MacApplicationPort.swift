@@ -1526,6 +1526,13 @@ nonisolated final class MacApplicationPort:
         return rows.compactMap(\.definition)
     }
 
+    func probeDataSource(id: String, expectedRevision: Int64) throws -> MacCanonicalDataSource {
+        let input = AppleDynamicRPCCommand([
+            "id": id, "expected_revision": expectedRevision, "locale": ComposerCommand.locale
+        ])
+        return try execute(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "probe", input: input)))
+    }
+
     func recordDataSourceValidationSuccess(id: String, validationToken: String, contract: MacDataSourceContract, recordedAtMs: Int64) throws -> MacCanonicalDataSource {
         try execute(AppleDomainEnvelope.dataSource(AppleRecordDataSourceValidationCommand(
             id: id, validationToken: validationToken, result: AppleDataSourceValidationSuccess(contract: contract.coreContractJSON), recordedAtMs: recordedAtMs
@@ -1538,15 +1545,26 @@ nonisolated final class MacApplicationPort:
         )))
     }
 
+    func deviceSourceTools(conversationID: String, available: [String], model: String?, hostID: String?,
+                           call: MacCanonicalJSONValue? = nil) throws -> MacDeviceSourceProjection {
+        let input = AppleDynamicRPCCommand([
+            "conversation_id": conversationID, "platform": "macos", "available": available,
+            "model": model, "host_id": hostID, "call": call
+        ])
+        return try execute(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "device_tools", input: input)))
+    }
+
     func resolveDataSources(conversationID: String?, model: String?) throws -> [MacConversationSourceSelection] {
         try execute(AppleDomainEnvelope.dataSource(rpc("resolve_for_conversation", [
             "conversation_id": conversationID, "model": model
         ])))
     }
 
-    func setDataSourceOverride(conversationID: String, sourceID: String, value: MacCanonicalDataSourceOverride, updatedAtMs: Int64) throws -> Bool {
+    func setDataSourceOverride(conversationID: String, sourceID: String, value: MacCanonicalDataSourceOverride,
+                               model: String? = nil, updatedAtMs: Int64) throws -> Bool {
         try executeBool(AppleDomainEnvelope.dataSource(rpc("set_conversation_override", [
-            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs
+            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs,
+            "model": model, "locale": ComposerCommand.locale
         ])))
     }
 
@@ -1569,22 +1587,22 @@ nonisolated final class MacApplicationPort:
     }
 
     func prepareRemoteSubmission(_ input: MacPrepareRemoteSubmissionInput) throws -> MacRemoteSubmissionIntent {
-        try execute(Command(type: "prepare_remote_submission", input: input))
+        try executeRPC("prepare_remote_submission", ["input": input, "locale": ComposerCommand.locale])
     }
     func bindRemoteSubmissionRequest(identity: MacRemoteSubmissionIdentity, request: MacCanonicalJSONValue) throws -> MacRemoteSubmissionIntent {
-        try executeRPC("bind_remote_submission_request", ["identity": identity, "request": request])
+        try executeRPC("bind_remote_submission_request", ["identity": identity, "request": request, "locale": ComposerCommand.locale])
     }
     func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? {
         try executeOptionalRPC("read_remote_submission_intent", ["conversation_id": conversationID])
     }
     func acceptRemoteSubmissionReceipt(_ receipt: MacSourceSubmissionReceipt) throws -> MacRemoteSubmissionIntent {
-        try executeRPC("accept_remote_submission_receipt", ["receipt": receipt])
+        try executeRPC("accept_remote_submission_receipt", ["receipt": receipt, "locale": ComposerCommand.locale])
     }
     func abandonPreparedRemoteSubmission(_ identity: MacRemoteSubmissionIdentity) throws -> MacRemoteSubmissionIntent {
-        try executeRPC("abandon_prepared_remote_submission", ["identity": identity])
+        try executeRPC("abandon_prepared_remote_submission", ["identity": identity, "locale": ComposerCommand.locale])
     }
     func adoptObservedRemoteRun(_ receipt: MacSourceSubmissionReceipt) throws {
-        let _: MacCanonicalJSONValue = try executeRPC("adopt_observed_remote_run", ["receipt": receipt])
+        let _: MacCanonicalJSONValue = try executeRPC("adopt_observed_remote_run", ["receipt": receipt, "locale": ComposerCommand.locale])
     }
 
     /// Questions are canonical Run state, not a live subprocess rendezvous.

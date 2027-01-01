@@ -224,7 +224,7 @@ impl ToolHandler for DispatchExternalWorkTool {
                     .map(ToString::to_string),
             });
         }
-        match ExternalAgentOrchestrator::global().create_and_start_run_with_options(
+        match ExternalAgentOrchestrator::global().dispatch(
             &self.store,
             title,
             Some(ctx.session_id.clone()),
@@ -232,6 +232,7 @@ impl ToolHandler for DispatchExternalWorkTool {
             merge_policy,
             specs,
             max_concurrency,
+            super::WorkerSources { tools: ctx.delegation.clone(), parent_disclosure: ctx.disclosure_check() },
         ) {
             Ok((run, items)) => {
                 let mut report = run_report(&run, &items);

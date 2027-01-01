@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Core-owned `AgentEngine` multi-step turn pump for FFI (Apple) and JNI (Android).
 
-use crate::core_llm_bridge::parse_tool_schema;
 use crate::daemon::{automation_run, live_journal::LiveJournalPublisher};
 use crate::json_args::JsonValueExt;
 use crate::turn_attachments::{parse_media_array, TurnAttachments};
@@ -21,19 +20,19 @@ use nola_engine::{
 use nola_llm::{CallParams, LlmError};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
-use nola_tools::{ToolContext, ToolHandler};
+use nola_tools::ToolContext;
 use nola_types::{
-    new_id, now_ms, tool_presentation_meta, CanonicalError, CapabilityDomain, FrozenSystemBlock,
+    new_id, now_ms, tool_presentation_meta, CanonicalError, FrozenSystemBlock,
     GenerationParams, HistoryMessage, HostCapabilities, MediaAttachment, ModelRouteConfig,
     ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse, PermissionProfile,
-    StructuredModelRequest, TokenUsage, ToolExecutionResult, ToolSpec, ToolTier,
+    StructuredModelRequest, TokenUsage,
 };
 use serde_json::{json, Value};
 
 /// Desktop-only built-in tools disabled automatically when `mobile_safe_builtins: true`.
 const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
     "bash", "pty_exec", "browser", "computer", "lsp", "lsp_diagnostics",
-    "git", "code_exec", "workspace_checkpoint",
+    "git", "code_exec", "workspace_checkpoint", "document_search", "data_source_manage",
 ];
 
 /// Opaque handle for an active Core-owned `AgentEngine` turn pump.
@@ -313,91 +312,6 @@ impl ModelCaller for LocalHostModelCaller {
     }
 }
 
-/// Proxy `ToolHandler` for OS-native device tools executed by the host shell.
-/// Registers pending device tool requests in `InteractionHub` so snapshots, FIFO ordering,
-/// and cancellation stay authoritative in Rust Core.
-struct DeviceProxyToolHandler {
-    spec: ToolSpec,
-    ev_tx: mpsc::Sender<Value>,
-    conversation_id: String,
-    run_id: String,
-    cancel: Arc<AtomicBool>,
-    timeout: Duration,
-}
-
-impl ToolHandler for DeviceProxyToolHandler {
-    fn spec(&self) -> ToolSpec { self.spec.clone() }
-
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        if self.cancel.load(Ordering::Acquire) {
-            return ToolExecutionResult::err_structured("device_tool_bridge_error", "cancelled", None);
-        }
-        let req_id = new_id();
-        let expires_at_ms = now_ms().saturating_add(self.timeout.as_millis().min(i64::MAX as u128) as i64);
-        let interactions = crate::shared_conversation_runtime().interactions();
-        let rx = interactions.register_device_tool_for_run(
-            req_id.clone(),
-            self.conversation_id.clone(),
-            Some(self.run_id.clone()),
-            self.spec.schema.name.clone(),
-            format!("{:?}", self.spec.domain).to_ascii_lowercase(),
-            args.clone(),
-            None,
-            Some(expires_at_ms),
-        );
-        let req_ev = json!({
-            "kind": "device_tool_request",
-            "request_id": req_id,
-            "conversation_id": self.conversation_id,
-            "run_id": self.run_id,
-            "tool_name": self.spec.schema.name,
-            "arguments": args,
-            "read_only": self.spec.read_only,
-            "expires_at_ms": expires_at_ms,
-        });
-        if self.ev_tx.send(req_ev).is_err() {
-            let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "event receiver disconnected"}));
-            return ToolExecutionResult::err_structured("device_tool_bridge_error", "event receiver disconnected", None);
-        }
-        let deadline = Instant::now() + self.timeout;
-        let reply = loop {
-            if self.cancel.load(Ordering::Acquire) {
-                let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "cancelled"}));
-                break Err("cancelled".to_string());
-            }
-            if Instant::now() >= deadline {
-                let _ = interactions.resolve_device_tool(Some(&self.conversation_id), &req_id, json!({"is_error": true, "error": "host callback timed out"}));
-                break Err("host callback timed out".to_string());
-            }
-            match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(val) => break Ok(val),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("host callback cancelled or disconnected".to_string()),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            }
-        };
-        match reply {
-            Ok(reply) => {
-                let media = parse_media_array(reply.get("media"));
-                if reply.bool_any(&["is_error"]).unwrap_or(false) {
-                    let code = reply.str_non_empty(&["error_code"]).unwrap_or("device_tool_failed");
-                    let msg = reply.str_or(&["error", "output"], "device tool execution failed");
-                    return ToolExecutionResult::err_structured(code, msg, None).with_media(media);
-                }
-                match reply.get("output") {
-                    Some(Value::String(text)) => ToolExecutionResult::ok_text(text.clone()).with_media(media),
-                    Some(other) if !other.is_null() => {
-                        let summary = reply.str_any(&["summary"]).map(ToString::to_string)
-                            .unwrap_or_else(|| serde_json::to_string(other).unwrap_or_else(|_| "{}".into()));
-                        ToolExecutionResult::ok_structured(other.clone(), summary).with_media(media)
-                    }
-                    _ => ToolExecutionResult::ok_text("ok").with_media(media),
-                }
-            }
-            Err(err) => ToolExecutionResult::err_structured("device_tool_bridge_error", err, None),
-        }
-    }
-}
-
 struct ParsedTurnRequest {
     conversation_id: String,
     locale: crate::tui::i18n::TuiLocale,
@@ -419,7 +333,7 @@ struct ParsedTurnRequest {
     has_connection: bool,
     route: ModelRouteConfig,
     generation: GenerationParams,
-    device_tools: Vec<ToolSpec>,
+    device_tools: Vec<crate::device_bridge::Declaration>,
     disable_builtin_tools: Vec<String>,
     mobile_safe_builtins: bool,
     permission_profile: PermissionProfile,
@@ -495,26 +409,8 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let has_connection = obj.get("route").and_then(Value::as_object)
         .is_some_and(|route| route.str_non_empty(&["connection_id"]).is_some());
     let generation = crate::core_llm_bridge::parse_generation(obj)?;
-    let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten().filter_map(|raw| {
-        let schema = parse_tool_schema(raw)?;
-        let read_only = raw.bool_any(&["read_only"]).unwrap_or(false);
-        let tier = match raw.str_any(&["tier"]) {
-            Some("deferred") => ToolTier::Deferred,
-            Some("interactive_only") => ToolTier::InteractiveOnly,
-            _ => ToolTier::Core,
-        };
-        let domain = match raw.str_any(&["domain"]) {
-            Some("files_read") => CapabilityDomain::FilesRead,
-            Some("files_write") => CapabilityDomain::FilesWrite,
-            Some("network") => CapabilityDomain::Network,
-            Some("memory") => CapabilityDomain::Memory,
-            Some("interactive_ui") => CapabilityDomain::InteractiveUi,
-            _ if read_only => CapabilityDomain::System,
-            _ => CapabilityDomain::Process,
-        };
-        Some(ToolSpec { schema, tier, domain, read_only })
-    }).collect();
-
+    let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten()
+        .filter_map(|raw| crate::device_bridge::Declaration::local(store, raw)).collect();
     let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"]).into_iter().flatten()
         .filter_map(|v| v.as_str().map(str::trim)).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
     if let Some(bot) = crate::bot_conversation::conversation_bot_record(store, &conversation_id) {
@@ -653,10 +549,10 @@ fn run_agent_turn_worker(
     // Resolve workspace-local skills and plugin servers in the same directory as the turn.
     let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
     let mut reg = suite.tool_registry();
-    if let Some(manager) = mcp.filter(|_| req.network_allowed && !crate::execution_backends::is_external_backend(req.execution_backend.as_deref())) {
+    let discovered_mcp_tools = if let Some(manager) = mcp.filter(|_| req.network_allowed && !crate::execution_backends::is_external_backend(req.execution_backend.as_deref())) {
         let mobile = req.mobile_safe_builtins || cfg!(any(target_os = "android", target_os = "ios"));
-        crate::tool_catalog::register_mcp(&suite, &mut reg, &manager, Some(&cancel), &req.conversation_id, mobile);
-    }
+        crate::tool_catalog::register_mcp(&suite, &mut reg, &manager, Some(&cancel), &req.conversation_id, mobile)
+    } else { Vec::new() };
     let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
     crate::register_media_generation_tools(&mut reg, Arc::new(store.clone()), None);
@@ -690,21 +586,18 @@ fn run_agent_turn_worker(
     if req.mobile_safe_builtins {
         for name in DESKTOP_ONLY_BUILTIN_TOOLS { reg.unregister(name); }
     } else {
-        crate::macos_productivity::register_macos_productivity_tools(&mut reg);
+        crate::macos_productivity::register_macos_productivity_tools(&mut reg, &store, false);
     }
     for name in &req.disable_builtin_tools { reg.unregister(name); }
-    for spec in &req.device_tools {
-        reg.register(Arc::new(DeviceProxyToolHandler {
-            spec: spec.clone(),
-            ev_tx: ev_tx.clone(),
-            conversation_id: req.conversation_id.clone(),
-            run_id: req.run_id.clone(),
-            cancel: Arc::clone(&cancel),
-            timeout: Duration::from_secs(req.timeout_secs),
-        }));
-    }
+    let device_tx = ev_tx.clone();
+    let devices = Arc::new(crate::device_bridge::Channel {
+        owner: req.conversation_id.clone(), run: Some(req.run_id.clone()),
+        pending: crate::shared_conversation_runtime().interactions(), cancel: Arc::clone(&cancel),
+        timeout: Duration::from_secs(req.timeout_secs), peer: None,
+        send: Box::new(move |frame| device_tx.send(frame).is_ok()),
+    });
+    devices.register(&store, &mut reg, req.device_tools, false);
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
-    nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
 
     let approval_cb: Option<ApprovalCallback> = req.enable_approval_callback.then(|| {
         let (owner, run, events) = (req.conversation_id.clone(), req.run_id.clone(), ev_tx.clone());
@@ -746,16 +639,22 @@ fn run_agent_turn_worker(
     policy.profile = req.permission_profile;
     let hooks = crate::web_api::load_configured_hooks(&store, &effective_workspace_root, user_home.as_deref(), policy.workspace_trusted);
 
+    let subagents = Arc::new(nola_engine::SubagentManager::new(store.clone(), Arc::clone(&caller)));
+    subagents.configure_parent(req.route.clone(), policy.clone());
+    subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
+    subagents.set_approval_callback(approval_cb.clone());
+    subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
+        &suite, &reg, discovered_mcp_tools, control.active_toolset_ids.clone(),
+    )));
+    nola_engine::register_subagent_tools(&subagents, &mut reg);
+    for name in &req.disable_builtin_tools { reg.unregister(name); }
+    nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
+
     let mut frozen_system_blocks = req.frozen_system_blocks.clone();
     if req.goal_instruction.is_none() && !frozen_system_blocks.iter().any(|b| b.id == "conversation_goal") {
         if let Some(block) = crate::web_api::conversation_goal_block(&store, &req.conversation_id) {
             frozen_system_blocks.push(block);
         }
-    }
-    if !frozen_system_blocks.iter().any(|b| b.conversation_source_id().is_some()) {
-        frozen_system_blocks.extend(nola_modules::source_access::conversation_source_blocks(
-            &store, &req.conversation_id, caller.discloses_externally(&req.route),
-        ));
     }
     if !frozen_system_blocks.iter().any(|b| b.id == "available_subagent_experts") {
         if let Some(block) = crate::web_api::available_subagent_experts_block(&suite) {

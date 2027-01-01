@@ -6,6 +6,15 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private nonisolated struct IOSObservedLocalRun: Decodable, Sendable {
+    let run_id: String
+    let assistant_message_id: String?
+
+    @concurrent static func active(in store: any ConversationRemoteTurnStore, conversation: UUID) async throws -> Self? {
+        try store.submissionCommand("active_run", ["conversation_id": .string(conversation.uuidString)])
+    }
+}
+
 extension ChatManager {
     func taskProjectionHasSameOwners(_ projection: AgentCoreTaskProjection, previous: AgentCoreTaskProjection) -> Bool {
         guard Set(projection.order).count == projection.order.count, Set(projection.order) == Set(projection.tasks.keys) else { return false }
@@ -297,8 +306,17 @@ extension ChatManager {
         scheduleQueuedSuccessorIfReady()
     }
 
+    private func presentsCommittedRun(_ consumer: IOSAssistantJournalConsumer?, provider: WebAgentProvider, conversation: UUID) -> Bool {
+        guard let consumer, let owner = committedAssistantOwner, owner.generation == activeGenerationId,
+              let snapshot = committedAssistantProjection, snapshot.belongs(to: owner),
+              let cursor = snapshot.journalCursor, cursor == committedAssistantJournalContent?.cursor,
+              cursor.identity == consumer.terminalSeal?.identity else { return false }
+        return consumer.hasCommittedSeal(provider: provider, conversation: conversation.uuidString,
+                                         run: cursor.identity.run_id, assistant: owner.assistantMessageID)
+    }
+
     @discardableResult
-    func restoreRemoteJournalIfNeeded() async -> Bool {
+    func restoreRemoteJournalIfNeeded(settled: IOSAssistantJournalConsumer? = nil) async -> Bool {
         if !isConversationExecution { return await selectedExecution?.restoreRemoteJournalIfNeeded() ?? false }
         guard remoteObservationForeground, remoteStreamGeneration == nil, activeCoreAgentTurnTask == nil,
               let conversationID = currentConversationId, conversationID != knownUnsubmittedConversationID,
@@ -310,7 +328,7 @@ extension ChatManager {
         remoteRecoveryGeneration &+= 1
         let recoveryGeneration = remoteRecoveryGeneration
         pendingRemoteRecovery = recoveryGeneration
-        remoteObservationUnresolved = true
+        if !remoteObservationUnresolved { remoteObservationUnresolved = true }
         var startedObservation = false
         defer {
             if pendingRemoteRecovery == recoveryGeneration { pendingRemoteRecovery = nil }
@@ -320,49 +338,31 @@ extension ChatManager {
         refreshPermissionOwnerProjection(conversationID: conversationID)
         let fence = IOSRecoveryObservationFence(conversationID: conversationID, generation: activeGenerationId)
         do {
-            struct ActiveRun: Decodable { let run_id: String; let assistant_message_id: String? }
-            struct Window: Decodable { let assistant_journal_heads: [IOSAssistantJournalCursor] }
-            struct Terminal: Decodable { let assistant_message_id: String }
-            let raw = try store.executeRemoteJournalCommand(.object(["type": .string("active_run"), "conversation_id": .string(conversationID.uuidString)]))
-            let active = try AppleJSONCodec.decoder.decode(ActiveRun?.self, from: AppleJSONCodec.encoder.encode(raw))
-            let windowValue = try store.executeRemoteJournalCommand(.object([
-                "type": .string("load_conversation_projection_window_v1"), "conversation_id": .string(conversationID.uuidString),
-                "before_ordinal": .null, "limit": .signedInteger(32), "content_byte_limit": .signedInteger(1024),
-            ]))
-            let window = try AppleJSONCodec.decoder.decode(Window.self, from: AppleJSONCodec.encoder.encode(windowValue))
-            var owners: [(run: String, assistant: String)] = []
-            if let active, let assistant = active.assistant_message_id { owners.append((active.run_id, assistant)) }
-            var observed = Set(owners.map(\.run))
-            for head in window.assistant_journal_heads where observed.insert(head.identity.run_id).inserted {
-                let terminalValue = try store.executeRemoteJournalCommand(.object([
-                    "type": .string("canonical_run_terminal"), "conversation_id": .string(conversationID.uuidString), "run_id": .string(head.identity.run_id),
-                ]))
-                if let terminal = try AppleJSONCodec.decoder.decode(Terminal?.self, from: AppleJSONCodec.encoder.encode(terminalValue)) {
-                    owners.append((head.identity.run_id, terminal.assistant_message_id))
-                }
-            }
-            for owner in owners {
+            // Core commits the seal, manifest and assistant atomically. A historical
+            // canonical_run_terminal was thus proof of an already archived run, not
+            // a recovery queue. Paging the conversation reads those local journals.
+            // Only an interrupted active run needs catch-up before observing the Host.
+            if !presentsCommittedRun(settled, provider: provider, conversation: conversationID),
+               let active = try await IOSObservedLocalRun.active(in: store, conversation: conversationID),
+               let assistant = active.assistant_message_id {
                 try Task.checkCancellation()
                 guard recoveryGeneration == remoteRecoveryGeneration,
                       fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
-                do {
-                    let consumer = try IOSAssistantJournalConsumer(provider: provider, store: store, conversationID: conversationID.uuidString, runID: owner.run, assistantID: owner.assistant)
-                    try await consumer.recover()
-                    guard recoveryGeneration == remoteRecoveryGeneration,
-                          fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
-                    await refreshRemoteJournalPresentation(consumer, forceWindow: true)
-                } catch is CancellationError { throw CancellationError() }
-                catch {
-                    if IOSHostReadGate.offlineCode(error) != nil { throw error }
-                    logger.log(.warn, "ChatManager", "Visible journal owner remains recoverable", metadata: ["runId": owner.run, "error": error.localizedDescription])
-                }
-            }
-            guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
-            if let active, let assistant = active.assistant_message_id {
-                guard recoveryGeneration == remoteRecoveryGeneration else { return false }
+                let consumer = try IOSAssistantJournalConsumer(provider: provider, store: store, conversationID: conversationID.uuidString,
+                                                              runID: active.run_id, assistantID: assistant)
+                try await consumer.recover()
+                try Task.checkCancellation()
+                guard recoveryGeneration == remoteRecoveryGeneration,
+                      fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
+                await refreshRemoteJournalPresentation(consumer, forceWindow: true)
+                guard !Task.isCancelled, recoveryGeneration == remoteRecoveryGeneration,
+                      fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
                 observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: assistant, generation: activeGenerationId)
-                refreshCommittedAssistant(); applyCommittedJournalText()
+                await refreshCommittedAssistant()
+                guard recoveryGeneration == remoteRecoveryGeneration, !Task.isCancelled else { return false }
+                applyCommittedJournalText()
             }
+            try Task.checkCancellation()
         } catch is CancellationError {
             return false
         } catch {
@@ -380,43 +380,45 @@ extension ChatManager {
         if recoveryGeneration == remoteRecoveryGeneration,
            fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil),
            remoteObservationForeground {
-            startedObservation = startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
+            startedObservation = startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID, settled: settled)
             return startedObservation
         }
         return false
     }
 
     @discardableResult
-    func startRemoteRunObservation(provider: WebAgentProvider, store: any ConversationRemoteTurnStore, conversationID: UUID) -> Bool {
+    func startRemoteRunObservation(provider: WebAgentProvider, store: any ConversationRemoteTurnStore,
+                                   conversationID: UUID, settled: IOSAssistantJournalConsumer? = nil) -> Bool {
         guard remoteObservationForeground, let host = provider.journalSourceHostID else { return false }
         remoteSubmissionProviders[conversationID.uuidString] = provider
         let generation = activeGenerationId, client = provider.observationClientID
         let isCurrent = { [weak self] in
             self?.currentConversationId == conversationID && self?.activeGenerationId == generation && self?.remoteObservationForeground == true
         }
-        remoteObservationUnresolved = true; remoteRunObservationError = nil
-        struct KnownRun: Decodable { let run_id: String; let assistant_message_id: String? }
-        var known: KnownRun?
-        do {
-            let raw = try store.executeRemoteJournalCommand(.object(["type": .string("active_run"), "conversation_id": .string(conversationID.uuidString)]))
-            known = try AppleJSONCodec.decoder.decode(KnownRun?.self, from: AppleJSONCodec.encoder.encode(raw))
-            if let known, known.assistant_message_id?.isEmpty != false {
-                throw IOSApplicationRuntimeError.rejected("Known Host Run has no durable root assistant")
-            }
-            if known != nil { processingState = .streaming(progress: 0) }
-        } catch {
-            remoteRunObservationError = error.localizedDescription; processingState = .error(error.localizedDescription); return false
-        }
+        if !remoteObservationUnresolved { remoteObservationUnresolved = true }
+        if remoteRunObservationError != nil { remoteRunObservationError = nil }
+        var known: IOSObservedLocalRun?
+        var readLocalOwner = false
         var consumer: IOSAssistantJournalConsumer?
         var observingTasks = false
         remoteRunObserver.start(initial: observedRemoteRun, read: { previous in
             guard isCurrent() else { throw CancellationError() }
+            if !readLocalOwner {
+                let active = try await IOSObservedLocalRun.active(in: store, conversation: conversationID)
+                guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+                if let active, active.assistant_message_id?.isEmpty != false {
+                    throw IOSApplicationRuntimeError.rejected("Known Host Run has no durable root assistant")
+                }
+                known = active
+                readLocalOwner = true
+                if active != nil { self.processingState = .streaming(progress: 0) }
+            }
             if let intent = try store.remoteSubmissionIntent(conversationID: conversationID.uuidString), intent.phase != "admitted" {
                 self.remoteSubmissionPending = true
                 let refreshed = try await self.refreshRemoteSubmission(provider: provider, store: store, conversationID: conversationID.uuidString, cancel: false)
                 guard isCurrent() else { throw CancellationError() }
                 if refreshed?.phase == "admitted", let identity = refreshed?.identity {
-                    known = KnownRun(run_id: identity.submission_id, assistant_message_id: identity.assistant_message_id)
+                    known = IOSObservedLocalRun(run_id: identity.submission_id, assistant_message_id: identity.assistant_message_id)
                     self.remoteSubmissionPending = false
                 } else if refreshed?.phase == "cancelled" || refreshed?.phase == "rejected" {
                     self.remoteSubmissionPending = false; return nil
@@ -461,30 +463,68 @@ extension ChatManager {
                 self.refreshPermissionOwnerProjection(conversationID: conversationID)
             }
             self.activeHostConversationId = conversationID.uuidString
+            // Only the first observation after a successful stream may reuse
+            // its proof. A different seal, admission or owner takes the full path.
+            let alreadyCommitted = consumer == nil && observation.recovery == "terminal"
+                && settled?.hasCommittedSeal(provider: provider, conversation: observation.conversation_id,
+                                             run: observation.run_id, assistant: observation.assistant_message_id) == true
+                && settled?.terminalSeal == observation.terminal_seal
+                && settled?.admissionCursor == observation.admission
+            if alreadyCommitted { consumer = settled }
             if consumer == nil {
                 consumer = try IOSAssistantJournalConsumer(provider: provider, store: store, conversationID: conversationID.uuidString, runID: observation.run_id, assistantID: observation.assistant_message_id)
             }
             guard let consumer else { return }
-            try await consumer.recover(contextUsage: observation.context_usage)
+            if alreadyCommitted {
+                if let usage = observation.context_usage { try await consumer.recoverContextUsage(usage) }
+            } else {
+                try await consumer.recover(contextUsage: observation.context_usage)
+            }
             guard isCurrent() else { throw CancellationError() }
             self.refreshCommittedContextUsage(conversationID: conversationID)
-            await self.refreshRemoteJournalPresentation(consumer, forceWindow: true)
-            self.observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: observation.assistant_message_id, generation: generation)
-            self.refreshCommittedAssistant(); self.applyCommittedJournalText()
-            let permissions = try observation.permissionRequests(host: host, client: client, now: Int64(Date().timeIntervalSince1970))
-            if !permissions.isEmpty {
-                for request in permissions {
-                    self.startHostPermissionInteraction(request, conversationId: conversationID, isCurrent: isCurrent, send: { try await provider.submitHostPermissionDecision($0) }, onSubmitted: { _ in })
-                }
-            } else if self.pendingHostPermissionConversationId == conversationID {
-                self.cancelHostPermissionInteraction()
+            if !alreadyCommitted || !self.presentsCommittedRun(consumer, provider: provider, conversation: conversationID) {
+                await self.refreshRemoteJournalPresentation(consumer, forceWindow: true)
+                guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+                self.observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: observation.assistant_message_id, generation: generation)
+                await self.refreshCommittedAssistant()
+                guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+                self.applyCommittedJournalText()
             }
+            let permissions = try observation.permissionRequests(host: host, client: client, now: Int64(Date().timeIntervalSince1970))
+            var pending = Set(permissions.map(\.id))
+            for request in permissions {
+                self.startHostPermissionInteraction(request, conversationId: conversationID, isCurrent: isCurrent,
+                    send: { try await provider.submitHostPermissionDecision($0) })
+            }
+            if let turn = self.liveSourceTurn, let receipt = observation.submission_receipt,
+               receipt.identity == turn.identity, receipt.request_digest == turn.digest,
+               observation.recovery == "observe", observation.worker.state == "running",
+               let challenges = observation.device_requests {
+                for challenge in challenges {
+                    guard let object = try challenge.foundationValue() as? [String: Any],
+                          object["type"] as? String == "device_tool_request",
+                          let request = WebAgentProvider.deviceToolRequest(from: object),
+                          request.capability == .dataSources, request.runID == observation.run_id,
+                          request.hostId == host, request.clientId == client,
+                          request.sessionId == observation.conversation_id else {
+                        throw IOSApplicationRuntimeError.invalidResponse
+                    }
+                    guard request.isCurrent, pending.insert(request.id).inserted else { continue }
+                    guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+                    try await self.dispatchHostDeviceTool(request, trace: nil, owner: turn.identity,
+                        model: turn.model, journalProvider: provider, myGeneration: generation)
+                }
+            }
+            guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            self.hostPermissionSession.reconcile(pending: pending)
             if observation.recovery != "terminal", !self.processingState.blocksInput { self.processingState = .streaming(progress: 0.05) }
             if observation.recovery == "terminal" {
+                self.liveSourceTurn = nil
                 guard consumer.terminalStatus == observation.status else { throw IOSApplicationRuntimeError.rejected("Run terminal publication is not yet received") }
                 self.remoteObservationUnresolved = !observation.can_submit; self.observedRemoteRun = nil
                 if observation.can_submit {
-                    self.processingState = consumer.terminalResult?.value.blockedFeedback.map(ChatProcessingState.error) ?? .completed
+                    let state = consumer.terminalResult?.value.blockedFeedback.map(ChatProcessingState.error) ?? .completed
+                    if self.processingState != state { self.processingState = state }
                     self.refreshPermissionOwnerProjection(conversationID: conversationID)
                     if let result = consumer.terminalResult, result.value.kind == .answered || result.value.kind == .actionCompleted { self.wakeRemoteUIQueue() }
                 } else {
@@ -503,7 +543,8 @@ extension ChatManager {
                 self.remoteObservationUnresolved = true; self.remoteRunObservationError = error.localizedDescription; self.processingState = .error(error.localizedDescription); return
             }
             self.remoteObservationUnresolved = false; self.observedRemoteRun = nil
-            self.processingState = .completed; self.refreshPermissionOwnerProjection(conversationID: conversationID); self.wakeRemoteUIQueue()
+            if self.processingState != .completed { self.processingState = .completed }
+            self.refreshPermissionOwnerProjection(conversationID: conversationID); self.wakeRemoteUIQueue()
         }, failed: { [weak self] error in
             guard let self, isCurrent() else { return }
             self.remoteObservationUnresolved = false; self.remoteRunObservationError = error.localizedDescription; self.processingState = .error(error.localizedDescription)

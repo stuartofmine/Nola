@@ -7,7 +7,6 @@ import SwiftMath
 import AppKit
 #else
 import UIKit
-typealias IOSMathRenderer = AppleMathRenderer
 #endif
 
 @MainActor
@@ -157,8 +156,12 @@ enum AppleMathRenderer {
     static func renderMath(latex: String, display: Bool, fontScale: CGFloat = 1.0) -> (image: NSImage, baselineOffset: CGFloat)? {
         let clampedScale = max(0.5, fontScale)
         let fontSize: CGFloat = (display ? 19.5 : 15.5) * clampedScale
-        let scaleKey = Int((clampedScale * 100).rounded())
-        let key = "\(display ? "D" : "I"):\(scaleKey):\(latex)" as NSString
+        return renderMath(latex: latex, display: display, fontSize: fontSize)
+    }
+    #endif
+
+    static func renderMath(latex: String, display: Bool, fontSize: CGFloat) -> (image: PlatformImage, baselineOffset: CGFloat)? {
+        let key = "\(display ? "D" : "I"):\(fontSize):\(latex)" as NSString
         if let cached = cache.object(forKey: key) { return (cached.image, cached.baselineOffset) }
         let rendered = containsNonLatinMathText(latex)
             ? renderComposite(latex: latex, display: display, fontSize: fontSize)
@@ -167,15 +170,6 @@ enum AppleMathRenderer {
         cache.setObject(CachedEntry(image: rendered.image, baselineOffset: rendered.baselineOffset), forKey: key)
         return rendered
     }
-    #else
-    static func renderCompositeImage(latex: String, display: Bool, fontSize: CGFloat) -> UIImage? {
-        let key = "\(display ? "D" : "I"):\(Int(fontSize)):\(latex)" as NSString
-        if let cached = cache.object(forKey: key) { return cached.image }
-        guard let rendered = renderComposite(latex: latex, display: display, fontSize: fontSize) else { return nil }
-        cache.setObject(CachedEntry(image: rendered.image, baselineOffset: rendered.baselineOffset), forKey: key)
-        return rendered.image
-    }
-    #endif
 
     private static func renderPureSwiftMath(
         latex: String,

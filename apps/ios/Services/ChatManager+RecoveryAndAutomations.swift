@@ -35,19 +35,23 @@ extension ChatManager {
                     let next = try await runtime.activeLocalRun(conversationID: owner)?.run_id == run.run_id
                     let heads = try await runtime.localRunHeads(conversationID: owner, runID: run.run_id)
                     guard generation == self.activeGenerationId else { break }
-                    if shown == nil || !next { try await self.refreshTerminalJournalWindow(conversationID: owner, generation: generation) }
-                    if heads != shown {
-                        shown = heads
-                        self.refreshCommittedAssistant(); self.refreshJournalPresentations(heads)
+                    if shown?.map(\.identity) != heads.map(\.identity) || !next {
+                        try await self.refreshTerminalJournalWindow(conversationID: owner, generation: generation)
                     }
+                    guard generation == self.activeGenerationId else { break }
+                    if heads != shown { self.refreshJournalPresentations(heads) }
+                    shown = heads
                     running = next
                 } catch { failure = error.localizedDescription; break }
                 if running { try? await Task.sleep(for: .milliseconds(120)) }
             }
             self.followedLocalRun = nil
             guard generation == self.activeGenerationId else { return }
-            self.refreshCommittedAssistant()
-            if let failure { self.processingState = .error(failure); return }
+            if let failure {
+                await self.refreshCommittedAssistant()
+                if generation == self.activeGenerationId { self.processingState = .error(failure) }
+                return
+            }
             self.processingState = .completed
             self.refreshPermissionOwnerProjection(conversationID: conversation)
             self.queuedSuccessorReady = true
@@ -62,18 +66,29 @@ extension ChatManager {
         return worker
     }
 
+    static func scheduledModel(for spec: IOSAutomationExecutionSpec, using store: IOSApplicationRuntime) throws -> ModelInfo {
+        let selected: ModelInfo?
+        if spec.modelSelection == "use_current_default_at_admission" {
+            selected = try ModelSelectionManager.lastSelectedModel(using: store)
+        } else {
+            selected = try ModelSelectionManager.availableModels(using: store).first { $0.id == spec.modelSelection }
+        }
+        guard let model = selected else { throw ChatManagerError.noModelSelected }
+        guard !model.isWebBackend else { throw NolaError.llm(.notConfigured) }
+        return model
+    }
+
     func processScheduledAction(
         _ prompt: String,
         execution: IOSAutomationExecutionIdentity,
         lease: IOSAutomationExecutionLease,
-        spec: IOSAutomationExecutionSpec,
-        referenceComponents: [AgentCoreContextComponent]
+        spec: IOSAutomationExecutionSpec
     ) async throws -> String {
         if !isConversationExecution {
             let worker = automationExecution(for: execution.conversationID)
             defer { if worker.activeCoreAgentTurnTask == nil { automationExecutions[execution.conversationID] = nil } }
             return try await worker.processScheduledAction(prompt, execution: execution,
-                lease: lease, spec: spec, referenceComponents: referenceComponents)
+                lease: lease, spec: spec)
         }
         guard IOSApplicationRuntime.isAvailable else {
             throw AgentCoreRuntimeError.libraryUnavailable
@@ -83,22 +98,12 @@ extension ChatManager {
         }
         guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID),
               spec.permissionProfile == "cautious",
-              Set(spec.contextRefs.map(\.id)) == Set(referenceComponents.map(\.id)),
-              spec.contextRefs.allSatisfy({ $0.kind == "web_source" }),
-              referenceComponents.allSatisfy({ $0.kind == .document && $0.source?.authorization == "available" }) else {
+              !spec.contextRefs.isEmpty,
+              spec.contextRefs.allSatisfy({ $0.kind == "web_source" && UUID(uuidString: $0.id) != nil }) else {
             throw AgentCoreRuntimeError.core("Scheduled action input does not match its authorized execution definition")
         }
         let store = container.applicationRuntime
-        let selected: ModelInfo?
-        if spec.modelSelection == "use_current_default_at_admission" {
-            selected = try ModelSelectionManager.lastSelectedModel(using: store)
-        } else {
-            selected = try ModelSelectionManager.availableModels(using: store).first { $0.id == spec.modelSelection }
-        }
-        guard let model = selected else { throw ChatManagerError.noModelSelected }
-        guard !model.isWebBackend else {
-            throw NolaError.llm(.notConfigured)
-        }
+        let model = try Self.scheduledModel(for: spec, using: store)
         beginAgentTrace(conversationId: nil, assistantMessageID: nil)
         currentResponse = ""
         thinking = ""
@@ -116,7 +121,7 @@ extension ChatManager {
             persistedUserText: prompt,
             userContentJSON: nil,
             inputOrigin: .scheduledAction,
-            contextComponents: referenceComponents,
+            contextComponents: [],
             automationLease: lease,
             automationSpec: spec
         )

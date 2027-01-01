@@ -12,24 +12,32 @@ struct MacInspectorDataSourcesView: View {
     let platformData: MacPlatformDataService
     let webSources: MacWebSourceStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.locale) private var locale
     private struct DisplayKey: Equatable {
         let conversationID: String?
         let sourceIDs: [String]
         let revision: UInt64
         let model: String?
         let activation: UInt64
+        let remote: Bool
     }
     @State private var loadedKey: DisplayKey?
-    @State private var displayedOverrides: [String: Bool] = [:]
     @State private var selections: [String: MacConversationSourceSelection] = [:]
     @State private var readError: String?
     @State private var activation: UInt64 = 0
 
+    // Only web:* and OS adapters reside on the client. Other connectors run
+    // inside the conversation's own Core via document_search.
+    private var documentSources: [MacCanonicalDataSource] {
+        model.executionHost == .remote ? [] : dataRegistry.customCanonicalSources
+    }
+
     private var displayKey: DisplayKey {
         DisplayKey(conversationID: model.selectedConversationID,
             sourceIDs: platformData.snapshots.filter { $0.kind.supportsChatContext }.map(\.sourceID)
-                + webSources.sources.map(\.dataSourceID), revision: dataRegistry.overrideDisplayRevision,
-            model: model.selectedModelOption?.id, activation: activation)
+                + webSources.sources.map(\.dataSourceID) + documentSources.map(\.id), revision: dataRegistry.overrideDisplayRevision,
+            model: model.executionHost == .remote ? "connectedHost:" : model.selectedModelOption?.id,
+            activation: activation, remote: model.executionHost == .remote)
     }
 
     var body: some View {
@@ -50,6 +58,29 @@ struct MacInspectorDataSourcesView: View {
                 .foregroundStyle(.tint)
             }
 
+            if key.remote {
+                if let host = model.deviceSourceHost {
+                    Toggle(isOn: Binding(get: { host.deviceSourceGrant != nil }, set: { enabled in
+                        do {
+                            guard model.deviceSourceHost == host else { throw MacRemoteHostError.notConfigured }
+                            try MacRemoteHostConfigurationStore.shared.setDeviceSourceAccess(enabled, for: host)
+                        } catch { readError = error.localizedDescription }
+                    })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(localized: "mac.sources.share", table: "Chat")).font(.body.weight(.medium))
+                            Text(verbatim: host.displayName).font(.subheadline)
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .toggleStyle(.macSwitch)
+                    .accessibilityIdentifier("mac-inspector-device-sources")
+                    Text(String(localized: "mac.sources.consent", table: "Chat"))
+                        .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(String(localized: "Please reconnect to the Host bound to this conversation."))
+                        .font(.subheadline).foregroundStyle(.primary)
+                }
+            }
             if let readError {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(readError, systemImage: "exclamationmark.triangle")
@@ -59,7 +90,7 @@ struct MacInspectorDataSourcesView: View {
                         .buttonStyle(MacPressFeedbackButtonStyle())
                 }
                 .accessibilityIdentifier("mac-inspector-data-source-error")
-            } else if loadedKey?.conversationID != key.conversationID {
+            } else if loadedKey != key {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(String(localized: "Loading"))
             }
@@ -80,7 +111,7 @@ struct MacInspectorDataSourcesView: View {
                         platform: snapshot
                     )
                     if snapshot.id != platformData.snapshots.filter({ $0.kind.supportsChatContext }).last?.id
-                        || !webSources.sources.isEmpty {
+                        || !webSources.sources.isEmpty || !documentSources.isEmpty {
                         Divider().padding(.leading, 44)
                     }
                 }
@@ -92,9 +123,17 @@ struct MacInspectorDataSourcesView: View {
                         fallback: source.isEnabled ? .defaultEnabled : .conversationOptIn,
                         isAvailable: source.isEnabled
                     )
-                    if source.id != webSources.sources.last?.id {
+                    if source.id != webSources.sources.last?.id || !documentSources.isEmpty {
                         Divider().padding(.leading, 44)
                     }
+                }
+                ForEach(documentSources, id: \.id) { source in
+                    conversationSourceRow(
+                        sourceID: source.id, title: source.name, symbol: source.kind.symbolName,
+                        fallback: MacDataSourceAccessPolicy(rawValue: source.accessPolicy) ?? .conversationOptIn,
+                        isAvailable: selections[source.id]?.canSelect == true
+                    )
+                    if source.id != documentSources.last?.id { Divider().padding(.leading, 44) }
                 }
             }
             .background(
@@ -109,17 +148,14 @@ struct MacInspectorDataSourcesView: View {
 
         }
         .task(id: key) {
-            if loadedKey?.conversationID != key.conversationID {
+            if loadedKey != key {
                 loadedKey = nil
             }
             readError = nil
             do {
                 let resolved = try await dataRegistry.displayedSelections(conversationID: key.conversationID, model: key.model)
-                let values = try await dataRegistry.loadOverridesForDisplay(
-                    conversationID: key.conversationID, sourceIDs: key.sourceIDs)
                 guard !Task.isCancelled else { return }
                 selections = resolved
-                displayedOverrides = values
                 loadedKey = key
             } catch {
                 guard !Task.isCancelled else { return }
@@ -127,6 +163,9 @@ struct MacInspectorDataSourcesView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            activation &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             activation &+= 1
         }
         .onCoreChange([.dataSources, .conversationState]) {
@@ -143,26 +182,33 @@ struct MacInspectorDataSourcesView: View {
         isAvailable: Bool,
         platform: MacDataSourceSnapshot? = nil
     ) -> some View {
-        let conversationID = model.selectedConversationID
+        let key = displayKey
         let policy = dataRegistry.policy(for: sourceID, fallback: fallback)
-        let isLoaded = loadedKey?.conversationID == displayKey.conversationID && loadedKey != nil
-        let override = isLoaded ? displayedOverrides[sourceID] : nil
+        let selection = loadedKey == key ? selections[sourceID] : nil
+        let override = selection?.localOverride
+        let isEnabled = selection?.enabled == true
+        let canEnable = isAvailable && selection?.canSelect == true
         let binding = Binding(
-            get: {
-                isLoaded && selections[sourceID]?.enabled == true
-            },
+            get: { isEnabled },
             set: { enabled in
-                guard let conversationID else { return }
-                dataRegistry.setConversationOverride(
-                    enabled,
-                    sourceID: sourceID,
-                    conversationID: conversationID
-                )
+                guard !enabled || canEnable else { return }
+                setOverride(enabled, sourceID: sourceID, key: key)
             }
         )
 
         let needsAccess = platform.map { $0.authorization != .available } ?? false
-        let status = needsAccess && policy != .blocked ? platform?.authorization.title : nil
+        let status: String
+        if policy == .blocked {
+            status = sourcePolicyTitle(policy)
+        } else if let platform, needsAccess {
+            status = platform.authorization.title
+        } else if selection?.canSelect == false || !isAvailable {
+            status = String(localized: "Unavailable")
+        } else if let override, override != .inherit {
+            status = isEnabled ? String(localized: "Enabled") : String(localized: "Disabled")
+        } else {
+            status = sourcePolicyTitle(policy)
+        }
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 9) {
                 Image(systemName: symbol)
@@ -177,18 +223,14 @@ struct MacInspectorDataSourcesView: View {
                     Text(title)
                         .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .medium))
                         .lineLimit(1)
-                    Text(status ?? sourcePolicyTitle(policy))
+                    Text(status)
                         .font(.system(size: MacDesignTokens.Typography.inspectorDetail))
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                if override != nil, let conversationID {
+                if let override, override != .inherit, key.conversationID != nil {
                     Button {
-                        dataRegistry.setConversationOverride(
-                            nil,
-                            sourceID: sourceID,
-                            conversationID: conversationID
-                        )
+                        setOverride(nil, sourceID: sourceID, key: key)
                     } label: {
                         Image(systemName: "arrow.uturn.backward.circle")
                             .font(.system(size: MacDesignTokens.Typography.inspectorDetail))
@@ -199,14 +241,27 @@ struct MacInspectorDataSourcesView: View {
                     .accessibilityLabel("\(title): \(String(localized: "Use Global Setting"))")
                 }
                 if let platform, needsAccess, policy != .blocked {
-                    permissionControl(platform, key: displayKey)
+                    permissionControl(platform, key: key)
                 } else {
                     Toggle(title, isOn: binding)
                         .toggleStyle(.macSwitchControl)
                         .accessibilityLabel(title)
-                        .disabled(!isLoaded || conversationID == nil || (selections[sourceID]?.canSelect != true && override == nil) || (!isAvailable && selections[sourceID]?.enabled != true))
+                        .disabled(key.conversationID == nil || (!isEnabled && !canEnable))
                         .help(readError ?? title)
                 }
+            }
+            // A restricted grant can become effective again later. Revocation
+            // must also work when OS permission controls replace the switch.
+            if override == .enabled, !canEnable || !isEnabled, key.conversationID != nil {
+                let label = ApplePermissionText(locale)("dataSources.revokeAccess")
+                Button(label) {
+                    setOverride(false, sourceID: sourceID, key: key)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.tint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 35)
+                .accessibilityLabel("\(title), \(label)")
             }
             if let platform, let error = platformData.permissionRequestErrors[platform.kind] {
                 Text(error)
@@ -220,6 +275,16 @@ struct MacInspectorDataSourcesView: View {
         .padding(.vertical, 7)
     }
 
+    private func setOverride(_ enabled: Bool?, sourceID: String, key: DisplayKey) {
+        guard let owner = key.conversationID, loadedKey == key, displayKey == key else { return }
+        dataRegistry.setConversationOverride(enabled, sourceID: sourceID, conversationID: owner, model: key.model)
+    }
+
+    private func matchesTarget(_ key: DisplayKey) -> Bool {
+        let current = displayKey
+        return current.conversationID == key.conversationID && current.model == key.model && current.remote == key.remote
+    }
+
     @ViewBuilder
     private func permissionControl(_ source: MacDataSourceSnapshot, key: DisplayKey) -> some View {
         Group {
@@ -230,20 +295,23 @@ struct MacInspectorDataSourcesView: View {
                 } else {
                     let label = String(localized: "mac.inspector.source.authorize", defaultValue: "Allow & enable")
                     Button(label) {
+                        let previous = selections[source.sourceID]?.localOverride ?? .inherit
                         Task {
                             await platformData.requestAccess(for: source.kind)
-                            guard model.selectedConversationID == owner else { return }
+                            guard matchesTarget(key) else { return }
                             do {
                                 let resolved = try await dataRegistry.displayedSelections(
                                     conversationID: owner, model: key.model)
-                                guard model.selectedConversationID == owner else { return }
-                                if resolved[source.sourceID]?.canSelect == true,
+                                guard matchesTarget(key) else { return }
+                                if let row = resolved[source.sourceID], row.canSelect,
+                                   (row.localOverride ?? .inherit) == previous,
                                    platformData.snapshots.contains(where: { $0.kind == source.kind && $0.authorization == .available }) {
-                                    dataRegistry.setConversationOverride(true, sourceID: source.sourceID, conversationID: owner)
+                                    dataRegistry.setConversationOverride(true, sourceID: source.sourceID,
+                                        conversationID: owner, model: key.model)
                                 }
                                 activation &+= 1
                             } catch {
-                                if model.selectedConversationID == owner { readError = error.localizedDescription }
+                                if matchesTarget(key) { readError = error.localizedDescription }
                             }
                         }
                     }

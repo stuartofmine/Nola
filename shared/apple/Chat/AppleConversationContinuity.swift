@@ -230,7 +230,9 @@ nonisolated struct AppleHostConversationClient: Sendable {
     }
 
     /// With the `follow` of the snapshot on the screen, the Host answers as soon as the chat moved on from it.
-    func snapshot(after seen: String? = nil) async throws -> AppleConversationRuntimeSnapshot {
+    // A follow can return on every revision. Decode it and any changed history
+    // outside the UI actor, even when called by a main-actor handoff session.
+    @concurrent func snapshot(after seen: String? = nil) async throws -> AppleConversationRuntimeSnapshot {
         let query = seen.map { [URLQueryItem(name: "follow", value: $0), .init(name: "wait_ms", value: "20000")] } ?? []
         let data = try await read(request("runtime-snapshot", query: query, timeout: seen == nil ? 12 : 30), limit: 8 << 20)
         let value = try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
@@ -243,7 +245,7 @@ nonisolated struct AppleHostConversationClient: Sendable {
         return value
     }
 
-    func history(before: Int64? = nil) async throws -> AppleHostMessageWindow {
+    @concurrent func history(before: Int64? = nil) async throws -> AppleHostMessageWindow {
         var query = [URLQueryItem(name: "window_only", value: "true"), URLQueryItem(name: "limit", value: before == nil ? "30" : "48")]
         if let before { query.append(.init(name: "before_ordinal", value: String(before))) }
         let data = try await read(request("messages", query: query), limit: 16 << 20)
@@ -292,8 +294,8 @@ nonisolated struct AppleHostConversationClient: Sendable {
 
     /// Consume the real SSE stream once. The runtime snapshot owns live
     /// controls and tool state, and the Host history owns the final bubbles.
-    func send(_ text: String, queuedID: String? = nil, locale: String,
-              onAdmission: @escaping @MainActor @Sendable () -> Void) async throws {
+    @concurrent func send(_ text: String, queuedID: String? = nil, locale: String,
+                          onAdmission: @escaping @MainActor @Sendable () -> Void) async throws {
         guard key != nil else { throw AppleContinuityError.expired }
         var body: [String: Any] = ["content": text, "conversationId": owner, "language": locale, "stream": true]
         if let queuedID { body["queued_message_id"] = queuedID }

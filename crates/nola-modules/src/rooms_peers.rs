@@ -578,6 +578,7 @@ struct ExpertTurnContext<'a> {
     policy: &'a EffectivePolicy,
     hooks: &'a HookRunner,
     room: &'a AgentRoom,
+    readers: Option<&'a ToolRegistry>,
     room_ws: &'a Path,
     media: &'a [MediaAttachment],
     cancel: &'a Arc<AtomicBool>,
@@ -613,8 +614,20 @@ fn execute_single_expert_turn(
         route.capabilities.reasoning = true;
     }
     let mut registry = turn_ctx.suite.tool_registry();
+    // A room expert may inherit readers, not source management.
+    registry.delegation().install(&mut registry);
+    if let Some(readers) = turn_ctx.readers {
+        for reader in readers.delegable_source_readers() {
+            registry.register(Arc::clone(reader));
+        }
+    }
     let store = &turn_ctx.suite.store;
     let owner = &turn_ctx.room.session_id;
+    let session = format!("{owner}:{}", expert.id);
+    if let Err(error) = nola_store::conversation_access::bind_child(store, &session, owner) {
+        return json!({"room_id":turn_ctx.room.id,"expert_id":expert.id,"expert_name":expert.name,
+            "role":expert.role,"status":"failed","error":error.to_string(),"content":""});
+    }
     let controls = store.get_kv(&format!("session_draft:{owner}"));
     let meta = store.get_kv(&format!("conv_meta:{owner}"));
     if let (Ok(draft), Ok(meta)) = (controls, meta) {
@@ -627,33 +640,24 @@ fn execute_single_expert_turn(
     }
     let defaults = nola_engine::toolsets::expert_toolset_ids(settings);
     crate::custom_tools::apply_active_toolsets(store, &mut registry, &defaults);
-    if !expert.allowed_tools.is_empty() {
-        let mut filtered = ToolRegistry::default();
-        for spec in registry.all_specs() {
-            if expert.allowed_tools.iter().any(|a| {
-                let norm = normalize_expert_tool_alias(a);
-                norm == "*" || norm == spec.schema.name
-            }) {
-                if let Some(h) = registry.get(&spec.schema.name) {
-                    filtered.register(h);
-                }
-            }
-        }
-        registry = filtered;
+    if let Some(allow) = nola_engine::subagents::resolve_effective_expert_tools(expert, settings) {
+        registry.narrow_to(|name| allow.iter().any(|a| a == "*" || normalize_expert_tool_alias(a) == name));
     }
     let engine = AgentEngine::new(
         turn_ctx.suite.store.clone(),
         Arc::new(registry),
         caller,
     );
-    let mut ctx = ToolContext::new(turn_ctx.room_ws);
+    let mut ctx = nola_engine::loop_runner::with_model_disclosure(
+        ToolContext::new(turn_ctx.room_ws), store, turn_ctx.caller, turn_ctx.base_route,
+    );
     ctx.permission_profile = turn_ctx.policy.profile;
     ctx.network_allowed = turn_ctx.policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
     ctx.cancel = Some(Arc::clone(turn_ctx.cancel));
 
     let cfg = AgentRunConfig {
-        session_id: Some(format!("{}:{}", turn_ctx.room.session_id, expert.id)),
+        session_id: Some(session),
         resume: true,
         route,
         frozen_system_blocks: vec![FrozenSystemBlock {
@@ -869,10 +873,28 @@ impl RoomRuntime {
         parallel: bool,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<Value>, String> {
+        Self::deliver_with_sources(suite, caller, base_route, policy, room_id, input, parallel, cancel, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_with_sources(
+        suite: &Arc<ModulesSuite>,
+        caller: Arc<dyn ModelCaller>,
+        base_route: ModelRouteConfig,
+        policy: EffectivePolicy,
+        room_id: &str,
+        input: RoomInput<'_>,
+        parallel: bool,
+        cancel: Arc<AtomicBool>,
+        sources: Option<(&str, &ToolRegistry)>,
+    ) -> Result<Vec<Value>, String> {
         let room = suite
             .get_record::<AgentRoom>(KIND_ROOM, room_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("room '{room_id}' not found"))?;
+        if sources.is_some_and(|(owner, _)| !nola_types::same_session_id(owner, &room.session_id)) {
+            return Err("room_owner_mismatch".into());
+        }
         let room_ws_buf = resolve_room_workspace(suite, &room)?;
         let room_ws = room_ws_buf.as_path();
 
@@ -930,6 +952,7 @@ impl RoomRuntime {
             policy: &policy,
             hooks: &hooks,
             room: &room,
+            readers: sources.map(|(_, readers)| readers),
             room_ws,
             media,
             cancel: &cancel,

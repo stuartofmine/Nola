@@ -46,7 +46,16 @@ struct AppleHostChatDirectory {
     }
 
     @MainActor
-    func loading(_ host: AppleContinuityHost, earlier: Bool = false) async throws -> Self {
+    func loading(_ host: AppleContinuityHost, earlier: Bool = false, automatic: Bool = false) async throws -> Self {
+        // Share the offline cooldown with the rest of the paired client. An
+        // explicit retry can probe the host even while automatic reads pause.
+        try await AppleHostReadGate.read(from: host.endpoint.baseURL, retry: !automatic || earlier) {
+            try await loadPages(host, earlier: earlier)
+        }
+    }
+
+    @MainActor
+    private func loadPages(_ host: AppleContinuityHost, earlier: Bool) async throws -> Self {
         var result = earlier ? self : Self()
         var seen = Set(result.rows.map(\.id))
         var cursor: Int? = earlier ? nextOffset : 0

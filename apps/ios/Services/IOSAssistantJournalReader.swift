@@ -28,7 +28,7 @@ enum IOSLocalJournalWindowAdmission {
 
     static func load(cursor: IOSAssistantJournalCursor,
         isCurrent: () -> Bool,
-        readWindow: (Int64?) throws -> IOSConversationProjectionWindowV1,
+        readWindow: @MainActor (Int64?) async throws -> IOSConversationProjectionWindowV1,
         sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     ) async throws -> IOSConversationProjectionWindowV1? {
         var before: Int64?
@@ -39,7 +39,7 @@ enum IOSLocalJournalWindowAdmission {
             for attempt in 0..<3 {
                 try Task.checkCancellation()
                 guard isCurrent() else { return nil }
-                do { loaded = try readWindow(before); break }
+                do { loaded = try await readWindow(before); break }
                 catch {
                     guard isTransient(error) else { throw error }
                     guard attempt < 2 else { return nil }

@@ -498,14 +498,19 @@ final class MacTranscriptScrollController {
         case .locating:
             return
         }
+        // A view display link can stop ticking while its window is covered.
+        // Keep the measured reading position current even if the last layout
+        // of a completed reply happens while the window is hidden.
+        let canAnimate = scrollView.window?.occlusionState.contains(.visible) == true
+        if !canAnimate { endGlide() }
         let shouldAnimate = animatesNextReconcile
             && !settlesWithoutAnimation
             && intent == .latest
-            && scrollView.window != nil
+            && canAnimate
         animatesNextReconcile = false
         let ahead = distance(to: targetY, in: document, clip: clip)
         if intent == .latest, !shouldAnimate, !settlesWithoutAnimation, ahead > 2, ahead < clip.bounds.height,
-           ProcessInfo.processInfo.systemUptime < liveReplyEnds, scrollView.window != nil {
+           ProcessInfo.processInfo.systemUptime < liveReplyEnds, canAnimate {
             startGlide(in: scrollView)
             return
         }

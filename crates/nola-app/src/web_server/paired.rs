@@ -66,14 +66,37 @@ pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool)
     is_read_only_post(body) || has_expected_host_id(body)
 }
 
+pub(crate) fn is_paired_pin_read(body: &Value) -> bool {
+    has_expected_host_id(body) && body["operation"] == "read" && body.get("pin_ids").is_some()
+}
+
+fn assistant_journal_command(body: &Value) -> Option<&'static str> {
+    Some(match body["operation"].as_str()? {
+        "open_snapshot" => "open_assistant_journal_snapshot",
+        "release_snapshot" => "release_assistant_journal_snapshot",
+        "terminal_seal" => "local_assistant_run_terminal_seal",
+        "terminal_manifest" => "read_local_assistant_run_terminal_manifest",
+        "admission_head" => "local_run_message_admission_head",
+        "admissions" => "read_run_message_admissions",
+        "context_usage" => "local_run_context_usage",
+        "heads" => "local_run_assistant_journal_heads",
+        "read" if body.get("after").is_some() || body.get("through").is_some() => "read_assistant_journal",
+        "parts" => "read_assistant_journal_parts",
+        "changes" => "read_assistant_journal_part_changes",
+        "range" => "read_assistant_journal_range",
+        "record_chunk" => "read_assistant_journal_record_chunk",
+        _ => return None,
+    })
+}
+
 pub(super) fn is_assistant_journal_operation(body: &Value) -> bool {
-    match body.str_any(&["operation"]) {
-        Some("open_snapshot" | "release_snapshot" | "terminal_seal" | "terminal_manifest"
-            | "admission_head" | "admissions" | "context_usage" | "heads" | "parts" | "changes"
-            | "range" | "record_chunk") => true,
-        Some("read") => body.get("after").is_some() || body.get("through").is_some(),
-        _ => false,
-    }
+    assistant_journal_command(body).is_some()
+}
+
+// Reuse the same dispatch mapping and command contract as the host. In
+// particular, opening or releasing a snapshot changes its lifetime.
+pub(crate) fn is_replayable_journal_read(body: &Value) -> bool {
+    assistant_journal_command(body).is_some_and(|cmd| !crate::daemon::is_mutating_command(cmd, body))
 }
 
 pub(super) fn is_paired_journal_operation(body: &Value) -> bool {
@@ -89,22 +112,9 @@ pub(super) fn handle_assistant_journal_http(
     store: &Store, suite: &ModulesSuite, host_id: &str, body: &Value, is_mobile: bool,
 ) -> Result<Value, (&'static str, String)> {
     let op = body.str_or(&["operation"], "");
-    let daemon_cmd = match op {
-        "open_snapshot" => "open_assistant_journal_snapshot",
-        "release_snapshot" => "release_assistant_journal_snapshot",
-        "terminal_seal" => "local_assistant_run_terminal_seal",
-        "terminal_manifest" => "read_local_assistant_run_terminal_manifest",
-        "admission_head" => "local_run_message_admission_head",
-        "admissions" => "read_run_message_admissions",
-        "context_usage" => "local_run_context_usage",
-        "heads" => "local_run_assistant_journal_heads",
-        "read" => "read_assistant_journal",
-        "parts" => "read_assistant_journal_parts",
-        "changes" => "read_assistant_journal_part_changes",
-        "range" => "read_assistant_journal_range",
-        "record_chunk" => "read_assistant_journal_record_chunk",
-        other => return Err(("unsupported_journal_operation", format!("unsupported assistant journal operation '{other}'"))),
-    };
+    let daemon_cmd = assistant_journal_command(body).ok_or_else(|| (
+        "unsupported_journal_operation", format!("unsupported assistant journal operation '{op}'")
+    ))?;
     let mut result = crate::daemon::dispatch_command(store, suite, daemon_cmd, body)?;
     let fallback_conv_id = [
         "/snapshot/identity/conversation_id", "/snapshot/at/identity/conversation_id",
@@ -455,7 +465,10 @@ pub(super) fn paired_run_observation(
     let paired_worker = if worker_present { get(format!("paired_worker:{conv}"))? } else { None };
     let active = worker_present && paired_worker.as_ref().and_then(Value::as_str) == Some(run);
     let seal = if active { Value::Null } else { get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null) };
-    let permissions = if active && seal.is_null() { pending_permissions_list(runtime, conv, run, host, client, locale) } else { Vec::new() };
+    let (permissions, device_requests) = if active && seal.is_null() {
+        (pending_permissions_list(runtime, conv, run, host, client, locale),
+            runtime.interactions().pending_device_requests(conv, run, host, client))
+    } else { (Vec::new(), Vec::new()) };
     let (status, worker, recovery) = if !seal.is_null() { ("sealed", "absent", "terminal") }
         else if active { ("running", "running", "observe") }
         else { ("running", "absent", "inconsistent") };
@@ -464,7 +477,7 @@ pub(super) fn paired_run_observation(
         "protocol_version": 1, "client_id": client, "conversation_id": conv, "run_id": run,
         "assistant_message_id": id["assistant_message_id"], "status": status,
         "worker": {"state": worker, "generation": null}, "recovery": recovery,
-        "permissions": permissions, "can_submit": !seal.is_null() && !worker_present,
+        "permissions": permissions, "device_requests": device_requests, "can_submit": !seal.is_null() && !worker_present,
         "admission": saved["admission"], "terminal_seal": seal, "context_usage": usage, "submission_receipt": saved
     })))
 }

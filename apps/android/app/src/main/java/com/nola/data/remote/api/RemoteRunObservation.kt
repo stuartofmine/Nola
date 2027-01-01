@@ -1,5 +1,8 @@
 package com.nola.data.remote.api
 
+import com.nola.core.AndroidConversationDataTools
+import com.nola.data.remote.sse.SseEvent
+import com.nola.data.remote.sse.decodeSsePayload
 import kotlinx.serialization.json.*
 
 data class RemoteRunKey(val conversationId: String, val runId: String, val assistantMessageId: String)
@@ -21,6 +24,8 @@ data class RemoteRunObservation(
     val goalExecution: JsonObject? = null,
     val taskExecution: JsonObject? = null,
     val replyProgress: com.nola.domain.model.ReplyProgress? = null,
+    // Live challenges only. Do not put them in the stored receipt or journal.
+    val deviceRequests: List<SseEvent.DeviceToolRequest>? = null,
 )
 
 private fun JsonObject.requiredText(key: String): String = getValue(key).jsonPrimitive.let {
@@ -118,7 +123,19 @@ fun decodeRemoteRunObservation(response: JsonObject, hostId: String, clientId: S
             !canSubmit && permissions.isEmpty() && recovery in setOf(RemoteRunRecovery.Observe, RemoteRunRecovery.Terminal) &&
             admission != null) { "Invalid read-only task observation" }
     }
+    val requests = value["device_requests"]?.takeUnless { it == JsonNull }?.jsonArray?.let { frames ->
+        require(frames.size <= 64)
+        if (frames.isNotEmpty()) require(receipt != null && task == null && seal == null && admission != null)
+        frames.map { frame ->
+            val request = decodeSsePayload(frame.toString(), null) as? SseEvent.DeviceToolRequest
+                ?: error("Invalid observed device challenge")
+            require(request.capability == AndroidConversationDataTools.CAPABILITY && request.hostId == hostId &&
+                request.clientId == clientId && request.sessionId == key.conversationId && request.runId == key.runId &&
+                request.id.isNotBlank() && request.nonce.isNotBlank() && request.protocolVersion == 1 && request.readOnly)
+            request
+        }.distinctBy { it.id }
+    }
     return RemoteRunObservation(key, status, workerState, generation, recovery, admission, seal, permissions,
         canSubmit, receipt, contextUsage, goal, task,
-        com.nola.domain.model.ReplyProgress.decode(value["reply_progress"]))
+        com.nola.domain.model.ReplyProgress.decode(value["reply_progress"]), requests)
 }

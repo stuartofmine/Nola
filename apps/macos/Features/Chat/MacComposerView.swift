@@ -181,14 +181,16 @@ final class MacAttachmentPasteTextView: NSTextView {
 @MainActor
 enum MacComposerTextMeasurement {
     private struct CacheKey: Equatable {
-        let text: String; let width: Int; let maxHeight: Int; let insetHeight: Int
-        let lineFragmentPadding: Int; let fontSize: Int; let fontName: String
+        let text: String
+        let width, maxHeight, insetHeight, lineFragmentPadding, fontSize: CGFloat
+        let fontName: String
     }
 
     private static let sharedStorage = NSTextStorage()
     private static let sharedContainer = NSTextContainer(size: NSSize(width: CGFloat(400), height: CGFloat.greatestFiniteMagnitude))
     private static let sharedManager: NSLayoutManager = {
         let manager = NSLayoutManager()
+        manager.allowsNonContiguousLayout = false
         sharedStorage.addLayoutManager(manager)
         manager.addTextContainer(sharedContainer)
         return manager
@@ -201,9 +203,8 @@ enum MacComposerTextMeasurement {
         let font = textView.font ?? NSFont.systemFont(ofSize: 16)
         let insets = textView.textContainerInset.height * 2
         let key = CacheKey(
-            text: textView.string, width: Int(width.rounded()), maxHeight: Int(maxHeight.rounded()),
-            insetHeight: Int(insets.rounded()), lineFragmentPadding: Int(padding.rounded()),
-            fontSize: Int((font.pointSize * 10).rounded()), fontName: font.fontName
+            text: textView.string, width: width, maxHeight: maxHeight, insetHeight: insets,
+            lineFragmentPadding: padding, fontSize: font.pointSize, fontName: font.fontName
         )
         if let lastKey, lastKey == key { return lastSize }
         let manager = sharedManager
@@ -237,7 +238,8 @@ private final class MacComposerScrollView: NSScrollView {
     override func layout() {
         super.layout()
         let contentSize = contentView.bounds.size
-        guard contentSize.width > 0, let textView = documentView as? MacAttachmentPasteTextView else { return }
+        guard contentSize.width.isFinite, contentSize.width > 0, contentSize.height.isFinite,
+              let textView = documentView as? MacAttachmentPasteTextView else { return }
         let targetMinHeight = max(30, contentSize.height)
         if abs(textView.minSize.height - targetMinHeight) > 0.5 { textView.minSize = NSSize(width: 0, height: targetMinHeight) }
         var needsRelayout = false
@@ -444,12 +446,17 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scrollView: NSScrollView, context: Context) -> CGSize? {
         guard let textView = scrollView.documentView as? NSTextView else { return nil }
-        let width = max(120, proposal.width ?? scrollView.bounds.width)
+        // SwiftUI probes the editor with an unbounded proposal when sizing a
+        // split pane. Only pass a concrete viewport width to TextKit.
+        let proposed = proposal.width.flatMap { $0.isFinite && $0 < .greatestFiniteMagnitude ? $0 : nil }
+        let viewport = scrollView.contentView.bounds.width
+        let width = max(120, proposed ?? (viewport.isFinite ? viewport : 0))
+        let height = proposal.height.flatMap { $0.isFinite && $0 < .greatestFiniteMagnitude ? $0 : nil }
         if !resolvedMaxHeight.isFinite {
-            if let proposedHeight = proposal.height, proposedHeight.isFinite { return CGSize(width: width, height: max(30, proposedHeight)) }
+            if let height { return CGSize(width: width, height: max(30, height)) }
             return MacComposerTextMeasurement.size(for: textView, width: width, maxHeight: 10_000)
         }
-        let effectiveMaxHeight = proposal.height.map { min(resolvedMaxHeight, max(30, $0)) } ?? resolvedMaxHeight
+        let effectiveMaxHeight = height.map { min(resolvedMaxHeight, max(30, $0)) } ?? resolvedMaxHeight
         return MacComposerTextMeasurement.size(for: textView, width: width, maxHeight: effectiveMaxHeight)
     }
 

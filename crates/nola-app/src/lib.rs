@@ -17,6 +17,9 @@ mod conversation_resources;
 pub mod core_agent_turn;
 pub mod core_llm_bridge;
 pub mod daemon;
+mod device_bridge;
+mod device_sources;
+mod source_write;
 mod execution_backends;
 pub mod external_pty;
 pub mod ffi;
@@ -55,17 +58,11 @@ pub(crate) use nola_modules::source_access::source_policy_gate;
 
 pub(crate) fn set_conversation_source(
     store: &nola_store::Store, suite: &nola_modules::ModulesSuite, conversation: &str, source: &str, enabled: bool,
+    locale: tui::i18n::TuiLocale,
 ) -> Result<(), (&'static str, String)> {
     crate::daemon::dispatch_command(store, suite, "data_source", &serde_json::json!({
-        "command":{"type":"set_conversation_override","conversation_id":conversation,"source_id":source,"enabled":enabled}
+        "command":{"type":"set_conversation_override","conversation_id":conversation,"source_id":source,"enabled":enabled,"locale":locale.code()}
     })).map(|_| ())
-}
-
-pub(crate) fn check_source_delivery(
-    store: &nola_store::Store, conversation: &str, source: &str, cloud: bool,
-) -> Result<bool, nola_store::StoreError> {
-    nola_modules::source_access::conversation_source_allowed(store, conversation, source, cloud)
-        .map_err(|(_, message)| nola_store::StoreError::Other(message))
 }
 
 /// Process-wide authoritative Rust conversation, tool & interaction state machine shared
@@ -99,12 +96,13 @@ pub(crate) fn register_media_generation_tools(
 /// are attached per-child by `SubagentManager` according to each child's `cluster_id` and `depth`.
 pub(crate) fn build_subagent_tool_factory(
     suite: &std::sync::Arc<nola_modules::ModulesSuite>,
-    mcp_tools: Vec<std::sync::Arc<dyn nola_tools::ToolHandler>>,
+    parent: &nola_tools::ToolRegistry,
+    shared: Vec<std::sync::Arc<dyn nola_tools::ToolHandler>>,
     active_toolsets: Vec<String>,
 ) -> nola_engine::SubagentToolFactory {
     let store = suite.store.clone();
     let user_home = suite.user_home.clone();
-    let shared_mcp_tools = std::sync::Arc::new(mcp_tools);
+    let delegation = parent.delegation();
     std::sync::Arc::new(move |child_workspace: &std::path::Path| {
         let child_suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
             store.clone(),
@@ -116,9 +114,10 @@ pub(crate) fn build_subagent_tool_factory(
         // Ensure cluster tools are always registered fresh with the child's own cluster_id & task_id.
         reg.unregister("agent_message");
         reg.unregister("cluster_blackboard");
-        for tool in shared_mcp_tools.iter() {
+        for tool in &shared {
             reg.register(std::sync::Arc::clone(tool));
         }
+        delegation.install(&mut reg);
         nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &active_toolsets);
         reg
     })

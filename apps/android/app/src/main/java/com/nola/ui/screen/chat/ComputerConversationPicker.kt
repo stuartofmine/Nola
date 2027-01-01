@@ -83,7 +83,7 @@ private fun Exception.directoryError(): Int {
 @Composable
 internal fun ComputerConversationPicker(
     chat: ChatViewModel, dismiss: () -> Unit, connect: () -> Unit, manage: () -> Unit,
-    preferredHost: String? = null, open: (String) -> Unit,
+    preferredHost: String? = null, opening: Boolean = false, open: (String) -> Unit,
 ) {
     val actions = chat.continuity
     val scope = rememberCoroutineScope()
@@ -164,7 +164,7 @@ internal fun ComputerConversationPicker(
         page?.conversations.orEmpty().groupingBy { it.title }.eachCount().filterValues { it > 1 }.keys
     }
     fun acquire(source: ComputerDirectory, row: ComputerConversation) {
-        if (submitting || releasing || source !== directory || row !== selection || source.source.hostId != selectedHost) return
+        if (submitting || opening || releasing || source !== directory || row !== selection || source.source.hostId != selectedHost) return
         submitting = true
         scope.launch {
             try {
@@ -205,7 +205,8 @@ internal fun ComputerConversationPicker(
                 key(page.source.hostId, page.storeEpoch, selected.id) {
                     ComputerHandoffConfirmation(
                         page.displayName, selected, format,
-                        submitting, releasing, onCancel = { if (!submitting) selection = null },
+                        submitting, releasing, opening,
+                        onCancel = { if (opening) dismiss() else if (!submitting) selection = null },
                         onConfirm = { acquire(page, selected) },
                     )
                 }
@@ -287,6 +288,7 @@ private fun ComputerHandoffConfirmation(
     format: DateFormat,
     submitting: Boolean,
     releasing: Boolean,
+    opening: Boolean,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -328,19 +330,19 @@ private fun ComputerHandoffConfirmation(
         }
         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             NolaActionButton(
-                onClick = onConfirm, enabled = !submitting && !releasing,
+                onClick = onConfirm, enabled = !submitting && !releasing && !opening,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.handoff.confirm"),
             ) {
                 when {
                     releasing -> Text(stringResource(R.string.handoff_releasing))
-                    submitting -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                    submitting || opening -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                     else -> Text(stringResource(R.string.handoff_take))
                 }
             }
             TextButton(
                 onCancel, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.handoff.cancel"), enabled = !submitting,
             ) {
-                Text(stringResource(R.string.handoff_choose_other))
+                Text(stringResource(if (opening) R.string.handoff_return else R.string.handoff_choose_other))
             }
         }
     }

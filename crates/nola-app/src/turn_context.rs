@@ -53,7 +53,6 @@ pub(crate) fn conversation_engine(
 ) -> nola_engine::AgentEngine {
     nola_engine::AgentEngine::new(store, registry, caller)
         .with_conversation_runtime(crate::shared_conversation_runtime())
-        .with_source_delivery_check(crate::check_source_delivery)
         .with_bot_context(crate::bot_conversation::engine_bot_context)
 }
 

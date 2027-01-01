@@ -674,6 +674,16 @@ public final class ModelSelectionManager {
 
     @discardableResult
     public static func forgetWebHostIdentity(for baseURL: URL) -> Bool {
+        // Re-pairing the same computer must not reactivate a previous data grant.
+        if IOSApplicationRuntime.shared != nil {
+            do {
+                var settings = try IOSHybridCapabilitySettings.load()
+                if settings.boundHostURL == normalizedWebHostURL(baseURL.absoluteString), settings.dataSourcesHostID != nil {
+                    settings.dataSourcesHostID = nil
+                    try settings.save()
+                }
+            } catch { return false }
+        }
         if AppleHostConnectionSetup.isRelayLogicalOrigin(baseURL),
            !NolaRelayClientTransport.forget(logicalOrigin: baseURL) { return false }
         guard deleteWebHostToken(for: baseURL.absoluteString), removeWebHostIdentity(for: baseURL) else { return false }

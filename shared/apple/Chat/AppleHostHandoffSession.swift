@@ -53,9 +53,6 @@ protocol AppleHandoffActions: AnyObject {
     private(set) var serverError: String?
     private(set) var snapshot: AppleConversationRuntimeSnapshot?
     private(set) var messages: [Actions.Message] = []
-    // A live reply has a run ID but its persisted row may receive a new
-    // msg-<seq> ID. Keep only view identities observed during this handoff.
-    @ObservationIgnored private var displayedRuns = Set<String>()
     private(set) var before: Int64?
     private(set) var loadingEarlier = false
     private(set) var sending = false
@@ -242,7 +239,6 @@ protocol AppleHandoffActions: AnyObject {
         client = nil
         snapshot = nil
         messages = []
-        displayedRuns.removeAll()
         before = nil
         failure = reason
         serverError = nil
@@ -354,7 +350,6 @@ protocol AppleHandoffActions: AnyObject {
             if historyChanged {
                 let page = try await currentOwner.history()
                 guard generation == attempt, readID == request else { return }
-                if let run = next.activeRunID, !run.isEmpty { displayedRuns.insert(run) }
                 let rows = renderRows(page)
                 if let first = rows.first, let overlap = messages.firstIndex(where: { $0.id == first.id }) {
                     messages = Array(messages.prefix(overlap)) + rows
@@ -407,7 +402,7 @@ protocol AppleHandoffActions: AnyObject {
             let page = try await client.history(before: cursor)
             guard generation == attempt, before == cursor else { return }
             let current = Set(messages.map(\.id))
-            messages.insert(contentsOf: renderRows(page).filter { !current.contains($0.id) }, at: 0)
+            messages.insert(contentsOf: renderRows(page, newer: current), at: 0)
             before = page.beforeOrdinal
         } catch { report(error, attempt: attempt, fallback: "loadFailed") }
     }
@@ -426,17 +421,20 @@ protocol AppleHandoffActions: AnyObject {
         AppleCanonicalMessageIdentity.stableUUID(for: run + ":assistant")
     }
 
-    private func renderRows(_ page: AppleHostMessageWindow) -> [Actions.Message] {
+    private func renderRows(_ page: AppleHostMessageWindow, newer: Set<UUID> = []) -> [Actions.Message] {
+        // The final assistant row owns the live ID even on a later handoff.
+        // Earlier rows of that run keep their canonical IDs across page boundaries.
         var finalRows: [String: String] = [:]
         for row in page.messages where row.role == "assistant" && !row.id.isEmpty {
-            if let run = row.runID, displayedRuns.contains(run) { finalRows[run] = row.id }
+            if let run = row.runID, !run.isEmpty { finalRows[run] = row.id }
         }
-        var seen = Set<UUID>()
+        var seen = newer
         return page.messages.compactMap { row in
             guard !row.id.isEmpty, row.role == "assistant" || row.role == "user" else { return nil }
             let id: UUID
             if row.role == "assistant", let run = row.runID, finalRows[run] == row.id {
-                id = Self.liveID(run)
+                let live = Self.liveID(run)
+                id = newer.contains(live) ? AppleCanonicalMessageIdentity.stableUUID(for: row.id) : live
             } else {
                 id = AppleCanonicalMessageIdentity.stableUUID(for: row.id)
             }

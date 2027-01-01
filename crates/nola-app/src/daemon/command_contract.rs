@@ -18,7 +18,7 @@ static CONTRACT: LazyLock<Contract> = LazyLock::new(|| {
         .expect("invalid embedded Application command contract")
 });
 
-pub(super) fn is_mutating_command(kind: &str, args: &Value) -> bool {
+pub(crate) fn is_mutating_command(kind: &str, args: &Value) -> bool {
     if CONTRACT.write_if_present.get(kind).is_some_and(|paths| {
         paths.iter().any(|path| {
             path.split('.')

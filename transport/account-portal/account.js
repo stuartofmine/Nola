@@ -42,25 +42,25 @@ function returnToNola(source, nonce, cancelled = false, accountLabel = '') {
         location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce + labelParam);
         return;
     }
-    try {
-        if (window.opener && !window.opener.closed) {
-            window.opener.postMessage({ type: 'nola:account-linked', ok: !cancelled, nonce, accountLabel: cancelled ? '' : accountLabel }, '*');
-            window.opener.focus();
-        }
-    } catch {}
-    try { window.close(); } catch {}
-    setTimeout(() => {
-        if (!document.hidden) {
-            if (ret) {
-                const target = new URL(ret);
-                if (!cancelled && nonce) target.searchParams.set('account_nonce', nonce);
-                if (!cancelled && accountLabel) target.searchParams.set('account_label', accountLabel);
-                location.replace(target.href);
-            } else {
-                location.replace('nola-account://' + (cancelled ? 'cancel/' : 'linked/') + nonce + labelParam);
+    const target = ret ? new URL(ret) : null;
+    if (target && !cancelled) {
+        target.searchParams.set('account_nonce', nonce);
+        if (accountLabel) target.searchParams.set('account_label', accountLabel);
+    }
+    if (source === 'web') {
+        try {
+            if (window.opener && !window.opener.closed) {
+                const message = { type: 'nola:account-linked', ok: !cancelled, nonce };
+                if (target && !cancelled) message.accountLabel = accountLabel;
+                window.opener.postMessage(message, target?.origin || '*');
+                window.opener.focus();
+                window.close();
+                return;
             }
-        }
-    }, 180);
+        } catch {}
+    }
+    if (target) location.replace(target.href);
+    else if (source === 'tab') history.back();
 }
 
 function show(err) {
@@ -219,19 +219,41 @@ function renderLayeredSignIn(info, verify = false, mode = '', excludeProvider = 
 }
 
 const pendingKey = 'nola.pendingHost.v2';
+const hostRequest = /^(mac|web|tab)[:=]([a-z2-7]{52}\.(\d{10})\.([\w-]{43})\.[\w-]{86})$/;
+
 function pendingHost() {
-    captureReturnUrl();
-    const match = /^#(mac|web|tab)=([a-z2-7]{52}\.\d{10}\.[\w-]{43}\.[\w-]{86})(?:&.*)?$/.exec(location.hash);
-    if (match) {
-        sessionStorage.setItem(pendingKey, match[1] + ':' + match[2]);
-        history.replaceState(null, '', location.pathname + location.search);
+    const url = new URL(location.href);
+    const incoming = !!url.hash || url.searchParams.has('open');
+    if (incoming) {
+        // A new request owns its return address. Never resume an older tab's
+        // enrollment when a new fragment is malformed or absent.
+        sessionStorage.removeItem(pendingKey);
+        sessionStorage.removeItem(returnKey);
+        const match = hostRequest.exec(url.hash.slice(1).split('&')[0]);
+        if (match) sessionStorage.setItem(pendingKey, match[1] + ':' + match[2]);
+        captureReturnUrl();
+        url.searchParams.delete('open');
+        url.searchParams.delete('ret');
+        history.replaceState(null, '', url.pathname + url.search);
+        if (!match) throw Error('invalid');
     }
     const saved = sessionStorage.getItem(pendingKey);
     if (!saved) return null;
-    const [source, proof] = saved.split(':');
-    const [room, expires, nonce] = proof.split('.');
-    return { source, proof, room, expires: Number(expires), nonce };
+    const match = hostRequest.exec(saved);
+    if (!match || Number(match[3]) <= Date.now() / 1000) {
+        sessionStorage.removeItem(pendingKey);
+        sessionStorage.removeItem(returnKey);
+        if (incoming) throw Error('link_expired');
+        return null;
+    }
+    const [, source, proof, expires, nonce] = match;
+    return { source, proof, room: proof.split('.')[0], expires: Number(expires), nonce };
 }
+
+// Older clients may reuse the same tab and change only the URL fragment.
+window.addEventListener('hashchange', () => {
+    if (/^#(mac|web|tab)=/.test(location.hash)) location.reload();
+});
 
 function confirmLink(profile, link) {
     const { source, proof, room, nonce, expires } = link;
@@ -242,6 +264,7 @@ function confirmLink(profile, link) {
         returnToNola(source, nonce, true);
     };
     if (expires <= Date.now() / 1000) {
+        sessionStorage.removeItem(pendingKey);
         add(box, 'p', t('请求已过期，请从电脑的连接页重新发起。', 'Request expired. Start again from Connections on your computer.'));
         button(box, t('返回 Nola', 'Return to Nola'), cancel, 'main');
         return;
@@ -255,8 +278,14 @@ function confirmLink(profile, link) {
     label.value = existing?.label || (source === 'mac' ? 'Mac' : '');
     button(box, t('允许绑定并返回 Nola', 'Allow & return to Nola'), async () => {
         back.disabled = true;
-        try { await api('bind', { proof, label: label.value }); }
-        catch (e) { back.disabled = false; throw e; }
+        try {
+            if (expires <= Date.now() / 1000) throw Error('link_expired');
+            await api('bind', { proof, label: label.value });
+        } catch (e) {
+            back.disabled = false;
+            if (e.message === 'link_expired') sessionStorage.removeItem(pendingKey);
+            throw e;
+        }
         sessionStorage.removeItem(pendingKey);
         box.replaceChildren();
         add(box, 'h1', t('电脑已绑定', 'Computer linked'));
@@ -295,7 +324,7 @@ async function dashboard(profile) {
             }
         });
     }
-    if (!profile.rooms.length) add(box, 'p', t('还没有绑定电脑。请在电脑上打开 Nola，进入「连接」，选择「登录并绑定官方中继」。', 'No computers linked. Open Connections in Nola on your computer and choose “Sign in to link this host to Nola Relay”.'));
+    if (!profile.rooms.length) add(box, 'p', t('还没有绑定电脑。请在电脑上打开 Nola，进入「连接」，选择「绑定这台电脑」。', 'No computers linked. Open Connections in Nola on your computer and choose “Link this computer”.'));
     add(box, 'h2', t('登录方式', 'Sign-in methods'));
     for (const item of profile.identities) add(box, 'p', item.label || item.provider);
 }
@@ -325,6 +354,7 @@ function verifyCurrent(info, target) {
 
 function review(profile) {
     const pending = profile.pending;
+    let apply;
     const showAccount = (title, methods, rooms) => {
         add(box, 'h2', title);
         add(box, 'p', methods.map(i => i.label || names[i.provider]).join(' · '));
@@ -333,15 +363,41 @@ function review(profile) {
     add(box, 'h1', t('合并两个账号？', 'Merge accounts?'));
     add(box, 'p', t('这个登录方式已属于另一个 Nola 账号。合并后，以下登录方式都能访问同一组设备。', 'This sign-in method belongs to another Nola account. After merging, each method below can access all listed devices.'));
     showAccount(t('保留当前账号', 'Keep this account'), profile.identities, profile.rooms.map(h => h.label || h.id.slice(0, 8)));
-    showAccount(t('并入此账号', 'Merge this account'), pending.identities, pending.rooms);
-    button(box, t('确认合并', 'Merge accounts'), async () => {
-        await api('merge', { ticket: pending.ticket, action: 'confirm' });
-        sessionStorage.setItem('nola.merged', '1');
-        location.replace('/');
-    }, 'main');
-    button(box, t('取消', 'Cancel'), async () => {
-        await api('merge', { ticket: pending.ticket, action: 'cancel' });
-        location.replace('/');
+    showAccount(t('从另一个账号转入', 'Transfer from the other account'), pending.methods, pending.rooms);
+    if (pending.blocked) {
+        add(box, 'p', pending.blocked === 'devices'
+            ? t('合计超过 10 台电脑。请先解绑不用的设备。', 'More than 10 hosts. Unlink unused devices first.')
+            : t('两个账号有同类型的登录方式，无法安全合并。原账号保持不变。', 'Both accounts use the same provider. No changes were made.'));
+    } else {
+        const left = Math.max(0, profile.quota.limit - profile.quota.allocated - pending.allocated);
+        add(box, 'h2', t('今日预计剩余 ', 'Estimated balance today · ') + (left / 1e6).toFixed(2) + ' MB');
+        add(box, 'p', t('每天共享 100 MB。今天两边已用和预留的流量都会计入。合并后其他会话将退出，无法自行拆分。', 'Both accounts’ usage and reservations count toward one 100 MB daily limit. Other sessions will sign out. You cannot split the accounts afterward.'));
+        apply = button(box, t('确认合并账号', 'Confirm merge'), async () => {
+            if (pending.expires * 1000 <= Date.now()) throw Error('merge_changed');
+            back.disabled = true;
+            try {
+                await api('merge', { ticket: pending.ticket });
+                sessionStorage.setItem('nola.merged', '1');
+                cancelFlow();
+            } catch (e) {
+                back.disabled = false;
+                throw e;
+            }
+        }, 'main');
+        setTimeout(() => {
+            apply.disabled = true;
+            show(Error('merge_changed'));
+        }, Math.max(1, pending.expires * 1000 - Date.now()));
+    }
+    const back = button(box, t('取消，保留两个账号', 'Cancel and keep both accounts'), async () => {
+        if (apply) apply.disabled = true;
+        try {
+            await api('merge/cancel', { ticket: pending.ticket });
+            cancelFlow();
+        } catch (e) {
+            if (apply && pending.expires * 1000 > Date.now()) apply.disabled = false;
+            throw e;
+        }
     }, 'ghost');
 }
 
@@ -352,12 +408,17 @@ async function start() {
     const resume = sessionStorage.getItem(resumeKey);
     const info = await api('me');
     const profile = info.profile;
-    const available = ['email', ...(info.providers || [])];
-    if (profile?.pending?.kind === 'merge') return review(profile);
-    if (info.pending) {
-        const pending = info.pending;
+    const available = [...(info.providers || []), ...(info.mail ? ['email'] : [])];
+    if (profile?.pending) {
+        sessionStorage.removeItem(resumeKey);
+        return review(profile);
+    }
+    if (info.signup) {
+        if (error) show(Error(error));
+        const pending = info.signup;
         const finish = async action => {
             await api('signup', { ticket: pending.ticket, action });
+            sessionStorage.removeItem('nola.existing');
             location.replace('/');
         };
         if (profile) {

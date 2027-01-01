@@ -76,6 +76,16 @@ internal class ChatPermissionSession {
         rememberLocalGrant = false
     }
 
+    /** Preserve unanswered cards across an SSE disconnect. A live observation, when
+     * supported by the Host, is authoritative about which challenges still exist. */
+    fun retainSourceRequests(pending: Set<String>? = null) {
+        deviceToolRequests.entries.removeAll { (id, request) ->
+            request.capability != com.nola.core.AndroidConversationDataTools.CAPABILITY ||
+                request.expired() || (pending != null && id !in pending)
+        }
+        hostRequests.removeAll { it.deviceBridge && it.id !in deviceToolRequests }
+    }
+
     fun clear() {
         hostRequests.clear()
         deviceToolRequests.clear()

@@ -58,14 +58,29 @@ class ChatContextPreparer @Inject constructor(
     private val usageRecorder: ChatDataSourceUsageRecorder,
 ) {
 
+    private fun budget(parameters: ModelParameters) = AgentCoreContextPrepareBudget(
+        contextWindowTokens = parameters.maxContextTokens,
+        reservedOutputTokens = parameters.maxCompletionTokens,
+    )
+
+    internal fun terminalSource(conversationId: String, parameters: ModelParameters) =
+        archiveWriter.source(conversationId, budget(parameters))
+
+    internal suspend fun terminalSnapshot(conversationId: String, source: JsonObject) =
+        archiveWriter.readSnapshot(conversationId, source)
+
     internal suspend fun prepare(
         request: ChatContextPreparationRequest,
+        terminal: ConversationArchiveWriter.CanonicalSnapshot? = null,
+        usageOnly: Boolean = false,
     ): ChatContextPreparationResult {
         val conversation = request.conversation
+        require(terminal == null || (conversation === terminal.conversation && request.messages === terminal.messages))
         val builtContext = contextRepository.buildContext(
             sessionMemory = conversation.sessionMemory,
             compactedEntries = conversation.compactedMemoryEntries,
             access = request.access,
+            readOnly = usageOnly,
         )
         val personalContext = if ("personal_intelligence" in request.access.blockedContextKinds) null else intelligence.recallContext(request.currentUserText)
         val payload = extractConversationPayload(request.messages)
@@ -92,15 +107,13 @@ class ChatContextPreparer @Inject constructor(
             attachments = payload.attachments,
         ).filterNot { it.kind in request.access.blockedContextKinds }
         val prepared = archiveWriter.prepare(
-            conversationId = conversation.id, projectMessages = { extractConversationPayload(it).messages }, request = AndroidContextRequest(
+            conversationId = conversation.id, terminal = terminal, usageOnly = usageOnly,
+            projectMessages = { extractConversationPayload(it).messages }, request = AndroidContextRequest(
                 route = request.route,
                 messages = payload.messages,
                 components = components,
                 tools = request.tools,
-                budget = AgentCoreContextPrepareBudget(
-                    contextWindowTokens = request.parameters.maxContextTokens,
-                    reservedOutputTokens = request.parameters.maxCompletionTokens,
-                ),
+                budget = budget(request.parameters),
                 mode = request.mode,
                 existingSummary = conversation.sessionMemory.takeIf(String::isNotBlank),
                 userPrefs = mapOf(

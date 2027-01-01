@@ -9,7 +9,6 @@ import com.nola.core.*
 import com.nola.data.local.*
 import com.nola.data.local.db.entity.*
 import com.nola.data.repository.*
-import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.domain.projection.CanonicalConversationProjector
 import com.nola.notifications.LocalNotificationService
@@ -153,7 +152,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         scheduledActionRepo.recordResult(runningResult)
         val traceEvents = mutableListOf<AgentTraceEvent>()
         val model = agentTurnService.captureActiveModel()
-        val source = actionSources.load(action, spec, sessionId, resultId, modelName = model.model.coreModelName())
+        val source = actionSources.load(action, spec, sessionId, resultId)
         val permission = AndroidAgentPermissionMode.fromWireValue(spec.permissionProfile)
         val toolPlan = agentTurnService.toolPlan(sessionId, resultEgressAuthorized = true, permissionMode = permission)
         val admission = applicationRuntime.loadConversation(sessionId, lastOnly = true)
@@ -172,7 +171,7 @@ class ScheduledActionWorker @AssistedInject constructor(
                 tools = model.modelFacingTools(toolPlan.tools),
                 budget = AgentCoreContextPrepareBudget(model.parameters.maxContextTokens, model.parameters.maxCompletionTokens),
             ))
-            prepared.modelReferences().also { used -> actionSources.validateForUse(it, sessionId, prepared, used, model.model.coreModelName()) }
+            prepared.modelReferences().also { used -> actionSources.validateForUse(it, sessionId, used) }
         }.orEmpty()
         agentTurnService.start(AndroidAgentTurnRequest(
             model = model, sessionId = sessionId, input = spec.prompt, tools = toolPlan.tools, toolPlan = toolPlan,

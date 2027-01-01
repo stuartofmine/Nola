@@ -300011,6 +300011,7 @@
       }
     },
     "tools.action.edit": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -300099,6 +300100,7 @@
       }
     },
     "tools.action.save": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -300187,6 +300189,7 @@
       }
     },
     "common.save": {
+      "extractionState": "stale",
       "localizations": {
         "en": {
           "stringUnit": {

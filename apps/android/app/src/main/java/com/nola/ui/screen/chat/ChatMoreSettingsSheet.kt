@@ -114,8 +114,6 @@ fun ChatMoreSettingsScreen(
     var localAgentMode by rememberSaveable(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
     var localPermissionMode by rememberSaveable(permissionMode) { mutableStateOf(permissionMode) }
     var permissionSaving by remember { mutableStateOf(false) }
-    var localHybridDeviceTools by rememberSaveable(hybridDeviceToolsEnabled) { mutableStateOf(hybridDeviceToolsEnabled) }
-    var localHybridCapabilities by remember(hybridDeviceCapabilities) { mutableStateOf(hybridDeviceCapabilities) }
     var compactSaving by remember { mutableStateOf(false) }
     var localAutoCompactPercent by remember(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
 
@@ -370,22 +368,24 @@ fun ChatMoreSettingsScreen(
                             }, enabled = !permissionSaving)
                             if (isWebHostModel && pairedHostIdentity.isNotBlank()) {
                                 NolaDivider()
-                                NolaToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools, inset = 0.dp, onCheckedChange = {
-                                    localHybridDeviceTools = it; onHybridDeviceToolsChange(it)
-                                })
+                                NolaToggleRow(
+                                    stringResource(R.string.chat_hybrid_device_tools), hybridDeviceToolsEnabled, onHybridDeviceToolsChange,
+                                    modifier = Modifier.testTag("chat-hybrid-device-tools"), inset = 0.dp,
+                                )
                                 Text(stringResource(R.string.chat_hybrid_device_tools_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (localHybridDeviceTools) {
+                                if (hybridDeviceToolsEnabled) {
                                     Spacer(Modifier.height(NolaSpacing.sm))
                                     listOf(
                                         "files" to R.string.chat_hybrid_files, "clipboard" to R.string.chat_hybrid_clipboard,
                                         "location" to R.string.chat_hybrid_location, "calendar" to R.string.chat_hybrid_calendar,
+                                        com.nola.core.AndroidConversationDataTools.CAPABILITY to R.string.chat_metric_data_sources,
                                     ).forEach { (capability, labelRes) ->
                                         val ids = if (capability == "files") listOf("files_read", "files_write") else listOf(capability)
-                                        NolaToggleRow(stringResource(labelRes), ids.all { it in localHybridCapabilities }, inset = 0.dp, onCheckedChange = { selected ->
-                                            val updated = localHybridCapabilities.toMutableSet()
-                                            ids.forEach { id -> if (selected) updated += id else updated -= id; onHybridDeviceCapabilityChange(id, selected) }
-                                            localHybridCapabilities = updated
-                                        })
+                                        NolaToggleRow(
+                                            stringResource(labelRes), ids.all { it in hybridDeviceCapabilities },
+                                            onCheckedChange = { selected -> ids.forEach { onHybridDeviceCapabilityChange(it, selected) } },
+                                            modifier = Modifier.testTag("chat-hybrid-$capability"), inset = 0.dp,
+                                        )
                                     }
                                     Text(stringResource(R.string.chat_hybrid_capabilities_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }

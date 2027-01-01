@@ -2196,6 +2196,12 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return try await Task.detached(priority: .utility) { try port.botContext(id) }.value
     }
 
+    var deviceSourceHost: MacSavedRemoteHost? {
+        guard executionHost == .remote, let id = selectedConversationID,
+              let target = try? composerSourceTarget(id) else { return nil }
+        return MacRemoteHostConfigurationStore.shared.deviceSourceHost(target)
+    }
+
     private func composerSourceTarget(_ id: String) throws -> MacRemoteSubmissionTarget {
         if let target = try uiRemoteTarget(conversationID: id) { return target }
         // A new conversation has no admission yet.
@@ -2966,12 +2972,16 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
     }
 
+    private func hasContextUsage(_ usage: MacCanonicalConversationProjectionV1.ContextUsage) -> Bool {
+        usage.windowTokens > 0 || usage.conversationCacheUsage != nil || usage.cacheHitRate != nil
+            || usage.contextBreakdown != nil
+    }
+
     @discardableResult
     func refreshCanonicalContextUsage(conversationID: String) -> Bool {
         guard let canonicalRepository,
               let usage = try? canonicalRepository.conversationContextUsage(conversationID: conversationID),
-              usage.windowTokens > 0 || usage.conversationCacheUsage != nil || usage.cacheHitRate != nil
-                || usage.contextBreakdown != nil else { return false }
+              hasContextUsage(usage) else { return false }
         applyCanonicalContextUsage(usage, conversationID: conversationID)
         return true
     }
@@ -4558,15 +4568,23 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
         // Core cannot know the models of another computer and counts them as cloud models.
-        let runModelName = runRemoteTarget == nil ? runSelectedModel?.id : "connectedHost:"
+        let sourceTools = MacDeviceDataSources(
+            conversationID: selectedConversationID, model: runRemoteTarget == nil ? runSelectedModel?.id : "connectedHost:",
+            application: modelApplication, platform: platformDataService, web: runRetrievalEnabled ? webSourceStore : nil,
+            target: runRemoteTarget, isCurrent: { [weak self] in
+                guard let self, self.activeGenerationID == generationID,
+                      self.runCoordinator.cancellationRequestedGenerationID != generationID,
+                      !self.runCoordinator.isFinalized(generationID: generationID) else { return false }
+                return runRemoteTarget == nil || (self.selectedConversationID == selectedConversationID &&
+                    self.isPresentationAttached && self.remoteObservationIsForeground && self.executionHost == .remote)
+            })
         let snapshot = MacRunSubmissionSnapshot(
             conversation: conversations.first(where: { $0.id == selectedConversationID })!,
             submissionID: submissionID, canonicalAssistantMessageID: canonicalAssistantMessageID,
             userMessage: message, assistantMessage: pendingAssistantMessage,
             prompt: prompt, draft: submittedDraft, attachments: submittedAttachments,
             preparedAttachments: preparedAttachments, contextComponents: capturedComponents,
-            platformSelection: platformDataService.captureContextSelection(conversationID: selectedConversationID, model: runModelName),
-            webSelection: runRetrievalEnabled ? webSourceStore.captureContextSelection(conversationID: selectedConversationID, model: runModelName) : nil,
+            sourceTools: sourceTools,
             workspaceURL: workspaceURL,
             remoteTarget: runRemoteTarget,
             queuedUserCommandID: queuedUserCommandID, queuedMessageID: queuedMessageID,
@@ -4605,11 +4623,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     private func prepareSubmissionContext(_ snapshot: MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent] {
         if let contextPreparation { return try await contextPreparation(snapshot) }
-        var components = snapshot.contextComponents
-        let items = await platformDataService.contextItems(selection: snapshot.platformSelection)
-        components += items.filter { !$0.content.isEmpty }.map(\.coreComponent)
-        if let selection = snapshot.webSelection { components += await webSourceStore.contextComponents(selection: selection) }
-        return components
+        return snapshot.contextComponents
     }
 
     private func abandonPreparedSubmission(_ snapshot: MacRunSubmissionSnapshot, generationID: UInt64) {
@@ -5713,7 +5727,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 queuedUserCommandID: snapshot.queuedUserCommandID,
                 userMessageID: snapshot.canonicalUserMessageID,
                 assistantMessageID: snapshot.canonicalAssistantMessageID, prompt: prompt,
-                contextComponents: contextComponents,
+                contextComponents: contextComponents, sourceTools: snapshot.sourceTools,
                 projectURL: snapshot.workspaceURL ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: conversationID),
                 attachments: snapshot.preparedAttachments,
                 modelID: effectiveModelID, modelProfileID: provider?.profileID, siwcProfile: provider?.siwcProfile,
@@ -6169,6 +6183,18 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     self.remoteObservationBlocksSubmission = !observed.can_submit
                     self.remoteRecoveryError = nil
                     let generation = self.activeGenerationID
+                    // Journal catch-up may already have finalized this exact run
+                    // while the authenticated observer was awaiting its reply.
+                    // A late snapshot must not recreate a recovery notice.
+                    if self.runCoordinator.isFinalized(generationID: generation) {
+                        if observed.recovery == .terminal, observed.can_submit {
+                            self.retireFinalizedRemoteObservation(conversationID: conversationID,
+                                runID: observed.run_id, generationID: generation, lease: lease)
+                            return
+                        }
+                        try await Task.sleep(for: .seconds(1))
+                        continue
+                    }
                     self.remoteRunRecovery = MacRemoteRunRecovery(conversationID: conversationID,
                         expectedRunID: observed.run_id, assistantMessageID: assistant, generationID: generation)
                     for event in batch.events {
@@ -6301,7 +6327,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 modelID: modelID, modelIntent: modelIntent, memoryEnabled: memoryEnabled, executionBackend: executionBackend,
                 submission: MacRemoteSubmissionControl(queuedUserCommandID: snapshot.queuedUserCommandID,
                     queuedMessageID: snapshot.queuedMessageID, replacement: snapshot.replacement,
-                    attachments: snapshot.preparedAttachments,
+                    attachments: snapshot.preparedAttachments, sourceTools: snapshot.sourceTools,
                     target: target, ticket: submissionTicket,
                     beforeDispatch: { [weak self] in
                         guard let self, generationID == self.activeGenerationID,
@@ -6555,7 +6581,20 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         response = assistantText(conversationID: conversationID, messageID: messageID)
         assembler = assistantPresentationSessions[messageID]?.assembler ?? MacSemanticStreamAssembler(
             existingText: response, identitySeed: messageID.uuidString)
-        let finalProjection = try? await canonicalRepository?.displayProjectionAsync(conversationID: conversationID)
+        // Only a confirmed terminal Run reaches this point. Read its latest
+        // window once for the last presentation, archive and history cursor.
+        let loaded = try? await canonicalRepository?.latestPage(conversationID: conversationID)
+        if let early = checkStillAttached() { return early }
+        let page = loaded.flatMap { page in
+            page.isCurrent(comparedTo: conversationWindow(for: conversationID)?.window) ? page : nil
+        }
+        let finalProjection: MacCanonicalConversationProjectionV1?
+        if let page {
+            finalProjection = page.window.projection
+        } else {
+            // Metadata can fail independently of the committed transcript.
+            finalProjection = try? await canonicalRepository?.displayProjectionAsync(conversationID: conversationID)
+        }
         if let early = checkStillAttached() { return early }
         if let finalProjection {
             await applyCanonicalConversationProjection(finalProjection, conversationID: conversationID,
@@ -6577,9 +6616,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         assistantPresentationSessions[messageID] = nil
         finalizeContextSnapshotAfterRun(conversationID: conversationID, usage: finalProjection?.contextUsage)
         if let early = checkStillAttached() { return early }
-        if let finalProjection {
-            await promoteFinalConversationProjection(finalProjection, conversationID: conversationID,
-                preservingMessageID: messageID, generationID: finishingGeneration)
+        if let page, page.isCurrent(comparedTo: conversationWindow(for: conversationID)?.window) {
+            promoteFinalConversationProjection(page, conversationID: conversationID, preservingMessageID: messageID)
         } else {
             let rendered = renderedMessages(conversationID: conversationID)
             if !rendered.isEmpty {
@@ -6617,6 +6655,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         do {
             guard try canonicalRepository.activeCanonicalRunID(conversationID: conversationID) == nil else { return }
             stopRemoteRunObservation()
+            if let recovery = remoteRunRecovery, recovery.conversationID == conversationID,
+               recovery.generationID == generationID, recovery.expectedRunID == nil || recovery.expectedRunID == runID {
+                remoteRunRecovery = nil
+                remoteRecoveryError = nil
+            }
             remoteObservedRun = nil
             remoteObservationBlocksSubmission = false
         } catch {
@@ -6640,15 +6683,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return .completed
     }
 
-    private func promoteFinalConversationProjection(_ projection: MacCanonicalConversationProjectionV1,
-        conversationID: String, preservingMessageID: UUID, generationID: UInt64
-    ) async {
-        guard let archive = try? await canonicalRepository?.loadAsync(conversationID: conversationID, windowed: true) else {
-            guard generationID == activeGenerationID, isPresentationAttached else { return }
-            await reconcileCanonicalConversation(conversationID: conversationID, generationID: generationID)
-            return
-        }
-        guard generationID == activeGenerationID, isPresentationAttached else { return }
+    private func promoteFinalConversationProjection(_ page: MacLatestConversationPage,
+        conversationID: String, preservingMessageID: UUID
+    ) {
+        let archive = page.archive
         let projected = archive.messages
         let completedRow = renderedMessage(conversationID: conversationID, messageID: preservingMessageID)
         var matchedPreserved = false
@@ -6688,13 +6726,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         messagesByConversation[conversationID] = promotedMessages
         presentationOverlays[conversationID] = nil
-        if let window = conversationWindow(for: conversationID), !window.isViewingHistory {
-            try? await window.returnToLatest()
-        }
-        guard generationID == activeGenerationID, isPresentationAttached else { return }
+        conversationWindow(for: conversationID)?.acceptLatest(page)
         markConversationResident(conversationID)
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {
-            conversations[index].title = projection.title
+            conversations[index].title = page.window.projection.title
             let root = Self.normalizedConversationWorkspaceRoot(archive.conversation.workspaceRoot)
             if conversations[index].workspaceRoot != root { conversations[index].workspaceRoot = root }
         }
@@ -6710,7 +6745,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             // write. Commit it explicitly before the terminal archive save.
             contextSnapshotsByConversation[conversationID] = latest
         }
-        if let usage { applyCanonicalContextUsage(usage, conversationID: conversationID) }
+        if let usage {
+            applyCanonicalContextUsage(usage, conversationID: conversationID)
+            if hasContextUsage(usage) { return }
+        }
         if !refreshCanonicalContextUsage(conversationID: conversationID),
            latestContextSnapshotsByConversation[conversationID] == nil {
             refreshEstimatedContextSnapshot(conversationID: conversationID)

@@ -38,6 +38,7 @@ nonisolated public enum AgentCoreInputSubmissionError: LocalizedError, Equatable
 
 nonisolated public enum AgentCoreCapability: String, Codable, Sendable {
     case skillContext = "skill_context", none
+    case dataSources = "data_sources"
     case filesRead = "files_read", filesWrite = "files_write"
     case process, network, background, camera, microphone, photos, location, calendar, reminders, contacts, health, notifications, clipboard, computer
 }

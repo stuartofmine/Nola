@@ -27,6 +27,7 @@ import com.nola.data.local.readUiSurfaceChanges
 import com.nola.data.local.submitUiInteraction
 
 import com.nola.agent.context.ChatContextPreparationRequest
+import com.nola.agent.context.ChatContextPreparationResult
 import com.nola.agent.context.ChatContextPreparer
 import android.content.Context
 import com.nola.util.DiagnosticLog as Log
@@ -57,6 +58,7 @@ import com.nola.core.AndroidPreparedContext
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.AndroidAgentPermissionDecision
 import com.nola.core.AndroidAgentPermissionRequest
+import com.nola.core.AndroidConversationDataTools
 import com.nola.core.AndroidAgentTurnRequest
 import com.nola.core.AndroidAgentTurnService
 import com.nola.core.modelReferences
@@ -157,6 +159,7 @@ import java.util.TimeZone
 import java.util.UUID
 import javax.inject.Inject
 
+private class SourceOfferChanged(message: String) : IllegalStateException(message)
 private class UnconfirmedPermission(val requested: AndroidAgentPermissionMode, message: String) : IllegalStateException(message)
 
 internal fun conversationPermissionMode(
@@ -1456,9 +1459,10 @@ class ChatViewModel @Inject constructor(
     private fun updateChat(change: (ChatUiState) -> ChatUiState) {
         runRegistry.current?.let { it.state.update(change); return }
         displayedState.update(change)
-        val shown = displayedState.value.conversationId ?: return
+        // A run already publishes while the submitted draft is waiting for its conversation ID.
+        val shown = displayedState.value.conversationId
         runRegistry.live(composerDrafts.ownerKey(shown))?.state?.update { state ->
-            change(state).takeIf { it.conversationId == state.conversationId } ?: state
+            if (state.conversationId != shown) state else change(state).takeIf { it.conversationId == shown } ?: state
         }
     }
 
@@ -1699,11 +1703,12 @@ class ChatViewModel @Inject constructor(
             binding.baseURL != host.address || binding.tlsCertificateSHA256.orEmpty() != host.pin) return
         val configuration = buildHostConfig(host)
         val current = _uiState.value
-        if (request != modelCatalogGeneration || current.conversationId != null || current.executionHostBinding != binding ||
-            !composerDrafts.ownsRead(owner, null, modelSelectionGeneration)) return
+        if (request != modelCatalogGeneration || !current.selectsHost(configuration) ||
+            !composerDrafts.ownsRead(owner, current.conversationId, modelSelectionGeneration) ||
+            (current.conversationId != null && preparedDraftConversations[owner.key] != current.conversationId)) return
         if (current.hostOnline == true && webAgentProvider.config == configuration) return
         webAgentProvider.config = configuration
-        refreshHostAgentSettings(null, owner.selectionGeneration)
+        refreshHostAgentSettings(current.conversationId, owner.selectionGeneration)
     }
 
     fun loadConversations() = refreshDirectory(null)
@@ -2044,7 +2049,8 @@ class ChatViewModel @Inject constructor(
                             else if (!remoteBacked && conv.modelSelectionID != null && selectedModel == null)
                                 context.getString(R.string.chat_model_unavailable) else null,
                         sessionMemory = conv.sessionMemory, knowledgePoints = conv.knowledgePoints, conversationWiki = conv.wiki,
-                        selectedDataSourceIds = conv.dataSourceIds, contextUsageDetail = null, currentParameters = params,
+                        selectedDataSourceIds = conv.dataSourceIds, selectableSourceIds = emptySet(), restrictedSourceActions = emptyMap(),
+                        contextUsageDetail = null, currentParameters = params,
                         generationOverride = generationOverride, responseStyleOverride = conv.promptResponseStyle, planMode = control?.planMode ?: false,
                         activeHostModelOverride = null, permissionMode = hydratedPermissionMode, permissionSaving = false, permissionSaveFailed = false,
                         permissionPolicyRunId = null, permissionPolicyRevision = 0, remotePermissionPolicy = null, remotePermissionApplicationState = null,
@@ -2303,12 +2309,34 @@ class ChatViewModel @Inject constructor(
             webAgentProvider.observationTransport(configuration)(query), identity.sourceHostId, identity.clientId, identity.conversationId, key))
     }
 
+    // Both observation paths feed the very same queue as live SSE. Never recreate
+    // authority from a stored bookmark after process death, handoff or a new run.
+    private fun pendingSourceRequests(observation: RemoteRunObservation?): List<SseEvent.DeviceToolRequest> {
+        val offer = executionSession.sourceOffer ?: return emptyList()
+        val identity = offer.identity
+        if (observation == null || observation.terminalSeal != null || executionSession.v2TurnCompleted ||
+            observation.recovery != com.nola.data.remote.api.RemoteRunRecovery.Observe ||
+            observation.status in setOf("cancellation_requested", "cancel_requested") ||
+            remoteAdmissionReceipt?.identity != identity || observation.key.runId != identity.submissionId ||
+            observation.key.conversationId != identity.conversationId ||
+            observation.key.assistantMessageId != identity.assistantMessageId ||
+            observation.admission != remoteAdmissionReceipt?.admission) {
+            permissionSession.retainSourceRequests(emptySet())
+            return emptyList()
+        }
+        val requests = observation.deviceRequests
+        permissionSession.retainSourceRequests(requests?.mapTo(mutableSetOf()) { it.id })
+        if (!remoteUiForeground || !agentPermissionBroker.isForeground()) return emptyList()
+        return requests.orEmpty().filter { !it.expired() && it.id !in offer.answered }
+    }
+
     private val RemoteRunObservation.sealKind: String?
         get() = terminalSeal?.get("result")?.jsonObject?.get("value")?.jsonObject?.get("kind")?.jsonPrimitive?.content
 
     /** [afterReply]: a reply of this page has just ended, and the computer may go on with the queue. */
     private fun observeDirectHostHistory(
         localId: String, configuration: WebAgentProvider.Config, afterSend: Boolean = false, afterReply: Boolean = false,
+        interruptedStreamError: String? = null,
     ) {
         val session = executionSession
         val markOpening = historyOpeningTrace(enabled = !afterSend)
@@ -2354,6 +2382,7 @@ class ChatViewModel @Inject constructor(
                 while (current()) {
                     var sealKind: String? = null
                     var observedProgress: ReplyProgress? = null
+                    var sourceObservation: RemoteRunObservation? = null
                     if (bound != null && identity != null && shown == null && !superseded) {
                         val digest = checkNotNull(bound.requestDigest)
                         val result = webAgentProvider.submissionTransport(configuration)(
@@ -2371,6 +2400,7 @@ class ChatViewModel @Inject constructor(
                             retireSubmittedDraft()
                             val observation = observePairedRun(configuration, identity)
                             if (!current()) return@launch
+                            sourceObservation = observation
                             observedProgress = observation.replyProgress
                             sealKind = observation.sealKind
                             if (observation.terminalSeal != null && !observation.canSubmit) mayAdvance = false
@@ -2383,6 +2413,11 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                     if (!current()) return@launch
+                    if (shown != null && identity != null && !superseded && session.sourceOffer?.identity == identity) {
+                        // A transcript follow cursor carries text, not fresh device challenges.
+                        sourceObservation = observePairedRun(configuration, identity)
+                        if (!current()) return@launch
+                    }
                     if (checkExists) markOpening("Host transcript requested")
                     val snapshot = webAgentProvider.v2ChatHistory(localId, remoteId, configuration, checkExists, shown)
                     if (checkExists) markOpening("Host transcript received")
@@ -2437,11 +2472,23 @@ class ChatViewModel @Inject constructor(
                     val asked = snapshot.pending.mapNotNullTo(HashSet()) { event ->
                         (event as? SseEvent.V2PermissionRequested)?.requestId ?: (event as? SseEvent.V2UserQuestion)?.requestId
                     }
+                    if (!active || superseded) {
+                        session.sourceOffer = null
+                        permissionSession.retainSourceRequests(emptySet())
+                    }
+                    val deviceRequests = pendingSourceRequests(sourceObservation)
+                    if (session.sourceOffer != null) {
+                        permissionSession.hostRequests().filter { it.deviceBridge }.mapTo(asked) { it.id }
+                    }
                     permissionSession.setHostRequests(permissionSession.hostRequests().filter { it.id in asked })
                     _uiState.update { state ->
                         val failedBySeal = sealKind in setOf("failed", "blocked", "incomplete")
                         val nextReply = superseded && snapshot.active && snapshot.runId != state.activeTurnId
-                        val hadStreamError = !nextReply && !state.error.isNullOrBlank()
+                        // Only retire the disconnect from this submission once the Host
+                        // has sealed it successfully. Keep unrelated errors and partial replies.
+                        val recovered = !active && !superseded && identity == session.directPrepared?.identity &&
+                            sealKind in setOf("answered", "action_completed") && state.error == interruptedStreamError
+                        val hadStreamError = !nextReply && !recovered && !state.error.isNullOrBlank()
                         val hasTrailingAssistantText = snapshot.messages.lastOrNull()?.let { last ->
                             last.role == ChatRole.assistant && last.text.isNotBlank()
                         } == true
@@ -2495,6 +2542,7 @@ class ChatViewModel @Inject constructor(
                         return@launch
                     }
                     snapshot.pending.forEach { handleAgentEvent(it, localId) }
+                    deviceRequests.forEach { handleAgentEvent(it, localId) }
                     shown = snapshot.takeIf { it.active && it.follow != null && it.runId != null }
                     if (shown == null) delay(1_000)
                 }
@@ -2616,7 +2664,8 @@ class ChatViewModel @Inject constructor(
                             context.getString(R.string.chat_agent_error) else null)
                     // These are the original live nonce challenges, not trace
                     // text or a fabricated permission inferred from a Part.
-                    state = state.copy(hostPermissionQueue = emptyList())
+                    val deviceRequests = pendingSourceRequests(observation)
+                    state = state.copy(hostPermissionQueue = permissionSession.hostRequests().filter { it.deviceBridge })
                     for (wire in observation.permissions) {
                         require(wire.getValue("canonical_run_id").jsonPrimitive.content == observation.key.runId)
                         val event = com.nola.data.remote.sse.decodeSsePayload(wire.toString(), null) as? SseEvent.PermissionRequest
@@ -2634,6 +2683,7 @@ class ChatViewModel @Inject constructor(
                     if (terminal) state = state.copy(activeResponseId = null, activeResponseStartedAt = null,
                         hostPermissionQueue = emptyList(), thinkingFinished = true)
                     _uiState.update { if (current()) state else it }
+                    if (!terminal && current()) deviceRequests.forEach { handleAgentEvent(it, convId) }
                     val resultKind = (observation.terminalSeal?.get("result") as? JsonObject)
                         ?.get("value")?.let { it as? JsonObject }?.get("kind")?.jsonPrimitive?.content
                     if(terminal)presentSealedRunResult(convId,observation.terminalSeal?.get("result") as? JsonObject)
@@ -3097,18 +3147,12 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun setHybridDeviceToolsEnabled(enabled: Boolean) {
-        updateChat { it.copy(hybridDeviceToolsEnabled = enabled) }
-        viewModelScope.launch { prefs.setHybridDeviceToolsEnabled(enabled) }
+    fun setHybridDeviceToolsEnabled(hostId: String, enabled: Boolean) {
+        launchCancellable { prefs.setHybridDeviceToolsEnabled(hostId, enabled) }
     }
 
-    fun setHybridDeviceCapability(capability: String, enabled: Boolean) {
-        updateChat { state ->
-            val capabilities = state.hybridDeviceCapabilities.toMutableSet()
-            if (enabled) capabilities += capability else capabilities -= capability
-            state.copy(hybridDeviceCapabilities = capabilities)
-        }
-        viewModelScope.launch { prefs.setHybridDeviceCapability(capability, enabled) }
+    fun setHybridDeviceCapability(hostId: String, capability: String, enabled: Boolean) {
+        launchCancellable { prefs.setHybridDeviceCapability(hostId, capability, enabled) }
     }
 
     suspend fun forgetHostPairing(confirmedId: String) {
@@ -3145,6 +3189,13 @@ class ChatViewModel @Inject constructor(
                 hostWorkspaceError = null, hostModelSwitching = false,
             )
         }
+        val binding = displayedState.value.executionHostBinding
+        if (binding?.baseURL == address && binding.tlsCertificateSHA256.orEmpty() == pin) {
+            hostSettingsOwnership.invalidate()
+        }
+        // A just-submitted draft may not have frozen its transport configuration yet.
+        runRegistry.live(composerDrafts.ownerKey(displayedState.value.conversationId))
+            ?.takeIf { it.configuration == null }?.state?.update(::disconnected)
         for (session in runRegistry.sessionsForHost(address, pin)) {
             session.observer.reset()
             session.taskObservation.reset()
@@ -3235,7 +3286,13 @@ class ChatViewModel @Inject constructor(
             } ?: com.nola.domain.model.ConversationGenerationOverride()
             if (!current()) return@launchCancellable
             updateChat {
-                it.copy(
+                val selected = if (binding != null && binding != it.executionHostBinding) {
+                    it.withoutHostCapabilities().copy(
+                        hostOnline = null, hostDisplayName = null, hostModels = emptyList(),
+                        hostDefaultModelName = null, activeHostModelOverride = null,
+                    )
+                } else it
+                selected.copy(
                     currentModel = if (committed != null) committed.selectedModelInfo else model,
                     configurationRevision = committed?.configurationRevision ?: 0, executionHostBinding = binding,
                     hostWorkspaceRoot = it.hostWorkspaceRoot.takeIf { _ -> binding != null && binding == it.executionHostBinding },
@@ -3408,13 +3465,12 @@ class ChatViewModel @Inject constructor(
             val current = _uiState.value
             return generation == modelSelectionGeneration && current.conversationId == id &&
                 current.currentModel == expected.currentModel && current.currentModel?.source == ModelInfo.ModelSource.WebHost &&
-                current.pairedHostIdentity == expected.pairedHostIdentity
+                current.executionHostBinding == expected.executionHostBinding && current.pairedHostIdentity == expected.pairedHostIdentity
         }
-        if (!sameSelection()) return
-        refreshHostAgentSettings(id, generation, retrying = true)
+        if (!sameSelection() || !refreshHostAgentSettings(id, generation, retrying = true)) return
         if (!sameSelection() || _uiState.value.hostOnline != true) return
         val gone = setOf(R.string.models_error_host_unreachable, R.string.models_error_host_timeout).map(context::getString)
-        fun answered(state: ChatUiState) = if (state.error in gone) state.copy(error = null, hostOnline = true) else state
+        fun answered(state: ChatUiState) = if (state.error in gone) state.copy(error = null) else state
         updateChat(::answered)
         if (id == null) return
         runRegistry.find(composerDrafts.ownerKey(id))?.let { refreshQueue(it, id) }
@@ -3431,37 +3487,49 @@ class ChatViewModel @Inject constructor(
         return com.nola.ui.screen.models.webHostConnectionMessage(context, failure)
     }
 
-    private suspend fun refreshHostAgentSettings(conversationId: String?, selectionGeneration: Long, retrying: Boolean = false) {
-        val configuredHost = webAgentProvider.config ?: return
-        if (selectionGeneration != modelSelectionGeneration || _uiState.value.conversationId != conversationId) return
-        val request = hostSettingsOwnership.begin(conversationId, selectionGeneration, configuredHost)
-        fun current() = hostSettingsOwnership.accepts(request, _uiState.value.conversationId, modelSelectionGeneration, webAgentProvider.config)
-        // Keep a confirmed connection visible during routine refreshes. A new
-        // selection must not report a failed connection before the reply.
-        if (!retrying) updateChat { if (it.hostOnline == false) it.copy(hostOnline = null, hostConnectionErrorRes = null) else it }
+    private suspend fun refreshHostAgentSettings(conversationId: String?, selectionGeneration: Long, retrying: Boolean = false): Boolean {
+        val configuredHost = webAgentProvider.config ?: return false
+        val job = kotlin.coroutines.coroutineContext[Job]
+        val shown = displayedState.value
+        val caller = runRegistry.current
+        if (caller != null && (caller.retired || caller.ownerKey != composerDrafts.ownerKey(shown.conversationId))) return false
+        if (job?.isActive == false || selectionGeneration != modelSelectionGeneration ||
+            shown.conversationId != conversationId || !shown.selectsHost(configuredHost)) return false
+        val request = hostSettingsOwnership.begin(
+            conversationId, composerDrafts.captureRead(conversationId, selectionGeneration), configuredHost,
+        )
+        fun current(state: ChatUiState = displayedState.value) = job?.isActive != false && hostSettingsOwnership.accepts(
+            request, state, composerDrafts.captureRead(state.conversationId, modelSelectionGeneration),
+            preparedDraftConversations[request.owner.key], webAgentProvider.config,
+        )
+        fun publish(change: (ChatUiState) -> ChatUiState) {
+            if (current()) updateChat { if (current(it)) change(it) else it }
+        }
+        // Only a completed check replaces the last known status. Cancellation publishes nothing.
         try {
             val settings = checkNotNull(
                 webAgentProvider.fetchHostAgentSettings(request.configuration, retry = retrying)
             )
-            if (!current()) return
+            if (!current()) return false
             if (settings.hostIdentity?.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
-                updateChat { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_permission_protocol) }
-                return
+                publish { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_permission_protocol) }
+                return false
             }
             val identity = settings.hostIdentity?.id?.trim()?.takeIf { it.isNotEmpty() }
             if (identity != null) {
-                val ownerHost = continuity.ownerHostId(conversationId)
+                val ownerHost = continuity.ownerHostId(displayedState.value.conversationId)
                 val trusted = if (ownerHost != null) {
                     // Browsing a saved computer must neither activate it globally nor
                     // carry another computer's device grants into this conversation.
                     ownerHost == identity && identity == configuredHost.expectedHostId &&
                         prefs.listSavedWebHosts().any { it.identity == identity &&
                             it.address == configuredHost.hostBaseUrl && it.pin == configuredHost.pinnedCertificateSha256 }
-                } else prefs.trustWebHostIdentity(configuredHost.hostBaseUrl, identity)
-                if (!current()) return
+                } else (configuredHost.expectedHostId.isBlank() || identity == configuredHost.expectedHostId) &&
+                    prefs.trustWebHostIdentity(configuredHost.hostBaseUrl, identity)
+                if (!current()) return false
                 if (!trusted) {
-                    updateChat { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_identity_changed) }
-                    return
+                    publish { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_identity_changed) }
+                    return false
                 }
             }
             val hostSkills = settings.uploadedSkills.orEmpty().filter { it.resolvedContent.isNotBlank() }.map {
@@ -3485,13 +3553,14 @@ class ChatViewModel @Inject constructor(
                 HostNativeBrowserStatus(s.tokenConfigured, s.connected, s.structuredSearch,
                     s.hosts.orEmpty().map { HostNativeBrowserHost(it.hostId, it.capabilities.orEmpty(), it.lastSeenAgeSec) }, s.pendingCommands, s.inFlightCommands)
             }
-            if (!current()) return
-            val activeProfile = runCatching { prefs.listSavedWebHosts() }.getOrDefault(emptyList()).firstOrNull {
+            if (!current()) return false
+            val profiles = runCatching { prefs.listSavedWebHosts() }
+                .onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            val activeProfile = profiles.firstOrNull {
                 it.identity.isNotBlank() && it.identity == (identity ?: configuredHost.expectedHostId) &&
                     it.address == configuredHost.hostBaseUrl && it.pin == configuredHost.pinnedCertificateSha256
             }
-            if (!current()) return
-            if (identity != null) webAgentProvider.config = configuredHost.copy(expectedHostId = identity)
+            if (!current()) return false
             val resolvedHostName = activeProfile?.alias ?: settings.hostIdentity.reportedNameFor(configuredHost.expectedHostId)
                 ?: activeProfile?.computerName ?: com.nola.data.local.datastore.defaultWebHostDisplayName(configuredHost.hostBaseUrl)
             val defaultProfileId = settings.defaultChatModelResolution?.profileId?.takeIf(String::isNotBlank)
@@ -3499,33 +3568,33 @@ class ChatViewModel @Inject constructor(
             val resolvedDefaultModel = settings.modelProfiles.firstOrNull { defaultProfileId != null && it.profileId == defaultProfileId }?.label()
                 ?: settings.agentLlmModel?.takeIf(String::isNotBlank) ?: settings.modelProfiles.firstOrNull()?.label()
             val grants = prefs.hostDeviceGrants.first().takeIf { it.identity.isNotBlank() && it.identity == configuredHost.expectedHostId }
-            if (!current()) return
-            updateChat {
+            if (!current()) return false
+            publish {
                 it.copy(
                     pairedHostIdentity = identity ?: configuredHost.expectedHostId, hostDisplayName = resolvedHostName, hostOnline = true, hostConnectionErrorRes = null,
                     hybridDeviceToolsEnabled = grants?.enabled == true, hybridDeviceCapabilities = grants?.capabilities.orEmpty(),
                     hostModels = settings.modelProfiles, hostDefaultModelName = resolvedDefaultModel, hostUploadedSkills = hostSkills,
                     hostUploadedDocuments = hostDocuments, hostMcpServers = hostMcpServers, hostComputerUseStatus = computerUse,
                     hostNativeBrowserStatus = nativeBrowser, executionBackends = settings.executionBackends,
-                    hostWorkspaceRoot = if (conversationId == null) settings.workspaceRoot?.takeIf(String::isNotBlank)
+                    hostWorkspaceRoot = if (it.conversationId == null) settings.workspaceRoot?.takeIf(String::isNotBlank)
                         ?: settings.defaultWorkspaceDir else it.hostWorkspaceRoot,
-                    hostWorkspaceIsScratch = if (conversationId == null || it.hostWorkspaceRoot == settings.defaultWorkspaceDir)
+                    hostWorkspaceIsScratch = if (it.conversationId == null || it.hostWorkspaceRoot == settings.defaultWorkspaceDir)
                         settings.isScratchWorkspace else it.hostWorkspaceIsScratch,
-                    dataSources = buildDataSources(it.uploadedDocuments, hostDocuments, it.mcpServers, hostMcpServers),
+                    dataSources = buildDataSources(it.uploadedDocuments, hostDocuments, it.mcpServers, hostMcpServers, it.customDataSources),
                 )
             }
+            if (!current()) return false
+            if (identity != null && identity != configuredHost.expectedHostId) {
+                webAgentProvider.config = configuredHost.copy(expectedHostId = identity)
+            }
+            return true
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            if (!current()) return
+            if (!current()) return false
             val status = (error as? com.nola.data.remote.api.WebHostStatusException)?.statusCode
             Log.w("ChatViewModel", "Host settings unavailable (${error.javaClass.simpleName}, status=${status ?: "-"})")
-            updateChat { it.withoutHostCapabilities() }
-        } finally {
-            // A cancelled or replaced configuration cannot leave a pending
-            // indicator behind or clear the result of a newer request.
-            if (hostSettingsOwnership.isLatest(request)) updateChat {
-                if (it.conversationId == conversationId && it.hostOnline == null) it.withoutHostCapabilities() else it
-            }
+            publish { it.withoutHostCapabilities() }
+            return false
         }
     }
 
@@ -3612,9 +3681,13 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             healthConnectionState = readHealthConnectionState()
             val profile = chatRepo.getMemoryProfile()
-            if (displayedState.value.executionHostBinding == null && displayedState.value.currentModel?.source != ModelInfo.ModelSource.WebHost) {
+            val state = displayedState.value
+            if (state.pairedSourcesEnabled || (state.executionHostBinding == null && state.currentModel?.source != ModelInfo.ModelSource.WebHost)) {
                 runCancellable { conversationAccessSources(owner) }.onFailure { f ->
-                    updateChat { s -> if (composerDrafts.ownerKey(s.conversationId) == owner) s.copy(selectedDataSourceIds = emptyList(), selectableSourceIds = emptySet(), error = f.localizedMessage) else s }
+                    updateChat { s -> if (composerDrafts.ownerKey(s.conversationId) == owner) s.copy(
+                        selectedDataSourceIds = emptyList(), selectableSourceIds = emptySet(),
+                        restrictedSourceActions = emptyMap(), error = f.localizedMessage,
+                    ) else s }
                 }
             }
             updateChat { s ->
@@ -4839,6 +4912,17 @@ class ChatViewModel @Inject constructor(
         } finally { turnRuntime.clearAgentTurnHandle(turn) }
     }
 
+    private suspend fun canShareSources(owner: String, config: WebAgentProvider.Config, remoteId: String): Boolean {
+        val grants = prefs.hostDeviceGrants.first()
+        if (config.expectedHostId.isBlank() || config.clientId.isBlank() || config.token.isBlank() ||
+            !grants.enabled || grants.identity != config.expectedHostId || AndroidConversationDataTools.CAPABILITY !in grants.capabilities ||
+            readHostSession(config.expectedHostId, owner) != remoteId) return false
+        val state = _uiState.value
+        return remoteUiForeground && agentPermissionBroker.isForeground() && state.agentMode &&
+            state.conversationId == owner && state.v2SessionId == remoteId && remoteObservationConfiguration == config &&
+            state.pairedHostIdentity == config.expectedHostId && state.currentModel?.source == ModelInfo.ModelSource.WebHost
+    }
+
     private suspend fun streamAgentResponse(
         input: ModelInput, convId: String, submissionId: String, userMessage: ConversationMessage,
         expectedConfigurationRevision: Long?, expectedParentMessageId: String?, queuedUserCommandId: String? = null,
@@ -4879,12 +4963,19 @@ class ChatViewModel @Inject constructor(
         val state = _uiState.value
         val grants = prefs.hostDeviceGrants.first().takeIf { it.enabled && it.identity.isNotBlank() && it.identity == hostId }
         val capabilities = grants?.capabilities.orEmpty()
+        executionSession.sourceOffer = null
+        val sourceTools = if (AndroidConversationDataTools.CAPABILITY in capabilities &&
+            canShareSources(convId, configuration, remoteConvId)) {
+            agentTurnService.dataTools.schemas(convId, null, hostId).takeIf {
+                canShareSources(convId, configuration, remoteConvId)
+            }.orEmpty()
+        } else emptyList()
         val tools = webAgentProvider.contextToolSchemas(remoteConvId, grants != null, capabilities, permission, configuration)
         val request = webAgentProvider.prepareAgentRequest(
             input = input.copy(tools = tools), conversationId = remoteConvId, agentMode = state.agentMode,
             responseStyle = state.responseStyle,
             customSystemPrompt = if (borrowed) "" else state.currentParameters.customSystemPrompt,
-            hybridDeviceToolsEnabled = grants != null, hybridDeviceCapabilities = capabilities,
+            hybridDeviceToolsEnabled = grants != null, hybridDeviceCapabilities = capabilities, sourceTools = sourceTools,
             executionBackend = if (borrowed) null else state.currentExecutionBackend, submissionId = submissionId, currentUserDisplayText = userMessage.text,
             configuration = configuration, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
             expectedConfigurationRevision = expectedConfigurationRevision.takeIf { convId == remoteConvId },
@@ -4901,8 +4992,19 @@ class ChatViewModel @Inject constructor(
         if (borrowed) check(continuity.owns(convId)) { context.getString(R.string.handoff_lost) }
         executionSession.directPrepared = bound; executionSession.dispatchStarted = true
         var streamPermitsAdvance = true
+        var interruptedStreamError: String? = null
         var needsTitle = !borrowed && (isFreshRemote || conversationTitle.isBlank() || replacement != null)
         try {
+            if (sourceTools.isNotEmpty()) {
+                // The Host already bound a digest. If access changed while preparing, cancel
+                // that exact submission through receipt reconciliation instead of altering it.
+                val unchanged = runCancellable {
+                    agentTurnService.dataTools.schemas(convId, null, hostId) == sourceTools &&
+                        canShareSources(convId, configuration, remoteConvId)
+                }.getOrDefault(false)
+                if (!unchanged) throw SourceOfferChanged(context.getString(R.string.data_sources_status_unavailable))
+                executionSession.sourceOffer = LiveSourceOffer(frozen.identity, AndroidConversationDataTools.advertisedSources(sourceTools))
+            }
             webAgentProvider.streamFrozenSubmission(frozen, configuration).collect { event ->
                 if (!currentRemoteJournal(owner)) return@collect
                 if (event is SseEvent.SubmissionReceipt) {
@@ -4956,15 +5058,15 @@ class ChatViewModel @Inject constructor(
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             streamPermitsAdvance = false
-            val rejectedBeforeAdmission = !remoteSubmissionAdmitted &&
-                failure is com.nola.data.remote.sse.SseStatusException && failure.statusCode == 403
+            val rejectedBeforeAdmission = !remoteSubmissionAdmitted && (failure is SourceOfferChanged ||
+                failure is com.nola.data.remote.sse.SseStatusException && failure.statusCode == 403)
             val queueConflict = queuedMessageId != null && !remoteSubmissionAdmitted && (
                 failure is com.nola.data.remote.sse.SseStatusException && failure.statusCode == 409 ||
                     failure.isStaleQueueItem()
             )
             if ((queueConflict || rejectedBeforeAdmission) && currentRemoteJournal(owner)) {
-                // The SSE transport can report only the HTTP status. Reconcile the
-                // exact prepared request before treating a 403/409 as not admitted.
+                // Resolve the bound request before treating a local revocation or a
+                // transport-level rejection as proof that this turn was not admitted.
                 val phase = runCancellable {
                     val transport = webAgentProvider.submissionTransport(configuration)
                     suspend fun reconcile(cancel: Boolean): RemoteSubmissionPhase {
@@ -4991,14 +5093,18 @@ class ChatViewModel @Inject constructor(
                 // Drain once before entering recovery. A late paced flush would
                 // otherwise change AwaitingRecovery back to Streaming.
                 executionSession.v2DeltaCoalescer.flush(_uiState)
-                permissionSession.clear()
+                // A transport disconnect does not resolve an already presented challenge.
+                permissionSession.retainSourceRequests()
+                permissionSession.setHostRequests(permissionSession.hostRequests().filter { it.deviceBridge })
                 val message = when {
                     queueConflict -> context.getString(R.string.chat_queue_error)
                     replacement != null && (failure as? com.nola.data.remote.sse.SseStatusException)?.statusCode == 409 ->
                         context.getString(R.string.chat_edit_source_changed)
                     else -> failure.message
                 }
-                _uiState.update { it.withClearedInteractiveQueues(ProcessingState.AwaitingRecovery, message, terminalToolStatus = "unknown") }
+                if (!queueConflict && !rejectedBeforeAdmission) interruptedStreamError = message
+                _uiState.update { it.withClearedInteractiveQueues(ProcessingState.AwaitingRecovery, message, terminalToolStatus = "unknown")
+                    .copy(hostPermissionQueue = permissionSession.hostRequests()) }
             }
         }
         val session = executionSession
@@ -5018,7 +5124,7 @@ class ChatViewModel @Inject constructor(
                     if (!sameOwner()) return@launch
                     if (awaitingTerminal) {
                         if (currentRemoteJournal(owner)) observeDirectHostHistory(convId, configuration,
-                            afterSend = failure == null && streamPermitsAdvance)
+                            afterSend = failure == null && streamPermitsAdvance, interruptedStreamError = interruptedStreamError)
                         return@launch
                     }
                     if (session.state.value.queuedMessages.firstOrNull()?.hostSend == true) {
@@ -5072,8 +5178,8 @@ class ChatViewModel @Inject constructor(
         require(remoteSubmissionAdmitted) { "Journal preceded source submission admission" }
         val transport = checkNotNull(remoteJournalTransport)
         val parts = withContext(Dispatchers.IO) {
-            assistantJournal.receive(through, owner, transport) { currentRemoteJournal(owner) }
-            assistantJournal.displayParts(through)
+            val received = assistantJournal.receive(through, owner, transport, live = true) { currentRemoteJournal(owner) }
+            assistantJournal.displayParts(received)
         }
         if (!currentRemoteJournal(owner)) return
         remoteObservationInitialKey = owner.runId?.let {
@@ -5278,7 +5384,9 @@ class ChatViewModel @Inject constructor(
             else if (event is SseEvent.AssistantJournal || event is SseEvent.AssistantTerminal || event is SseEvent.PermissionRequest) error("Remote event preceded source submission admission")
             return
         }
-        ensureTraceSession(convId).fromSse(event)?.let { applyTraceEvent(it) }
+        // A pending device challenge can arrive on both SSE and observation. Record
+        // its trace only once, after identity validation and duplicate suppression.
+        if (event !is SseEvent.DeviceToolRequest) ensureTraceSession(convId).fromSse(event)?.let { applyTraceEvent(it) }
         val isDisplayed: () -> Boolean = { composerDrafts.ownerKey(displayedState.value.conversationId) == executionSession.ownerKey }
         if (_uiState.value.modelRetry != null && (event is SseEvent.V2TextDelta || event is SseEvent.V2ReasoningDelta || event is SseEvent.V2Tool ||
                 event is SseEvent.V2TurnCompleted || event is SseEvent.Error)) _uiState.update { it.copy(modelRetry = null) }
@@ -5433,11 +5541,14 @@ class ChatViewModel @Inject constructor(
             is SseEvent.V2TaskEvent -> if (event.conversationId == convId && event.seq > 0L) remoteTaskObservation.advance(event.seq)
             is SseEvent.V2TurnCompleted -> {
                 executionSession.v2DeltaCoalescer.flush(_uiState); executionSession.v2DeltaCoalescer.reset(); executionSession.v2TurnCompleted = true
+                executionSession.sourceOffer = null
                 permissionSession.clear()
                 val resolvedSessionId = event.sessionId.takeIf(String::isNotBlank)
                 _uiState.update { state ->
                     val finalTools = finalizeRunningToolEvents(state.toolEvents, if (event.cancelled) "cancelled" else "unknown")
-                    completeV2TurnState(state.copy(toolEvents = finalTools, replyProgress = event.replyProgress), convId, resolvedSessionId, event.finalText,
+                    // The composer must not accept a second send until the active job actually exits.
+                    completeV2TurnState(state.copy(toolEvents = finalTools, replyProgress = event.replyProgress,
+                        executionTeardownPending = turnRuntime.hasOutstandingGeneration()), convId, resolvedSessionId, event.finalText,
                         "${UUID.randomUUID()}:assistant", System.currentTimeMillis())
                 }
                 resolvedSessionId?.let { remoteId -> remoteObservationConfiguration?.let { rememberHostSession(it.expectedHostId, convId, remoteId, _uiState.value.messages) } }
@@ -5458,10 +5569,23 @@ class ChatViewModel @Inject constructor(
             is SseEvent.DeviceToolRequest -> {
                 val cfg = remoteObservationConfiguration; val activeRemoteId = _uiState.value.v2SessionId?.takeIf(String::isNotBlank)
                 val matches = event.sessionId == convId || (activeRemoteId != null && event.sessionId == activeRemoteId)
-                if (cfg == null || cfg.expectedHostId != event.hostId || cfg.clientId != event.clientId || !matches || event.protocolVersion != 1 || event.nonce.isBlank() || event.expiresAt < System.currentTimeMillis() / 1_000L) {
+                val source = event.capability == AndroidConversationDataTools.CAPABILITY
+                if (source) {
+                    val offer = executionSession.sourceOffer ?: return
+                    if (offer.identity != remoteAdmissionReceipt?.identity || event.id in offer.answered ||
+                        event.toolName !in offer.tools || executionSession.v2TurnCompleted) return
+                }
+                val existing = permissionSession.deviceToolRequest(event.id)
+                if (existing == event) return
+                if (cfg == null || cfg.expectedHostId != event.hostId || cfg.clientId != event.clientId || !matches ||
+                    event.protocolVersion != 1 || event.nonce.isBlank() || event.id.isBlank() || event.expired() ||
+                    existing != null || permissionSession.findHostRequest(event.id) != null ||
+                    source && (!event.readOnly || event.sessionId != activeRemoteId || event.runId.isNullOrBlank() ||
+                        event.runId != remoteAdmissionReceipt?.identity?.submissionId)) {
                     _uiState.update { it.copy(error = context.getString(R.string.chat_error_host_permission_identity_mismatch)) }; return
                 }
                 permissionSession.putDeviceToolRequest(event)
+                ensureTraceSession(convId).fromSse(event)?.let { applyTraceEvent(it) }
                 enqueueHostPermission(HostAgentPermissionRequest(
                     allowConversation = false, id = event.id, toolName = event.toolName, args = event.args, match = event.capability,
                     reason = context.getString(R.string.chat_permission_hybrid_request_reason),
@@ -5535,7 +5659,7 @@ class ChatViewModel @Inject constructor(
 
     fun resolvePermission(requestId: String, allow: Boolean, rememberForConversation: Boolean = false, allowAlways: Boolean = false) = withDisplayedSession {
         val request = permissionSession.findHostRequest(requestId) ?: return@withDisplayedSession
-        if (permissionSession.isSubmittingInstruction(requestId)) return@withDisplayedSession
+        if (permissionSession.isSubmittingInstruction(requestId) || permissionSession.hostRequests().firstOrNull()?.id != requestId) return@withDisplayedSession
         val configuration = permissionHostConfiguration() ?: return@withDisplayedSession
         permissionSession.removeHostRequest(requestId)
         _uiState.update { it.copy(hostPermissionQueue = permissionSession.hostRequests()) }
@@ -5543,7 +5667,12 @@ class ChatViewModel @Inject constructor(
             val deviceRequest = permissionSession.deviceToolRequest(request.id) ?: return@withDisplayedSession
             fun completeBridge(id: String, granted: Boolean) = completeBridgeDevicePermission(AndroidAgentPermissionDecision(
                 id, if (granted) com.nola.core.AndroidAgentPermissionUserDecision.AllowOnce else com.nola.core.AndroidAgentPermissionUserDecision.Deny))
-            if (!allow) { completeBridge(deviceRequest.id, false); return@withDisplayedSession }
+            // The user has answered this exact one-shot request. Source reads are authorized
+            // by device_tools and OS grants, never by the generic calendar permission plan.
+            if (!allow || deviceRequest.capability == AndroidConversationDataTools.CAPABILITY) {
+                completeBridge(deviceRequest.id, allow)
+                return@withDisplayedSession
+            }
             val platformRequest = AndroidAgentPermissionRequest(
                 allowConversation = false, requestId = deviceRequest.id, callId = deviceRequest.id, toolName = deviceRequest.toolName,
                 capability = deviceRequest.capability, authorization = "agent_approval", allowsInstruction = false,
@@ -6174,11 +6303,15 @@ class ChatViewModel @Inject constructor(
         false
     }
 
-    private fun conversationAccessId(owner: String): String {
+    private fun conversationAccessId(owner: String, sourceHost: String? = null): String {
         val state = displayedState.value
-        check(owner == composerDrafts.ownerKey(state.conversationId) && state.executionHostBinding == null &&
-            state.currentModel?.source != ModelInfo.ModelSource.WebHost)
-        return state.conversationId ?: UUID.fromString(owner.removePrefix("draft:")).toString()
+        check(owner == composerDrafts.ownerKey(state.conversationId))
+        if (state.executionHostBinding != null || state.currentModel?.source == ModelInfo.ModelSource.WebHost) {
+            check(state.pairedSourcesEnabled && sourceHost == state.pairedHostIdentity) {
+                context.getString(R.string.data_sources_status_unavailable)
+            }
+        } else check(sourceHost == null)
+        return state.conversationId ?: draftConversationId(owner)
     }
 
     internal suspend fun conversationAccess(owner: String, group: String? = null, allowed: Boolean = false): Set<String> {
@@ -6186,24 +6319,61 @@ class ChatViewModel @Inject constructor(
         return withContext(Dispatchers.IO) { applicationRuntime.conversationAccess(id, group, allowed).blockedGroups }
     }
 
+    /** Core owns policy. Android additionally checks the current reader and path
+     * before offering a grant, even if an older validation is still recorded. */
+    private fun customAccessSource(
+        source: CustomDataSourceConfig, row: CanonicalDataSourceSelection?, paired: Boolean,
+    ): ConversationAccessSource {
+        val reason = when {
+            row == null || row.sourceRevision != source.canonicalRevision -> "source_unavailable"
+            paired && row.localOnly -> "cloud_disclosure_denied"
+            !row.canSelect -> row.policyReason ?: "source_unavailable"
+            !source.hasAndroidReader() -> "source_unavailable"
+            else -> null
+        }
+        val action = if (reason == null) null else when (row?.localOverride) {
+            CanonicalDataSourceOverride.Enabled -> RestrictedSourceAction.Revoke
+            CanonicalDataSourceOverride.Disabled -> RestrictedSourceAction.RestoreDefault
+            else -> null
+        }
+        return ConversationAccessSource(
+            "data_source:${source.id}", source.name, reason == null && row?.enabled == true,
+            reason == null, reason ?: row?.policyReason, action,
+        )
+    }
+
     internal suspend fun conversationAccessSources(owner: String, sourceId: String? = null, enabled: Boolean? = null,
         requestSourcePermission: (suspend () -> Boolean)? = null): List<ConversationAccessSource> = sourceSelectionMutex.withLock {
-        val id = conversationAccessId(owner)
-        val model = displayedState.value.currentModel.coreModelName()
+        val state = displayedState.value
+        val paired = state.executionHostBinding != null || state.currentModel?.source == ModelInfo.ModelSource.WebHost
+        val sourceHost = state.pairedHostIdentity.takeIf { paired }
+        val id = conversationAccessId(owner, sourceHost)
+        val model = state.currentModel.coreModelName()
+        suspend fun checkOwner() {
+            if (sourceHost != null) {
+                val grants = prefs.hostDeviceGrants.first()
+                check(grants.identity == sourceHost && grants.enabled && AndroidConversationDataTools.CAPABILITY in grants.capabilities &&
+                    selectedConversationHost(HostConversationTarget(state)).expectedHostId == sourceHost
+                ) { context.getString(R.string.chat_error_host_identity_changed) }
+            }
+            check(conversationAccessId(owner, sourceHost) == id)
+            check(displayedState.value.currentModel.coreModelName() == model) { context.getString(R.string.chat_error_config_changed) }
+        }
+        checkOwner()
         val healthId = ANDROID_HEALTH_DATA_SOURCE_ID
-        val permissions = com.nola.core.AndroidConversationDataTools.permissions
+        val permissions = AndroidConversationDataTools.permissions
         fun granted(permission: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (enabled == true && sourceId != null && permissions[sourceId]?.let { !granted(it) } == true) {
             check(requestSourcePermission?.invoke() == true && granted(permissions.getValue(sourceId))) {
                 context.getString(R.string.data_sources_status_access_needed)
             }
-            check(conversationAccessId(owner) == id)
+            checkOwner()
         }
         if (sourceId == healthId && enabled == true && !healthDataSource.hasAllReadPermissions()) {
             requestSourcePermission?.invoke()
             check(healthDataSource.hasReadPermission()) { context.getString(R.string.data_health_permission_needed) }
-            check(conversationAccessId(owner) == id)
+            checkOwner()
         }
         val (rows, revision) = withContext(Dispatchers.IO) {
             val health = readHealthConnectionState()
@@ -6211,21 +6381,27 @@ class ChatViewModel @Inject constructor(
                 sourceId to requireNotNull(enabled)
             } else null
             val system = applicationRuntime.systemSources(id, change)
-            val overrides = com.nola.data.local.CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
+            val overrides = CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
             if (sourceId != null && change == null) {
                 require(sourceId.startsWith("data_source:"))
                 val customId = sourceId.removePrefix("data_source:")
-                require(overrides.resolve(id, model).any { it.sourceId == customId && it.canSelect })
+                if (enabled == true) {
+                    val row = overrides.resolve(id, model).singleOrNull { it.sourceId == customId }
+                    val source = memoryProfileDataStore.dataSources(emptySet()).singleOrNull { it.id == customId }
+                    check(source != null && customAccessSource(source, row, paired).available) {
+                        context.getString(R.string.data_sources_status_unavailable)
+                    }
+                    check(displayedState.value.currentModel.coreModelName() == model) { context.getString(R.string.chat_error_config_changed) }
+                }
                 overrides.set(id, customId, when (enabled) {
-                    true -> com.nola.data.local.CanonicalDataSourceOverride.Enabled
-                    false -> com.nola.data.local.CanonicalDataSourceOverride.Disabled
-                    null -> com.nola.data.local.CanonicalDataSourceOverride.Inherit
-                }, System.currentTimeMillis())
+                    true -> CanonicalDataSourceOverride.Enabled
+                    false -> CanonicalDataSourceOverride.Disabled
+                    null -> CanonicalDataSourceOverride.Inherit
+                }, System.currentTimeMillis(), model)
             }
             val selections = overrides.resolve(id, model).associateBy { it.sourceId }
             val custom = memoryProfileDataStore.dataSources(emptySet()).map { source ->
-                val row = selections[source.id]
-                ConversationAccessSource("data_source:${source.id}", source.name, row?.enabled == true, row?.canSelect == true, row?.policyReason)
+                customAccessSource(source, selections[source.id], paired)
             }
             val selected = healthId in system.allowed
             val deviceAvailable = health == UnifiedDataSourceConnectionState.Ready || health == UnifiedDataSourceConnectionState.NeedsPermission
@@ -6251,11 +6427,15 @@ class ChatViewModel @Inject constructor(
             }
             (custom + healthRow + deviceRows) to system.configurationRevision.takeIf { change != null }
         }
+        checkOwner()
         fun applySelection(state: ChatUiState): ChatUiState {
             if (composerDrafts.ownerKey(state.conversationId) != owner) return state
-            return state.copy(configurationRevision = maxOf(state.configurationRevision, revision ?: 0L),
+            // Changes to a phone source never advance the paired computer's configuration.
+            return state.copy(configurationRevision = if (paired) state.configurationRevision else maxOf(state.configurationRevision, revision ?: 0L),
                 selectedDataSourceIds = rows.filter { it.selected }.map { it.id },
-                selectableSourceIds = rows.filter { it.available }.mapTo(mutableSetOf()) { it.id })
+                selectableSourceIds = rows.filter { it.available }.mapTo(mutableSetOf()) { it.id },
+                restrictedSourceActions = rows.mapNotNull { row -> row.restrictedAction?.let { row.id to it } }.toMap(),
+            )
         }
         // A late presentation update from the previous turn must retain the new Core revision.
         runRegistry.find(owner)?.state?.update(::applySelection)
@@ -6434,22 +6614,76 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    private suspend fun answerSourceRead(
+        request: SseEvent.DeviceToolRequest, configuration: WebAgentProvider.Config, allowed: Boolean,
+    ): AndroidConversationDataTools.Result {
+        fun denied(code: String) = AndroidConversationDataTools.Result(
+            JsonObject(emptyMap()), context.getString(R.string.data_sources_status_unavailable), code,
+        )
+        if (!allowed) return denied("permission_denied")
+        val owner = remoteJournalTurn ?: return denied("source_unavailable")
+        val offer = executionSession.sourceOffer ?: return denied("source_unavailable")
+        val advertised = offer.tools[request.toolName] ?: return denied("source_unavailable")
+        suspend fun stillAllowed(): Boolean = withContext(Dispatchers.Main.immediate) {
+            val identity = remoteAdmissionReceipt?.identity ?: return@withContext false
+            request.protocolVersion == 1 && request.nonce.isNotBlank() && !request.expired() &&
+                request.hostId == configuration.expectedHostId && request.clientId == configuration.clientId &&
+                owner.hostId == request.hostId && identity.sourceHostId == request.hostId &&
+                identity.clientId == request.clientId && identity.conversationId == request.sessionId &&
+                request.readOnly && identity.submissionId == request.runId && identity.submissionId == owner.submissionId &&
+                executionSession.sourceOffer === offer && offer.identity == identity && executionSession.directPrepared?.identity == identity &&
+                currentRemoteJournal(owner) && remoteSubmissionAdmitted && !executionSession.v2TurnCompleted &&
+                displayedState.value.conversationId == owner.conversationId &&
+                canShareSources(owner.conversationId, configuration, request.sessionId)
+        }
+        return runCancellable {
+            if (!stillAllowed()) return denied("source_revoked")
+            val result = agentTurnService.dataTools.call(
+                owner.conversationId, null, request.toolName, request.arguments, request.hostId, advertised, ::stillAllowed,
+            )
+            if (result.error || stillAllowed()) result else denied("source_revoked")
+        }.getOrElse { denied("source_read_failed") }
+    }
+
     private fun completeBridgeDevicePermission(decision: AndroidAgentPermissionDecision) {
         launchedAgentPermissionTracker.clearIf(decision.requestId)
         val request = permissionSession.takeDeviceToolRequest(decision.requestId) ?: return
-        val configuration = remoteObservationConfiguration?.copy(); val stateSnapshot = _uiState.value
+        if (request.capability == AndroidConversationDataTools.CAPABILITY &&
+            executionSession.sourceOffer?.answered?.add(request.id) != true) return
+        val configuration = permissionHostConfiguration() ?: return
+        val stateSnapshot = _uiState.value
         _uiState.update { it.copy(agentPermissionRequest = null, agentPermissionAction = null, hostPermissionQueue = permissionSession.hostRequests()) }
         executionScope.launch {
-            val result = executeBridgeDeviceCall(request, decision, { hostCall ->
-                val bridgePlan = localToolPlan(stateSnapshot.conversationId ?: request.sessionId, stateSnapshot)
-                withContext(Dispatchers.IO) { agentHostExecutor.execute(hostCall, bridgePlan) }
-            }, context)
-            val payload = mapOf(
-                "protocol_version" to request.protocolVersion, "nonce" to request.nonce, "request_id" to request.id,
-                "host_id" to request.hostId, "client_id" to request.clientId, "session_id" to request.sessionId,
-                "tool_name" to request.toolName, "output" to result.output, "error" to result.isError,
-            )
             runCancellable {
+                val payload = mutableMapOf<String, Any>(
+                    "protocol_version" to request.protocolVersion, "nonce" to request.nonce, "request_id" to request.id,
+                    "host_id" to request.hostId, "client_id" to request.clientId, "session_id" to request.sessionId,
+                    "tool_name" to request.toolName,
+                )
+                if (request.capability == AndroidConversationDataTools.CAPABILITY) {
+                    val result = answerSourceRead(request, configuration, decision.isAllowed)
+                    payload["conversation_id"] = request.sessionId
+                    payload["ok"] = !result.error
+                    payload["result"] = result.output
+                    result.code?.let {
+                        payload["error_code"] = it
+                        payload["error"] = result.summary
+                    }
+                } else {
+                    val result = executeBridgeDeviceCall(request, decision, { hostCall ->
+                        if (request.toolName in AndroidConversationDataTools.names) {
+                            val grants = prefs.hostDeviceGrants.first()
+                            check(request.toolName == AndroidConversationDataTools.LEGACY_CALENDAR && request.capability == "calendar" &&
+                                !request.expired() && grants.enabled && grants.identity == request.hostId &&
+                                "calendar" in grants.capabilities && AndroidConversationDataTools.CAPABILITY !in grants.capabilities
+                            ) { context.getString(R.string.data_sources_status_unavailable) }
+                        }
+                        val bridgePlan = localToolPlan(stateSnapshot.conversationId ?: request.sessionId, stateSnapshot)
+                        withContext(Dispatchers.IO) { agentHostExecutor.execute(hostCall, bridgePlan) }
+                    }, context)
+                    payload["output"] = result.output
+                    payload["error"] = result.isError
+                }
                 webAgentProvider.submitDeviceToolResult(payload, configuration)
                 traceCoordinator.permissionResolved(request.id, request.toolName, decision.isAllowed)?.let { applyTraceEvent(it) }
             }.onFailure { error ->
@@ -6473,19 +6707,76 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun checkAutoCompact(convId: String, mode: String = "normal") {
-        val conv = conversationRepo.getConversation(convId) ?: return
-        val messages = conversationRepo.getActiveMessages(convId)
+        val session = executionSession
         val state = _uiState.value
+        if (session.retired || state.conversationId != convId) return
         val route = when (state.currentModel?.source) { ModelInfo.ModelSource.Local -> AndroidContextRoute.Local; ModelInfo.ModelSource.WebHost -> AndroidContextRoute.Web; else -> AndroidContextRoute.Cloud }
-        val tools = when (route) {
-            AndroidContextRoute.Local -> localToolPlan(convId, state).tools
-            AndroidContextRoute.Web -> webAgentProvider.contextToolSchemas(convId, state.hybridDeviceToolsEnabled, state.hybridDeviceCapabilities, state.permissionMode)
-            else -> emptyList()
+        val parameters = state.effectiveGenerationParameters
+        val selection = modelSelectionGeneration
+        val answer = state.messages.lastOrNull()
+        val source = withContext(Dispatchers.IO) { contextPreparer.terminalSource(convId, parameters) }
+        val usageOnly = mode == "normal" && route != AndroidContextRoute.Web &&
+            source["conversation_id"] == JsonPrimitive(convId) && source["has_archive_candidates"] == JsonPrimitive(false) &&
+            session.completedForQueue && session.hasCommittedTerminalSeal && !session.successorCancellationRequested &&
+            answer?.role == ChatRole.assistant && answer.id == state.revealResponseId
+
+        suspend fun maintain() {
+            val maintenance = withContext(Dispatchers.IO) {
+                val snapshot = contextPreparer.terminalSnapshot(convId, source) ?: return@withContext null
+                if (usageOnly && snapshot.messages.lastOrNull()?.id != answer?.id) return@withContext null
+                val tools = when (route) {
+                    AndroidContextRoute.Local -> localToolPlan(convId, state).tools
+                    AndroidContextRoute.Web -> webAgentProvider.contextToolSchemas(convId, state.hybridDeviceToolsEnabled, state.hybridDeviceCapabilities, state.permissionMode)
+                    else -> emptyList()
+                }
+                val prompt = snapshot.messages.lastOrNull { it.role == ChatRole.user }?.text.orEmpty()
+                val request = contextRequest(snapshot.conversation, snapshot.messages, prompt, route, tools, mode, state)
+                val result = contextPreparer.prepare(request, terminal = snapshot, usageOnly = usageOnly)
+                if (usageOnly) {
+                    val latest = contextPreparer.terminalSource(convId, parameters)
+                    if (listOf("conversation_id", "source_fingerprint", "context_fingerprint").any {
+                            source[it] == null || source[it] != latest[it]
+                        }) return@withContext null
+                }
+                // Core marks every committed maintenance transaction as changed.
+                val refreshed = if (usageOnly || (mode == "normal" && !result.prepared.output.changed)) null else {
+                    val memory = conversationRepo.getConversation(convId)?.sessionMemory
+                    val messages = conversationRepo.getActiveMessages(convId)
+                    if (mode == "force_summary" || memory != snapshot.conversation.sessionMemory || messages.size != snapshot.messages.size) {
+                        memory to messages
+                    } else null
+                }
+                result to refreshed
+            } ?: return
+            if (session.retired || executionSession !== session || _uiState.value.conversationId != convId) return
+            if (usageOnly) {
+                // A new execution disposes this session. A later selection or reload
+                // may also have replaced its displayed state without starting a run.
+                fun matches(now: ChatUiState) = now.conversationId == convId &&
+                    now.messages.lastOrNull()?.id == answer?.id && now.processingState == ProcessingState.Idle &&
+                    now.currentModel == state.currentModel && now.effectiveGenerationParameters == parameters &&
+                    now.responseStyle == state.responseStyle
+                if (selection != modelSelectionGeneration || !matches(displayedState.value) ||
+                    runRegistry.find(session.ownerKey) !== session || !matches(session.state.value)) return
+            }
+            val (result, refreshed) = maintenance
+            applyContextUsage(result)
+            refreshed?.let { (memory, messages) ->
+                updateConversationState(convId) { it.copy(sessionMemory = memory ?: it.sessionMemory, messages = messages) }
+            }
         }
-        prepareFinalContext(conv, messages, messages.lastOrNull { it.role == ChatRole.user }?.text.orEmpty(), route, tools, mode)
-        val (refreshedConv, refreshedMessages) = withContext(Dispatchers.IO) { conversationRepo.getConversation(convId) to conversationRepo.getActiveMessages(convId) }
-        if (mode == "force_summary" || refreshedConv?.sessionMemory != conv.sessionMemory || refreshedMessages.size != messages.size) {
-            updateConversationState(convId) { it.copy(sessionMemory = refreshedConv?.sessionMemory ?: it.sessionMemory, messages = refreshedMessages) }
+
+        if (!usageOnly) return maintain()
+        // Only a negative answer from Core rules out a real archive. The next
+        // submission always does its own full preparation, including pending input.
+        runRegistry.scope(session).launch {
+            try {
+                maintain()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("NolaAgentProtocol", "Skipped terminal context usage refresh: ${failure.javaClass.simpleName}")
+            }
         }
     }
 
@@ -6493,14 +6784,27 @@ class ChatViewModel @Inject constructor(
         conv: Conversation, messages: List<ConversationMessage>, currentUserText: String,
         route: AndroidContextRoute, tools: List<JsonElement> = emptyList(), mode: String = "normal", turnState: ChatUiState = _uiState.value,
     ): AndroidPreparedContext {
+        val request = contextRequest(conv, messages, currentUserText, route, tools, mode, turnState)
+        val result = withContext(Dispatchers.IO) { contextPreparer.prepare(request) }
+        applyContextUsage(result)
+        return result.prepared
+    }
+
+    private suspend fun contextRequest(
+        conv: Conversation, messages: List<ConversationMessage>, currentUserText: String,
+        route: AndroidContextRoute, tools: List<JsonElement>, mode: String, turnState: ChatUiState,
+    ): ChatContextPreparationRequest {
         val useWebHost = route == AndroidContextRoute.Web
-        val result = contextPreparer.prepare(ChatContextPreparationRequest(
+        return ChatContextPreparationRequest(
             conversation = conv, messages = messages, currentUserText = currentUserText, route = route, tools = tools, mode = mode,
             responseStyle = turnState.responseStyle, parameters = turnState.effectiveGenerationParameters,
             access = withContext(Dispatchers.IO) { applicationRuntime.conversationAccess(conv.id) },
             uploadedSkills = if (useWebHost) turnState.hostUploadedSkills else turnState.uploadedSkills,
             uploadedDocuments = if (useWebHost) turnState.hostUploadedDocuments else turnState.uploadedDocuments,
-        ))
+        )
+    }
+
+    private fun applyContextUsage(result: ChatContextPreparationResult) {
         _uiState.update { cur ->
             val prev = cur.contextUsageDetail
             cur.copy(
@@ -6516,7 +6820,6 @@ class ChatViewModel @Inject constructor(
                 ),
             )
         }
-        return result.prepared
     }
 
     private suspend fun localToolPlan(convId: String, state: ChatUiState): AgentCoreAndroidToolPlan =

@@ -327,6 +327,8 @@
     .markdown > :global(:first-child), blockquote > :global(:first-child), .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown > :global(:last-child), blockquote > :global(:last-child), .markdown :global(li > div > p:last-child) { margin-bottom: 0; }
     .markdown :global(p) { margin: 14px 0; }
+    /* Preserve soft line breaks in replies without splitting a growing text node per line. */
+    .markdown.prose :global(p) { white-space: pre-line; }
     /* Text someone watched arrive keeps its line breaks. Balancing it afterwards moves words already read. */
     .markdown:not(.streamed) :global(p) { text-wrap: pretty; }
     .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; margin: 1.45em 0 .4em; }

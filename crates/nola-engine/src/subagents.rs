@@ -437,6 +437,7 @@ impl SubagentManager {
         }
         let child_ctx = if let Some(ref wt_path) = worktree_path {
             let mut iso = ToolContext::new(wt_path).with_session_id(session_id.clone());
+            iso.inherit_route_disclosure(ctx);
             iso.network_allowed = ctx.network_allowed; iso.interactive_user_input = false;
             iso.permission_profile = policy.profile; iso.sandbox_mode = ctx.sandbox_mode;
             iso
@@ -494,20 +495,16 @@ impl SubagentManager {
                 if reg.withheld.is_none() {
                     register_cluster_tools(cluster_bus, cluster_blackboard, child_cluster_id, child_agent_id, &mut reg);
                     if allow_nested_spawn && allow_nested_by_filter {
-                        reg.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(&mgr_for_child) }));
+                        reg.register(Arc::new(SpawnAgentTool {
+                            mgr: Arc::clone(&mgr_for_child),
+                            level: child_depth + 2, ceiling: effective_max_depth,
+                        }));
                         reg.register(Arc::new(TaskControlTool { mgr: Arc::clone(&mgr_for_child) }));
                     }
                 }
                 crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
                 if let Some(allow) = allowed_tools {
-                    let mut filtered = ToolRegistry::default();
-                    filtered.withheld = reg.withheld.clone();
-                    for spec in reg.all_specs() {
-                        if allow.iter().any(|a| a == "*" || a == &spec.schema.name) {
-                            if let Some(h) = reg.get(&spec.schema.name) { filtered.register(h); }
-                        }
-                    }
-                    reg = filtered;
+                    reg.narrow_to(|name| allow.iter().any(|a| a == "*" || a == name));
                 }
                 let mut engine = AgentEngine::new(store, Arc::new(reg), caller);
                 if let Some(check) = source_delivery_check { engine = engine.with_source_delivery_check(check); }
@@ -1005,7 +1002,9 @@ fn format_spawn_outcome(snap: &SubagentTaskSnapshot, err_code: &str, subject: &s
 }
 
 pub fn register_subagent_tools(mgr: &Arc<SubagentManager>, registry: &mut ToolRegistry) {
-    registry.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(mgr) }));
+    registry.register(Arc::new(SpawnAgentTool {
+        mgr: Arc::clone(mgr), level: 1, ceiling: HARD_MAX_SUBAGENT_DEPTH,
+    }));
     registry.register(Arc::new(ListExpertsTool { mgr: Arc::clone(mgr) }));
     registry.register(Arc::new(ListExecutionTargetsTool::new(mgr.store.clone())));
     registry.register(Arc::new(DelegateExpertTool { mgr: Arc::clone(mgr) }));
@@ -1033,7 +1032,7 @@ fn resolve_effective_expert_prompt(expert: &ExpertPeer, raw: &Value) -> String {
     }
 }
 
-fn resolve_effective_expert_tools(expert: &ExpertPeer, raw: &Value) -> Option<Vec<String>> {
+pub fn resolve_effective_expert_tools(expert: &ExpertPeer, raw: &Value) -> Option<Vec<String>> {
     if !expert.allowed_tools.is_empty() { return Some(expert.allowed_tools.clone()); }
     let list: Vec<String> = raw.pointer("/defaults/allowedTools").and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(|i| i.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)).collect())
@@ -1099,7 +1098,12 @@ pub fn find_callable_expert(store: &Store, target: &str) -> Result<Option<(Exper
     Ok(Some((expert, raw)))
 }
 
-struct SpawnAgentTool { mgr: Arc<SubagentManager> }
+struct SpawnAgentTool {
+    mgr: Arc<SubagentManager>,
+    // Bounds are absolute in the original tree, not a fresh budget per child.
+    level: u8,
+    ceiling: u8,
+}
 
 impl ToolHandler for SpawnAgentTool {
     fn spec(&self) -> ToolSpec {
@@ -1120,7 +1124,8 @@ impl ToolHandler for SpawnAgentTool {
                         "worktree": {"type": "boolean", "description": "Isolate execution in a dedicated git worktree or CoW sandbox (default false)"},
                         "isolation": {"type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Optional workspace isolation backend: auto, worktree, cow (APFS/Btrfs reflink), or layerfs"},
                         "cluster_id": {"type": "string", "description": "Optional cluster ID to group peer agents on the shared ClusterBus and ClusterBlackboard"},
-                        "max_depth": {"type": "integer", "minimum": 1, "maximum": 3, "description": "Maximum recursion depth for nested superagent spawning (default 2, max 3)"},
+                        "max_depth": {"type": "integer", "minimum": self.level, "maximum": self.ceiling,
+                            "description": format!("Optional total depth from the root. This worker is level {}. Omit to inherit the limit. Use {} to forbid further delegation.", self.level, self.level)},
                         "timeout_secs": {"type": "integer", "description": "Watchdog timeout in seconds (default 600)"},
                         "execution_backend": {
                             "type": "string",
@@ -1196,6 +1201,15 @@ impl ToolHandler for SpawnAgentTool {
         } else {
             (role_arg.unwrap_or("Subagent").to_string(), explicit_sys.unwrap_or_default(), explicit_tools)
         };
+        let max_depth = match args.get("max_depth").filter(|v| !v.is_null()) {
+            None if self.level == 1 => DEFAULT_SUBAGENT_MAX_DEPTH,
+            None => self.ceiling,
+            Some(raw) => match raw.as_u64().and_then(|v| u8::try_from(v).ok()) {
+                Some(depth) if (self.level..=self.ceiling).contains(&depth) => depth,
+                _ => return ToolExecutionResult::err_structured("invalid_param",
+                    format!("max_depth is measured from the root. Omit it or specify {}–{} for this worker.", self.level, self.ceiling), None),
+            },
+        };
         let opts = SubagentSpawnOptions {
             model_override: first_str_arg(&args, &["model"]).map(ToString::to_string),
             execution_backend, model_tier, reasoning_effort: explicit_effort, allowed_tools,
@@ -1203,7 +1217,7 @@ impl ToolHandler for SpawnAgentTool {
             timeout_secs: args.get("timeout_secs").and_then(Value::as_u64).filter(|&n| n > 0),
             cluster_id: first_str_arg(&args, &["cluster_id"]).map(ToString::to_string),
             depth: 0,
-            max_depth: args.get("max_depth").and_then(Value::as_u64).map(|n| (n as u8).clamp(1, HARD_MAX_SUBAGENT_DEPTH)).unwrap_or(DEFAULT_SUBAGENT_MAX_DEPTH),
+            max_depth,
             isolation: first_str_arg(&args, &["isolation"]).map(ToString::to_string),
         };
         let bg = args.get("background").and_then(Value::as_bool).unwrap_or(false);

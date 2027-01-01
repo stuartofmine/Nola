@@ -415,7 +415,46 @@ struct PersistedSessionStateRef<'a> {
 }
 
 fn private_tool_result(name: &str) -> bool {
-    matches!(name, "conversation_history" | "conversation_recall" | "device_read_health" | "device_search_contacts" | "device_search_reminders" | "device_search_calendar_events" | "data_source_query")
+    source_result(name) || matches!(name, "conversation_history" | "conversation_recall")
+}
+
+fn source_result(name: &str) -> bool {
+    nola_types::conversation_access::DeviceRead::named(name).is_some()
+        || nola_types::conversation_access::DeviceRead::eventkit_reader(name).is_some()
+        || matches!(name, "document_search" | "data_source_manage")
+}
+
+/// Preserve tool call IDs while removing revoked content. Called again by
+/// the wire adapter for each fallback, with the actual target's trust level.
+fn restrict_sources(reg: &ToolRegistry, owner: &str, cloud: bool, req: &mut StructuredModelRequest) {
+    req.prefix_stable_tools.retain(|schema| !source_result(&schema.name)
+        || reg.get(&schema.name).is_some_and(|tool| tool.source_reader().is_none_or(|reader|
+            reader.permits(owner, cloud, None))));
+    let mut calls = BTreeMap::new();
+    for message in &mut req.history {
+        match message {
+            HistoryMessage::Assistant { tool_calls, .. } => {
+                calls.clear();
+                for call in tool_calls.iter().filter(|tc| source_result(&tc.name)) {
+                    calls.insert(call.call_id.as_str(), (call.name.as_str(), &call.arguments));
+                }
+            }
+            HistoryMessage::Tool { call_id, tool_name, payload, media, is_error } if source_result(tool_name) && !*is_error => {
+                let permitted = match (payload as &ToolModelPayload, calls.remove(call_id.as_str()), reg.get(tool_name)) {
+                    (ToolModelPayload::Structured { model_data, .. }, Some((name, args)), Some(tool)) if name == tool_name =>
+                        tool.source_reader().is_some_and(|reader| reader.permits(owner, cloud, Some((args, model_data)))),
+                    (ToolModelPayload::Text(text), _, _) if text == "private_result_not_retained" => true,
+                    _ => false,
+                };
+                if !permitted {
+                    *payload = ToolModelPayload::text("source_unavailable");
+                    *is_error = true;
+                    media.clear();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn serialize_session_history<S: serde::Serializer>(history: &[HistoryMessage], serializer: S) -> Result<S::Ok, S::Error> {
@@ -708,6 +747,20 @@ fn data_tier(store: &Store, route: &ModelRouteConfig) -> Result<Option<nola_type
     nola_store::data_tier::connection_tier(store, &route.connection_id)
 }
 
+/// Preserve disclosure constraints on every route that may receive a child's
+/// answer. Resolve the connection tier again at read and delivery time.
+pub fn with_model_disclosure(
+    ctx: ToolContext, store: &Store, caller: &Arc<dyn ModelCaller>, route: &ModelRouteConfig,
+) -> ToolContext {
+    let (caller, route, store) = (Arc::clone(caller), route.clone(), store.clone());
+    ctx.with_route_disclosure(move || {
+        let Ok(tier) = data_tier(&store, &route) else { return true };
+        let mut current = route.clone();
+        current.data_tier = tier;
+        caller.discloses_externally(&current)
+    })
+}
+
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
 pub struct AgentEngine {
@@ -817,12 +870,7 @@ impl AgentEngine {
         cfg.route.data_tier = data_tier(&self.store, &cfg.route)?;
         cfg.policy.apply_saved_limits(&self.store);
         let registry = if cfg.route.receives_only_chat_text() { Arc::default() } else { Arc::clone(&self.registry) };
-        let (dc, dr, tiers) = (Arc::clone(&self.caller), cfg.route.clone(), self.store.clone());
-        let mut run_ctx = ctx.clone()
-            .with_route_disclosure(move || {
-                let mut route = dr.clone();
-                data_tier(&tiers, &dr).map_or(true, |tier| { route.data_tier = tier; dc.discloses_externally(&route) })
-            })
+        let mut run_ctx = with_model_disclosure(ctx.clone(), &self.store, &self.caller, &cfg.route)
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
         // Later turns still mention these outputs, so they are kept with the chat.
@@ -831,6 +879,17 @@ impl AgentEngine {
         let _activity_guard = CancelTurnActivities(&activities, &cfg.cancel);
         // A nested turn must not inherit its parent's leases.
         run_ctx.turn_activities = cfg.json_schema.is_none().then(|| Arc::clone(&activities));
+        run_ctx.delegation = registry.get("dispatch_external_work").map(|_| Arc::new(registry.delegation()));
+        // The final registry already reflects toolsets, expert allowlists and
+        // platform restrictions. Discover sources here for every entry point.
+        if cfg.json_schema.is_none() {
+            let external = run_ctx.model_discloses_externally();
+            for handler in registry.source_readers() {
+                if let Some(reader) = handler.source_reader() {
+                    cfg.frozen_system_blocks.extend(reader.context(&session_id, external));
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             run_ctx.desktop_approval = cfg.approval.clone();
@@ -954,6 +1013,11 @@ impl AgentEngine {
         let code_mode_dispatcher: CodeModeDispatcher = {
             let (reg, mw, eff_buf, rem_buf, ws_lock) = (Arc::clone(&registry), Arc::clone(&middleware), Arc::clone(&nested_effects), Arc::clone(&nested_reminders), Arc::clone(&live_workspace));
             Arc::new(move |tool_name: &str, args: Value| -> Result<Value, String> {
+                // Nested JS can transform tool output and lose the source IDs
+                // required by the per-request and fallback disclosure checks.
+                if source_result(tool_name) {
+                    return Err("Call this data source tool directly, outside code_exec.".into());
+                }
                 let mut inner_ctx = base_inner_ctx.clone();
                 inner_ctx.workspace_root = ws_lock.read().map(|g| g.clone()).unwrap_or_else(|p| p.into_inner().clone());
                 let outcome = mw.execute(&reg, &inner_ctx, tool_name, args);
@@ -962,7 +1026,7 @@ impl AgentEngine {
                 if outcome.result.is_error { Err(outcome.result.payload.to_model_string()) } else { Ok(outcome.result.payload.to_model_value()) }
             })
         };
-        let available_tool_names: Vec<String> = registry.all_specs().into_iter().map(|s| s.schema.name).filter(|n| n != "code_exec").collect();
+        let available_tool_names: Vec<String> = registry.all_specs().into_iter().map(|s| s.schema.name).filter(|n| n != "code_exec" && !source_result(n)).collect();
         let mut run_ctx = run_ctx.with_code_mode_dispatcher(code_mode_dispatcher, available_tool_names);
 
         let mut effective_context_window = learned_context_window.unwrap_or(configured_context_window);
@@ -1140,19 +1204,34 @@ impl AgentEngine {
             };
             let restrict = {
                 let (store, owner, check_source, reg, dc) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&registry), Arc::clone(&self.caller));
+                let parent_disclosure = ctx.disclosure_check();
                 Arc::new(move |dr: &mut ModelRouteConfig, req: &mut StructuredModelRequest| -> Result<(), StoreError> {
                     dr.data_tier = data_tier(&store, dr)?;
                     if dr.receives_only_chat_text() {
                         req.keep_only_chat_text();
                         return Ok(());
                     }
-                    let external = std::cell::OnceCell::new();
-                    for block in std::mem::take(&mut req.frozen_system_prefix) {
-                        if let Some(src) = block.conversation_source_id() {
-                            let Some(check) = check_source else { continue };
-                            if !check(&store, &owner, src, *external.get_or_init(|| dc.discloses_externally(dr)))? { continue; }
+                    let external = dc.discloses_externally(dr) || parent_disclosure.as_ref().is_some_and(|check| check());
+                    restrict_sources(&reg, &owner, external, req);
+                    let ids: Vec<_> = req.frozen_system_prefix.iter()
+                        .filter_map(|block| block.conversation_source_id()).collect();
+                    if !ids.is_empty() {
+                        let mut allowed = std::collections::BTreeSet::new();
+                        for reader in reg.source_readers().filter_map(|h| h.source_reader()) {
+                            allowed.extend(reader.permitted_context(&owner, external, &ids));
                         }
-                        req.frozen_system_prefix.push(block);
+                        // Preserve explicit delivery guards for embedders.
+                        if let Some(check) = check_source {
+                            for id in &ids {
+                                if !check(&store, &owner, id, external)? {
+                                    allowed.remove(*id);
+                                } else if reg.get("document_search").is_none() {
+                                    allowed.insert((*id).to_owned());
+                                }
+                            }
+                        }
+                        req.frozen_system_prefix.retain(|block|
+                            block.conversation_source_id().is_none_or(|id| allowed.contains(id)));
                     }
                     let scope = nola_store::conversation_access::scope(&store, &owner)?;
                     if !scope.bot.inherits_all() {
@@ -1833,6 +1912,9 @@ fn format_compaction_transcript_entry(msg: &HistoryMessage, limit: usize) -> Str
             let names: Vec<_> = tool_calls.iter().map(|tc| tc.name.as_str()).collect();
             let tools = if names.is_empty() { String::new() } else { format!(" [tools: {}]", names.join(", ")) };
             format!("ASSISTANT{tools}: {}", excerpt(content))
+        }
+        HistoryMessage::Tool { tool_name, .. } if private_tool_result(tool_name) => {
+            format!("TOOL({tool_name}): private_result_not_retained")
         }
         HistoryMessage::Tool { tool_name, payload, is_error, .. } => {
             format!("TOOL({tool_name}, {}): {}", if *is_error { "ERR" } else { "OK" }, excerpt(&payload.to_model_string()))

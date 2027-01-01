@@ -50,7 +50,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 mod compaction_aux;
 mod command_contract;
-use command_contract::is_mutating_command;
+pub(crate) use command_contract::is_mutating_command;
 mod activity;
 pub(crate) mod automation_run;
 pub(crate) mod context;
@@ -741,7 +741,7 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
             | "model_connection_probe"
             | "local_model_download_start"
             | "plugin_test"
-    );
+    ) || (cmd_type == "data_source" && extract_sub_command(&cmd_args).0 == "probe");
     let is_mutation = !ephemeral && is_mutating_command(cmd_type, &cmd_args);
     let _write_guard = if is_mutation && !skips_global_write_mutex {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
@@ -1914,15 +1914,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if !projected && args.bool_any(&["header_only"]) == Some(true) {
                 let meta = store.get_kv(&crate::web_api::session_meta_key(&sess.id)).storage_err()?.unwrap_or(Value::Null);
                 let include_sources = args.bool_any(&["include_source_overrides"]) == Some(true);
-                let mut overrides = serde_json::Map::new();
-                if include_sources {
-                    for source in suite.list_records::<Value>("data_source").storage_err()? {
-                        if !source["deleted_at_ms"].is_null() { continue; }
-                        let Some(key) = source["id"].as_str() else { continue };
-                        let value = store.get_kv(&format!("ds_override:{}:{key}", sess.id)).storage_err()?.unwrap_or_else(|| json!("inherit"));
-                        overrides.insert(key.to_owned(), json!(nola_modules::source_access::canonical_override(&value).unwrap_or("disabled")));
-                    }
-                }
+                let overrides = include_sources.then(|| SourceAccess::header_overrides(store, &sess.id)).transpose().storage_err()?;
                 let header_settings = context::settings_with_meta(store, &sess.id, &meta);
                 let last_user = store.last_user_message_at_ms(&sess.id).storage_err()?;
                 let shelf = ConversationShelf::read(&meta, last_user, sess.created_at_ms);
@@ -1933,7 +1925,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     "settings_json": header_settings,
                     "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                     "last_user_message_at_ms": last_user,
-                    "source_overrides": include_sources.then_some(overrides),
+                    "source_overrides": overrides,
                     "messages": []
                 }));
             }
@@ -3659,7 +3651,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let workspace = crate::turn_context::live_turn_workspace(store, &conv_id, &suite.workspace_root)?;
             let mcp_servers: Vec<_> = effective_mcp_servers(store, &workspace).storage_err()?
                 .into_iter().filter(|s| limits.allows_mcp(&s.id)).collect();
-            let data_sources = crate::web_api::conversation_data_source_catalog(suite, &limits).storage_err()?;
+            let data_sources = crate::web_api::conversation_data_source_catalog(store, Some(&conv_id)).storage_err()?;
             let bound = store.get_kv(&format!("conv_data_sources:{conv_id}")).ok().flatten().unwrap_or_else(|| json!([]));
             Ok(json!({
                 "conversation_id": conv_id, "mcp_servers": mcp_servers, "data_sources": data_sources, "bound_sources": bound, "claims": []

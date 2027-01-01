@@ -20,6 +20,8 @@ public typealias IOSRunResult = AppleRunResult<AgentCoreJSONValue>
 
 typealias IOSAssistantRunTerminalSeal = AppleAssistantRunTerminalSeal<AgentCoreJSONValue>
 
+typealias IOSAssistantRunTerminalRead = AppleAssistantRunTerminalRead<AgentCoreJSONValue, IOSCommittedRunContextUsage>
+
 typealias IOSAssistantRunTerminalManifestEntry = AppleAssistantRunTerminalManifestEntry
 
 typealias IOSAssistantRunTerminalManifestPage = AppleAssistantRunTerminalManifestPage<AgentCoreJSONValue>

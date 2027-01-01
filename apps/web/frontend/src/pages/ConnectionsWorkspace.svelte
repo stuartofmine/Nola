@@ -84,7 +84,9 @@
         {key: 'workerPairing', label: 'workerPairing', short: 'workerShort', icon: 'tasks'},
     ] as const;
     let pendingAccountNonce = $state('');
-    let pendingPortalOrigin = $state('');
+    let returnedAccountLink = $state.raw<{nonce: string; label: string}>();
+    let completingLink = false;
+    const accountPortalOrigin = 'https://account.nola.top';
 
     function formatTrafficBytes(bytes: number): string {
         const value = Math.max(0, Number(bytes) || 0);
@@ -194,10 +196,9 @@
     let customRelays = $state('');
     let custom = $state(false);
     let now = $state(Date.now());
-    const accountLinked = $derived(!!status?.account?.linked);
+    const accountLinked = $derived(status?.account?.linked === true && status.account.room_id === status.room_id);
     const accountLabel = $derived((status?.account?.account_label ?? '').trim());
-    const accountPortalOrigin = $derived(status?.account?.portal_origin || pendingPortalOrigin);
-    const accountPortalUrl = $derived(status?.account?.portal_url || '');
+    const accountPortalUrl = $derived(status?.account?.portal_origin === accountPortalOrigin ? accountPortalOrigin + '/' : '');
     const usingOfficialRelays = $derived(!custom && (status?.using_official_relays ?? true));
     const devices = $derived(status?.paired_devices ?? []);
     const usedNames = $derived(new Set([
@@ -345,55 +346,46 @@
         return () => clearTimeout(timer);
     });
 
-    async function completeAccountLink(nonce?: string, label?: string) {
-        if (!manageable || !page.active()) return;
+    async function completeAccountLink(nonce: string, label?: string) {
+        if (!manageable || !page.active() || completingLink || !/^[\w-]{43}$/.test(nonce)
+            || (pendingAccountNonce && nonce !== pendingAccountNonce)) return;
+        const room = status?.room_id;
+        completingLink = true;
         try {
-            const payload: Record<string, string> = {};
-            if (nonce) payload.nonce = nonce;
-            if (label) payload.account_label = label;
             const next = relaySnapshot(await api<RelayStatus>('/api/relay/account-link/complete', {
                 method: 'POST',
-                body: JSON.stringify(payload),
+                body: JSON.stringify({nonce, ...(label ? {account_label: label} : {})}),
                 cache: 'no-store',
             }));
-            if (alive) {
-                applyRelayStatus(next);
-                notice = 'settings.connections.share.accountLinked';
-                pendingAccountNonce = '';
-            }
+            if (!alive || (room && status?.room_id !== room)) return;
+            if (!next.account?.linked || next.account.room_id !== next.room_id || (room && next.room_id !== room)) throw new Error();
+            applyRelayStatus(next);
+            notice = 'settings.connections.share.accountLinked';
+            pendingAccountNonce = '';
         } catch {
-            if (alive) void poll?.refresh(true);
+            if (alive) {
+                failure = 'settings.relay.actionFailed';
+                void poll?.refresh(true);
+            }
+        } finally {
+            completingLink = false;
         }
     }
 
     function handleAccountCallback(event: Event) {
         const raw = (event as CustomEvent<string>).detail ?? '';
-        if (!raw.startsWith('nola-account://')) return;
-        if (raw.startsWith('nola-account://linked/')) {
-            const rest = raw.slice('nola-account://linked/'.length);
-            const [noncePart, queryPart = ''] = rest.split('?');
-            const nonce = noncePart.split('#')[0];
-            const label = new URLSearchParams(queryPart.split('#')[0]).get('label') ?? '';
-            if (!pendingAccountNonce || nonce === pendingAccountNonce) {
-                void completeAccountLink(nonce || pendingAccountNonce, label);
-            }
-        } else if (raw.startsWith('nola-account://cancel/')) {
-            pendingAccountNonce = '';
-        }
+        const match = /^nola-account:\/\/(linked|cancel)\/([\w-]{43})(?:\?([^#]*))?$/.exec(raw);
+        if (!match || (pendingAccountNonce && match[2] !== pendingAccountNonce)) return;
+        if (match[1] === 'cancel') pendingAccountNonce = '';
+        else void completeAccountLink(match[2], new URLSearchParams(match[3]).get('label') ?? '');
     }
 
     function handleAccountPostMessage(event: MessageEvent) {
-        if (!accountPortalOrigin || event.origin !== accountPortalOrigin) return;
+        if (event.origin !== accountPortalOrigin || !pendingAccountNonce) return;
         const data = event.data as {type?: string; ok?: boolean; nonce?: string; accountLabel?: string} | null;
-        if (!data || data.type !== 'nola:account-linked') return;
-        if (data.ok) {
-            const nonce = data.nonce || pendingAccountNonce;
-            if (!pendingAccountNonce || !data.nonce || data.nonce === pendingAccountNonce) {
-                void completeAccountLink(nonce, data.accountLabel ?? '');
-            }
-        } else {
-            pendingAccountNonce = '';
-        }
+        if (data?.type !== 'nola:account-linked' || data.nonce !== pendingAccountNonce) return;
+        if (data.ok === true) void completeAccountLink(data.nonce, data.accountLabel);
+        else if (data.ok === false) pendingAccountNonce = '';
     }
 
     $effect(() => {
@@ -408,12 +400,22 @@
             cleaned.searchParams.delete('account_nonce');
             cleaned.searchParams.delete('account_label');
             page.replace(cleaned);
-            void completeAccountLink(nonce || undefined, label || undefined);
+            if (/^[\w-]{43}$/.test(nonce)) returnedAccountLink = {nonce, label};
         }
         return () => {
             window.removeEventListener('nola:account-callback', handleAccountCallback);
             window.removeEventListener('message', handleAccountPostMessage);
         };
+    });
+
+    // A same-tab return starts a new document. Clean the URL immediately, but
+    // consume the receipt only after this host's session and first status load.
+    $effect(() => {
+        if (!returnedAccountLink || !page.active() || !manageable) return;
+        if (needsHostStatus && !status && !relayFailed) return;
+        const {nonce, label} = returnedAccountLink;
+        returnedAccountLink = undefined;
+        void completeAccountLink(nonce, label);
     });
 
     function linkAccount() {
@@ -432,10 +434,12 @@
                     {method: 'POST', body: JSON.stringify({mode, ...(returnUrl ? {return_url: returnUrl} : {})}), cache: 'no-store'},
                 );
                 if (!result.proof.startsWith(room + '.') || !alive || room !== status?.room_id) throw new Error();
-                pendingAccountNonce = result.nonce ?? (result.proof.split('.')[2] ?? '');
-                if (result.portal_origin) pendingPortalOrigin = result.portal_origin;
                 const target = result.authorize_url;
-                if (!target) throw new Error();
+                if (!target || result.portal_origin !== accountPortalOrigin) throw new Error();
+                const parsed = new URL(target);
+                if (parsed.origin !== accountPortalOrigin || parsed.pathname !== '/' || parsed.username || parsed.password
+                    || parsed.hash !== '#' + mode + '=' + result.proof || result.nonce !== result.proof.split('.')[2]) throw new Error();
+                pendingAccountNonce = result.nonce;
                 if (popup) {
                     popup.location.replace(target);
                     const watch = setInterval(() => {
@@ -597,8 +601,9 @@
         {@const usedBytes = traffic?.today_total_bytes ?? 0}
         {@const txBytes = traffic?.today_tx_bytes ?? 0}
         {@const rxBytes = traffic?.today_rx_bytes ?? 0}
-        {@const limitBytes = Math.max(1, traffic?.official_daily_limit_bytes ?? 100_000_000)}
-        {@const pct = Math.min(100, (traffic?.usage_ratio ?? (usedBytes / limitBytes)) * 100)}
+        {@const limitBytes = traffic?.official_daily_limit_bytes ?? 0}
+        {@const showsLimit = usingOfficialRelays && accountLinked && limitBytes > 0}
+        {@const pct = showsLimit ? Math.min(100, Math.max(0, (traffic?.usage_ratio ?? usedBytes / limitBytes) * 100)) : 0}
         {@const severity = traffic?.severity ?? 'normal'}
         {@const canLinkLocal = manageable && usingOfficialRelays
             && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
@@ -611,8 +616,8 @@
                         {t($locale, !usingOfficialRelays
                             ? 'settings.connections.share.account.customRelay'
                             : accountLinked
-                                ? 'settings.connections.share.account.loggedIn'
-                                : 'settings.connections.share.account.notLoggedIn')}
+                                ? 'settings.connections.share.account.hostBound'
+                                : 'settings.connections.share.account.hostUnbound')}
                     </strong>
                     {#if usingOfficialRelays && accountLinked && accountLabel}
                         <span class="account-email" dir="auto">· {accountLabel}</span>
@@ -634,34 +639,36 @@
                     {/if}
                 {/if}
             </div>
-            <div class="traffic-meter" data-testid="relay-traffic">
-                <div class="traffic-head">
-                    <span>{t($locale, 'settings.connections.share.traffic.title')}</span>
-                    <strong class="traffic-value">
-                        {usingOfficialRelays
-                            ? t($locale, 'settings.connections.share.traffic.usedOfLimit', {
-                                used: formatTrafficBytes(usedBytes),
-                                limit: formatTrafficBytes(limitBytes),
-                            })
-                            : t($locale, 'settings.connections.share.traffic.usedOnly', {
-                                used: formatTrafficBytes(usedBytes),
-                            })}
-                    </strong>
-                </div>
-                {#if usingOfficialRelays}
-                    <div class="traffic-bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
-                        <span class="traffic-bar-fill" class:warn={severity === 'warning'} class:danger={severity === 'critical'}
-                            style:width={usedBytes > 0 ? Math.max(2, pct) + '%' : '0%'}></span>
+            {#if traffic}
+                <div class="traffic-meter" data-testid="relay-traffic">
+                    <div class="traffic-head">
+                        <span>{t($locale, 'settings.connections.share.traffic.title')}</span>
+                        <strong class="traffic-value">
+                            {showsLimit
+                                ? t($locale, 'settings.connections.share.traffic.usedOfLimit', {
+                                    used: formatTrafficBytes(usedBytes),
+                                    limit: formatTrafficBytes(limitBytes),
+                                })
+                                : t($locale, 'settings.connections.share.traffic.usedOnly', {
+                                    used: formatTrafficBytes(usedBytes),
+                                })}
+                        </strong>
                     </div>
-                {/if}
-                <div class="traffic-meta">
-                    <span>{t($locale, 'settings.connections.share.traffic.breakdown', {
-                        tx: formatTrafficBytes(txBytes),
-                        rx: formatTrafficBytes(rxBytes),
-                    })}</span>
-                    <span>{t($locale, 'settings.connections.share.traffic.note')}</span>
+                    {#if showsLimit}
+                        <div class="traffic-bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+                            <span class="traffic-bar-fill" class:warn={severity === 'warning'} class:danger={severity === 'critical'}
+                                style:width={usedBytes > 0 ? Math.max(2, pct) + '%' : '0%'}></span>
+                        </div>
+                    {/if}
+                    <div class="traffic-meta">
+                        <span>{t($locale, 'settings.connections.share.traffic.breakdown', {
+                            tx: formatTrafficBytes(txBytes),
+                            rx: formatTrafficBytes(rxBytes),
+                        })}</span>
+                        <span>{t($locale, 'settings.connections.share.traffic.note')}</span>
+                    </div>
                 </div>
-            </div>
+            {/if}
         </div>
     {/if}
 {/snippet}

@@ -197,6 +197,30 @@ nonisolated struct AppleAssistantRunTerminalSeal<JSON: JournalJSONValue>: Codabl
     let entry_count, heads_count, child_receipt_count, manifest_digest, seal_digest: String
 }
 
+/// Transport-only additions never participate in a seal's digest or get
+/// written back to the journal. Older peers return the bare seal.
+nonisolated struct AppleAssistantRunTerminalRead<JSON: JournalJSONValue, Usage: Decodable & Sendable>: Decodable, Sendable {
+    struct Page: Decodable, Sendable {
+        let manifest: AppleAssistantRunTerminalManifestPage<JSON>
+        let context_usage: Usage?
+    }
+    let seal: AppleAssistantRunTerminalSeal<JSON>
+    let page: Page?
+
+    private enum CodingKeys: String, CodingKey { case terminal_page }
+
+    init(from decoder: Decoder) throws {
+        seal = try AppleAssistantRunTerminalSeal(from: decoder)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        page = try container.decodeIfPresent(Page.self, forKey: .terminal_page)
+        if let page {
+            guard page.manifest.seal == seal, page.manifest.after_entry == "0" else {
+                throw AppleAssistantJournalCatchUpError.invalidPage
+            }
+        }
+    }
+}
+
 nonisolated enum AppleAssistantRunTerminalManifestEntry: Codable, Sendable {
     case assistant(through: AppleAssistantJournalCursor, ordinal: Int64, createdAtMs: Int64, state: String, completedAtMs: Int64)
     case childReceipt(taskID: String, receiptID: String, parentTurnID: String, childSessionID: String?, childRunID: String?,
@@ -242,6 +266,7 @@ nonisolated struct AppleAssistantRunTerminalReception<JSON: JournalJSONValue>: D
 nonisolated struct AppleAssistantJournalRecord<JSON: JournalJSONValue>: Codable, Sendable {
     struct Header: Codable, Sendable { let protocol_version: UInt16; let identity: AppleAssistantJournalIdentity; let sequence, previous_record_digest, operation_id, source_commit_revision, operation_batch_digest, record_digest: String }
     let header: Header; let batch: JSON
+    var inline_chunks: [AppleAssistantJournalChunk]? = nil
     var cursor: AppleAssistantJournalCursor { .init(identity: header.identity, sequence: header.sequence, record_digest: header.record_digest) }
 }
 nonisolated struct AppleAssistantJournalContentReference: Codable, Hashable, Sendable { let field, content_generation, utf8_bytes, chunk_count, content_root: String }
@@ -282,7 +307,12 @@ nonisolated enum AppleLiveJournalCatchUp {
 }
 
 nonisolated enum AppleAssistantJournalPage<JSON: JournalJSONValue>: Decodable, Sendable {
-    struct Records: Decodable, Sendable { let after, through, next: AppleAssistantJournalCursor; let records: [AppleAssistantJournalRecord<JSON>]; let complete: Bool }
+    struct Records: Decodable, Sendable {
+        let after, through, next: AppleAssistantJournalCursor
+        let supersedes: AppleAssistantJournalCursor?
+        let records: [AppleAssistantJournalRecord<JSON>]
+        let complete: Bool
+    }
     case records(Records), snapshotRequired
     private enum CodingKeys: String, CodingKey { case status }
 
@@ -295,10 +325,18 @@ nonisolated enum AppleAssistantJournalPage<JSON: JournalJSONValue>: Decodable, S
         }
     }
 
-    func validatedRecords(after: AppleAssistantJournalCursor, through: AppleAssistantJournalCursor) throws -> [AppleAssistantJournalRecord<JSON>] {
+    func validatedRecords(after: AppleAssistantJournalCursor, through requested: AppleAssistantJournalCursor,
+                          live: Bool = false) throws -> [AppleAssistantJournalRecord<JSON>] {
         guard case .records(let page) = self else { throw AppleAssistantJournalCatchUpError.snapshotRequired }
-        guard page.after == after, page.through == through, after.identity == through.identity, page.records.count <= 32,
-              let limit = UInt64(through.sequence), var previous = UInt64(after.sequence) else { throw AppleAssistantJournalCatchUpError.invalidPage }
+        let through = page.through
+        guard page.after == after, through.identity == requested.identity, after.identity == through.identity,
+              page.records.count <= 32, let limit = UInt64(through.sequence),
+              var previous = UInt64(after.sequence) else { throw AppleAssistantJournalCatchUpError.invalidPage }
+        if through != requested || page.supersedes != nil {
+            guard live, page.supersedes == requested, let old = UInt64(requested.sequence),
+                  previous < old, old < limit, page.complete, page.next == through,
+                  page.records.last?.cursor == through else { throw AppleAssistantJournalCatchUpError.invalidPage }
+        }
         for record in page.records {
             guard record.header.identity == through.identity, let seq = UInt64(record.header.sequence), seq > previous, seq <= limit else { throw AppleAssistantJournalCatchUpError.invalidPage }
             previous = seq
@@ -314,14 +352,14 @@ nonisolated enum AppleAssistantJournalPage<JSON: JournalJSONValue>: Decodable, S
 
 nonisolated enum AppleAssistantJournalReadRequest<JSON: JournalJSONValue>: Encodable, Sendable {
     case admissionHead(conversationID: String, runID: String), contextUsage(AppleAssistantJournalIdentity)
-    case admissions(after: AppleRunMessageAdmissionCursor, through: AppleRunMessageAdmissionCursor), terminalSeal(conversationID: String, runID: String)
+    case admissions(after: AppleRunMessageAdmissionCursor, through: AppleRunMessageAdmissionCursor), terminalSeal(conversationID: String, runID: String, includePage: Bool = false)
     case terminalManifest(AppleAssistantRunTerminalSeal<JSON>, afterEntry: String), heads(conversationID: String, runID: String, afterMessageID: String?)
-    case records(after: AppleAssistantJournalCursor, through: AppleAssistantJournalCursor), open(AppleAssistantJournalCursor)
+    case records(after: AppleAssistantJournalCursor, through: AppleAssistantJournalCursor, live: Bool = false), open(AppleAssistantJournalCursor)
     case chunk(AppleAssistantJournalSnapshot, AppleAssistantJournalContentNeed), parts(AppleAssistantJournalSnapshot, after: String?)
     case range(AppleAssistantJournalSnapshot, partID: String, content: AppleAssistantJournalContentReference, offset: String), release(AppleAssistantJournalSnapshot)
 
     private enum CodingKeys: String, CodingKey {
-        case operation, at, snapshot, part_id, content, chunk_index, after, through, max_records, max_encoded_bytes
+        case operation, at, snapshot, part_id, content, chunk_index, after, through, max_records, max_encoded_bytes, include_inline_chunks, include_terminal_page, live
         case conversation_id, run_id, after_message_id, limit, seal, after_entry, identity, after_part_id, offset_bytes, limit_bytes
     }
 
@@ -331,10 +369,21 @@ nonisolated enum AppleAssistantJournalReadRequest<JSON: JournalJSONValue>: Encod
         case .contextUsage(let i): try v.encode("context_usage", forKey: .operation); try v.encode(i, forKey: .identity)
         case .admissionHead(let c, let r): try v.encode("admission_head", forKey: .operation); try v.encode(c, forKey: .conversation_id); try v.encode(r, forKey: .run_id)
         case .admissions(let a, let t): try v.encode("admissions", forKey: .operation); try v.encode(a, forKey: .after); try v.encode(t, forKey: .through); try v.encode(64, forKey: .max_records); try v.encode(256 * 1024, forKey: .max_encoded_bytes)
-        case .terminalSeal(let c, let r): try v.encode("terminal_seal", forKey: .operation); try v.encode(c, forKey: .conversation_id); try v.encode(r, forKey: .run_id)
+        case .terminalSeal(let c, let r, let includePage):
+            try v.encode("terminal_seal", forKey: .operation)
+            try v.encode(c, forKey: .conversation_id)
+            try v.encode(r, forKey: .run_id)
+            if includePage { try v.encode(true, forKey: .include_terminal_page) }
         case .terminalManifest(let s, let a): try v.encode("terminal_manifest", forKey: .operation); try v.encode(s, forKey: .seal); try v.encode(a, forKey: .after_entry); try v.encode(64, forKey: .max_records); try v.encode(128 * 1024, forKey: .max_encoded_bytes)
         case .heads(let c, let r, let a): try v.encode("heads", forKey: .operation); try v.encode(c, forKey: .conversation_id); try v.encode(r, forKey: .run_id); try v.encodeIfPresent(a, forKey: .after_message_id); try v.encode(64, forKey: .limit)
-        case .records(let a, let t): try v.encode("read", forKey: .operation); try v.encode(a, forKey: .after); try v.encode(t, forKey: .through); try v.encode(32, forKey: .max_records); try v.encode(256 * 1024, forKey: .max_encoded_bytes)
+        case .records(let a, let t, let live):
+            try v.encode("read", forKey: .operation)
+            if live { try v.encode(true, forKey: .live) }
+            try v.encode(a, forKey: .after)
+            try v.encode(t, forKey: .through)
+            try v.encode(32, forKey: .max_records)
+            try v.encode(256 * 1024, forKey: .max_encoded_bytes)
+            try v.encode(true, forKey: .include_inline_chunks)
         case .open(let c): try v.encode("open_snapshot", forKey: .operation); try v.encode(c, forKey: .at)
         case .parts(let s, let a): try v.encode("parts", forKey: .operation); try v.encode(s, forKey: .snapshot); try v.encodeIfPresent(a, forKey: .after_part_id); try v.encode(64, forKey: .max_records); try v.encode(262144, forKey: .max_encoded_bytes)
         case .range(let s, let p, let c, let o): try v.encode("range", forKey: .operation); try v.encode(s, forKey: .snapshot); try v.encode(p, forKey: .part_id); try v.encode(c, forKey: .content); try v.encode(o, forKey: .offset_bytes); try v.encode(32768, forKey: .limit_bytes)

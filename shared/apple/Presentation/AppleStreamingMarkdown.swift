@@ -278,7 +278,7 @@ struct AppleReplyWaitingDots: View {
     }
 }
 
-struct AppleStreamingMarkdownBuffer: Equatable {
+nonisolated struct AppleStreamingMarkdownBuffer: Equatable, Sendable {
     private(set) var source = ""
     private(set) var visible = ""
     private var streamingBlocks: [AppleStreamingMarkdownRenderBlock] = []
@@ -326,7 +326,7 @@ nonisolated struct AppleStreamingMarkdownRenderBlock: Identifiable, Equatable, S
     var id: String { "stream-markdown-\(ordinal)" }
 }
 
-enum AppleStreamingMarkdownPartitioner {
+nonisolated enum AppleStreamingMarkdownPartitioner {
     private enum TopLevelListMarker {
         case unordered
         case ordered(Int)
@@ -436,7 +436,7 @@ private nonisolated func coreMarkdown(_ source: String, live: Bool) -> String {
     return String(cString: result)
 }
 
-enum AppleStreamingMarkdownTailNormalizer {
+nonisolated enum AppleStreamingMarkdownTailNormalizer {
     static func stabilize(_ source: String) -> String { coreMarkdown(source, live: true) }
 }
 
@@ -453,12 +453,13 @@ extension AttributedString {
     }
 }
 
-struct AppleMarkdownRenderSnapshot: Equatable { let content: String; let isStreaming: Bool }
+nonisolated struct AppleMarkdownRenderSnapshot: Equatable, Sendable { let content: String; let isStreaming: Bool }
 
-@MainActor
-final class AppleMarkdownPresentationScheduler: ObservableObject {
-    @Published private(set) var snapshot: AppleMarkdownRenderSnapshot
-    @Published private(set) var needsFrameTick = false
+/// UI-independent pacing and partitioning. It can run on the render worker
+/// without calling SwiftUI, UIKit or AppKit.
+nonisolated struct AppleMarkdownStream: Sendable {
+    private(set) var snapshot: AppleMarkdownRenderSnapshot
+    private(set) var needsFrameTick = false
     private(set) var buffer = AppleStreamingMarkdownBuffer()
     private(set) var initialBlockCount = 0
     private(set) var hasStreamed = false
@@ -482,32 +483,29 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         hasStreamed = snapshot.isStreaming
     }
 
-    private func commitVisible(_ visibleContent: String, isStreaming: Bool) {
+    private mutating func commitVisible(_ visibleContent: String, isStreaming: Bool) {
         let next = AppleMarkdownRenderSnapshot(content: visibleContent, isStreaming: isStreaming)
         let pendingTick = hasWaitingText
         guard next != snapshot || pendingTick != needsFrameTick else { return }
-        var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            if next.isStreaming {
-                self.buffer.receive(next.content, isStreaming: true)
-            } else if self.hasStreamed {
-                // Seal the existing streaming partitions in place so settling never
-                // tears down the document tree or shifts vertical spacing.
-                self.buffer.finish(with: next.content)
-            } else {
-                self.buffer = AppleStreamingMarkdownBuffer()
-            }
-            self.hasStreamed = self.hasStreamed || next.isStreaming
-            self.snapshot = next
-            self.needsFrameTick = pendingTick
+        if next.isStreaming {
+            self.buffer.receive(next.content, isStreaming: true)
+        } else if self.hasStreamed {
+            // Seal the existing streaming partitions in place so settling never
+            // tears down the document tree or shifts vertical spacing.
+            self.buffer.finish(with: next.content)
+        } else {
+            self.buffer = AppleStreamingMarkdownBuffer()
         }
+        self.hasStreamed = self.hasStreamed || next.isStreaming
+        self.snapshot = next
+        self.needsFrameTick = pendingTick
     }
 
     /// Compares bytes: an accent or a skin tone that arrives later joins the last character on the screen.
     private func continues(_ content: String) -> Bool { content.utf8.starts(with: displayedText.utf8) }
 
     /// Shows the next part of the waiting text. Returns false if it is too early for any.
-    private func reveal(elapsed: TimeInterval, at now: Date) -> Bool {
+    private mutating func reveal(elapsed: TimeInterval, at now: Date) -> Bool {
         let content = authoritativeContent
         let start = content.utf8.index(content.startIndex, offsetBy: displayedText.utf8.count)
         var waiting = String(content[start...])
@@ -521,7 +519,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         return true
     }
 
-    func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
+    mutating func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
         if !next.isStreaming {
             let goesOn = snapshot.isStreaming && !displayedText.isEmpty && continues(next.content)
             authoritativeContent = next.content
@@ -554,14 +552,14 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         commitVisible(displayedText, isStreaming: true)
     }
 
-    private func settle() {
+    private mutating func settle() {
         displayedText = authoritativeContent
         paceCarry = 0
         lastTickDate = nil
         commitVisible(displayedText, isStreaming: false)
     }
 
-    func tick(at now: Date) {
+    mutating func tick(at now: Date) {
         // A last frame can arrive after the view went away.
         guard needsFrameTick else { return }
         guard hasWaitingText else {
@@ -577,13 +575,43 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         if authoritativeStreaming || hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
     }
 
-    func cancel() {
+    mutating func cancel() {
         if !authoritativeStreaming { return settle() }
         authoritativeStreaming = false
         paceCarry = 0
         lastTickDate = nil
         if needsFrameTick { needsFrameTick = false }
     }
+}
+
+/// AppKit drives the same stream from its existing display clock.
+@MainActor
+final class AppleMarkdownPresentationScheduler: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    private var stream: AppleMarkdownStream
+    var snapshot: AppleMarkdownRenderSnapshot { stream.snapshot }
+    var needsFrameTick: Bool { stream.needsFrameTick }
+    var buffer: AppleStreamingMarkdownBuffer { stream.buffer }
+    var initialBlockCount: Int { stream.initialBlockCount }
+    var hasStreamed: Bool { stream.hasStreamed }
+
+    init(_ snapshot: AppleMarkdownRenderSnapshot) { stream = AppleMarkdownStream(snapshot) }
+
+    private func update(_ change: (inout AppleMarkdownStream) -> Void) {
+        let prior = snapshot
+        let ticking = needsFrameTick
+        change(&stream)
+        guard prior != snapshot || ticking != needsFrameTick else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { objectWillChange.send() }
+    }
+
+    func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
+        update { $0.submit(next, at: now) }
+    }
+    func tick(at now: Date) { update { $0.tick(at: now) } }
+    func cancel() { update { $0.cancel() } }
 }
 
 nonisolated enum AppleStreamingRevealTiming {
@@ -804,7 +832,7 @@ struct AppleStreamingInlineText: View {
     }
 }
 
-enum AppleStreamingRevealMode { case inactive, appendOnly, newBlock, settling }
+nonisolated enum AppleStreamingRevealMode: Sendable { case inactive, appendOnly, newBlock, settling }
 
 private struct AppleStreamingRevealActiveKey: EnvironmentKey { static let defaultValue = AppleStreamingRevealMode.inactive }
 extension EnvironmentValues {
@@ -859,6 +887,34 @@ nonisolated enum AppleMarkdownDisplayNormalizer {
 
 nonisolated enum AppleMarkdownMath {
     enum Segment: Equatable { case text(String); case math(source: String, display: Bool, original: String) }
+
+    struct Equation: Sendable {
+        let placeholder: String
+        let latex: String
+        let display: Bool
+        let original: String
+    }
+
+    /// Parse the whole paragraph once, preserving surrounding emphasis and
+    /// links even when a formula occurs in the middle of a Markdown span.
+    static func template(_ source: String) -> (markdown: String, equations: [Equation]) {
+        guard source.contains("$") || source.contains("\\(") || source.contains("\\[") else { return (source, []) }
+        var markdown = ""
+        var equations: [Equation] = []
+        var marker = "\u{E000}math"
+        while source.contains(marker) { marker += "_" }
+        for segment in segments(source) {
+            switch segment {
+            case .text(let text): markdown += text
+            case .math(let latex, let display, let original):
+                let placeholder = "\(marker)\(equations.count)\u{E001}"
+                markdown += placeholder
+                equations.append(.init(placeholder: placeholder, latex: latex, display: display, original: original))
+            }
+        }
+        return (markdown, equations)
+    }
+
     static func segments(_ source: String) -> [Segment] {
         var result: [Segment] = [], plain = "", index = source.startIndex, codeFence = 0
         let delimiters = [("$$", "$$", true), ("\\[", "\\]", true), ("\\(", "\\)", false), ("$", "$", false)]

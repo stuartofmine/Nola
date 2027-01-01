@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! RFC-002 Distributed Relay & Hybrid Transport Core Module.
 //! Single Source of Truth in Rust Core for relay identity, role-bound pairing tickets,
-//! multi-homed desktop relay bridging, and ordered client/worker relay failover.
+//! multi-homed desktop relay bridging, mobile path selection and worker failover.
 
 mod blocks;
 pub mod crypto;
@@ -12,7 +12,7 @@ pub mod qr;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use nola_store::{db::StoreSnapshot, Store, StoreError, StoreTx, Vault};
 use nola_types::{new_id, now_ms};
@@ -37,6 +37,11 @@ const KV_RELAY_PENDING_LINKS: &str = "relay:pending_links:v1";
 const KV_RELAY_TRAFFIC_DAILY: &str = "relay:traffic_daily:v1";
 const VAULT_RELAY_IDENTITY: &str = "relay:desktop_identity:v1";
 const KV_RELAY_IDENTITY_FALLBACK: &str = "relay:desktop_identity_fallback:v1";
+
+// Classify both paired client URL forms without rewriting the signed request.
+fn api_route(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/mobile/").or_else(|| path.strip_prefix("/api/"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelayAccountBinding {
@@ -668,11 +673,15 @@ pub(crate) fn account_link_proof(
         Some("tab") => "tab",
         _ => "mac",
     };
+    // Two launches into the same browser tab must each load the portal.
+    // Changing only the fragment skips document startup and reuses the previous
+    // enrollment. The navigation id is unrelated to the proof or its nonce.
+    let open_id = new_id();
     let ret_query = sanitize_account_return_url(return_url)
-        .map(|u| format!("?ret={}", percent_encode_query_component(&u)))
+        .map(|u| format!("&ret={}", percent_encode_query_component(&u)))
         .unwrap_or_default();
     let authorize_url = format!(
-        "{DEFAULT_RELAY_ACCOUNT_PORTAL_URL}{ret_query}#{link_mode}={}",
+        "{DEFAULT_RELAY_ACCOUNT_PORTAL_URL}?open={open_id}{ret_query}#{link_mode}={}",
         percent_encode_query_component(&proof)
     );
     Ok(json!({
@@ -1103,6 +1112,23 @@ pub(crate) fn client_tunnel_info(store: &Store, id: &str) -> Option<Value> {
         .map(|client| client.tunnel.info_json(id))
 }
 
+// Directory, settings and live reads may all wake a cold tunnel. Serialize
+// only starts for this profile and peer; never hold the registry over I/O.
+// A waiter still checks the *whole* invitation before reusing a tunnel.
+fn client_start_gate(owner: &Option<PathBuf>, pairing: &ParsedRelayPairing) -> Arc<Mutex<()>> {
+    type Gates = BTreeMap<(Option<PathBuf>, String, String), Weak<Mutex<()>>>;
+    static STARTS: OnceLock<Mutex<Gates>> = OnceLock::new();
+    let mut gates = STARTS.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+    gates.retain(|_, gate| gate.strong_count() != 0);
+    let key = (owner.clone(), pairing.room_id.clone(), pairing.device_id.clone());
+    if let Some(current) = gates.get(&key).and_then(Weak::upgrade) {
+        return current;
+    }
+    let gate = Arc::new(Mutex::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
 pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value, (&'static str, String)> {
     let pairing_url = args
         .get("pairing_url")
@@ -1117,6 +1143,8 @@ pub(crate) fn start_client(store: Option<&Store>, args: &Value) -> Result<Value,
     let bind_port = u16::try_from(args.get("port").and_then(Value::as_u64).unwrap_or(0))
         .map_err(|_| ("invalid_params", "invalid relay client port".to_string()))?;
     let owner = store.map(crate::config::resolve_vault_path_for_store);
+    let gate = (bind_port == 0).then(|| client_start_gate(&owner, &parsed));
+    let _starting = gate.as_ref().map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
     if bind_port == 0 {
         let mut map = client_tunnels().lock().unwrap_or_else(|e| e.into_inner());
         if let Some((id, client)) = map.iter().find(|(_, client)| {

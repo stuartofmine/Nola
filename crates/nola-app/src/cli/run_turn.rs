@@ -45,6 +45,7 @@ pub(super) struct HostRunOverrides {
     pub(super) selected_experts: Vec<Value>,
     pub(super) expert_mentions: Vec<Value>,
     pub(super) context_components: Vec<Value>,
+    pub(super) device_tools: Vec<Value>,
     pub(super) attachments: Vec<Value>,
     pub(super) automation_execution_lease: Option<Value>,
 }
@@ -208,6 +209,7 @@ pub(super) fn handle_run_subcommand(
             stream_reasoning: mc.and_then(|c| c.bool_any(&["stream_reasoning", "streamReasoning"])),
             selected_experts: req.arr_any(&["selected_experts", "selectedExperts"]).cloned().unwrap_or_default(),
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
+            device_tools: req.arr_any(&["device_tools"]).cloned().unwrap_or_default(),
             context_components: req.arr_any(&["context_components", "contextComponents"]).cloned().unwrap_or_default(),
             attachments: req.arr_any(&["attachments"]).cloned().unwrap_or_default(),
             locale: req.str_non_empty(&["locale"]).map(ToOwned::to_owned),
@@ -489,6 +491,9 @@ pub(super) fn execute_agent_turn(
         ToolRegistry::default()
     } else {
         let mut r = suite.tool_registry();
+        if !opts.host_request_stdin {
+            crate::macos_productivity::register_macos_productivity_tools(&mut r, store, true);
+        }
         if opts.no_skills { for name in ["skill_load", "skill_skip", "github_skill"] { r.unregister(name); } }
         crate::orchestrator::tools::register_orchestration_tools(&mut r, store.clone());
         r
@@ -516,6 +521,24 @@ pub(super) fn execute_agent_turn(
     let planning = Arc::new(PlanningState::default());
     let stdout_lock = Arc::new(Mutex::new(()));
 
+    let _device_channel = if opts.host_request_stdin && !opts.no_tools && !is_external_backend_override {
+        overrides.as_ref().filter(|ov| !ov.device_tools.is_empty()).map(|ov| {
+            let stdout = Arc::clone(&stdout_lock);
+            let devices = Arc::new(crate::device_bridge::Channel {
+                owner: effective_session_id.clone(), run: ov.submission_id.clone(),
+                pending: crate::shared_conversation_runtime().interactions(), cancel: Arc::clone(&cancel),
+                timeout: Duration::from_secs(120), peer: None,
+                send: Box::new(move |frame| {
+                    let _guard = stdout.lock().unwrap();
+                    emit_compact_json_line(&frame);
+                    true
+                }),
+            });
+            let tools = ov.device_tools.iter().filter_map(|raw| crate::device_bridge::Declaration::local(store, raw)).collect();
+            devices.register(store, &mut registry, tools, true);
+            devices
+        })
+    } else { None };
     let approval_cb: Option<ApprovalCallback> = if opts.host_request_stdin {
         let host_runtime = crate::shared_conversation_runtime();
         let host_interactions = host_runtime.interactions();
@@ -591,14 +614,14 @@ pub(super) fn execute_agent_turn(
         register_planning_tools(store.clone(), &planning, &mut registry);
         let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, &effective_session_id);
         crate::execution_backends::ensure_external_expert_runner_registered();
-        let mut sb = SubagentManager::new(store.clone(), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery);
+        let mut sb = SubagentManager::new(store.clone(), Arc::clone(&caller));
         if let Some(ref rec) = atif_recorder { sb = sb.with_atif_recorder(Arc::clone(rec)); }
         let subagents = Arc::new(sb);
         let _ = subagents.reconcile_orphaned_tasks();
         subagents.configure_parent(route.clone(), policy.clone());
         subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
         subagents.set_approval_callback(approval_cb.clone());
-        subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, discovered_mcp_tools, active_toolsets.clone())));
+        subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, &registry, discovered_mcp_tools, active_toolsets.clone())));
         register_subagent_tools(&subagents, &mut registry);
         crate::register_media_generation_tools(&mut registry, Arc::new(store.clone()), db_path.parent().map(Path::to_path_buf));
         nola_engine::register_cluster_tools(subagents.cluster_bus(), subagents.cluster_blackboard(), "", effective_session_id.clone(), &mut registry);
@@ -611,7 +634,6 @@ pub(super) fn execute_agent_turn(
     ctx.permission_profile = profile;
     ctx.sandbox_mode = SandboxMode::from_env();
 
-    let cloud = caller.discloses_externally(&route);
     nola_modules::custom_tools::apply_active_toolsets(store, &mut registry, &active_toolsets);
     let execution = if let Some(ov) = overrides.as_ref().filter(|o| o.goal_control.is_some() || o.goal_wake_id.is_some()) {
         if !opts.host_request_stdin || ov.session_id.is_none() || is_external_backend_override
@@ -657,7 +679,6 @@ pub(super) fn execute_agent_turn(
     if let Some(block) = crate::web_api::conversation_knowledge_block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
-    frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(store, &effective_session_id, cloud));
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {
         frozen_blocks.push(block);
     }

@@ -277,9 +277,8 @@ final class MacManagedNolaServer {
     private var process: Process?
     private var stdinPipe: Pipe?
     @ObservationIgnored private var stdoutReadHandle: FileHandle?
-    @ObservationIgnored private var stderrReadHandle: FileHandle?
-    @ObservationIgnored private var stdoutTask: Task<Void, Never>?
-    @ObservationIgnored private var stderrTask: Task<Void, Never>?
+    @ObservationIgnored private var stderrReader: PipeLines?
+    @ObservationIgnored private var stdoutReader: PipeLines?
     @ObservationIgnored private var pendingStop: Task<Void, Never>?
     private var launchRevision = 0
     let environment: MacAppEnvironment
@@ -342,28 +341,20 @@ final class MacManagedNolaServer {
             try? output.fileHandleForWriting.close(); try? errors.fileHandleForWriting.close(); try? input.fileHandleForReading.close()
             MacOwnedChildProcessRegistry.shared.register(process)
             self.process = process; self.stdinPipe = input
-            self.stdoutReadHandle = output.fileHandleForReading; self.stderrReadHandle = errors.fileHandleForReading
+            self.stdoutReadHandle = output.fileHandleForReading
             let startupStderr = StartupStderrBuffer()
-            stderrTask = Task.detached {
-                do {
-                    for try await line in errors.fileHandleForReading.bytes.lines {
-                        guard !Task.isCancelled else { return }
-                        // Only the fixed probe fields may leave the detailed log.
-                        // Never promote arbitrary stderr, peer IDs or invitation URLs.
-                        if line.utf8.count <= 100, line.hasPrefix("nola-relay "),
-                           line.range(of: #"^nola-relay (hello|access|models) node=[0-9]{1,3} result=(queued|failed|[1-5][0-9]{2}) elapsed_ms=[0-9]{1,10}$"#, options: .regularExpression) != nil {
-                            Logger.shared.log(.info, "MacNolaServer", line)
-                            continue
-                        }
-                        startupStderr.append(line)
-                        // Raw subprocess output requires explicit detailed logging.
-                        if Logger.shared.shouldRecord(.debug) {
-                            Logger.shared.log(.debug, "MacNolaServer", line)
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    Logger.shared.log(.debug, "MacNolaServer", "Server stderr stream closed: \(error.localizedDescription)")
+            stderrReader = try PipeLines(errors.fileHandleForReading) { line in
+                // Only the fixed probe fields may leave the detailed log.
+                // Never promote arbitrary stderr, peer IDs or invitation URLs.
+                if line.utf8.count <= 100, line.hasPrefix("nola-relay "),
+                   line.range(of: #"^nola-relay (hello|probe|access|models|directory|pins|configuration|history|ownership|snapshot) node=[0-9]{1,3} result=(queued|failed|[1-5][0-9]{2}) elapsed_ms=[0-9]{1,10}$"#, options: .regularExpression) != nil {
+                    Logger.shared.log(.info, "MacNolaServer", line)
+                    return
+                }
+                startupStderr.append(line)
+                // Raw subprocess output requires explicit detailed logging.
+                if Logger.shared.shouldRecord(.debug) {
+                    Logger.shared.log(.debug, "MacNolaServer", line)
                 }
             }
             let deadline = Task {
@@ -392,20 +383,12 @@ final class MacManagedNolaServer {
                   handshake.clientAPI.path.hasPrefix("/api/mobile"), !handshake.hostID.isEmpty, !handshake.accessToken.isEmpty else {
                 throw MacManagedNolaServerError.invalidHandshake
             }
-            stdoutTask = Task.detached {
-                do {
-                    for try await line in output.fileHandleForReading.bytes.lines {
-                        guard !Task.isCancelled else { return }
-                        // Raw subprocess output requires explicit detailed logging.
-                        if Logger.shared.shouldRecord(.debug) {
-                            Logger.shared.log(.debug, "MacNolaServer", line)
-                        }
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    Logger.shared.log(.debug, "MacNolaServer", "Server stdout stream closed: \(error.localizedDescription)")
+            stdoutReader = try PipeLines(output.fileHandleForReading) { line in
+                if Logger.shared.shouldRecord(.debug) {
+                    Logger.shared.log(.debug, "MacNolaServer", line)
                 }
             }
+            stdoutReadHandle = nil // The reader owns it after the startup handshake.
             let advertisedOrigin: URL
             if handshake.origin.host == "0.0.0.0" || handshake.origin.host == "::" {
                 guard let resolved = MacHostAdvertisedAddress.origin(
@@ -451,11 +434,57 @@ final class MacManagedNolaServer {
         Logger.shared.log(.info, "MacNolaServer", "Server stopped")
     }
 
+    // Two FileHandle.AsyncBytes sequences can starve each other on idle pipes.
+    // Each pipe owns a reader and partial line. Drop oversized lines in full.
+    nonisolated private final class PipeLines: @unchecked Sendable {
+        private var bytes = [UInt8]()
+        private var oversized = false
+        private let source: DispatchSourceRead
+
+        init(_ handle: FileHandle, emit: @escaping @Sendable (String) -> Void) throws {
+            let fd = handle.fileDescriptor
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            source = DispatchSource.makeReadSource(fileDescriptor: fd,
+                queue: DispatchQueue(label: "Nola.managed-host.pipe", qos: .utility))
+            source.setEventHandler { [weak self] in self?.drain(fd, emit: emit) }
+            // Close only after the last in-flight read, including on stop/restart.
+            source.setCancelHandler { try? handle.close() }
+            source.resume()
+        }
+
+        deinit { source.cancel() }
+        func cancel() { source.cancel() }
+
+        private func drain(_ fd: Int32, emit: @Sendable (String) -> Void) {
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { return }
+            guard count > 0 else { source.cancel(); return }
+            for byte in buffer.prefix(count) {
+                if byte == 10 {
+                    if !oversized {
+                        if bytes.last == 13 { bytes.removeLast() }
+                        if let line = String(bytes: bytes, encoding: .utf8) { emit(line) }
+                    }
+                    bytes.removeAll(keepingCapacity: true)
+                    oversized = false
+                } else if bytes.count < 16384 {
+                    bytes.append(byte)
+                } else {
+                    oversized = true
+                }
+            }
+        }
+    }
+
     private func closeIO() {
         try? stdinPipe?.fileHandleForWriting.close(); stdinPipe = nil
+        stdoutReader?.cancel(); stdoutReader = nil
+        stderrReader?.cancel(); stderrReader = nil
         try? stdoutReadHandle?.close(); stdoutReadHandle = nil
-        try? stderrReadHandle?.close(); stderrReadHandle = nil
-        stdoutTask?.cancel(); stdoutTask = nil; stderrTask?.cancel(); stderrTask = nil
     }
 
     private func stopProcess() {

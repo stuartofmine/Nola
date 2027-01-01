@@ -245,29 +245,18 @@ enum MacInlineMarkdownCache {
         let key = cacheKey(mode: mode, scaleBucket: Int((fontScale * 100).rounded()), source: source, bytes: bytes)
         if let key, let cached = contentEntries.object(forKey: key), cached.source == source { return cached.value }
 
-        let segments = MacMarkdownMath.segments(source)
-        var template = ""
-        var replacements: [(String, Text)] = []
-        var marker = "\u{E000}math"
-        while source.contains(marker) { marker += "_" }
-        for segment in segments {
-            switch segment {
-            case .text(let text): template += text
-            case .math(let latex, let display, let original):
-                let placeholder = "\(marker)\(replacements.count)\u{E001}"
-                template += placeholder
-                if let rendered = renderMath(latex: latex, display: display, fontScale: fontScale) {
-                    replacements.append((placeholder, Text(Image(nsImage: rendered.image).renderingMode(.template)).baselineOffset(rendered.baselineOffset)))
-                } else {
-                    replacements.append((placeholder, Text(original).font(.system(size: 13.5 * fontScale, design: .monospaced))))
-                }
-            }
-        }
+        let (template, equations) = MacMarkdownMath.template(source)
         let attributed = parse(template, mode: mode, fontScale: fontScale)
         var start = attributed.startIndex
         var pieces: [MacInlineMarkdownContent.Piece] = []
-        for (placeholder, replacement) in replacements {
-            guard let range = attributed.range(of: placeholder) else { continue }
+        for equation in equations {
+            guard let range = attributed.range(of: equation.placeholder) else { continue }
+            let replacement: Text
+            if let rendered = renderMath(latex: equation.latex, display: equation.display, fontScale: fontScale) {
+                replacement = Text(Image(nsImage: rendered.image).renderingMode(.template)).baselineOffset(rendered.baselineOffset)
+            } else {
+                replacement = Text(equation.original).font(.system(size: 13.5 * fontScale, design: .monospaced))
+            }
             pieces.append(.attributed(AttributedString(attributed[start..<range.lowerBound])))
             pieces.append(.attachment(replacement))
             start = range.upperBound
@@ -496,6 +485,27 @@ struct MacMarkdownView: View {
     }
 }
 
+/// Publishing from inside a timeline update can keep SwiftUI laying out the
+/// growing paragraph in the same transaction, starving input and Run events.
+/// Hand the latest frame time to the main queue after the update has unwound.
+@MainActor
+private final class MacMarkdownFrameDelivery {
+    private var pending: Date?
+
+    func schedule(_ date: Date, for presentation: AppleMarkdownPresentationScheduler) {
+        let scheduled = pending != nil
+        pending = date
+        guard !scheduled else { return }
+        DispatchQueue.main.async { [weak self, weak presentation] in
+            guard let self, let date = self.pending else { return }
+            self.pending = nil
+            presentation?.tick(at: date)
+        }
+    }
+
+    func cancel() { pending = nil }
+}
+
 private struct MacStreamingMarkdownHostView: View {
     let markdown: String
     let isStreaming: Bool
@@ -505,6 +515,7 @@ private struct MacStreamingMarkdownHostView: View {
     let readingFont: AppleReadingFontPreference
     let fontScale: CGFloat
     @State private var hasMounted = false
+    @State private var frames = MacMarkdownFrameDelivery()
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
     init(markdown: String, isStreaming: Bool, animatesAppends: Bool, animatesInitialContent: Bool,
@@ -595,7 +606,7 @@ private struct MacStreamingMarkdownHostView: View {
                 TimelineView(.animation) { timeline in
                     Color.clear
                         .onChange(of: timeline.date) { _, now in
-                            presentation.tick(at: now)
+                            frames.schedule(now, for: presentation)
                         }
                 }
                 .frame(width: 0, height: 0)
@@ -608,7 +619,10 @@ private struct MacStreamingMarkdownHostView: View {
             hasMounted = true
             presentation.submit(inputSnapshot)
         }
-        .onDisappear { presentation.cancel() }
+        .onDisappear {
+            frames.cancel()
+            presentation.cancel()
+        }
         .transaction { $0.animation = nil }
     }
 }

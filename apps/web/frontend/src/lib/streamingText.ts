@@ -83,8 +83,8 @@ export function revealStep(waiting: string, elapsed: number, quiet: number, carr
 /**
  * Adaptive display-synced stream pacer (60/120Hz via requestAnimationFrame).
  * Decouples bursty SSE network arrival from smooth visual character reveal.
- * Before a tool, a question or the end appears below the text, `finish()` shows the
- * rest quickly instead of all at once. `flush()` and `cancel()` act immediately.
+ * Tool, interaction and terminal callbacks flush the pending text in order.
+ * The ink can finish fading independently of the stream reader and composer.
  */
 export function createAdaptiveStreamPacer(
     emit: (textChunk: string, reasoningChunk: string) => void
@@ -99,7 +99,6 @@ export function createAdaptiveStreamPacer(
     let lastPush = 0;
     let firstText = true;
     let firstReasoning = true;
-    let ending: { done: Promise<void>; settle: () => void } | undefined;
     const coarse = window.matchMedia('(pointer: coarse)').matches;
 
     function stopTimers() {
@@ -108,14 +107,8 @@ export function createAdaptiveStreamPacer(
         frame = timer = undefined;
     }
 
-    function settle() {
-        ending?.settle();
-        ending = undefined;
-    }
-
     function cancel() {
         stopTimers();
-        settle();
         textBuf = '';
         reasoningBuf = '';
         textCarry = 0;
@@ -135,28 +128,11 @@ export function createAdaptiveStreamPacer(
         textBuf = '';
         reasoningBuf = '';
         if (t || r) emit(t, r);
-        settle();
-    }
-
-    /** Nothing to wait for when no text is waiting. */
-    function finish(): Promise<void> | undefined {
-        if (!textBuf && !reasoningBuf) return;
-        if (document.hidden) return void flush();
-        if (!ending) {
-            let settled = () => {};
-            const done = new Promise<void>(resolve => { settled = resolve; });
-            // Frames can pause while the window is covered.
-            const limit = window.setTimeout(flush, 600);
-            ending = { done, settle: () => { clearTimeout(limit); settled(); } };
-            stopTimers();
-            scheduleNext(0);
-        }
-        return ending.done;
     }
 
     function stepBuffer(buf: string, carry: number, elapsed: number, isFirst: boolean): [string, string, number] {
         // The first words appear at once.
-        const quiet = ending ? Infinity : isFirst ? 1 : (performance.now() - lastPush) / 1000;
+        const quiet = isFirst ? 1 : (performance.now() - lastPush) / 1000;
         const [cut, rest] = revealStep(buf, elapsed, quiet, carry);
         return [buf.slice(0, cut), buf.slice(cut), rest];
     }
@@ -168,7 +144,7 @@ export function createAdaptiveStreamPacer(
             return;
         }
         // Phones lay out new text about 30 times a second. The fade still runs on every frame.
-        if (coarse && !ending && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
+        if (coarse && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
         const dt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
         lastTick = now;
 
@@ -183,7 +159,7 @@ export function createAdaptiveStreamPacer(
 
         if (tChunk || rChunk) emit(tChunk, rChunk);
         if (textBuf || reasoningBuf) scheduleNext(0);
-        else { lastTick = 0; settle(); }
+        else lastTick = 0;
     }
 
     function scheduleNext(delayMs: number) {
@@ -237,7 +213,7 @@ export function createAdaptiveStreamPacer(
         scheduleNext(delayMs);
     }
 
-    return { push, flush, finish, cancel };
+    return { push, flush, cancel };
 }
 
 /** Presentation-only ink reveal. */

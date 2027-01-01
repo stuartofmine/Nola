@@ -243,6 +243,15 @@ fn change_source(rec: &mut Value, op: &str, payload: &Value, input: &Value, reco
             let ts = record["updated_at_ms"].as_i64().unwrap_or_else(|| timestamp("updated_at_ms"));
             let create = matches!(op, "create" | "create_draft");
             if create { rec["created_at_ms"] = json!(record["created_at_ms"].as_i64().unwrap_or(ts)); rec["default_enabled"] = json!(false); }
+            // Explicitly changing the policy also sets its initial switch. An unrelated
+            // edit or probe must preserve a switch the user turned off separately.
+            if let Some(policy) = record["access_policy"].as_str().filter(|p| create || rec["access_policy"] != *p) {
+                match policy {
+                    "defaultEnabled" | "default_enabled" | "DefaultEnabled" | "default" => rec["default_enabled"] = json!(true),
+                    "read_only" => {}
+                    _ => rec["default_enabled"] = json!(false),
+                }
+            }
             let mut changed = create;
             for key in ["name", "title", "kind", "configuration", "access_policy", "authorization", "freshness_policy", "capabilities", "privacy"] {
                 // An editor that does not know this choice must not undo it.
@@ -616,6 +625,17 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             Ok(suite.get_record::<Value>("data_source", id).storage_err()?.filter(|r| r.get("deleted_at_ms").is_none_or(Value::is_null))
                 .map(|r| canonicalize_data_source_record(r, Some(id))).unwrap_or(Value::Null))
         }
+        ("data_source", "probe") => {
+            use crate::source_write::{save_data_source, SourceWrite};
+            let input = payload.get("input").unwrap_or(payload);
+            let fields = &[input, payload, args];
+            let id = pick_str_non_empty(fields, &["id", "data_source_id"]).ok_or(("invalid_argument", "id".into()))?;
+            let revision = pick_u64(fields, &["expected_revision", "__envelope_expected_revision"])
+                .ok_or(("invalid_argument", "expected_revision".into()))?;
+            let locale = crate::continuity::locale(pick_str_non_empty(fields, &["locale"]));
+            let (record, _) = save_data_source(suite, &json!({"expected_revision":revision}), SourceWrite::Validate(id.to_owned()), locale)?;
+            Ok(record)
+        }
         ("data_source", "list_presets") => {
             Ok(json!({"presets": nola_modules::imap_source::builtin_connector_presets()}))
         }
@@ -631,11 +651,17 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             let conv_id = conv_id_owned.as_str();
             let ds_id = pick_str(&[input, args], &["source_id", "data_source_id", "id"]).ok_or(("invalid_argument", "missing 'source_id'".into()))?;
             if op == "get_conversation_override" {
-                let val = store.get_kv(&format!("ds_override:{conv_id}:{ds_id}")).storage_err()?.unwrap_or_else(|| json!("inherit"));
-                Ok(json!(nola_modules::source_access::canonical_override(&val).unwrap_or("disabled")))
+                let access = super::SourceAccess::load(store, Some(conv_id), false)?;
+                Ok(json!(access.local_override(ds_id)))
             } else {
                 let val = input.val_any(&["value", "override", "enabled"]).cloned().unwrap_or_else(|| json!("inherit"));
-                nola_modules::source_access::set_conversation_override(store, conv_id, ds_id, &val)?;
+                let cloud = nola_modules::source_access::canonical_override(&val) == Some("enabled")
+                    && crate::conversation_model::discloses_to_cloud(store, Some(conv_id), pick_str_non_empty(&[input, payload, args], &["model"]));
+                nola_modules::source_access::set_conversation_override_for_model(store, conv_id, ds_id, &val, cloud)
+                    .map_err(|(code, message)| {
+                        let locale = crate::continuity::locale(pick_str_non_empty(&[input, payload, args], &["locale"]));
+                        (code, crate::reasons::explain(&message, locale))
+                    })?;
                 Ok(json!(true))
             }
         }
@@ -648,47 +674,18 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             nola_modules::record_data_source_usage(store, source_id, pick_str(&[input], &["source_title"]), conversation.as_deref(), cloud).storage_err()?;
             Ok(json!(true))
         }
+        ("data_source", "device_tools") => crate::device_sources::project(store, payload.get("input").unwrap_or(payload)),
         ("data_source", "resolve_for_conversation") => {
             let input = payload.get("input").unwrap_or(payload);
             let now = pick_i64(&[payload, input], &["now_ms"]).unwrap_or_else(now_ms);
             let (conversation, model) = (pick_str(&[payload, input, args], &["conversation_id"]), pick_str(&[payload, input], &["model"]));
+            let canonical = conversation.filter(|id| !id.trim().is_empty())
+                .map(|id| super::resolve_canonical_session_id(store, id));
+            let conversation = canonical.as_deref();
             // An editor lists the sources for any model: `local_only` then says what a cloud model will not get.
             let cloud = input["any_model"] != true && crate::conversation_model::discloses_to_cloud(store, conversation, model);
-            let access = super::SourceAccess::load(store, conversation, cloud)?;
-            let mut selections = Vec::new();
-            for rec in suite.list_records::<Value>("data_source").storage_err()? {
-                if !rec["deleted_at_ms"].is_null() { continue; }
-                let (disabled_reason, selectable) = access.selection(&rec)?;
-                let (rs, policy) = (&rec["read_state"], &rec["freshness_policy"]);
-                let age = policy["maximum_age_minutes"].as_i64().unwrap_or(60);
-                let stale = rs["observed_at_ms"].as_i64().is_some_and(|obs| age > 0 && now.saturating_sub(obs) > age.saturating_mul(60_000));
-                let (usable, should_refresh, reason) = if let Some(reason) = disabled_reason {
-                    (false, false, match reason { "authorization_unavailable" | "disabled_for_conversation" => reason, _ => "disabled_by_default" })
-                } else if rec["lifecycle"] != "ready" {
-                    (false, false, "lifecycle_not_ready")
-                } else if !nola_modules::source_access::source_validation_ready(&rec) || rec["validation"].is_null() {
-                    (false, false, "validation_unavailable")
-                } else {
-                    match rs.str_or(&["status"], "never_read") {
-                        "pending" => (false, false, "read_pending"),
-                        "never_read" => (false, true, "refresh_required"),
-                        "ready" | "empty" if stale && policy["allow_stale_fallback"] == false => (false, true, "refresh_required"),
-                        "ready" => (true, stale, "ready"),
-                        "empty" => (true, stale, "ready_empty"),
-                        _ => (false, true, "read_unavailable"),
-                    }
-                };
-                selections.push(json!({
-                    "source_id": rec["id"], "source_revision": rec["revision"].as_i64().unwrap_or(1).max(1),
-                    "enabled": disabled_reason.is_none(), "can_select": selectable, "policy_reason": disabled_reason,
-                    "local_only": nola_modules::source_access::source_privacy(&rec) == nola_modules::source_access::LOCAL_ONLY,
-                    "usable": usable, "should_refresh": should_refresh, "reason": reason,
-                    "content_reference": usable.then_some(&rs["content_reference"]),
-                    "observed_at_ms": usable.then_some(rs["observed_at_ms"].as_i64()).flatten(),
-                    "schema_version": usable.then_some(rs["schema_version"].as_i64()).flatten()
-                }));
-            }
-            Ok(Value::Array(selections))
+            let rows = super::SourceAccess::catalog(store, conversation, cloud, now).storage_err()?;
+            Ok(Value::Array(rows.into_iter().map(|(_, state)| state).collect()))
         }
         // --- Automation Domain ---
         ("automation", "definition") => {
@@ -795,6 +792,8 @@ fn dispatch_automation_run(suite: &ModulesSuite, op: &str, payload: &Value, args
                     }
                     obj.entry("started_at_ms").or_insert_with(|| json!(now));
                 }
+                // Native clients project device tools after claiming and before turn admission.
+                super::automation_run::bind_sources(tx, &super::automation_run::conversation_for(&rid), &rec)?;
                 tx.put_module_record("automation_run", &rid, &rec)?;
                 Ok(json!(true))
             }).storage_err()

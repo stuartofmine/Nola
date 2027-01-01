@@ -29,27 +29,10 @@ nonisolated struct BackgroundWakePolicy {
     }
 }
 
-nonisolated struct ScheduledURLActionAgentRequest {
-    let prompt: String
-    let referenceComponent: AgentCoreContextComponent
-
+nonisolated enum ScheduledURLActionAgentRequest {
     static func configuredPrompt(userPrompt: String?) -> String {
         if let prompt = userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty { return prompt }
         return "Briefly summarize the supplied data in \(Locale.preferredLanguages.first ?? "en"). Report only facts supported by the source."
-    }
-
-    static func make(actionId: String, sourceName: String, sourceURL: String, userPrompt: String?, observedAt: Date, candidates: [ModelInput.Candidate]) throws -> Self {
-        struct Reference: Encodable { let sourceName, sourceURL: String; let candidates: [ModelInput.Candidate] }
-        let data = try AppleJSONCodec.encoder.encode(Reference(sourceName: sourceName, sourceURL: sourceURL, candidates: candidates))
-        guard let content = String(data: data, encoding: .utf8) else { throw AgentCoreRuntimeError.invalidUTF8 }
-        return Self(
-            prompt: configuredPrompt(userPrompt: userPrompt),
-            referenceComponent: AgentCoreContextComponent(
-                kind: .document, id: actionId, content: .string(content),
-                source: AgentCoreContextComponentSource(platform: .ios, uri: sourceURL, title: sourceName, mimeType: "application/json",
-                    observedAt: AppleJSONCodec.iso8601String(from: observedAt), authorization: "available")
-            )
-        )
     }
 }
 import BackgroundTasks
@@ -306,7 +289,7 @@ public final class Scheduler {
                 guard let self, self.tryAcquireRunLock(reason: "ForegroundTimer") else { return }
                 defer { self.releaseRunLock() }
                 let week: TimeInterval = 7 * 24 * 3600
-                _ = await self.executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: nil, respectQuietHours: true, dedupeKeyMode: .scheduled)
+                await self.executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: nil, respectQuietHours: true, dedupeKeyMode: .scheduled)
                 self.scheduleNextRefresh()
             }
         }
@@ -369,7 +352,7 @@ public final class Scheduler {
         guard !sources.isEmpty else { container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.0df7a9f3", comment: "AUTOGEN")); return false }
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.700374cd", comment: "AUTOGEN"), metadata: ["sources": "\(sources.count)"])
         let week: TimeInterval = 7 * 24 * 3600
-        _ = await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: sources, respectQuietHours: false, dedupeKeyMode: .manualPerRun)
+        await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: sources, respectQuietHours: false, dedupeKeyMode: .manualPerRun)
         return true
     }
 
@@ -386,7 +369,7 @@ public final class Scheduler {
         }
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.dfdee7e7", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
         let week: TimeInterval = 7 * 24 * 3600, runID = UUID().uuidString
-        _ = await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: [source], respectQuietHours: false, dedupeKeyMode: .manualPerRun, manualRunID: runID)
+        await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: [source], respectQuietHours: false, dedupeKeyMode: .manualPerRun, manualRunID: runID)
         return runID
     }
     
@@ -478,7 +461,7 @@ public final class Scheduler {
             self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.1c5c5747", comment: "AUTOGEN"),
                                       metadata: ["hasURLFetcher": "\(self.container.urlFetcher != nil)", "quietHours": "\(self.rules.isQuietHours())"])
             let week: TimeInterval = 7 * 24 * 3600
-            _ = await self.executeScheduledURLActions(isBackground: true, pastWindow: week, futureWindow: week)
+            await self.executeScheduledURLActions(isBackground: true, pastWindow: week, futureWindow: week)
             self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.1c099943", comment: "AUTOGEN"))
         }
     }
@@ -495,7 +478,7 @@ public final class Scheduler {
         ])
 
         // 1) Execute scheduled URL actions first (fetch always; report/notify best-effort)
-        let scheduledURLEvents = await executeScheduledURLActions(isBackground: isBackground, pastWindow: pastWindow, futureWindow: futureWindow)
+        await executeScheduledURLActions(isBackground: isBackground, pastWindow: pastWindow, futureWindow: futureWindow)
 
         // 2) Fetch events from non-URL sources (avoid double fetching scheduled URL sources)
         let fetchResult = await container.fetchEventsFromDataSources(
@@ -504,11 +487,11 @@ public final class Scheduler {
             urlFetchPolicy: .none
         )
 
-        let allEvents = scheduledURLEvents + fetchResult.events
+        // Scheduled sources are read under their own lease. A second summary
+        // invocation has no grant to receive their raw event titles.
+        let allEvents = fetchResult.events
 
         container.logger.log(.debug, "Scheduler", "Fetched events for summary", metadata: [
-            "scheduledURL": String(scheduledURLEvents.count),
-            "otherSources": String(fetchResult.events.count),
             "total": String(allEvents.count)
         ])
         
@@ -633,7 +616,7 @@ public final class Scheduler {
     /// Records the result of every scheduled run whose turn has ended. A turn that still runs is left alone,
     /// and Core has already closed the ones that ended with the app.
     func recoverBoundAutomationExecutions() async {
-        guard let store = IOSApplicationRuntime.shared else { return }
+        let store = container.applicationRuntime
         var after: String?
         do {
             while true {
@@ -658,32 +641,29 @@ public final class Scheduler {
     /// Execute URL scheduled actions (URLDataSource with schedule) and produce a single report notification per source.
     ///
     /// Behavior:
-    /// - Always fetch scheduled URL sources when due (so summary can include the events).
+    /// - Refresh scheduled sources when due, including during quiet hours.
     /// - Generate report + notify + history best-effort (skips on quiet hours / failures).
     private func executeScheduledURLActions(
         isBackground: Bool,
         pastWindow: TimeInterval,
-        futureWindow: TimeInterval
-        ,
+        futureWindow: TimeInterval,
         sourcesOverride: [URLDataSource]? = nil,
         respectQuietHours: Bool = true,
         dedupeKeyMode: ScheduledActionDedupeKeyMode = .scheduled,
         manualRunID: String? = nil
-    ) async -> [RawEvent] {
+    ) async {
         await recoverBoundAutomationExecutions()
-        guard let fetcher = container.urlFetcher else { return [] }
+        guard let fetcher = container.urlFetcher else { return }
 
         let scheduledSources = sourcesOverride ?? fetcher.getConfiguredScheduledSources()
-        guard !scheduledSources.isEmpty else { return [] }
+        guard !scheduledSources.isEmpty else { return }
 
-        // Even if quiet hours, we still fetch so later summary (if run) has data.
         // Manual runs can override quiet-hour behavior.
         let isQuiet = respectQuietHours ? rules.isQuietHours() : false
         if isQuiet {
             container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.410abcf5", comment: "AUTOGEN"), metadata: ["sources": "\(scheduledSources.count)"])
         }
 
-        var allEvents: [RawEvent] = []
         let now = Date()
 
         for source in scheduledSources {
@@ -704,10 +684,7 @@ public final class Scheduler {
                 }
             }()
 
-            guard let automationStore = IOSApplicationRuntime.shared else {
-                container.logger.log(.error, "Scheduler", "Canonical automation Store is unavailable", metadata: ["actionId": actionId])
-                continue
-            }
+            let automationStore = container.applicationRuntime
             let proposedRunID = manualRunID ?? UUID().uuidString
             let leaseToken = UUID().uuidString
             let workerID = "ios:\(ProcessInfo.processInfo.processIdentifier)"
@@ -801,9 +778,19 @@ public final class Scheduler {
                 .flatMap { $0 }
                 .map { max(0, Int($0.attempt) - 1) }
 
+            func authorizedModel() throws -> ModelInfo {
+                let model = try ChatManager.scheduledModel(for: executionSpec, using: automationStore)
+                let reader = IOSDataSourceTools(fetcher: fetcher, model: model.coreName, offeredIDs: [actionId])
+                try reader.requireScheduledRead(sourceID: actionId, owner: executionIdentity.conversationID, runtime: automationStore)
+                return model
+            }
+
             let fetched: [RawEvent]
+            let effectiveModelId: String
             do {
+                _ = try authorizedModel()
                 fetched = try await fetcher.fetchEvents(from: source)
+                effectiveModelId = try authorizedModel().id
             } catch {
                 container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.9f973728", comment: "AUTOGEN"), metadata: ["source": source.name, "error": error.localizedDescription])
                 // Smart retry logic: network/timeout errors are retryable
@@ -817,7 +804,6 @@ public final class Scheduler {
                     guard let d = ev.date else { return true }
                     return urlRange.contains(d)
                 }
-                allEvents.append(contentsOf: filtered)
 
                 // Best-effort report generation (skip when quiet hours)
                 if isQuiet {
@@ -825,7 +811,7 @@ public final class Scheduler {
                     continue
                 }
 
-                // Build model input from fetched URL events
+                // Keep the scheduling gate local. The tool will read the canonical version.
                 let preprocessed = preprocessor.process(filtered)
                 guard !preprocessed.isEmpty else {
                     container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.1118cd82", comment: "AUTOGEN"), metadata: ["source": source.name])
@@ -833,29 +819,10 @@ public final class Scheduler {
                     continue
                 }
 
-                let candidates: [ModelInput.Candidate] = preprocessed.prefix(20).map { ev in
-                    let snippet = (ev.source == .url ? ev.notes?.trimmingCharacters(in: .whitespacesAndNewlines) : nil).flatMap { $0.isEmpty ? nil : String($0.prefix(2500)) }
-                    return ModelInput.Candidate(
-                        type: ev.source.rawValue, title: snippet.map { ev.title + "\n\nCONTENT:\n" + $0 } ?? ev.title, name: nil,
-                        date: ev.date.map { AppleJSONCodec.iso8601String(from: $0) }, start: ev.start, due: ev.due,
-                        relation: ev.metadata["relation"], notesTag: ev.tags?.first,
-                        durationMin: ev.metadata["duration"].flatMap { Int((Double($0) ?? 0.0) / 60.0) }
-                    )
-                }
-
-                let agentRequest: ScheduledURLActionAgentRequest
-                do {
-                    agentRequest = try ScheduledURLActionAgentRequest.make(actionId: actionId, sourceName: source.name, sourceURL: source.url, userPrompt: source.userPrompt, observedAt: Date(), candidates: candidates)
-                } catch {
-                    persistRun(status: .failed, reason: "reference_encoding_failed", details: nil, errorMessage: error.localizedDescription, eventsCount: filtered.count, shouldRetry: false, retryCount: computedRetryCount)
-                    continue
-                }
-
-                let effectiveModelId = source.preferredModel ?? ModelSelectionManager.getLastSelectedModel()?.id
                 let llmStart = Date()
                 do {
                     guard let chatManager = container.chatManager else { throw AgentCoreRuntimeError.core("ChatManager is unavailable") }
-                    let output = try await chatManager.processScheduledAction(agentRequest.prompt, execution: executionIdentity, lease: executionLease, spec: executionSpec, referenceComponents: [agentRequest.referenceComponent])
+                    let output = try await chatManager.processScheduledAction(executionSpec.prompt, execution: executionIdentity, lease: executionLease, spec: executionSpec)
                     guard let executionReceipt = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(Date())) else {
                         throw AgentCoreRuntimeError.core("Scheduled Run has no committed result; preserve its binding for recovery")
                     }
@@ -885,7 +852,7 @@ public final class Scheduler {
                     catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.b6c248fa", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription, "dedupeKey": dedupeKey]) }
 
                     let tokensUsed: Int? = Telemetry.estimateTokens(from: output)
-                    fetcher.appendHistoryEntry(forURL: source.url, entry: URLDataSource.HistoryEntry(
+                    fetcher.appendHistoryEntry(forSourceId: actionId, fallbackURL: nil, entry: URLDataSource.HistoryEntry(
                         dedupeKey: dedupeKey, title: String(reportText.prefix(240)), details: nil, eventId: reportEvent.id,
                         priority: priority, tokensUsed: tokensUsed, processingDuration: duration, modelUsed: effectiveModelId, rawResponse: output
                     ))
@@ -910,7 +877,6 @@ public final class Scheduler {
                 }
         }
 
-        return allEvents
     }
 
     private enum ScheduledActionDedupeKeyMode {

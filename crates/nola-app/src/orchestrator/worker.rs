@@ -164,6 +164,7 @@ fn worth_retrying(error: &str) -> Option<bool> {
 
 pub(super) fn attempt(
     store: &Store, run: &OrchestrationRun, items: &[WorkItem], item: &mut WorkItem, retried: bool, cancel: &Arc<AtomicBool>,
+    sources: &WorkerSources,
 ) -> Outcome {
     // The settings of the agents can have changed in another window or process.
     crate::execution_backends::hydrate_external_provider_env_policies(store);
@@ -193,7 +194,7 @@ pub(super) fn attempt(
     });
     let id = item.id.clone();
     let work = |item: &mut WorkItem, prompt: &str| watched(store, &id, cancel, &live, |stop| if item.backend == "nola" {
-        run_nola_agent(store, run.conversation_id.as_deref(), item, prompt, &folder, stop, &live)
+        run_nola_agent(store, run.conversation_id.as_deref(), item, prompt, &folder, stop, &live, sources)
     } else {
         run_external_agent(store, run.conversation_id.as_deref(), item, prompt, &folder, stop, &live)
     });
@@ -326,6 +327,7 @@ fn run_verify_command(
 fn run_nola_agent(
     store: &Store, conversation_id: Option<&str>, item: &mut WorkItem,
     prompt: &str, workspace_dir: &Path, cancel: &Arc<AtomicBool>, live: &Mutex<Live>,
+    sources: &WorkerSources,
 ) -> Result<String, String> {
     crate::execution_backends::ensure_external_expert_runner_registered();
     if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
@@ -361,9 +363,11 @@ fn run_nola_agent(
             .with_fallbacks(crate::config::fallback_resolver(&cfg)),
     );
     let parsed_tier = item.model_tier.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ModelTier::parse_strict).transpose()?;
-    let expert_raw: Option<Value> = item.expert_id.as_deref()
-        .and_then(|eid| store.get_module_record::<Value>("expert_peer", eid).ok().flatten());
-    let expert_model_override = expert_raw.as_ref().and_then(|raw| {
+    let expert = item.expert_id.as_deref().map(|id| {
+        nola_engine::subagents::find_callable_expert(store, id)?.ok_or_else(|| format!("expert '{id}' not found"))
+    }).transpose()?;
+    let expert_raw = expert.as_ref().map(|(_, raw)| raw);
+    let expert_model_override = expert_raw.and_then(|raw| {
         nola_engine::subagents::expert_model_override(raw)
             .or_else(|| raw.get("modelOverride").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
     });
@@ -372,8 +376,8 @@ fn run_nola_agent(
         model: item.model.clone(), reasoning_effort: item.reasoning_effort.clone(),
     };
     let resolved_target = nola_engine::expert_executor::resolve_execution_target_for_owner(
-        conversation_id, &base_caller, store, &mut route, Some(&call_spec), expert_raw.as_ref(),
-        expert_model_override, expert_raw.as_ref().and_then(nola_engine::subagents::expert_reasoning_effort),
+        conversation_id, &base_caller, store, &mut route, Some(&call_spec), expert_raw,
+        expert_model_override, expert_raw.and_then(nola_engine::subagents::expert_reasoning_effort),
         workspace_dir, network_allowed, item.expert_id.is_none(),
     )?;
     let resolved_model = resolved_target.resolved_model.trim();
@@ -417,15 +421,38 @@ fn run_nola_agent(
     let hooks = crate::web_api::load_configured_hooks(store, workspace_dir, home.as_deref(), workspace_trusted);
 
     let session_id = native_session(&item.id);
+    if let Some(owner) = conversation_id.filter(|id| !id.trim().is_empty()) {
+        nola_store::conversation_access::bind_child(store, &session_id, owner).map_err(plain)?;
+        if let Some(tools) = &sources.tools {
+            tools.install(&mut reg);
+        } else {
+            let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), workspace_dir.to_owned(), home.clone()));
+            nola_modules::data_sources::register_source_tools(&suite, &mut reg, false);
+        }
+        if let Some(control) = parent_control {
+            nola_engine::toolsets::apply_active_toolsets(store, &mut reg, &control.active_toolset_ids);
+        }
+    }
+    if let Some((peer, raw)) = &expert {
+        nola_engine::toolsets::apply_active_toolsets(store, &mut reg, &nola_engine::toolsets::expert_toolset_ids(raw));
+        if let Some(allow) = nola_engine::subagents::resolve_effective_expert_tools(peer, raw) {
+            reg.narrow_to(|name| allow.iter().any(|a| a == "*" || a == name));
+        }
+    }
     let resume = store.get_session(&session_id).ok().flatten().is_some();
     let mut ctx = nola_tools::ToolContext::new(workspace_dir).with_session_id(session_id.clone()).with_cancel(Arc::clone(cancel));
+    if let Some(check) = sources.parent_disclosure.clone() {
+        ctx = ctx.with_route_disclosure(move || check());
+    } else if let Some(owner) = conversation_id {
+        let (parent, db) = (owner.to_string(), store.clone());
+        ctx = ctx.with_route_disclosure(move || crate::conversation_model::discloses_to_cloud(&db, Some(&parent), None));
+    }
     ctx.interactive_user_input = false;
     ctx.network_allowed = network_allowed;
     ctx.permission_profile = policy.profile;
     ctx.sandbox_mode = nola_tools::SandboxMode::Auto;
 
-    let engine = nola_engine::AgentEngine::new(store.clone(), Arc::new(reg), resolved_target.caller)
-        .with_source_delivery_check(crate::check_source_delivery);
+    let engine = nola_engine::AgentEngine::new(store.clone(), Arc::new(reg), resolved_target.caller);
     let run_cfg = nola_engine::AgentRunConfig {
         session_id: Some(session_id), resume, route,
         frozen_system_blocks: vec![nola_types::FrozenSystemBlock {

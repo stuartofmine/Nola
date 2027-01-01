@@ -793,14 +793,17 @@ public final class URLFetcherService: ObservableObject {
             s.history = Array(s.history.suffix(maxHistoryEntries))
             logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.16c8f46b", comment: "AUTOGEN"), metadata: ["name": s.name, "maxEntries": "\(maxHistoryEntries)"])
         }
-        sources[index] = s; persistSource(s)
+        // Persist reports in URLHistoryStore below. Saving the connector again
+        // would invalidate the version that just supplied this report.
+        sources[index] = s
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.fc2a6707", comment: "AUTOGEN"), metadata: ["name": s.name, "entryId": entry.id.uuidString, "url": originalURL, "historyCount": "\(s.history.count)"])
         let entryData: Data?
         do { entryData = try AppleJSONCodec.iso8601Encoder.encode(entry) }
         catch { logger.log(.error, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.0bc136b4", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]); entryData = nil }
         let sourceId = s.id.uuidString, sourceName = s.name
-        persistenceQueue.async { [logger] in
-            guard let data = entryData, !URLHistoryStore.shared.append(sourceID: sourceId, entryData: data) else { return }
+        persistenceQueue.async { [logger, applicationRuntime] in
+            let history = URLHistoryStore(applicationRuntime: applicationRuntime)
+            guard let data = entryData, !history.append(sourceID: sourceId, entryData: data) else { return }
             logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.7990486a", comment: "AUTOGEN"), metadata: ["source": sourceName])
         }
     }
@@ -1431,6 +1434,14 @@ nonisolated struct IOSCanonicalReadableSource {
 }
 
 extension URLFetcherService {
+    @MainActor var readableDeviceSourceIDs: [String] {
+        sources.compactMap { source in
+            // "enabled" is the default. Core applies the conversation override.
+            guard canAccess(source, permission: .readContent) else { return nil }
+            return source.id.uuidString
+        }
+    }
+
     /// Refresh only the selected source. Every suspension can invalidate its selection.
     func canonicalQuerySource(id: String, conversationID: String, model: String?,
                               offset: Int, limit: Int, matches: @escaping @Sendable (RawEvent) -> Bool) async throws -> IOSCanonicalReadableSource {

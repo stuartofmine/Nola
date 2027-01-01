@@ -262,6 +262,14 @@ impl GoalWorker {
 
         let mut registry = suite.tool_registry();
         let execution = GoalExecution::watch(suite.store.clone(), goal.clone(), constraints, cancel, Arc::clone(&run_cancel))?;
+        let session = goal.worker_session_id();
+        if let Some((owner, _)) = suite.store.with_read_snapshot(|view| view.goal_binding(&goal.id)).map_err(|e| e.to_string())? {
+            nola_store::conversation_access::bind_child(&suite.store, &session, &owner).map_err(|e| e.to_string())?;
+            let draft = suite.store.get_kv(&format!("session_draft:{owner}")).map_err(|e| e.to_string())?.unwrap_or_default();
+            let meta = suite.store.get_kv(&format!("conv_meta:{owner}")).map_err(|e| e.to_string())?.unwrap_or_default();
+            let selected = nola_engine::toolsets::conversation_toolset_ids(&draft, &meta);
+            crate::custom_tools::apply_active_toolsets(&suite.store, &mut registry, &selected);
+        }
         execution.register(&mut registry);
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
 
@@ -278,7 +286,7 @@ impl GoalWorker {
             policy.workspace_trusted,
         );
         let run_cfg = AgentRunConfig {
-            session_id: Some(goal.worker_session_id()),
+            session_id: Some(session),
             resume: true,
             route,
             frozen_system_blocks: vec![execution.instructions()],

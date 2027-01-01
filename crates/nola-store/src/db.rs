@@ -221,6 +221,28 @@ impl StoreSnapshot<'_> {
         self.0.get_kv(key)
     }
 
+    /// Conversation headers need only IDs; connector state can contain large cached documents.
+    pub fn active_source_ids(&self) -> Result<Vec<String>, StoreError> {
+        query_vec(self.0.tx,
+            "SELECT id FROM module_records WHERE kind='data_source' AND json_extract(json, '$.deleted_at_ms') IS NULL",
+            [], |row| row.get(0))
+    }
+
+    /// Fetch an exact set by primary key without materializing unrelated records.
+    pub fn module_records_by_ids(&self, kind: &str, ids: &[&str]) -> Result<Vec<(String, Value)>, StoreError> {
+        if ids.is_empty() { return Ok(Vec::new()); }
+        let rows = query_vec(self.0.tx,
+            "SELECT id, json FROM module_records WHERE kind = ?1 AND id IN (SELECT value FROM json_each(?2))",
+            params![kind, serde_json::to_string(ids)?], row_to_string_pair)?;
+        rows.into_iter().map(|(id, raw)| Ok((id, serde_json::from_str(&raw)?))).collect()
+    }
+
+    /// Unlike best-effort UI listings, invalid policy entries must fail closed.
+    pub fn kv_prefix(&self, prefix: &str) -> Result<Vec<(String, Value)>, StoreError> {
+        query_prefix_pairs(self.0.tx, "kv", "key", "value_json", prefix, None)?.into_iter()
+            .map(|(key, raw)| Ok((key, serde_json::from_str(&raw)?))).collect()
+    }
+
     pub fn unanswered_chat_message(&self, scope: &str) -> Result<Option<(Value, Option<Value>)>, StoreError> {
         self.0.unanswered_chat_message(scope)
     }
@@ -1920,7 +1942,7 @@ impl Store {
             "session_state:", "todos:", "plan:", "product_setting:web_host_chat_session/",
             "current_run:", "embedded_turn:", "prepared_in_place_resend:", "prepared_edited_resend:",
             "session_draft:", "session_queue:", crate::conversation_access::HANDOFF_PREFIX,
-            "session_meta:", "conv_meta:", "conv_knowledge:",
+            "session_meta:", "conv_meta:", "conv_knowledge:", "scheduled_sources:",
             "plan_mode:", "conv_perm:", "conv_settings:", "bot_context:",
         ].iter().map(|prefix| format!("{prefix}{id}")).collect();
         let ts = now_ms();

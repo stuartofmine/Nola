@@ -16,7 +16,7 @@ nonisolated struct IOSRemoteConversationTurnDescriptor: Sendable {
     let createdAtMs: Int64
 }
 
-nonisolated protocol ConversationRemoteTurnStore: AnyObject {
+nonisolated protocol ConversationRemoteTurnStore: AnyObject, Sendable {
     func prepareRemoteSubmission(_ descriptor: IOSRemoteConversationTurnDescriptor) throws
     func executeRemoteJournalCommand(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue
 
@@ -29,6 +29,7 @@ nonisolated enum IOSCanonicalRemoteConversationCommands {
     ) throws {
         _ = try store.executeAgentCommand(.object([
             "type": .string("prepare_remote_submission"),
+            "locale": .string(ComposerCommand.locale),
             "input": .object([
                 "source_host_id": .string(descriptor.sourceHostID),
                 "client_id": .string(descriptor.clientID),

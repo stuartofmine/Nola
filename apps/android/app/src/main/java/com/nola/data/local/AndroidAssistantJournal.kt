@@ -164,8 +164,8 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
                 val id = identity.journalString("assistant_message_id")
                 require(after == null || id > checkNotNull(after))
                 require(identity["source_store_epoch"] == admitted.getValue("identity").jsonObject["source_store_epoch"])
-                receive(head, turn, remote, current)
-                heads[id] = head; after = id
+                heads[id] = receive(head, turn, remote, live = terminalSeal == null, current = current)
+                after = id
             }
         } while (page.size == 64)
         if (terminalSeal == null) return heads.values.toList() to false
@@ -220,7 +220,7 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
                     val head = element.jsonObject; val owner = head.getValue("identity").jsonObject
                     val id = owner.journalString("assistant_message_id")
                     require(owner["source_store_epoch"] == identity["source_store_epoch"] && (after == null || id > checkNotNull(after)))
-                    receive(head, turn, remote, current)
+                    receive(head, turn, remote, live = false, current = current)
                     after = id
                 }
             } while (heads.size == 64)
@@ -242,7 +242,7 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
     }
 
     suspend fun receive(through: JsonObject, turn: AndroidJournalTurn,
-        remote: suspend (JsonObject) -> JsonObject, current: () -> Boolean) {
+        remote: suspend (JsonObject) -> JsonObject, live: Boolean, current: () -> Boolean): JsonObject {
         check(current())
         val key = admissionKey(turn.hostId, through.getValue("identity").jsonObject)
         if (key !in admitted) {
@@ -260,24 +260,48 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
             check(current()); require(response.journalString("source_host_id") == turn.hostId)
             return response.getValue("result")
         }
-        fun state() = execute(journalCommand("assistant_journal_reception_state") {
-            put("source_host_id", turn.hostId); put("through", through)
+        fun state(target: JsonObject) = execute(journalCommand("assistant_journal_reception_state") {
+            put("source_host_id", turn.hostId); put("through", target)
         }).jsonObject
-        var reception = state()
+        var reception = state(through)
         while (!reception.journalBoolean("complete")) {
             val after = reception.getValue("after").jsonObject
-            val page = query(journalRequest("read") { put("after", after); put("through", through); put("max_records", 32); put("max_encoded_bytes", 262144) }).jsonObject
+            val allowAdvance = live && turn.terminalResult == null
+            val page = query(journalRequest("read") {
+                put("after", after)
+                put("through", through)
+                if (allowAdvance) put("live", true)
+                put("max_records", 32)
+                put("max_encoded_bytes", 262144)
+                put("include_inline_chunks", true)
+            }).jsonObject
             require(page.journalString("status") == "records") { "Journal snapshot recovery is required" }
-            require(page["after"] == after && page["through"] == through)
+            require(page["after"] == after && after["identity"] == through["identity"])
+            val target = page.getValue("through").jsonObject
+            val end = target.journalNumber("sequence")
+            if (target != through) {
+                // Only a complete live page may replace the exact wake-up cursor.
+                require(allowAdvance && page["supersedes"] == through && target["identity"] == through["identity"])
+                require(end > through.journalNumber("sequence"))
+                require(page["complete"] == JsonPrimitive(true) && page["next"] == target)
+            } else {
+                require("supersedes" !in page)
+            }
             val records = page.getValue("records").jsonArray
             require(records.isNotEmpty() && records.size <= 32)
-            require(page["next"] == recordCursor(records.last().jsonObject))
-            require(page.journalBoolean("complete") == (page["next"] == through))
-            for (element in records) {
-                val record = element.jsonObject; val at = recordCursor(record)
+            require(page.journalBoolean("complete") == (page["next"] == target))
+            var previous = after.journalNumber("sequence")
+            val cursors = records.map { element ->
+                val at = recordCursor(element.jsonObject)
                 owner(at, turn, bind = false)
-                require(at["identity"] == through["identity"] && at.journalNumber("sequence") > after.journalNumber("sequence")
-                    && at.journalNumber("sequence") <= through.journalNumber("sequence"))
+                val sequence = at.journalNumber("sequence")
+                require(at["identity"] == through["identity"] && sequence > previous && sequence <= end)
+                previous = sequence
+                at
+            }
+            require(page["next"] == cursors.last())
+            for ((index, at) in cursors.withIndex()) {
+                val record = records[index].jsonObject
                 fun nextNeed() = execute(journalCommand("next_assistant_journal_content") { put("source_host_id", turn.hostId); put("record", record) })
                 var need = nextNeed(); var snapshot: JsonObject? = null
                 try {
@@ -310,10 +334,14 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
                     } }
                 }
             }
-            reception = state()
-            require(reception.journalBoolean("complete") || reception["after"] != after)
+            reception = state(target)
+            require(reception.journalBoolean("complete") || (target == through && reception["after"] != after))
         }
+        // A delayed live notification may already be behind the durable receipt.
+        val received = reception.getValue("after").jsonObject
+        require(received["identity"] == through["identity"])
         admitted += key
+        return if (live) received else through
     }
 
     suspend fun receiveTerminal(turn: AndroidJournalTurn, remote: suspend (JsonObject) -> JsonObject,
@@ -325,9 +353,15 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
             return response.getValue("result")
         }
         val run = turn.runId ?: candidateRunId ?: turn.submissionId
-        val raw = query(journalRequest("terminal_seal") { put("conversation_id", turn.conversationId); put("run_id", run) })
+        val raw = query(journalRequest("terminal_seal") {
+            put("conversation_id", turn.conversationId); put("run_id", run)
+            put("include_terminal_page", true)
+        })
         if (raw == JsonNull) return null
-        val seal = raw.jsonObject; val identity = seal.getValue("identity").jsonObject
+        val wire = raw.jsonObject
+        val terminalPage = wire["terminal_page"]?.jsonObject
+        val seal = if (terminalPage == null) wire else JsonObject(wire - "terminal_page")
+        val identity = seal.getValue("identity").jsonObject
         require(seal.getValue("protocol_version").jsonPrimitive.content == "1")
         val result = seal.getValue("result").jsonObject
         require(result.journalString("conversation_id") == turn.conversationId && result.journalString("run_id") == run)
@@ -339,7 +373,8 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
         val admission = seal.getValue("admission").jsonObject
         require(admission["identity"] == identity)
         receiveAdmissions(turn, remote, current, admission)
-        val context = query(journalRequest("context_usage") { put("identity", identity) })
+        val context = terminalPage?.get("context_usage")
+            ?: query(journalRequest("context_usage") { put("identity", identity) })
         if (context != JsonNull) receiveContextUsage(turn, remote, current, context.jsonObject)
         val total = seal.journalNumber("entry_count")
         fun transition(type: String, page: JsonObject? = null): JsonObject = execute(journalCommand(type) {
@@ -347,13 +382,19 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
             if (page == null) put("seal", seal) else put("page", page)
         }).jsonObject.also { require(it["seal"] == seal) }
         var reception = transition("begin_receive_assistant_run_terminal")
-        suspend fun page(after: ULong): JsonObject = query(journalRequest("terminal_manifest") {
-            put("seal", seal); put("after_entry", after.toString()); put("max_records", 64); put("max_encoded_bytes", 131072)
-        }).jsonObject.also { value ->
+        val firstManifest = terminalPage?.getValue("manifest")?.jsonObject
+        suspend fun page(after: ULong): JsonObject {
+            val value = if (after == 0uL && firstManifest != null) {
+                currentCoroutineContext().ensureActive(); check(current())
+                firstManifest
+            } else query(journalRequest("terminal_manifest") {
+                put("seal", seal); put("after_entry", after.toString()); put("max_records", 64); put("max_encoded_bytes", 131072)
+            }).jsonObject
             require(value["seal"] == seal && value.journalNumber("after_entry") == after)
             val next = value.journalNumber("next_entry"); val entries = value.getValue("entries").jsonArray
             require(next > after && next <= total && next - after == entries.size.toULong() && entries.size <= 64)
             require(value.journalBoolean("complete") == (next == total))
+            return value
         }
         while (!reception.journalBoolean("manifest_complete")) {
             val page = page(reception.journalNumber("next_entry"))
@@ -370,7 +411,7 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
                     entry.requireTerminalMessage()
                     val through = entry.getValue("through").jsonObject
                     require(through.getValue("identity").jsonObject["source_store_epoch"] == identity["source_store_epoch"])
-                    receive(through, turn, remote, current); heads += through
+                    receive(through, turn, remote, live = false, current = current); heads += through
                 }
             }
             after = page.journalNumber("next_entry")

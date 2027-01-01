@@ -224,11 +224,14 @@ pub(super) fn dispatch_context_command(
             let (raw, settings) = context_settings(store, conv_id)?;
             let archived = archived_ids(&settings);
             let limits = Limits::new(input.get("budget").unwrap_or(input));
-            let mut estimated_tokens: usize = msgs
-                .iter()
-                .filter(|m| !archived.contains(&message_id(m)))
-                .map(nola_types::estimate_continuation_item_tokens)
-                .sum();
+            let mut active_count = 0;
+            let mut estimated_tokens = 0;
+            for message in &msgs {
+                if !archived.contains(&message_id(message)) {
+                    active_count += 1;
+                    estimated_tokens += nola_types::estimate_continuation_item_tokens(message);
+                }
+            }
             if !memory_blocked(&super::conversation_access::blocked(store, conv_id)?) {
                 if let Some(summary) = settings.str_non_empty(&["sessionMemory"]) {
                     let bounded = summary.chars().take(16_000).collect::<String>();
@@ -246,6 +249,9 @@ pub(super) fn dispatch_context_command(
             Ok(json!({
                 "conversation_id": conv_id,
                 "needed": estimated_tokens >= limits.trigger,
+                // Only a negative bound on this persisted snapshot. Tool and component
+                // costs can change 'needed', but cannot create archivable messages.
+                "has_archive_candidates": limits.has_archive_candidates(active_count),
                 "message_count": msgs.len(),
                 "estimated_tokens": estimated_tokens,
                 "trigger_tokens": limits.trigger,

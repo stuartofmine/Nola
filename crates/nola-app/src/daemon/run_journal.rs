@@ -3,6 +3,7 @@
 
 use crate::json_args::{JsonValueExt, KvExt, StorageErrExt};
 
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use nola_store::{Store, StoreTx};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
@@ -342,7 +343,8 @@ fn record_head(record: &Value, admissions: bool) -> &Value { if admissions { rec
 fn read_record_page(args: &Value, mut records: Vec<Value>, admissions: bool) -> JournalResult<Value> {
     let (after, through) = (&args["after"], &args["through"]);
     let identity = &through["identity"];
-    let (start, end) = (sequence(after).ok_or_else(cursor_error)?, sequence(through).ok_or_else(cursor_error)?);
+    let (start, mut end) = (sequence(after).ok_or_else(cursor_error)?, sequence(through).ok_or_else(cursor_error)?);
+    let mut target = through.clone();
     if after["identity"] != *identity || start > end || !identity.is_object() { return Err(cursor_error()); }
     records.retain(|r| record_head(r, admissions)["identity"] == *identity);
     records.sort_by_key(|r| sequence(record_head(r, admissions)));
@@ -353,6 +355,16 @@ fn read_record_page(args: &Value, mut records: Vec<Value>, admissions: bool) -> 
         match records.iter().map(|r| record_head(r, admissions)).find(|h| sequence(h) == Some(end)) {
             Some(ret) if cursor_of(ret) != *through => return Err(cursor_error()),
             None if admissions => return Err(cursor_error()),
+            // A live text part has one replaceable record. A round trip may
+            // take longer than its lifetime. Resolve a missing wake-up against
+            // this same owner's snapshot, without chasing another heads read.
+            None if args["live"] == true && start < end => {
+                let Some(latest) = records.last().map(|r| &r["header"])
+                    .filter(|head| sequence(head).is_some_and(|seq| seq > end))
+                else { return Ok(json!({"status": "snapshot_required"})); };
+                target = cursor_of(latest);
+                end = sequence(latest).ok_or_else(cursor_error)?;
+            }
             None => return Ok(json!({"status": "snapshot_required"})),
             _ => {}
         }
@@ -371,7 +383,13 @@ fn read_record_page(args: &Value, mut records: Vec<Value>, admissions: bool) -> 
         page.push(record);
     }
     if page.is_empty() && start != end { return Err(("page_too_small", "record does not fit requested journal page".into())); }
-    let mut resp = json!({"after": after, "through": through, "next": next, "complete": next == *through, "records": page});
+    let mut resp = json!({"after": after, "through": target, "next": next, "complete": next == target, "records": page});
+    if target != *through {
+        // Never change the end of a paged read. Recovery and terminal reads
+        // still use the original exact-cursor protocol.
+        if next != target { return Ok(json!({"status":"snapshot_required"})); }
+        resp["supersedes"] = through.clone();
+    }
     if !admissions { resp["status"] = json!("records"); }
     Ok(resp)
 }
@@ -476,7 +494,11 @@ pub(super) fn dispatch_read_assistant_journal(store: &Store, args: &Value) -> Jo
     if records.is_empty() {
         records = store.get_kv(&format!("journal_records:{conv}:{run}")).storage_err()?.and_then(|v| v.as_array().cloned()).unwrap_or_default();
     }
-    read_record_page(args, records, false)
+    let mut page = read_record_page(args, records, false)?;
+    if args["include_inline_chunks"] == true && page["status"] == "records" {
+        attach_inline_chunks(store, args, &mut page)?;
+    }
+    Ok(page)
 }
 
 pub(super) fn dispatch_read_assistant_journal_record_chunk(store: &Store, args: &Value) -> JournalResult<Value> {
@@ -497,20 +519,47 @@ pub(super) fn dispatch_read_assistant_journal_record_chunk(store: &Store, args: 
     let text = stored.as_ref().and_then(|v| v["text"].as_str()).and_then(|s| s.get(..want)).ok_or_else(cursor_error)?;
     let digest = sha256_hex(text.as_bytes());
     if digest != root { return Err(("snapshot_unavailable", "requested journal bytes are no longer retained".into())); }
-    Ok(json!({"digest": digest, "utf8_bytes": text.len().to_string(), "data_base64": encode_std_base64(text.as_bytes())}))
+    Ok(json!({"digest": digest, "utf8_bytes": text.len().to_string(), "data_base64": BASE64_STANDARD.encode(text.as_bytes())}))
 }
 
-fn encode_std_base64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = ((c[0] as u32) << 16) | (if c.len() > 1 { (c[1] as u32) << 8 } else { 0 }) | (if c.len() > 2 { c[2] as u32 } else { 0 });
-        out.push(T[((n >> 18) & 0x3f) as usize] as char);
-        out.push(T[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if c.len() > 1 { T[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if c.len() > 2 { T[(n & 0x3f) as usize] as char } else { '=' });
+// A paired reader can request the same verified chunks with its record page.
+// Unmodified clients, large bodies and unavailable historical bytes continue
+// to use the snapshot path. This field is never part of a durable journal head.
+const INLINE_BODY_BYTES: usize = 32 * 1024;
+
+fn nonempty_bodies(record: &Value) -> impl Iterator<Item = &Value> {
+    record["batch"]["head"]["bodies"].as_array().into_iter().flatten()
+        .filter(|body| body["utf8_bytes"] != "0")
+}
+
+fn inline_chunks(store: &Store, record: &Value, remaining: usize) -> Option<Value> {
+    let mut budget = INLINE_BODY_BYTES.min(remaining);
+    let mut chunks = Vec::new();
+    for body in nonempty_bodies(record) {
+        if body["chunk_count"] != "1" { return None; }
+        budget = budget.checked_sub(body["utf8_bytes"].as_str()?.parse().ok()?)?;
+        chunks.push(dispatch_read_assistant_journal_record_chunk(store, &json!({
+            "identity": record["header"]["identity"], "part_id": record["batch"]["part_id"],
+            "content": body, "chunk_index": "0"
+        })).ok()?);
     }
-    out
+    (!chunks.is_empty()).then_some(Value::Array(chunks))
+}
+
+fn attach_inline_chunks(store: &Store, args: &Value, page: &mut Value) -> JournalResult<()> {
+    let limit = args["max_encoded_bytes"].as_u64().unwrap_or(262_144).min(262_144) as usize;
+    let used = serde_json::to_vec(&page["records"]).map_err(|_| cursor_error())?.len();
+    let mut remaining = limit.saturating_sub(used);
+    for record in page["records"].as_array_mut().into_iter().flatten() {
+        if remaining == 0 { break; }
+        let Some(chunks) = inline_chunks(store, record, remaining) else { continue; };
+        let size = br#","inline_chunks":"#.len() + serde_json::to_vec(&chunks).map_err(|_| cursor_error())?.len();
+        if size <= remaining {
+            record["inline_chunks"] = chunks;
+            remaining -= size;
+        }
+    }
+    Ok(())
 }
 
 fn remote_owner<'a>(args: &'a Value, identity: &'a Value) -> JournalResult<(&'a str, &'a str, &'a str, &'a str)> {
@@ -568,6 +617,34 @@ fn stage_key(host: &str, identity: &Value, part: &str, body: &Value) -> String {
     format!("journal_stage:{}:{}", identity["conversation_id"].as_str().unwrap_or(""), json!([host, identity, part, body["field"], body["content_root"]]))
 }
 
+fn verified_chunk_payload(content: &Value, chunk: &Value) -> JournalResult<Value> {
+    if content["chunk_count"] != "1" { return Err(cursor_error()); }
+    let bytes = decode_std_base64(chunk["data_base64"].as_str().ok_or_else(cursor_error)?).ok_or_else(cursor_error)?;
+    let (digest, length) = (sha256_hex(&bytes), bytes.len());
+    if content["utf8_bytes"] != length.to_string() || chunk["utf8_bytes"] != content["utf8_bytes"]
+        || content["content_root"] != digest || chunk["digest"] != digest
+    {
+        return Err(cursor_error());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| cursor_error())?;
+    Ok(json!({"text": text, "sha256": digest, "total_utf8_bytes": length}))
+}
+
+fn verified_inline_payloads(record: &Value) -> JournalResult<Vec<Value>> {
+    let Some(chunks) = record.get("inline_chunks") else { return Ok(Vec::new()); };
+    let chunks = chunks.as_array().filter(|items| !items.is_empty()).ok_or_else(cursor_error)?;
+    if chunks.len() != nonempty_bodies(record).count() { return Err(cursor_error()); }
+    let mut budget = INLINE_BODY_BYTES;
+    nonempty_bodies(record).zip(chunks).map(|(body, chunk)| {
+        let length: usize = body["utf8_bytes"].as_str().and_then(|s| s.parse().ok()).ok_or_else(cursor_error)?;
+        budget = budget.checked_sub(length).ok_or_else(cursor_error)?;
+        if chunk["data_base64"].as_str().is_none_or(|data| data.len() != length.div_ceil(3) * 4) {
+            return Err(cursor_error());
+        }
+        verified_chunk_payload(body, chunk)
+    }).collect()
+}
+
 pub(super) fn stage_remote_journal_content(store: &Store, input: &Value) -> JournalResult<Value> {
     let record = &input["record"];
     let identity = &record["header"]["identity"];
@@ -582,19 +659,12 @@ pub(super) fn stage_remote_journal_content(store: &Store, input: &Value) -> Jour
         return Err(cursor_error());
     }
     let chunk = &input["chunks"].as_array().filter(|v| v.len() == 1).ok_or_else(cursor_error)?[0];
-    let bytes = decode_std_base64(chunk["data_base64"].as_str().ok_or_else(cursor_error)?).ok_or_else(cursor_error)?;
-    let (digest, length) = (sha256_hex(&bytes), bytes.len());
-    if content["utf8_bytes"] != length.to_string() || chunk["utf8_bytes"] != content["utf8_bytes"]
-        || content["content_root"] != digest || chunk["digest"] != digest
-    {
-        return Err(cursor_error());
-    }
-    let text = String::from_utf8(bytes).map_err(|_| cursor_error())?;
+    let payload = verified_chunk_payload(content, chunk)?;
     let seq = sequence(&record["header"]).ok_or_else(cursor_error)?;
     let ok = store.with_write_tx(|tx| {
         if !valid_admission(|k| tx.get_kv(k), host, identity)? { return Ok(false); }
         if sequence(&reception_cursor(|k| tx.get_kv(k), host, identity)?) < Some(seq) {
-            tx.set_kv(&stage_key(host, identity, part, content), &json!({"text": text, "sha256": digest, "total_utf8_bytes": length}))?;
+            tx.set_kv(&stage_key(host, identity, part, content), &payload)?;
         }
         Ok(true)
     }).storage_err()?;
@@ -609,6 +679,8 @@ pub(super) fn dispatch_next_assistant_journal_content(store: &Store, args: &Valu
     let (host, _, _, _) = remote_owner(args, identity)?;
     let seq = sequence(&record["header"]).ok_or_else(cursor_error)?;
     if sequence(&checked_reception_cursor(store, host, identity)?) >= Some(seq) { return Ok(Value::Null); }
+    // The receiver verifies every inline body before atomically admitting the record.
+    if record.get("inline_chunks").is_some() { return Ok(Value::Null); }
     let Some(head) = record.pointer("/batch/head") else { return Ok(Value::Null); };
     let part_id = head.str_or(&["part_id"], "");
     if part_id.is_empty() || conv_id.is_empty() || run_id.is_empty() { return Ok(Value::Null); }
@@ -645,6 +717,7 @@ pub(super) fn dispatch_receive_assistant_journal_record(store: &Store, args: &Va
     if header["operation_batch_digest"] != batch || header["record_digest"] != sha256_hex(format!("{prev}:{seq}:{batch}").as_bytes()) {
         return Err(cursor_error());
     }
+    let mut inline = verified_inline_payloads(record)?.into_iter();
     let applied = store.with_write_tx(|tx| {
         if !valid_admission(|k| tx.get_kv(k), host, identity)? { return Ok(None); }
         let current = reception_cursor(|k| tx.get_kv(k), host, identity)?;
@@ -660,9 +733,11 @@ pub(super) fn dispatch_receive_assistant_journal_record(store: &Store, args: &Va
             let Some(field) = body["field"].as_str() else { return Ok(None); };
             let key = format!("assistant_journal_content:{conv}:{run}:{part}:{field}");
             let staging = stage_key(host, identity, part, body);
-            let payload = if body["utf8_bytes"] == "0" && body["content_root"] == sha256_hex(b"") {
+            let payload = if body["utf8_bytes"] == "0" {
+                if body["content_root"] != sha256_hex(b"") { return Ok(None); }
                 json!({"text": "", "sha256": body["content_root"], "total_utf8_bytes": 0})
-            } else if let Some(staged) = tx.get_kv(&staging)? { staged }
+            } else if let Some(payload) = inline.next() { payload }
+            else if let Some(staged) = tx.get_kv(&staging)? { staged }
             else if let Some(existing) = tx.get_kv(&key)?.filter(|v| v["sha256"] == body["content_root"]) { existing }
             else { return Ok(None); };
             bodies.push((key, staging, payload));
@@ -685,7 +760,26 @@ pub(super) fn dispatch_receive_assistant_journal_record(store: &Store, args: &Va
 pub(super) fn dispatch_local_assistant_run_terminal_seal(store: &Store, args: &Value) -> JournalResult<Value> {
     let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;
     let run_id = args.req_str(&["run_id"], "invalid_argument", "missing 'run_id'")?;
-    Ok(store.get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}")).storage_err()?.unwrap_or(Value::Null))
+    let Some(mut seal) = store.get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}")).storage_err()? else {
+        return Ok(Value::Null);
+    };
+    if seal["identity"]["conversation_id"] != conv_id || seal["identity"]["run_id"] != run_id {
+        return Err(cursor_error());
+    }
+    // One paired read for the common single-page run. Use the same readers,
+    // including the durable seal comparison, as resumed / paginated requests.
+    // Only decorate the wire copy, never the seal stored or sent for admission.
+    if args["include_terminal_page"] == true {
+        let manifest = dispatch_read_local_assistant_run_terminal_manifest(store, &json!({"seal":seal}))?;
+        let context = local_context_usage_record(store, &seal["identity"])?;
+        let page = json!({"manifest":manifest, "context_usage":context});
+        let limit = args["max_encoded_bytes"].as_u64().unwrap_or(131_072).min(131_072) as usize;
+        seal["terminal_page"] = page;
+        if serde_json::to_vec(&seal).map_err(|_| cursor_error())?.len() > limit {
+            seal.as_object_mut().ok_or_else(cursor_error)?.remove("terminal_page");
+        }
+    }
+    Ok(seal)
 }
 
 pub(super) fn dispatch_read_local_assistant_run_terminal_manifest(store: &Store, args: &Value) -> JournalResult<Value> {

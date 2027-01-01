@@ -38,14 +38,18 @@ struct IOSCanonicalRunFeedbackView: View {
                     .accessibilityIdentifier("chat.canonical.blockedFeedback")
             }
         }
-        .task(id: isRunning ? nil : "\(cursor.identity)|\(cursor.sequence)") {
+        .task(id: isRunning ? nil : cursor) {
             guard !isRunning else { return }
             let captured = cursor
             let read = Task.detached(priority: .utility) { try IOSCanonicalRunFeedback.read(cursor: captured, store: store) }
             do {
                 let text = try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
                 try Task.checkCancellation()
-                feedback = text.map { (captured.identity, $0) }
+                if let text {
+                    feedback = (captured.identity, text)
+                } else if feedback != nil {
+                    feedback = nil
+                }
             } catch { /* Never infer a successful result from an unavailable seal. */ }
         }
     }

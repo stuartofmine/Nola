@@ -78,6 +78,9 @@ sealed interface CoreAgentTurnEvent {
         val toolName: String,
         val arguments: JsonObject,
         val readOnly: Boolean,
+        val conversationId: String?,
+        val runId: String?,
+        val expiresAtMs: Long?,
     ) : CoreAgentTurnEvent
 
     /** Native permission / approval confirmation callback. */
@@ -168,9 +171,13 @@ class CoreAgentTurnSession internal constructor(
         isError: Boolean = false,
         errorCode: String? = null,
         summary: String? = null,
+        conversationId: String? = null,
+        runId: String? = null,
     ): Boolean = respond(
         buildJsonObject {
             put("request_id", requestId)
+            conversationId?.let { put("conversation_id", it) }
+            runId?.let { put("run_id", it) }
             put("is_error", isError)
             put("output", output)
             if (summary != null) put("summary", summary)
@@ -295,6 +302,9 @@ class CoreAgentTurnSession internal constructor(
                             toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             arguments = (obj["arguments"] as? JsonObject) ?: JsonObject(emptyMap()),
                             readOnly = obj["read_only"]?.jsonPrimitive?.booleanOrNull == true,
+                            conversationId = obj["conversation_id"]?.jsonPrimitive?.contentOrNull,
+                            runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
+                            expiresAtMs = obj["expires_at_ms"]?.jsonPrimitive?.longOrNull,
                         ),
                     )
                     "approval_request" -> emit(

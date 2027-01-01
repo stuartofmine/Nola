@@ -18,12 +18,21 @@ pub(crate) struct ScheduledTurn<'a> {
     pub config_digest: &'a str,
 }
 
+pub(crate) fn conversation_for(id: &str) -> String {
+    format!("automation:{id}:conversation")
+}
+
+pub(crate) fn bind_sources(tx: &StoreTx<'_>, conversation: &str, run: &Value) -> Result<(), StoreError> {
+    tx.bind_scheduled_sources(conversation, run.str_or(&["automation_id"], ""),
+        run["definition_revision"].as_i64().unwrap_or(1))
+}
+
 /// Gives a claimed run to this turn. A worker whose claim ran out, or a second turn, gets an error.
 pub(crate) fn bind(tx: &StoreTx<'_>, lease: &Value, turn: &ScheduledTurn<'_>) -> Result<String, StoreError> {
     let expired = || StoreError::Other("Automation lease is no longer valid".into());
     let id = lease.str_non_empty(&["occurrence_id"]).ok_or_else(expired)?;
     let run = tx.get_module_record::<Value>("automation_run", id)?.unwrap_or_default();
-    if run["status"] != "running" || run["definition_revision"] != lease["definition_revision"]
+    if turn.conversation != conversation_for(id) || run["status"] != "running" || run["definition_revision"] != lease["definition_revision"]
         || run["worker_id"] != lease["worker_id"] || run["lease_token"] != lease["lease_token"]
         || lease.str_non_empty(&["lease_token"]).is_none()
         || run["lease_until_ms"].as_i64().unwrap_or_default() <= now_ms()
@@ -31,6 +40,7 @@ pub(crate) fn bind(tx: &StoreTx<'_>, lease: &Value, turn: &ScheduledTurn<'_>) ->
     let key = format!("automation_exec_state:{id}");
     let mut state = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
     if !state["binding"].is_null() { return Err(StoreError::Other("Automation occurrence already bound".into())); }
+    bind_sources(tx, turn.conversation, &run)?;
     state["identity"] = json!({
         "conversation_id": turn.conversation, "submission_id": turn.run,
         "user_message_id": turn.user_message, "assistant_message_id": turn.assistant_message
@@ -99,7 +109,7 @@ pub(super) fn observe(store: &Store, suite: &ModulesSuite, args: &Value) -> RunR
         }
     } else if run_status.as_deref() == Some("running") { "claimed" } else { "queued" };
     let identity = obs_state.get("identity").cloned().filter(Value::is_object).unwrap_or_else(|| json!({
-        "conversation_id": format!("automation:{occ_id}:conversation"),
+        "conversation_id": conversation_for(occ_id),
         "submission_id": format!("automation:{occ_id}:submission"),
         "user_message_id": format!("automation:{occ_id}:user"),
         "assistant_message_id": format!("automation:{occ_id}:assistant"),

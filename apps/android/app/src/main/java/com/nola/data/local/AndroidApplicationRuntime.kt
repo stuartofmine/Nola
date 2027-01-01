@@ -903,11 +903,16 @@ class AndroidApplicationRuntime(
         })
     }
 
+    private inline fun remoteSubmission(type: String, fields: JsonObjectBuilder.() -> Unit) = exec(type) {
+        put("locale", java.util.Locale.getDefault().toLanguageTag())
+        fields()
+    }
+
     fun prepareRemoteSubmission(
         sourceHostId: String, clientId: String, conversationId: String, conversationTitle: String,
         submissionId: String, userText: String, userContentJson: String?, createdAtMs: Long, userMessageId: String = submissionId,
         queuedMessageId: String? = null,
-    ): RemoteSubmissionIntent = decodeRemoteSubmissionIntent(exec("prepare_remote_submission") {
+    ): RemoteSubmissionIntent = decodeRemoteSubmissionIntent(remoteSubmission("prepare_remote_submission") {
         put("input", buildJsonObject {
             put("source_host_id", sourceHostId); put("client_id", clientId); put("conversation_id", conversationId)
             put("conversation_title", conversationTitle); put("submission_id", submissionId); put("user_message_id", userMessageId)
@@ -919,14 +924,14 @@ class AndroidApplicationRuntime(
     }.jsonObject)
 
     fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject) =
-        decodeRemoteSubmissionIntent(exec("bind_remote_submission_request") { put("identity", identity.wire()); put("request", request) }.jsonObject)
+        decodeRemoteSubmissionIntent(remoteSubmission("bind_remote_submission_request") { put("identity", identity.wire()); put("request", request) }.jsonObject)
     fun readRemoteSubmissionIntent(conversationId: String): RemoteSubmissionIntent? =
         exec("read_remote_submission_intent") { put("conversation_id", conversationId) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeRemoteSubmissionIntent)
     fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity) =
-        decodeRemoteSubmissionIntent(exec("abandon_prepared_remote_submission") { put("identity", identity.wire()) }.jsonObject)
+        decodeRemoteSubmissionIntent(remoteSubmission("abandon_prepared_remote_submission") { put("identity", identity.wire()) }.jsonObject)
     fun acceptRemoteSubmissionReceipt(receipt: RemoteSubmissionReceipt) =
-        decodeRemoteSubmissionIntent(exec("accept_remote_submission_receipt") { put("receipt", receipt.wire) }.jsonObject)
-    fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) { exec("adopt_observed_remote_run") { put("receipt", receipt.wire) } }
+        decodeRemoteSubmissionIntent(remoteSubmission("accept_remote_submission_receipt") { put("receipt", receipt.wire) }.jsonObject)
+    fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) { remoteSubmission("adopt_observed_remote_run") { put("receipt", receipt.wire) } }
 
     fun loadConversation(id: String, lastOnly: Boolean = false): CanonicalConversation? = exec("load_conversation") {
         put("conversation_id", id); if (lastOnly) { put("window_only", true); put("limit", 1) }
@@ -1007,7 +1012,11 @@ class AndroidApplicationRuntime(
         } catch (_: RevisionConflict) { false }
     }
 
-    fun prepareContextCompaction(id: String): JsonObject = execDomain("context", "prepare_compaction") { put("conversation_id", id) }.jsonObject
+    fun prepareContextCompaction(id: String, keepRecentMessages: Int? = null): JsonObject =
+        execDomain("context", "prepare_compaction") {
+            put("conversation_id", id)
+            keepRecentMessages?.let { put("budget", buildJsonObject { put("keep_recent_messages", it) }) }
+        }.jsonObject
     fun replaceContextSummary(source: JsonObject, summary: String) {
         check(execDomain("context", "replace_summary") { put("source", source); put("summary", summary); put("committed_at_ms", System.currentTimeMillis()) }.extractOkBoolean())
     }

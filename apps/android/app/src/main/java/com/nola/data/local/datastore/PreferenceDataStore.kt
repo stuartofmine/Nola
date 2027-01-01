@@ -1,6 +1,7 @@
 package com.nola.data.local.datastore
 
 import android.content.Context
+import com.nola.R
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
@@ -181,6 +182,7 @@ class PreferenceDataStore @Inject constructor(
     }
 
     private fun applyActiveHostToLegacyKeys(prefs: MutablePreferences, host: SavedWebHostProfile?) {
+        if (host?.identity != prefs[KEY_WEB_HOST_ID]) clearHostGrants(prefs)
         if (host == null) {
             prefs.remove(KEY_ACTIVE_WEB_HOST_ID); prefs.remove(KEY_WEB_HOST_BASE_URL); prefs.remove(KEY_WEB_HOST_ID); prefs.remove(KEY_WEB_HOST_CERTIFICATE_SHA256)
             return
@@ -321,7 +323,10 @@ class PreferenceDataStore @Inject constructor(
                 if (prefs[KEY_WEB_HOST_BASE_URL] != normalized || prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty() != normalizedCert) clearHostGrantsAndDefault(prefs)
                 if (prefs[KEY_WEB_HOST_BASE_URL] != normalized) prefs.remove(KEY_WEB_HOST_ID)
                 prefs[KEY_WEB_HOST_BASE_URL] = normalized
-                if (verifiedHostId != null) prefs[KEY_WEB_HOST_ID] = verifiedHostId
+                if (verifiedHostId != null) {
+                    if (verifiedHostId != prefs[KEY_WEB_HOST_ID]) clearHostGrants(prefs)
+                    prefs[KEY_WEB_HOST_ID] = verifiedHostId
+                }
                 if (normalizedCert.isEmpty()) prefs.remove(KEY_WEB_HOST_CERTIFICATE_SHA256) else prefs[KEY_WEB_HOST_CERTIFICATE_SHA256] = normalizedCert
                 val identity = verifiedHostId ?: prefs[KEY_WEB_HOST_ID].orEmpty()
                 val profile = SavedWebHostProfile(
@@ -358,6 +363,7 @@ class PreferenceDataStore @Inject constructor(
                 val existing = prefs[KEY_WEB_HOST_ID].orEmpty()
                 trusted = existing.isEmpty() || existing == identity
                 if (trusted && existing.isEmpty()) {
+                    clearHostGrants(prefs)
                     prefs[KEY_WEB_HOST_ID] = identity
                     prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(currentRoster.hosts.map { h ->
                         if (h.address.equals(normalizedUrl, ignoreCase = true) && h.identity.isBlank()) h.copy(identity = identity) else h
@@ -368,8 +374,13 @@ class PreferenceDataStore @Inject constructor(
         }
     }
 
+    private fun clearHostGrants(prefs: MutablePreferences) {
+        prefs.remove(KEY_HYBRID_DEVICE_TOOLS_ENABLED)
+        prefs.remove(KEY_HYBRID_DEVICE_CAPABILITIES)
+    }
+
     private fun clearHostGrantsAndDefault(prefs: MutablePreferences) {
-        prefs.remove(KEY_HYBRID_DEVICE_TOOLS_ENABLED); prefs.remove(KEY_HYBRID_DEVICE_CAPABILITIES)
+        clearHostGrants(prefs)
         if (savedDefault(prefs)?.str("source") == ModelInfo.ModelSource.WebHost.name) prefs.remove(KEY_DEFAULT_MODEL_SELECTION)
     }
 
@@ -380,10 +391,16 @@ class PreferenceDataStore @Inject constructor(
         store.edit { it.remove(KEY_AGENT_PERMISSION_PROFILE) }
         return AndroidAgentPermissionMode.entries.firstOrNull { it.wireValue == saved }
     }
-    suspend fun setHybridDeviceToolsEnabled(enabled: Boolean) = setPref(KEY_HYBRID_DEVICE_TOOLS_ENABLED, enabled)
-
-    suspend fun setHybridDeviceCapability(capability: String, enabled: Boolean) {
+    suspend fun setHybridDeviceToolsEnabled(hostId: String, enabled: Boolean) {
         store.edit { p ->
+            check(hostId.isNotBlank() && p[KEY_WEB_HOST_ID] == hostId) { context.getString(R.string.chat_error_host_identity_changed) }
+            p[KEY_HYBRID_DEVICE_TOOLS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setHybridDeviceCapability(hostId: String, capability: String, enabled: Boolean) {
+        store.edit { p ->
+            check(hostId.isNotBlank() && p[KEY_WEB_HOST_ID] == hostId) { context.getString(R.string.chat_error_host_identity_changed) }
             val caps = p[KEY_HYBRID_DEVICE_CAPABILITIES]?.toMutableSet() ?: mutableSetOf()
             if (enabled) caps += capability else caps -= capability
             p[KEY_HYBRID_DEVICE_CAPABILITIES] = caps

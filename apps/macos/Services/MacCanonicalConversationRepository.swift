@@ -130,6 +130,18 @@ final class MacConversationWindowModel {
         try await load(conversationID: conversationID, beforeOrdinal: nil)
     }
 
+    /// Reuse the page read after terminal admission. A navigation already in
+    /// progress owns its own page and must not be cancelled by completion.
+    func acceptLatest(_ page: MacLatestConversationPage) {
+        let latest = page.window
+        guard !isLoading, !isViewingHistory, page.isCurrent(comparedTo: window),
+              conversationID == nil || conversationID == latest.projection.conversationID else { return }
+        generation &+= 1
+        conversationID = latest.projection.conversationID
+        window = latest
+        if messages != page.archive.messages { messages = page.archive.messages }
+    }
+
     func locateCompactionSource(
         request: MacCompactionSourceRequest
     ) async -> MacCompactionSourceNavigator.Outcome {
@@ -310,6 +322,18 @@ final class MacConversationWindowModel {
         window = loaded.window
         if messages != loaded.messages { messages = loaded.messages }
         measurementOutcome = .applied
+    }
+}
+
+struct MacLatestConversationPage {
+    let window: MacCanonicalConversationWindow
+    let archive: MacStoredConversation
+
+    func isCurrent(comparedTo other: MacCanonicalConversationWindow?) -> Bool {
+        guard let other else { return true }
+        return other.projection.conversationID == window.projection.conversationID
+            && other.eventSequence <= window.eventSequence
+            && other.projection.revision <= window.projection.revision
     }
 }
 
@@ -621,7 +645,7 @@ final class MacCanonicalConversationRepository {
                 let contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
                 if shouldLoadTranscript {
                     let loaded = try Self.loadJournalTranscript(store: store, conversationID: summary.id)
-                    recordProjectionSequence(loaded.snapshot.sequence, conversationID: summary.id)
+                    recordProjectionSequence(loaded.snapshot.eventSequence, conversationID: summary.id)
                     messages = loaded.messages; contextUsage = loaded.snapshot.projection.contextUsage
                 } else {
                     messages = []; contextUsage = nil
@@ -698,13 +722,23 @@ final class MacCanonicalConversationRepository {
     func load(conversationID: String, windowed: Bool = false) throws -> MacStoredConversation? {
         guard let summary = try store.listConversations().first(where: { $0.id == conversationID }) else { return nil }
         let loaded = try Self.loadJournalTranscript(store: store, conversationID: conversationID, windowed: windowed)
-        recordProjectionSequence(loaded.snapshot.sequence, conversationID: conversationID)
+        recordProjectionSequence(loaded.snapshot.eventSequence, conversationID: conversationID)
         let configuration = try store.loadConversationMetadata(conversationID)
         return try buildStoredConversation(id: loaded.snapshot.projection.conversationID, title: loaded.snapshot.projection.title,
             summary: summary, configuration: configuration, messages: loaded.messages, contextUsage: loaded.snapshot.projection.contextUsage)
     }
 
     func loadAsync(conversationID: String, windowed: Bool = false) async throws -> MacStoredConversation? {
+        try await loadArchive(conversationID: conversationID, windowed: windowed)?.archive
+    }
+
+    func latestPage(conversationID: String) async throws -> MacLatestConversationPage? {
+        guard let loaded = try await loadArchive(conversationID: conversationID, windowed: true) else { return nil }
+        return MacLatestConversationPage(window: loaded.window, archive: loaded.archive)
+    }
+
+    private func loadArchive(conversationID: String, windowed: Bool) async throws
+        -> (window: MacCanonicalConversationWindow, archive: MacStoredConversation)? {
         while true {
             try Task.checkCancellation()
             let (snapshot, messages, estimatedUsedTokens, summary, metadataJSON) = try await readAsync { backgroundStore in
@@ -721,12 +755,13 @@ final class MacCanonicalConversationRepository {
                 return (loaded.snapshot, messages, estimate, summary, try backgroundStore.loadConversationMetadata(conversationID))
             }
             try Task.checkCancellation()
-            if let current = projectionSequences[conversationID], current > snapshot.sequence { continue }
-            recordProjectionSequence(snapshot.sequence, conversationID: conversationID)
+            if let current = projectionSequences[conversationID], current > snapshot.eventSequence { continue }
+            recordProjectionSequence(snapshot.eventSequence, conversationID: conversationID)
             guard let summary else { return nil }
-            return try buildStoredConversation(id: snapshot.projection.conversationID, title: snapshot.projection.title,
+            let archive = try buildStoredConversation(id: snapshot.projection.conversationID, title: snapshot.projection.title,
                 summary: summary, configuration: metadataJSON, messages: messages,
                 estimatedUsedTokens: estimatedUsedTokens, contextUsage: snapshot.projection.contextUsage)
+            return (snapshot, archive)
         }
     }
 
@@ -1199,7 +1234,7 @@ final class MacCanonicalConversationRepository {
     /// cumulative answer bodies merely to construct message identities.
     nonisolated private static func loadJournalTranscript(
         store: MacApplicationPort, conversationID: String, windowed: Bool = false
-    ) throws -> (snapshot: MacCanonicalConversationSnapshot, messages: [MacChatMessage]) {
+    ) throws -> (snapshot: MacCanonicalConversationWindow, messages: [MacChatMessage]) {
         try Task.checkCancellation()
         let newest = try store.loadConversationWindow(conversationID)
         try Task.checkCancellation()
@@ -1219,7 +1254,7 @@ final class MacCanonicalConversationRepository {
             }
             messages = try projectMessages(page, databaseURL: store.databaseURL) + messages
         }
-        return (.init(projection: newest.projection, sequence: newest.eventSequence), messages)
+        return (newest, messages)
     }
 
     func searchConversationAsync(

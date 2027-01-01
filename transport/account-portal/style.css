@@ -35,4 +35,12 @@ progress.warn{accent-color:#e47d26}
 .row{border-top:1px solid var(--edge);padding-top:8px;overflow-wrap:anywhere}
 .row span{flex:1}
 :focus-visible{outline:2px solid #4489ed;outline-offset:2px}
-#check{margin:12px 0;overflow:hidden}
+#check{margin:12px 0;overflow-x:auto}
+/* Turnstile's flexible widget still needs 300px of usable width. */
+@media(max-width:399px){
+    main{inline-size:100%;min-height:100svh;margin:0;padding:clamp(10px,50vw - 150px,16px);border:0;border-radius:0;box-shadow:none}
+    .auth-section{padding:12px}
+}
+@media(max-width:359px){
+    .auth-section{padding:0;border:0;background:transparent}
+}

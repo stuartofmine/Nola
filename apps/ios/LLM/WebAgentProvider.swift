@@ -112,7 +112,7 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, 
     }
 }
 
-public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
+nonisolated public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable, Sendable {
     public let allowConversation: Bool
     public let supportsIntervention, requiresHostReview, deviceBridge: Bool?
     public let id, toolName, argsPreview, match, reason, message: String
@@ -174,8 +174,9 @@ public enum HostAgentPermissionDecision: Equatable, Sendable {
     }
 }
 
-public struct HostDeviceToolRequest: Identifiable, Sendable, Equatable {
+nonisolated public struct HostDeviceToolRequest: Identifiable, Sendable, Equatable {
     public let id, nonce, hostId, clientId, sessionId, toolName, argsPreview: String
+    public let runID: String?
     public let capability: AgentCoreCapability?
     public let policyDigest, manifestDigest: String?
     public let manifestValidUntilMs: Int64?
@@ -183,19 +184,26 @@ public struct HostDeviceToolRequest: Identifiable, Sendable, Equatable {
     public let expiresAt: Int64
     public let protocolVersion: Int
 
+    var isCurrent: Bool {
+        // The v2 bridge sends milliseconds. Earlier paired hosts used seconds.
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        return expiresAt > (expiresAt >= 1_000_000_000_000 ? now : now / 1_000)
+    }
+
     public init(
         id: String, nonce: String, hostId: String, clientId: String, sessionId: String, toolName: String,
         capability: AgentCoreCapability? = nil, policyDigest: String? = nil, manifestDigest: String? = nil,
-        manifestValidUntilMs: Int64? = nil, arguments: AgentCoreJSONValue, argsPreview: String, expiresAt: Int64, protocolVersion: Int
+        manifestValidUntilMs: Int64? = nil, arguments: AgentCoreJSONValue, argsPreview: String, expiresAt: Int64, protocolVersion: Int, runID: String? = nil
     ) {
         self.id = id; self.nonce = nonce; self.hostId = hostId; self.clientId = clientId; self.sessionId = sessionId
         self.toolName = toolName; self.capability = capability; self.policyDigest = policyDigest
         self.manifestDigest = manifestDigest; self.manifestValidUntilMs = manifestValidUntilMs
         self.arguments = arguments; self.argsPreview = argsPreview; self.expiresAt = expiresAt; self.protocolVersion = protocolVersion
+        self.runID = runID
     }
 }
 
-public enum WebAgentStreamEvent {
+public enum WebAgentStreamEvent: Sendable {
     case coreTurnTerminal(AgentCoreTurnTerminalEnvelope, trace: AgentTraceEvent?)
     case coreTaskUpdated(AgentCoreTaskEventEnvelope)
     case corePermissionProjectionUpdated(AgentCorePermissionProjection)
@@ -207,7 +215,7 @@ public enum WebAgentStreamEvent {
     case trace(AgentTraceEvent)
     case permissionRequest(HostAgentPermissionRequest, trace: AgentTraceEvent)
     case delegatedPermissionRequest(HostAgentPermissionRequest)
-    case deviceToolRequest(HostDeviceToolRequest, trace: AgentTraceEvent)
+    case deviceToolRequest(HostDeviceToolRequest, trace: AgentTraceEvent?)
     case externalSessionStarted(backendID: String, sessionID: String)
     case v2SessionStarted(sessionId: String)
     case v2TextDelta(String)
@@ -226,7 +234,7 @@ public enum WebAgentStreamEvent {
     case error(String)
 }
 
-public struct HostAgentContextUsageProjection: Codable, Sendable, Equatable {
+nonisolated public struct HostAgentContextUsageProjection: Codable, Sendable, Equatable {
     public let protocolVersion, usedTokens, contextWindowTokens, promptTokenLimit, reservedOutputTokens: Int
     public let sessionID, sourceHostID: String
     public let messageTokens, toolSchemaTokens, componentTokens, toolResultTokens, conversationTokens, messageCount, toolCount: Int?
@@ -315,20 +323,20 @@ nonisolated public struct WebAgentTaskProjectionEvent: Sendable {
 
 typealias WebAgentStreamLoader = @Sendable (URLRequest) async throws -> WebAgentTransportResponse
 
-public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding, WebAgentEventStreaming, @unchecked Sendable {
+public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding, WebAgentEventStreaming, Sendable {
     nonisolated public static let hostPermissionProtocolVersion = 1
 
     private static let defaultMaxIterations = 0
 
-    private static func localized(_ key: String, value: String) -> String {
+    nonisolated private static func localized(_ key: String, value: String) -> String {
         NSLocalizedString(key, value: value, comment: "")
     }
 
-    private static func localizedFormat(_ key: String, value: String, _ arguments: CVarArg...) -> String {
+    nonisolated private static func localizedFormat(_ key: String, value: String, _ arguments: CVarArg...) -> String {
         String(format: localized(key, value: value), locale: Locale.current, arguments: arguments)
     }
 
-    public struct Config: Codable, Equatable {
+    public struct Config: Codable, Equatable, Sendable {
         public var baseURL: URL
         public var token, model, clientId: String
         public var pinnedCertificateSHA256, expectedHostId: String?
@@ -761,19 +769,33 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try await endpoint().session.data(for: request)
     }
 
-    private func sendStream(_ request: URLRequest, continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation) async throws {
+    // Frame assembly, decryption and decoding stay on one ordered consumer.
+    // Keep the caller's cancellation and avoid inheriting the UI executor.
+    @concurrent
+    nonisolated private func sendStream(
+        _ request: URLRequest, session: URLSession, journalOwnsText: @escaping @Sendable () -> Bool,
+        continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation
+    ) async throws {
         if let streamLoader {
             let loaded = try await streamLoader(request)
             try await consumeEvents(bytes: loaded.bytes, response: loaded.response, continuation: continuation)
         } else {
-            let (stream, response) = try await AppleHTTPBodyStream.open(request, session: endpoint().session)
+            let (stream, response) = try await AppleHTTPBodyStream.open(request, session: session)
             defer { stream.cancel() }
             if !(200...299).contains(response.statusCode) {
                 let body = try await stream.prefix(upTo: Self.errorResponseByteLimit)
                 try validateStreamResponse(response, body: body)
             }
             try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
-                if let event = try Self.parseSSEPayload(raw, token: config.token) { continuation.yield(event) }
+                guard let event = try Self.parseSSEPayload(raw, token: config.token) else { return false }
+                // Once the consumer has verified a journal cursor it only
+                // renders committed parts. Keep controls and reset events FIFO.
+                switch event {
+                case .v2TextDelta, .v2ReasoningDelta:
+                    if journalOwnsText() { return false }
+                default: break
+                }
+                continuation.yield(event)
                 return false
             }
         }
@@ -1321,13 +1343,19 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
+    func terminalManifestPage(_ read: IOSAssistantRunTerminalRead, afterEntry: String) async throws -> IOSAssistantRunTerminalManifestPage {
+        if afterEntry == "0", let page = read.page { return page.manifest }
+        return try await journalRequest(.terminalManifest(read.seal, afterEntry: afterEntry))
+    }
+
     func readCompletedSummary(admission: IOSRunMessageAdmissionCursor, expectedSealDigest: String?) async throws -> String {
         let identity = admission.identity
-        let seal: IOSAssistantRunTerminalSeal? = try await journalRequest(.terminalSeal(
-            conversationID: identity.conversation_id, runID: identity.run_id))
-        guard let seal else {
+        let result: IOSAssistantRunTerminalRead? = try await journalRequest(.terminalSeal(
+            conversationID: identity.conversation_id, runID: identity.run_id, includePage: true))
+        guard let read = result else {
             throw IOSApplicationRuntimeError.rejected("The Host stream ended without a durable terminal seal. The original Run remains recoverable.")
         }
+        let seal = read.seal
         guard seal.protocol_version == 1, seal.identity == identity,
               seal.admission.identity == identity,
               expectedSealDigest.map({ $0 == seal.seal_digest }) ?? true,
@@ -1343,7 +1371,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         var heads: [(ordinal: Int64, cursor: IOSAssistantJournalCursor)] = []
         var seen = Set<String>()
         repeat {
-            let page: IOSAssistantRunTerminalManifestPage = try await journalRequest(.terminalManifest(seal, afterEntry: String(after)))
+            let page = try await terminalManifestPage(read, afterEntry: String(after))
             guard page.seal == seal, page.after_entry == String(after), page.entries.count <= 64,
                   let next = UInt64(page.next_entry), String(next) == page.next_entry,
                   next >= after, next - after == UInt64(page.entries.count), next <= count,
@@ -1433,11 +1461,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         generateAgentEventStream(input: input, boundRequestDigest: nil)
     }
 
-    func generateAgentEventStream(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue? = nil) -> AsyncThrowingStream<WebAgentStreamEvent, Error> {
+    func generateAgentEventStream(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue? = nil,
+                                  journalOwnsText: @escaping @Sendable () -> Bool = { false }) -> AsyncThrowingStream<WebAgentStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    try await streamEvents(input: input, boundRequestDigest: boundRequestDigest, frozenPayload: frozenPayload, continuation: continuation)
+                    try await streamEvents(input: input, boundRequestDigest: boundRequestDigest, frozenPayload: frozenPayload, journalOwnsText: journalOwnsText, continuation: continuation)
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -1638,7 +1667,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try await reader.read(at: cursor)
     }
 
-    func journalRequest<Result: Decodable & Sendable>(_ input: IOSAssistantJournalReadRequest) async throws -> Result {
+    @concurrent
+    nonisolated func journalRequest<Result: Decodable & Sendable>(_ input: IOSAssistantJournalReadRequest) async throws -> Result {
         try await IOSHostReadGate.read(from: config.baseURL) {
             try await pairedReadRequest(input, path: "chat/conversations")
         }
@@ -1648,7 +1678,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         guard let sourceHost = config.expectedHostId else {
             throw IOSApplicationRuntimeError.rejected("Context maintenance requires a paired Host")
         }
-        struct Request: Encodable {
+        nonisolated struct Request: Encodable, Sendable {
             let expected_host_id: String
             let client_id: String
             let conversation_id: String
@@ -1786,8 +1816,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public func v2ListUiSurfaces(conversationId: String) async throws -> [AgentCoreJSONValue] {
-        try await IOSHostReadGate.read(from: config.baseURL) {
-            try await withMappedV2 { try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: $0, conversationID: conversationId).compactMap { Self.coreJSONValue(from: $0) } }
+        // The shared request already owns the origin's read probe. Nesting
+        // another probe here makes a cold read wait for its own completion.
+        try await withMappedV2 {
+            try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: $0, conversationID: conversationId)
+                .compactMap { Self.coreJSONValue(from: $0) }
         }
     }
 
@@ -1863,7 +1896,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     func permissionConfiguration(owner: IOSRemoteSubmissionIdentity,
         expectedRevision: Int64? = nil, profile: ApplePermissionMode? = nil, minimumPolicyRevision: Int64? = nil) async throws -> IOSRemotePermissionConfiguration {
-        struct Request: Encodable {
+        nonisolated struct Request: Encodable, Sendable {
             let operation: String
             let expected_host_id: String
             let client_id: String
@@ -1903,7 +1936,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     func submissionReceipt(identity: IOSRemoteSubmissionIdentity, digest: String, cancel: Bool) async throws -> IOSSourceSubmissionReceipt? {
-        struct Query: Encodable { let expected_host_id: String; let operation: String; let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
+        nonisolated struct Query: Encodable, Sendable { let expected_host_id: String; let operation: String; let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
         guard let expectedHostId = config.expectedHostId,
               identity.source_host_id == expectedHostId,
               identity.client_id == config.clientId else {
@@ -1930,7 +1963,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private typealias PairedReadEnvelope = ApplePairedReadEnvelope
 
-    private func pairedGetRequest<Result: Decodable & Sendable>(
+    @concurrent
+    nonisolated private func pairedGetRequest<Result: Decodable & Sendable>(
         queryItems: [URLQueryItem],
         path: String,
         envelope responseEnvelope: PairedReadEnvelope = .result,
@@ -1951,7 +1985,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try await executePairedReadRequest(request, source: source, envelope: responseEnvelope, responseByteLimit: responseByteLimit, acceptedStatusCodes: acceptedStatusCodes)
     }
 
-    private func pairedReadRequest<Input: Encodable, Result: Decodable & Sendable>(
+    @concurrent
+    nonisolated private func pairedReadRequest<Input: Encodable & Sendable, Result: Decodable & Sendable>(
         _ input: Input, path: String, envelope responseEnvelope: PairedReadEnvelope = .result,
         timeout: TimeInterval = 30, responseByteLimit: Int = 512 * 1024, requestByteLimit: Int = 64 * 1024, acceptedStatusCodes: Set<Int>? = nil
     ) async throws -> Result {
@@ -1969,7 +2004,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try await executePairedReadRequest(request, source: source, envelope: responseEnvelope, responseByteLimit: responseByteLimit, acceptedStatusCodes: acceptedStatusCodes)
     }
 
-    private func executePairedReadRequest<Result: Decodable & Sendable>(
+    @concurrent
+    nonisolated private func executePairedReadRequest<Result: Decodable & Sendable>(
         _ request: URLRequest, source: String, envelope responseEnvelope: PairedReadEnvelope,
         responseByteLimit: Int, acceptedStatusCodes: Set<Int>?
     ) async throws -> Result {
@@ -2027,7 +2063,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
         }
         try Self.checkQueuedCommand(payload)
-        struct Query: Encodable { let operation = "prepare"; let identity: IOSRemoteSubmissionIdentity; let request: AgentCoreJSONValue }
+        nonisolated struct Query: Encodable, Sendable { let operation = "prepare"; let identity: IOSRemoteSubmissionIdentity; let request: AgentCoreJSONValue }
         nonisolated struct Prepared: Decodable, Sendable { let identity: IOSRemoteSubmissionIdentity; let request_digest: String }
         // Only a submission can carry the full attachments. Leave journal reads
         // at 64 KiB and reserve room for AES-GCM + base64 in the 64 MiB HTTP body.
@@ -2045,7 +2081,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return (identity, prepared.request_digest, frozen)
     }
 
-    private func streamEvents(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue?, continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation) async throws {
+    private func streamEvents(input: ModelInput, boundRequestDigest: String?, frozenPayload: AgentCoreJSONValue?,
+                              journalOwnsText: @escaping @Sendable () -> Bool, continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation) async throws {
         try Self.requireAllowedTransport(config.baseURL)
         let requestedID = Self.requestedConversationID(input)
         let timeout: TimeInterval = input.userPrefs["request_timeout_seconds"].flatMap(TimeInterval.init).flatMap { $0 > 0 ? $0 : nil } ?? 60
@@ -2075,12 +2112,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             method: "POST", token: config.token, clientName: "nola-ios", timeout: timeout,
             accept: "text/event-stream", jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
-        try await sendStream(request, continuation: continuation)
+        try await sendStream(request, session: endpoint().session, journalOwnsText: journalOwnsText, continuation: continuation)
     }
 
-    private static let errorResponseByteLimit = 64 * 1024
+    nonisolated private static let errorResponseByteLimit = 64 * 1024
 
-    private func validateStreamResponse(_ response: HTTPURLResponse, body: Data) throws {
+    nonisolated private func validateStreamResponse(_ response: HTTPURLResponse, body: Data) throws {
         if response.statusCode == 409 {
             switch (try? AppleRemoteHostHTTP.decodeMobileResponseObject(body, token: config.token))?["code"] as? String {
             case IOSStaleQueuedMessage.code: throw IOSStaleQueuedMessage()
@@ -2092,7 +2129,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         try Self.validateHTTP(response: response, data: body)
     }
 
-    private func consumeEvents<Bytes: AsyncSequence>(
+    nonisolated private func consumeEvents<Bytes: AsyncSequence>(
         bytes: Bytes, response: URLResponse,
         continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation
     ) async throws where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
@@ -2186,13 +2223,20 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         hostId: String, clientId: String, sessionId: String,
         allowedCapabilities: Set<String>, userApprovedResultEgress: Bool, isForeground: Bool
     ) -> [String: Any]? {
+        // Data source schemas are projected by the conversation's Core before binding its request.
+        let sourceMode = allowedCapabilities.contains("data_sources")
+        let allowedCapabilities = allowedCapabilities.subtracting(["data_sources"])
+        guard !allowedCapabilities.isEmpty else { return nil }
         let identity = AgentCoreExpectedIdentity(hostId: hostId, clientId: clientId, sessionId: sessionId)
         guard let plan = try? AgentCoreToolCatalog.prepareBoundPlan(
             for: .hybrid, expectedIdentity: identity, isForeground: isForeground, allowedCapabilities: allowedCapabilities,
             resultEgressAuthorization: IOSAgentResultEgressAuthorization.explicitUserApproval(identity: identity, userApproved: userApprovedResultEgress)
         ) else { return nil }
         let tools = plan.output.enabledTools.compactMap { tool -> [String: Any]? in
-            guard tool.route == "device", allowedCapabilities.contains(tool.capability),
+            // When source tools are enabled, an unavailable calendar reader
+            // must stay unavailable. Calendar creation remains independent.
+            guard !sourceMode || IOSDataSourceTools.Tool(rawValue: tool.toolId) == nil,
+                  tool.route == "device", allowedCapabilities.contains(tool.capability),
                   let data = try? AppleJSONCodec.encoder.encode(tool.schema),
                   let schema = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
             return [
@@ -2271,7 +2315,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return payload
     }
 
-    public static func parseSSEObject(_ object: [String: Any]) -> WebAgentStreamEvent? {
+    nonisolated public static func parseSSEObject(_ object: [String: Any]) -> WebAgentStreamEvent? {
         let type = object["type"] as? String
         if type == "submission_receipt", let receipt = object["receipt"] as? [String: Any], let value = coreJSONValue(from: receipt) { return .submissionReceipt(value) }
         if type == "assistant_journal_committed_v1" || type == "assistant_run_terminal_committed_v1" {
@@ -2360,9 +2404,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             return .delegatedPermissionRequest(request)
         }
+        // A v2 device request has its own authenticated envelope. Its compact
+        // trace is not a full AgentTraceEvent and must not gate dispatch.
+        if type == "device_tool_request" {
+            guard let request = deviceToolRequest(from: object) else {
+                return .error(String(localized: "chat.access.denied"))
+            }
+            return .deviceToolRequest(request, trace: AgentTraceAdapter.decodeNestedTrace(from: object))
+        }
         guard let trace = AgentTraceAdapter.decodeNestedTrace(from: object) else {
             if let type, !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               type != "permission_request", type != "device_tool_request", object["protocol_version"] == nil { return nil }
+               type != "permission_request", object["protocol_version"] == nil { return nil }
             return .error("Agent Host protocol violation: event is missing Core Trace")
         }
         switch type {
@@ -2370,16 +2422,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             guard object["protocol_version"] as? Int == hostPermissionProtocolVersion else { return .error("Unsupported host permission protocol version") }
             guard let request = permissionRequest(from: object) else { return .error("Invalid permission instruction metadata") }
             return .permissionRequest(request, trace: trace)
-        case "device_tool_request":
-            return deviceToolRequest(from: object).map { .deviceToolRequest($0, trace: trace) }
         default:
             return .trace(trace)
         }
     }
 
-    static func coreJSONValue(from object: [String: Any]) -> AgentCoreJSONValue? { coreJSONValue(from: object as Any) }
+    nonisolated static func coreJSONValue(from object: [String: Any]) -> AgentCoreJSONValue? { coreJSONValue(from: object as Any) }
 
-    static func coreJSONValue(from object: Any) -> AgentCoreJSONValue? {
+    nonisolated static func coreJSONValue(from object: Any) -> AgentCoreJSONValue? {
         guard JSONSerialization.isValidJSONObject(object), let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
         return try? AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: data)
     }
@@ -2387,7 +2437,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     nonisolated static func sseDataLineValue(_ line: String) -> String? { AppleSSEFrameParser.dataLineValue(line) }
     nonisolated static func sseFramePayload(from dataLines: [String]) -> String? { AppleSSEFrameParser.framePayload(from: dataLines) }
 
-    static func parseSSEPayload(_ raw: String, token: String) throws -> WebAgentStreamEvent? {
+    nonisolated static func parseSSEPayload(_ raw: String, token: String) throws -> WebAgentStreamEvent? {
         guard let object = try? AppleSSEFrameParser.decodeJSONFrame(raw, token: token) else {
             if raw != "[DONE]", let data = raw.data(using: .utf8),
                let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any], parsed["type"] as? String == "encrypted" {
@@ -2398,7 +2448,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return parseSSEObject(object)
     }
 
-    static func permissionRequest(from object: [String: Any]) -> HostAgentPermissionRequest? {
+    nonisolated static func permissionRequest(from object: [String: Any]) -> HostAgentPermissionRequest? {
         guard let allowConversation = object["allow_conversation"] as? Bool,
               let instructions = AgentPermissionInstruction.decode(object["permission_instructions"]),
               let id = object["id"] as? String, !id.isEmpty else { return nil }
@@ -2420,25 +2470,28 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         )
     }
 
-    private static func deviceToolRequest(from object: [String: Any]) -> HostDeviceToolRequest? {
-        guard let id = object["id"] as? String, let nonce = object["nonce"] as? String,
+    nonisolated static func deviceToolRequest(from object: [String: Any]) -> HostDeviceToolRequest? {
+        guard let id = (object["request_id"] ?? object["id"]) as? String, !id.isEmpty,
+              object["id"] == nil || object["id"] as? String == id, let nonce = object["nonce"] as? String,
               let hostId = object["host_id"] as? String, let clientId = object["client_id"] as? String,
-              let sessionId = object["session_id"] as? String, let toolName = object["tool_name"] as? String,
-              let expiresAt = (object["expires_at"] as? NSNumber)?.int64Value,
+              let sessionId = (object["session_id"] ?? object["conversation_id"]) as? String,
+              object["conversation_id"] == nil || object["conversation_id"] as? String == sessionId,
+              let toolName = object["tool_name"] as? String,
+              let expiresAt = ((object["expires_at_ms"] ?? object["expires_at"]) as? NSNumber)?.int64Value,
               let protocolVersion = (object["protocol_version"] as? NSNumber)?.intValue,
               let rawArguments = object["arguments"], let arguments = coreJSONValue(from: rawArguments) else { return nil }
-        let argsPreview = (object["args"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let argsPreview = arguments.displayString
         return HostDeviceToolRequest(
             id: id, nonce: nonce, hostId: hostId, clientId: clientId, sessionId: sessionId, toolName: toolName,
             capability: (object["capability"] as? String).flatMap(AgentCoreCapability.init(rawValue:)),
             policyDigest: object["policy_digest"] as? String, manifestDigest: object["manifest_digest"] as? String,
             manifestValidUntilMs: (object["manifest_valid_until_ms"] as? NSNumber)?.int64Value,
-            arguments: arguments, argsPreview: argsPreview, expiresAt: expiresAt, protocolVersion: protocolVersion
+            arguments: arguments, argsPreview: argsPreview, expiresAt: expiresAt, protocolVersion: protocolVersion, runID: object["run_id"] as? String
         )
     }
 
     private static func boolish(_ value: Any?) -> Bool? { AppleLossyDecoding.boolish(from: value) }
-    public static func mobileURL(baseURL: URL, path: String) -> URL { AppleRemoteHostURL.apiURL(baseURL: baseURL, path: path) }
+    nonisolated public static func mobileURL(baseURL: URL, path: String) -> URL { AppleRemoteHostURL.apiURL(baseURL: baseURL, path: path) }
     public static func controlPlaneURL(baseURL: URL, path: String) -> URL? { AppleRemoteHostURL.controlPlaneURL(baseURL: baseURL, path: path) }
     nonisolated static func encryptMobileJSON(_ payload: [String: Any], token: String) throws -> [String: Any] { try AppleMobileBridgeCrypto.encryptJSON(payload, token: token) }
     nonisolated static func decryptMobileJSON(_ envelope: [String: Any], token: String) throws -> [String: Any] {
@@ -2567,7 +2620,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    private static func validateHTTP(response: URLResponse, data: Data) throws {
+    nonisolated private static func validateHTTP(response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw NolaError.llm(.network(URLError(.badServerResponse))) }
         guard (200...299).contains(http.statusCode) else {
             let message = extractErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
@@ -2578,7 +2631,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    private static func extractErrorMessage(from data: Data) -> String? {
+    nonisolated private static func extractErrorMessage(from data: Data) -> String? {
         data.isEmpty ? nil : (AppleRemoteHostHTTP.extractOptionalErrorMessage(from: data) ?? String(data: data.prefix(500), encoding: .utf8))
     }
 

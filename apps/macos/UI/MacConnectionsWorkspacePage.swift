@@ -54,6 +54,19 @@ nonisolated struct MacConnRelayStatusPayload: Decodable, Equatable, Sendable {
         }
     }
 
+    static let portalOrigin = "https://account.nola.top"
+
+    var accountPortal: URL? {
+        let origin = Self.portalOrigin
+        guard account?.portal_origin == nil || account?.portal_origin == origin,
+              account?.portal_url == nil || account?.portal_url == origin || account?.portal_url == origin + "/" else { return nil }
+        return URL(string: origin + "/")
+    }
+
+    var isLinked: Bool {
+        isOfficialRelays && account?.linked == true && account?.room_id == room_id
+    }
+
     func validated() throws -> Self {
         guard ok, !room_id.isEmpty, paired_devices.allSatisfy({ !$0.id.isEmpty }),
               Set(paired_devices.map(\.id)).count == paired_devices.count else {
@@ -102,7 +115,7 @@ final class MacConnectionSharing {
     private(set) var readFailed = false
     private(set) var actionFailed = false
     private(set) var noticeKey: String?
-    var mutating: Bool { busy || worker.mutating }
+    var mutating: Bool { busy || worker.mutating || pendingLink != nil }
     var ready: Bool { status != nil && !readFailed && !mutating }
     var waiting: Bool { mobile != nil || worker.invitation != nil || worker.relayInvitation != nil }
     var canShareMobile: Bool {
@@ -211,64 +224,122 @@ final class MacConnectionSharing {
     private nonisolated struct AccountLink: Decodable, Sendable {
         let proof: String
         let nonce: String?
+        let expires_at_sec: Int64?
+        let portal_origin: String?
         let authorize_url: String?
     }
 
+    private struct PendingLink {
+        let room: String
+        let nonce: String
+        let expires: Int64
+        let authentication: Task<URL, Error>
+    }
+
+    private var pendingLink: PendingLink?
+    @ObservationIgnored private var linkGeneration = 0
+
+    func cancelAccountLink() {
+        linkGeneration &+= 1
+        pendingLink?.authentication.cancel()
+        pendingLink = nil
+    }
+
     func linkAccount(_ session: WebAuthenticationSession) async {
-        guard ready, let room = status?.room_id, info.origin.port != nil else { return }
+        guard ready, let status, status.isOfficialRelays, !status.isLinked,
+              status.accountPortal != nil, info.origin.port != nil else { return }
+        let room = status.room_id
+        let generation = linkGeneration
+        var authentication: Task<URL, Error>?
         await change {
             let link = try await AppleRemoteHostHTTP.sendDecodable(
                 AccountLink.self, endpoint: localAdminEndpoint, url: localAdminEndpoint.url(path: "relay/account-link"),
                 method: "POST", timeout: 10, jsonBody: ["mode": "mac"], encryptBody: true
             )
-            let parts = link.proof.split(separator: ".")
-            let expectedNonce = link.nonce ?? (parts.count == 4 ? String(parts[2]) : "")
-            guard parts.first == Substring(room), !expectedNonce.isEmpty,
-                  let url = URL(string: link.authorize_url ?? ("https://account.nola.top/#mac=" + link.proof)) else {
-                throw URLError(.badServerResponse)
+            guard generation == linkGeneration, !Task.isCancelled else { return }
+            let parts = link.proof.split(separator: ".", omittingEmptySubsequences: false)
+            let origin = MacConnRelayStatusPayload.portalOrigin
+            guard parts.count == 4, parts[0] == room, !parts[2].isEmpty, !parts[3].isEmpty,
+                  let expires = Int64(parts[1]), Double(expires) > Date.now.timeIntervalSince1970,
+                  link.expires_at_sec == nil || link.expires_at_sec == expires,
+                  link.nonce == nil || link.nonce == String(parts[2]),
+                  link.portal_origin == nil || link.portal_origin == origin,
+                  let url = URL(string: link.authorize_url ?? (origin + "/#mac=" + link.proof)),
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.percentEncodedFragment == "mac=" + link.proof else { throw URLError(.badServerResponse) }
+            // A distinct request query forces a fresh portal navigation. Check a copy
+            // of the origin, but give AuthenticationServices the original URL.
+            if let query = components.percentEncodedQuery {
+                guard query.hasPrefix("open="),
+                      let request = UUID(uuidString: String(query.dropFirst("open=".count))),
+                      request.uuid.6 >> 4 == 4, request.uuid.8 >> 6 == 2,
+                      !query.contains(parts[2]), !query.contains(room) else { throw URLError(.badServerResponse) }
             }
-            do {
-                let result = try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                if result.host == "cancel" { return }
-                guard result.host == "linked", result.path == "/" + expectedNonce, status?.room_id == room else {
-                    throw URLError(.badServerResponse)
-                }
-                let components = URLComponents(url: result, resolvingAgainstBaseURL: false)
-                let label = components?.queryItems?.first(where: { $0.name == "label" })?.value
-                var body: [String: Any] = ["nonce": expectedNonce]
-                if let label, !label.isEmpty { body["account_label"] = label }
-                let updated = try await AppleRemoteHostHTTP.sendDecodable(
-                    MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint,
-                    url: localAdminEndpoint.url(path: "relay/account-link/complete"),
-                    method: "POST", timeout: 10, jsonBody: body, encryptBody: true
-                )
-                apply(try updated.validated())
-                noticeKey = "connections.share.accountLinked"
-            } catch ASWebAuthenticationSessionError.canceledLogin {
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                return
+            components.query = nil
+            components.fragment = nil
+            guard components.string == origin + "/" else { throw URLError(.badServerResponse) }
+
+            let task = Task { @MainActor in
+                try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
             }
+            pendingLink = PendingLink(room: room, nonce: String(parts[2]), expires: expires, authentication: task)
+            authentication = task
+        }
+        guard let authentication else { return }
+        let result = await authentication.result
+        guard generation == linkGeneration, pendingLink != nil else { return }
+        switch result {
+        case .success(let url):
+            if !(await acceptAccountCallback(url)) {
+                cancelAccountLink()
+                actionFailed = true
+            }
+        case .failure(let error):
+            cancelAccountLink()
+            if case ASWebAuthenticationSessionError.canceledLogin = error { return }
+            actionFailed = true
         }
     }
 
-    func handleExternalAccountCallback(_ url: URL) async {
-        guard url.scheme?.lowercased() == "nola-account", url.host == "linked" else { return }
-        let nonce = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !nonce.isEmpty else { return }
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let label = components?.queryItems?.first(where: { $0.name == "label" })?.value
-        var body: [String: Any] = ["nonce": nonce]
-        if let label, !label.isEmpty { body["account_label"] = label }
+    // Both AuthenticationServices and Launch Services may deliver the same URL.
+    // Claim only the active challenge, synchronously, before any network suspension.
+    @discardableResult
+    func acceptAccountCallback(_ url: URL) async -> Bool {
+        guard let pending = pendingLink,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "nola-account",
+              parts.host == "linked" || parts.host == "cancel",
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+              parts.percentEncodedPath == "/" + pending.nonce else { return false }
+        let items = parts.queryItems ?? []
+        let labels = items.filter { $0.name == "label" }
+        let rooms = items.filter { $0.name == "room" || $0.name == "room_id" }
+        guard labels.count <= 1, rooms.count <= 1,
+              rooms.allSatisfy({ $0.value == pending.room }) else { return false }
+        cancelAccountLink()
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        guard parts.host == "linked" else { return true }
+        guard Double(pending.expires) > Date.now.timeIntervalSince1970, status?.room_id == pending.room,
+              status?.isOfficialRelays == true, status?.isLinked == false else {
+            actionFailed = true
+            return true
+        }
+        let generation = linkGeneration
+        let label = labels.first?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         await change {
+            var body: [String: Any] = ["nonce": pending.nonce, "room_id": pending.room]
+            if let label, !label.isEmpty, label.utf8.count <= 128,
+               label.rangeOfCharacter(from: .controlCharacters) == nil { body["account_label"] = label }
             let updated = try await AppleRemoteHostHTTP.sendDecodable(
                 MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint,
                 url: localAdminEndpoint.url(path: "relay/account-link/complete"),
                 method: "POST", timeout: 10, jsonBody: body, encryptBody: true
             )
+            guard generation == linkGeneration else { return }
+            guard updated.room_id == pending.room, updated.isLinked else { throw URLError(.badServerResponse) }
             apply(try updated.validated())
-            noticeKey = "connections.share.accountLinked"
         }
+        return true
     }
 
     func createMobile() async {
@@ -860,12 +931,14 @@ struct MacConnectionsWorkspacePage: View {
                 inlinePairingToken = ""
             }
         }
-        .onDisappear { lanHostBrowser.stop() }
+        .onDisappear { lanHostBrowser.stop(); sharing?.cancelAccountLink() }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("nola.mac.accountUrlCallback"))) { note in
             guard let url = note.userInfo?["url"] as? URL, let sharing else { return }
-            Task { await sharing.handleExternalAccountCallback(url) }
+            guard serverInfo == sharing.info else { return }
+            Task { await sharing.acceptAccountCallback(url) }
         }
         .onChange(of: serverInfo, initial: true) { _, info in
+            if sharing?.info != info { sharing?.cancelAccountLink() }
             guard let info else {
                 sharing = nil
                 pendingChange = nil
@@ -1592,25 +1665,11 @@ struct MacConnectionsWorkspacePage: View {
 
     @ViewBuilder
     private func relayAccountAndTrafficStrip(_ sharing: MacConnectionSharing) -> some View {
-        if let relayStatus {
+        if let relayStatus, !sharing.readFailed {
             let official = relayStatus.isOfficialRelays
-            let linked = relayStatus.account?.linked == true || sharing.noticeKey == "connections.share.accountLinked"
+            let linked = relayStatus.isLinked
             let accountLabel = relayStatus.account?.account_label?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let portalURL = relayStatus.account?.portal_url.flatMap(URL.init(string:))
-            let traffic = relayStatus.traffic
-            let usedBytes = traffic?.today_total_bytes ?? 0
-            let txBytes = traffic?.today_tx_bytes ?? 0
-            let rxBytes = traffic?.today_rx_bytes ?? 0
-            let limitBytes = max(1, traffic?.official_daily_limit_bytes ?? 100_000_000)
-            let ratio = min(1.0, traffic?.usage_ratio ?? (Double(usedBytes) / Double(limitBytes)))
-            let barTint: Color = {
-                switch traffic?.severity {
-                case "critical": return MacDesignColor.danger
-                case "warning": return MacDesignColor.warning
-                default: return MacDesignColor.brand
-                }
-            }()
-
+            let portalURL = relayStatus.accountPortal
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Circle()
@@ -1622,7 +1681,7 @@ struct MacConnectionsWorkspacePage: View {
                             .foregroundStyle(.primary)
                     } else if linked {
                         HStack(spacing: 6) {
-                            Text(relayLabel("connections.share.account.loggedIn"))
+                            Text(relayLabel("connections.share.account.hostBound"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.primary)
                             if let accountLabel, !accountLabel.isEmpty {
@@ -1634,7 +1693,7 @@ struct MacConnectionsWorkspacePage: View {
                             }
                         }
                     } else {
-                        Text(relayLabel("connections.share.account.notLoggedIn"))
+                        Text(relayLabel("connections.share.account.hostUnbound"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(.primary)
                     }
@@ -1661,50 +1720,58 @@ struct MacConnectionsWorkspacePage: View {
                             }
                             .buttonStyle(MacActionButtonStyle())
                             .controlSize(.small)
-                            .disabled(!sharing.ready)
+                            .disabled(!sharing.ready || portalURL == nil)
                             .accessibilityIdentifier("connections.account.link")
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(relayLabel("connections.share.traffic.title"))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.primary.opacity(0.82))
-                        Spacer(minLength: 6)
-                        let usedText = Self.formatTrafficBytes(usedBytes)
-                        let summary = official
-                            ? relayLabel("connections.share.traffic.usedOfLimit", ["used": usedText, "limit": Self.formatTrafficBytes(limitBytes)])
-                            : relayLabel("connections.share.traffic.usedOnly", ["used": usedText])
-                        Text(verbatim: summary)
-                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                    }
-                    if official {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
-                                Capsule()
-                                    .fill(barTint)
-                                    .frame(width: max(usedBytes > 0 ? 4 : 0, geo.size.width * ratio))
-                            }
+                if let traffic = relayStatus.traffic {
+                    let usedBytes = traffic.today_total_bytes
+                    let limitBytes = traffic.official_daily_limit_bytes
+                    let showsLimit = linked && limitBytes > 0
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(relayLabel("connections.share.traffic.title"))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.82))
+                            Spacer(minLength: 6)
+                            let usedText = Self.formatTrafficBytes(usedBytes)
+                            let summary = showsLimit
+                                ? relayLabel("connections.share.traffic.usedOfLimit", ["used": usedText, "limit": Self.formatTrafficBytes(limitBytes)])
+                                : relayLabel("connections.share.traffic.usedOnly", ["used": usedText])
+                            Text(verbatim: summary)
+                                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
                         }
-                        .frame(height: 5)
-                    }
-                    HStack(spacing: 8) {
-                        Text(verbatim: relayLabel("connections.share.traffic.breakdown", [
-                            "tx": Self.formatTrafficBytes(txBytes),
-                            "rx": Self.formatTrafficBytes(rxBytes),
-                        ]))
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        Spacer(minLength: 6)
-                        Text(relayLabel("connections.share.traffic.note"))
-                            .font(.system(size: 12))
+                        if showsLimit {
+                            let ratio = max(0, min(1, traffic.usage_ratio ?? Double(usedBytes) / Double(limitBytes)))
+                            let barTint = traffic.severity == "critical" ? MacDesignColor.danger
+                                : traffic.severity == "warning" ? MacDesignColor.warning : MacDesignColor.brand
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                                    Capsule()
+                                        .fill(barTint)
+                                        .frame(width: max(usedBytes > 0 ? 4 : 0, geo.size.width * ratio))
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                        HStack(spacing: 8) {
+                            Text(verbatim: relayLabel("connections.share.traffic.breakdown", [
+                                "tx": Self.formatTrafficBytes(traffic.today_tx_bytes),
+                                "rx": Self.formatTrafficBytes(traffic.today_rx_bytes),
+                            ]))
+                            .font(.system(size: 12).monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.trailing)
+                            Spacer(minLength: 6)
+                            Text(relayLabel("connections.share.traffic.note"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.trailing)
+                        }
                     }
                 }
             }
@@ -2330,7 +2397,7 @@ struct MacConnectionsWorkspacePage: View {
                 MacServerWorkspaceSettings(info: info, embedded: true).id(info.hostID)
                 Divider()
                 if let relayStatus {
-                    if let key = sharing?.noticeKey, key != "connections.share.addressChanged", key != "connections.share.accountLinked" {
+                    if let key = sharing?.noticeKey, key != "connections.share.addressChanged" {
                         Label(relayLabel(key), systemImage: "checkmark.circle").font(bodyFont)
                     }
                     Toggle(isOn: Binding(

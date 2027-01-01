@@ -527,7 +527,8 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 };
                 let source = args.get(3).filter(|_| args.len() == 4)
                     .ok_or("nola sessions sources <id> [enable|disable <source-id>]")?;
-                crate::set_conversation_source(store, suite, id, source, enabled).map_err(|(_, message)| message)?;
+                crate::set_conversation_source(store, suite, id, source, enabled, crate::tui::i18n::TuiLocale::detect())
+                    .map_err(|(_, message)| message)?;
             }
             let knowledge = crate::web_api::load_conversation_knowledge(store, id);
             let mut usage = list_data_source_usage(store).map_err(|e| e.to_string())?;
@@ -543,6 +544,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             output::print_value(&json!({
                     "session_id": id,
                     "knowledge": knowledge,
+                    "data_sources": crate::web_api::conversation_source_items(store, id).map_err(|e| e.to_string())?,
                     "data_source_usage": usage,
                     "referenced_tools": referenced_tools
                 }));

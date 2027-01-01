@@ -43,8 +43,13 @@ impl Limits {
         }
     }
 
-    pub fn needs_summary(&self, total: usize, count: usize, force: bool) -> bool {
+    // A new user turn or a different keep budget requires a new decision.
+    pub fn has_archive_candidates(&self, count: usize) -> bool {
         count > self.keep
+    }
+
+    pub fn needs_summary(&self, total: usize, count: usize, force: bool) -> bool {
+        self.has_archive_candidates(count)
             && (force || total > self.limit || (count >= self.minimum && total >= self.trigger))
     }
 }

@@ -13,8 +13,7 @@ struct MacRunSubmissionSnapshot {
     let attachments: [MacAttachment]
     let preparedAttachments: [MacPreparedAttachment]
     let contextComponents: [MacCoreContextComponent]
-    let platformSelection: MacPlatformContextSelection
-    let webSelection: MacWebSourceContextSelection?
+    let sourceTools: MacDeviceDataSources
     /// Nil means the chat's own private folder.
     let workspaceURL: URL?
     let remoteTarget: MacRemoteSubmissionTarget?

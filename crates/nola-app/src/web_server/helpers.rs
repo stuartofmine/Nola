@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Conversation control-plane helpers, context assembly, MCP settings, git worktrees, and auxiliary dispatch.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -14,8 +14,7 @@ use nola_store::{Store};
 use nola_tools::git::GitTool;
 use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{
-    new_id, now_ms, sha256_hex, AgentRoom, CapabilityDomain, ExpertPeer, FrozenSystemBlock,
-    ToolSchema, ToolSpec, ToolTier,
+    new_id, now_ms, sha256_hex, AgentRoom, ExpertPeer, FrozenSystemBlock,
 };
 use serde_json::{json, Value};
 
@@ -29,32 +28,6 @@ pub(super) use crate::model_control::routing::apply_conversation_model_selection
 
 pub(super) fn is_allowed_module_kind(kind: &str) -> bool {
     matches!(kind, "goal" | "sop" | "automation" | "data_source" | "agent_room" | "plugin" | "local_model")
-}
-
-pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, String)> {
-    let (mut out, mut seen) = (Vec::new(), HashSet::new());
-    let sources = [
-        body.arr_any(&["deviceTools"]), body.arr_any(&["device_tools"]),
-        body.pointer("/device_bridge/tools").and_then(Value::as_array),
-        body.pointer("/deviceBridge/tools").and_then(Value::as_array),
-    ];
-    for dt in sources.into_iter().flatten().flatten() {
-        let fn_obj = dt.pointer("/schema/function");
-        let Some(name) = dt.get("name").or_else(|| dt.get("tool_id")).or_else(|| fn_obj.and_then(|f| f.get("name")))
-            .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue };
-        if !seen.insert(name.to_string()) { continue; }
-        let description = dt.get("description").or_else(|| fn_obj.and_then(|f| f.get("description")))
-            .and_then(Value::as_str).unwrap_or("Client-executed hybrid device tool").to_string();
-        let parameters = dt.get("parameters").or_else(|| fn_obj.and_then(|f| f.get("parameters")))
-            .filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-        let capability = dt.str_non_empty(&["capability"]).unwrap_or("none").to_string();
-        out.push((ToolSpec {
-            schema: ToolSchema { name: name.to_string(), description, parameters },
-            tier: ToolTier::Core, domain: CapabilityDomain::InteractiveUi,
-            read_only: dt.bool_any(&["read_only"]).unwrap_or(false),
-        }, capability));
-    }
-    out
 }
 
 pub(super) fn mcp_baseline_matches(baseline: &Value, current: &[nola_store::db::McpRecord]) -> bool {
@@ -100,25 +73,8 @@ pub(super) fn replace_settings_mcp_servers(
     Ok((changed, removed))
 }
 
-pub(super) fn conversation_source_projection(store: &Store, suite: &ModulesSuite, conversation: &str) -> Result<Value, (&'static str, String)> {
-    let cloud = crate::conversation_model::discloses_to_cloud(store, Some(conversation), None);
-    let access = nola_modules::source_access::SourceAccess::load(store, Some(conversation), cloud)?;
-    let records = suite.list_records::<Value>("data_source").map_err(|e| ("storage_error", e.to_string()))?;
-    let mut items = Vec::with_capacity(records.len());
-    for record in records {
-        if !record["deleted_at_ms"].is_null() { continue; }
-        let (reason, selectable) = access.selection(&record)?;
-        let source = crate::web_api::normalize_data_source_record(&record);
-        items.push(json!({
-            "id": source["id"], "name": source["name"], "kind": source["kind"],
-            "location": source["location"], "enabled": reason.is_none(), "blocked": !selectable
-        }));
-    }
-    Ok(json!({"items": items}))
-}
-
 pub(super) fn collect_conversation_context_blocks(
-    store: &Store, suite: &ModulesSuite, conversation_id: &str, settings: &Value, discloses_to_cloud: bool,
+    store: &Store, suite: &ModulesSuite, conversation_id: &str, settings: &Value,
 ) -> Vec<FrozenSystemBlock> {
     let mut extra = Vec::new();
     if let Some(p) = settings.str_non_empty(&["custom_system_prompt"]) {
@@ -136,7 +92,6 @@ pub(super) fn collect_conversation_context_blocks(
     if let Some(block) = crate::web_api::conversation_knowledge_block(store, conversation_id) {
         extra.push(block);
     }
-    extra.extend(nola_modules::source_access::conversation_source_blocks(store, conversation_id, discloses_to_cloud));
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {
         extra.push(block);
     }
@@ -573,7 +528,7 @@ pub(super) fn dispatch_selected_experts_parallel(
     suite: &Arc<ModulesSuite>, caller: Arc<dyn ModelCaller>, route: nola_types::ModelRouteConfig,
     policy: EffectivePolicy, workspace_root: &Path, conversation_id: &str,
     requested_room_id: Option<&str>, selected_expert_ids: &[String], prompt: &str,
-    media: &[nola_types::MediaAttachment], cancel: Arc<AtomicBool>,
+    media: &[nola_types::MediaAttachment], cancel: Arc<AtomicBool>, readers: &nola_tools::ToolRegistry,
 ) -> Result<(String, Vec<Value>), String> {
     let builtins = built_in_role_templates();
     let (mut participant_ids, now) = (Vec::new(), now_ms());
@@ -617,6 +572,7 @@ pub(super) fn dispatch_selected_experts_parallel(
     let input = nola_modules::rooms_peers::RoomInput::Selected {
         text: prompt, expert_ids: &participant_ids, media,
     };
-    let replies = RoomRuntime::deliver(suite, caller, route, policy, &room.id, input, true, cancel)?;
+    let replies = RoomRuntime::deliver_with_sources(suite, caller, route, policy, &room.id, input, true, cancel,
+        Some((conversation_id, readers)))?;
     Ok((room.id, replies))
 }

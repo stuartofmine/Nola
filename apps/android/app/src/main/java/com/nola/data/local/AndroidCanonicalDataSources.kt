@@ -6,6 +6,23 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 
+/** These readers use app-accessible paths or HTTP. None asks Android for access
+ * to Contacts, Calendar or Health Connect. Recheck path access at each offer. */
+internal fun CustomDataSourceConfig.hasAndroidReader(): Boolean {
+    val contract = validationContract ?: return false
+    if (!contract.isUsable || contract.sourceId != id) return false
+    return when (contract.connectorId) {
+        "android.sqlite" -> kind == UnifiedDataSourceKind.Sqlite &&
+            contract.readRecipe?.method == DataSourceReadMethod.DatabaseQuery &&
+            File(location.trim()).run { isFile && canRead() }
+        "android.git" -> kind == UnifiedDataSourceKind.Git &&
+            contract.readRecipe?.method == DataSourceReadMethod.DirectoryList &&
+            File(location.trim()).run { isDirectory && canRead() }
+        "android.http", "android.rss" -> contract.readRecipe?.method == DataSourceReadMethod.HttpGet
+        else -> false
+    }
+}
+
 /** Maps UI values to Application commands; cache bytes remain Host-owned. */
 internal class AndroidCanonicalDataSources(
     private val client: CanonicalDataSourceClient,
@@ -79,10 +96,11 @@ internal class AndroidCanonicalDataSources(
                 },
             ),
             accessPolicy = source.accessPolicy.name.replaceFirstChar { it.lowercase() },
-            // Successful HTTP reads do not establish native system permissions.
+            // A validated app reader has no separate system permission to request.
+            // This never changes a denial, the source policy, or its cloud disclosure setting.
             authorization = CanonicalDataSourceAuthorization(
-                state = if (contract.readRecipe?.method == DataSourceReadMethod.HttpGet) "not_required"
-                    else existing?.authorization?.state ?: "not_determined",
+                state = existing?.authorization?.state?.takeUnless { it == "not_determined" }
+                    ?: if (source.hasAndroidReader()) "not_required" else "not_determined",
                 capability = existing?.authorization?.capability, observedAtMs = now,
             ),
             freshnessPolicy = CanonicalDataSourceFreshness(source.maximumAgeMinutes.toLong(), false),

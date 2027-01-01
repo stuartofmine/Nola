@@ -44,7 +44,14 @@ sealed class SseEvent {
         val id: String, val nonce: String, val hostId: String, val clientId: String, val sessionId: String,
         val toolName: String, val capability: String, val arguments: JsonObject, val args: Map<String, String>,
         val expiresAt: Long, val protocolVersion: Int,
-    ) : SseEvent()
+        val runId: String? = null, val readOnly: Boolean = false,
+    ) : SseEvent() {
+        fun expired(): Boolean {
+            // Core sends epoch milliseconds. Older bridges used epoch seconds.
+            val now = System.currentTimeMillis()
+            return expiresAt <= if (expiresAt < 10_000_000_000L) now / 1_000L else now
+        }
+    }
     sealed class V2 : SseEvent()
     data class V2SessionStarted(val sessionId: String, val model: String = "") : V2()
     data class V2TextDelta(val delta: String) : V2()
@@ -228,14 +235,23 @@ private fun decodeLegacyHostEvent(e: JsonObject, json: Json): SseEvent {
             suggestedPrefix = e.str("suggested_prefix")?.trim()?.takeIf { it.isNotEmpty() },
         )
         "device_tool_request" -> {
-            val arguments = e.obj("arguments") ?: JsonObject(emptyMap())
+            val arguments = e.obj("arguments") ?: e.obj("args")
+            val capability = e.str("capability") ?: "none"
+            val id = e.str("request_id") ?: e.str("id").orEmpty()
+            if (capability == AndroidConversationDataTools.CAPABILITY) {
+                requireNotNull(arguments)
+                require(listOf("arguments", "args").all { it !in e || e[it] == arguments })
+                require("id" !in e || e.str("id") == id)
+            }
+            val parameters = arguments ?: JsonObject(emptyMap())
             SseEvent.DeviceToolRequest(
-                id = e.str("id") ?: e.str("request_id") ?: "", nonce = e.str("nonce").orEmpty(),
+                id = id, nonce = e.str("nonce").orEmpty(),
                 hostId = e.str("host_id").orEmpty(), clientId = e.str("client_id").orEmpty(),
                 sessionId = e.str("session_id") ?: e.str("conversationId") ?: e.str("conversation_id") ?: "",
-                toolName = e.str("tool_name") ?: e.str("name") ?: "unknown", capability = e.str("capability") ?: "none",
-                arguments = arguments, args = (e.obj("args") ?: arguments).mapValues { it.value.asPreviewString() },
-                expiresAt = e.long("expires_at") ?: 0L, protocolVersion = e.int("protocol_version") ?: 0,
+                toolName = e.str("tool_name") ?: e.str("name") ?: "unknown", capability = capability,
+                arguments = parameters, args = parameters.mapValues { it.value.asPreviewString() },
+                expiresAt = e.long("expires_at_ms") ?: e.long("expires_at") ?: 0L, protocolVersion = e.int("protocol_version") ?: 0,
+                runId = e.str("run_id"), readOnly = e["read_only"] == JsonPrimitive(true),
             )
         }
         "task_stream_checkpoint" -> SseEvent.TaskStreamCheckpoint(e.str("conversationId") ?: e.str("conversation_id") ?: "", (e.long("cursor") ?: 0L).coerceAtLeast(0L))

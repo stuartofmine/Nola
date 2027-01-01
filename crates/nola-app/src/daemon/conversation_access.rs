@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 type Failure = (&'static str, String);
 
-use nola_types::conversation_access::GROUPS;
+use nola_types::conversation_access::{DeviceRead, GROUPS};
 
 fn storage_error(error: impl ToString) -> Failure {
     ("storage_error", error.to_string())
@@ -131,11 +131,11 @@ pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value,
 }
 
 pub(crate) const SYSTEM_SOURCES: &[&str] = &[
-    "system:contacts",
-    "system:calendars",
-    "system:reminders",
-    "system:health",
-    "health:android",
+    DeviceRead::Contacts.source(false).unwrap(),
+    DeviceRead::Calendar.source(false).unwrap(),
+    DeviceRead::Reminders.source(false).unwrap(),
+    DeviceRead::Health.source(false).unwrap(),
+    DeviceRead::Health.source(true).unwrap(),
 ];
 
 type ReadSetting<'a> = dyn Fn(&str) -> Result<Option<Value>, StoreError> + 'a;
@@ -215,8 +215,8 @@ struct SystemSources {
 }
 
 impl SystemSources {
-    fn load(get: &ReadSetting<'_>, owner: &str, scope: nola_store::conversation_access::Scope) -> Result<Self, StoreError> {
-        let groups = scope.groups;
+    fn load(get: &ReadSetting<'_>, owner: &str, scope: &nola_store::conversation_access::Scope) -> Result<Self, StoreError> {
+        let groups = &scope.groups;
         let scopes = scope.owners
             .iter()
             .map(|id| decode_settings(get(&format!("conv_settings:{id}"))?))
@@ -246,16 +246,15 @@ impl SystemSources {
                 }
                 _ => continue,
             };
-            let permits = |s: &Value| nola_modules::source_access::source_policy_with_bot(
-                policy, source_selection(s, source), scope.bot.data_sources.is_some()
-            ).is_ok();
-            if crate::source_policy_gate(policy, Some(true)).is_err()
-                || !scopes.iter().skip(1).all(permits)
-            {
+            let selections: Vec<_> = scopes.iter().map(|s| source_selection(s, source)).collect();
+            let grant = nola_modules::source_access::scoped_source_policy(
+                policy, &selections, scope.root_selects_sources,
+            );
+            if matches!(grant, Err("blocked" | "conversation_access_denied")) {
                 continue;
             }
             selectable.push(source);
-            if scopes.first().is_some_and(permits) {
+            if grant.is_ok() {
                 allowed.push(source);
             }
         }
@@ -277,6 +276,12 @@ impl SystemSources {
     }
 }
 
+pub(crate) fn allowed_system_sources(
+    view: &nola_store::db::StoreSnapshot<'_>, owner: &str, scope: &nola_store::conversation_access::Scope,
+) -> Result<Vec<&'static str>, StoreError> {
+    Ok(SystemSources::load(&|key| view.get_kv(key), owner, scope)?.allowed)
+}
+
 pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
     let input = args.get("input").unwrap_or(args);
     let owner = input["conversation_id"]
@@ -287,7 +292,7 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
     let owner = canonical.as_str();
     if !write {
         return store
-            .with_read_snapshot(|view| Ok(SystemSources::load(&|k| view.get_kv(k), owner, view.conversation_scope(owner)?)?.projection(owner)))
+            .with_read_snapshot(|view| Ok(SystemSources::load(&|k| view.get_kv(k), owner, &view.conversation_scope(owner)?)?.projection(owner)))
             .map_err(storage_error);
     }
     let source = input["source"]
@@ -302,7 +307,7 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
     let result = store
         .with_write_tx(|tx| {
             let get = |key: &str| tx.get_kv(key);
-            let before = SystemSources::load(&get, owner, tx.conversation_scope(owner)?)?;
+            let before = SystemSources::load(&get, owner, &tx.conversation_scope(owner)?)?;
             if allowed && !before.selectable.contains(&source) {
                 return Ok(None);
             }
@@ -322,7 +327,7 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
                 .insert("configurationRevision".into(), json!(revision));
             tx.set_kv(&meta_key, &meta)?;
             Ok(Some((
-                SystemSources::load(&get, owner, tx.conversation_scope(owner)?)?.projection(owner),
+                SystemSources::load(&get, owner, &tx.conversation_scope(owner)?)?.projection(owner),
                 Some(revision),
             )))
         })

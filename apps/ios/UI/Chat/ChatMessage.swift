@@ -43,7 +43,7 @@ nonisolated enum ChatConversationSurfaceMeta {
     static let stateKey = "nola.surface.messageState"
 }
 
-nonisolated struct ChatMessage: Identifiable, Sendable {
+nonisolated struct ChatMessage: Identifiable, Equatable, Sendable {
     let id: UUID
     enum Role: Sendable { case user, assistant }
     let role: Role
@@ -399,6 +399,7 @@ enum ChatMessageDraftReducer {
     @MainActor static func applyTaskProjection(
         _ projection: AgentCoreTaskProjection, in messages: inout [ChatMessage], conversationID: String
     ) {
+        guard !projection.tasks.isEmpty else { return }
         for index in messages.indices where messages[index].role == .assistant {
             let current = messages[index]
             guard let identity = current.canonicalJournalCursor?.identity,
@@ -437,7 +438,7 @@ enum ChatMessageDraftReducer {
         let cursor = content.cursor
         guard IOSCommittedAssistantProjection.sameConversation(cursor.identity.conversation_id, conversationID),
               let sequence = UInt64(cursor.sequence),
-              let index = messages.firstIndex(where: {
+              let index = messages.lastIndex(where: {
                   $0.role == .assistant && $0.metadata["nola.canonicalMessageID"] == cursor.identity.assistant_message_id
               }) else { return false }
         let current = messages[index]
@@ -517,7 +518,7 @@ enum ChatMessageDraftReducer {
               let rendered = IOSConversationProjectionPresenter.message(
                   from: snapshot.message, activeRun: snapshot.activeRun, surface: snapshot.surface
               ),
-              let index = messages.firstIndex(where: { $0.id == rendered.id && $0.role == .assistant })
+              let index = messages.lastIndex(where: { $0.id == rendered.id && $0.role == .assistant })
         else { return false }
         let current = messages[index]
         guard current.metadata["nola.canonicalMessageID"].map({ $0 == snapshot.message.messageID }) ?? true,
@@ -545,6 +546,7 @@ enum ChatMessageDraftReducer {
         return true
     }
 
+    @discardableResult
     static func upsertAssistant(
         in messages: inout [ChatMessage],
         assistantID: UUID,
@@ -557,9 +559,16 @@ enum ChatMessageDraftReducer {
         tracePhase: String? = nil,
         taskProjection: AgentCoreTaskProjection? = nil,
         metadata: [String: String]? = nil
-    ) {
-        if let index = messages.firstIndex(where: { $0.id == assistantID }) {
+    ) -> Bool {
+        if let index = messages.lastIndex(where: { $0.id == assistantID }) {
             let current = messages[index]
+            // Once the journal owns the content, a draft may still add trace or task information.
+            if current.canonicalJournalCursor != nil, metadata == nil,
+               traceActivities == nil || traceActivities == current.traceActivities,
+               tracePhase == nil || tracePhase == current.tracePhase,
+               taskProjection == nil || taskProjection == current.taskProjection {
+                return false
+            }
             var resolvedMetadata = metadata ?? current.metadata
             if current.canonicalEventSequence != nil {
                 for key in ["nola.canonicalMessageID", ChatConversationSurfaceMeta.liveKey,
@@ -588,7 +597,7 @@ enum ChatMessageDraftReducer {
                 metadata: resolvedMetadata,
                 replyAttribution: current.replyAttribution
             )
-            return
+            return true
         }
 
         let draft = ChatMessage(
@@ -609,5 +618,6 @@ enum ChatMessageDraftReducer {
         } else {
             messages.append(draft)
         }
+        return true
     }
 }

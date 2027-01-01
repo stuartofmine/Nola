@@ -132,7 +132,7 @@ nonisolated enum IOSConversationAccess: String, CaseIterable, Identifiable {
         }
         let value = try runtime.executeAgentCommand(.object(command))
         let selection = try JSONDecoder().decode(SystemSources.self, from: JSONEncoder().encode(value))
-        guard selection.owner == owner else { throw IOSApplicationRuntimeError.invalidResponse }
+        guard AppleRemoteHostAPI.sameOwner(selection.owner, owner) else { throw IOSApplicationRuntimeError.invalidResponse }
         return selection
     }
 
@@ -148,7 +148,7 @@ nonisolated enum IOSConversationAccess: String, CaseIterable, Identifiable {
         }
         let value = try runtime.executeAgentCommand(.object(command))
         let policy = try JSONDecoder().decode(Policy.self, from: JSONEncoder().encode(value))
-        guard policy.owner == owner else { throw IOSApplicationRuntimeError.invalidResponse }
+        guard AppleRemoteHostAPI.sameOwner(policy.owner, owner) else { throw IOSApplicationRuntimeError.invalidResponse }
         return policy
     }
 }

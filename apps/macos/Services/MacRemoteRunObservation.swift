@@ -16,6 +16,8 @@ nonisolated struct MacRemoteRunObservation: Decodable, Sendable {
     let permissions: [MacCanonicalJSONValue]
     let can_submit: Bool
     var submission_receipt: MacSourceSubmissionReceipt? = nil
+    // Consumed only in the live service. Strip transient requests from UI snapshots.
+    var device_requests: [MacCanonicalJSONValue]? = nil
     var context_usage: MacCommittedRunContextUsage? = nil
 
     func validate(conversationID: String, clientID: String,

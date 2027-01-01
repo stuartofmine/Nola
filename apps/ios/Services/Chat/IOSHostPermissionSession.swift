@@ -173,6 +173,21 @@ final class IOSHostPermissionSession {
         return task
     }
 
+    func contains(requestID: String) -> Bool {
+        activeRequest?.id == requestID || pendingQueue.contains { $0.request.id == requestID }
+    }
+
+    // Reconcile the FIFO without dismissing unrelated approvals or an in-flight reply.
+    func reconcile(pending: Set<String>) {
+        let previousCount = pendingQueue.count
+        pendingQueue.removeAll { !pending.contains($0.request.id) }
+        if let activeRequest, !pending.contains(activeRequest.id) {
+            answeredElsewhere(requestID: activeRequest.id)
+        } else if let request, previousCount != pendingQueue.count {
+            publish(request: request, conversationID: conversationID, error: submissionError, isSubmitting: isActiveSubmitting)
+        }
+    }
+
     func answeredElsewhere(requestID: String) {
         guard !(isActiveSubmitting && request?.id == requestID) else { return }
         cancel(requestID: requestID)

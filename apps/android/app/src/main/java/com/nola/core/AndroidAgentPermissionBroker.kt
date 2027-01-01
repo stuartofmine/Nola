@@ -121,6 +121,13 @@ class AndroidAgentPermissionBroker(private val context: Context) {
         )
     }
 
+    internal fun isForeground(): Boolean {
+        val processInfo = android.app.ActivityManager.RunningAppProcessInfo()
+        android.app.ActivityManager.getMyMemoryState(processInfo)
+        return processInfo.importance <=
+            android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+    }
+
     fun runtimePolicySnapshot(
         permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
     ): AndroidAgentPermissionSnapshot {
@@ -153,10 +160,6 @@ class AndroidAgentPermissionBroker(private val context: Context) {
             context,
             android.Manifest.permission.WRITE_CALENDAR
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        val processInfo = android.app.ActivityManager.RunningAppProcessInfo()
-        android.app.ActivityManager.getMyMemoryState(processInfo)
-        val foreground = processInfo.importance <=
-            android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
         return AndroidAgentPermissionSnapshot(
             capturedAtMs = capturedAtMs,
             authorizations = mapOf(
@@ -172,7 +175,7 @@ class AndroidAgentPermissionBroker(private val context: Context) {
                 "calendar_write" to if (calendarWriteGranted) "granted" else "ask"
             ),
             availableCapabilities = AndroidAgentToolRegistry.capabilities,
-            isForeground = foreground,
+            isForeground = isForeground(),
             scopedGrants = scopedGrants
         )
     }

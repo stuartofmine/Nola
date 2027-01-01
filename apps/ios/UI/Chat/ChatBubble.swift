@@ -105,11 +105,14 @@ struct ChatBubble: View {
     var botIdentity: AppleBotReplyIdentity? = nil
 
     @State private var messageEditorSource: IOSMessageEditorSource?
-    private struct RawOutput: Identifiable {
+    private struct MessageOutput: Identifiable {
+        enum Destination { case raw, share }
         let id = UUID()
+        let destination: Destination
         let text: String
     }
-    @State private var manualCopy: RawOutput?
+    @State private var messageOutput: MessageOutput?
+    @ScaledMetric(relativeTo: .body) private var messageIconSize: CGFloat = 19
     @State private var showCopiedHint = false
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var showAnswerContextDetails = false
@@ -142,6 +145,7 @@ struct ChatBubble: View {
                     message: message, streaming: isStreaming, modelRetry: modelRetry,
                     awaitingInteraction: hasPendingUserQuestion || awaitingApproval
                 )
+                let references = displayedSourceReferences
                 let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
                 // From the first step or word on, the reply itself says what is happening.
                 let hasSteps = livePresentation.hasThoughts || !message.hostToolEvents.isEmpty
@@ -164,13 +168,13 @@ struct ChatBubble: View {
                             Spacer(minLength: 0)
                         }
                         .animation(.easeOut(duration: 0.16), value: showsHeaderActivity)
-                        assistantMessage
-                        if !displayedSourceReferences.isEmpty {
-                            sourceReferenceCards(displayedSourceReferences).transition(.opacity)
+                        assistantMessage(livePresentation)
+                        if !references.isEmpty {
+                            sourceReferenceCards(references).transition(.opacity)
                         }
                     }
                 }
-                .animation(DesignTokens.streamRevealAnimation, value: displayedSourceReferences.map(\.id))
+                .animation(DesignTokens.streamRevealAnimation, value: references.map(\.id))
             }
         }
         .frame(maxWidth: 760, alignment: .leading)
@@ -182,7 +186,7 @@ struct ChatBubble: View {
         }
         .onChange(of: readingKey(""), initial: true) { _, owner in
             toolReaderOwner = owner; toolReaderActivation = UUID(); selectedToolReader = nil
-            manualCopy = nil
+            messageOutput = nil
             attachmentRead?.cancel()
             attachmentError = nil
             previewAttachment = nil
@@ -195,7 +199,12 @@ struct ChatBubble: View {
             IOSMessageEditSheet(conversationID: source.conversationID, message: source.message, sourceRevision: source.sourceRevision, ownerIsRunning: ownerIsRunning, submit: onEditAndResend)
         }
         .onChange(of: conversationID) { _, _ in messageEditorSource = nil }
-        .sheet(item: $manualCopy) { rawOutputSheet($0.text) }
+        .sheet(item: $messageOutput) { output in
+            switch output.destination {
+            case .raw: rawOutputSheet(output.text)
+            case .share: ChatShareSheet(item: output.text)
+            }
+        }
         .sheet(item: $historicalDetail) { request in IOSHistoricalPartDetail(request: request).id(request.id) }
         .task(id: historicalDetailIsValid) {
             guard !historicalDetailIsValid else { return }
@@ -248,7 +257,7 @@ struct ChatBubble: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.close) { manualCopy = nil }.accessibilityIdentifier("chat.message.raw.close")
+                    Button(L10n.close) { messageOutput = nil }.accessibilityIdentifier("chat.message.raw.close")
                 }
             }
         }
@@ -463,9 +472,9 @@ struct ChatBubble: View {
     @ViewBuilder private var editMessageButton: some View {
         if readOnlyHistoryOwner == nil && sourceAllowsEditing {
             Button(action: openMessageEditor) {
-                Label(String(localized: "chat.message.edit"), systemImage: "pencil")
-                    .font(.subheadline).nolaTouchTarget()
+                messageActionImage("nola-edit").nolaTouchTarget()
             }
+            .accessibilityLabel(String(localized: "chat.message.edit"))
             .disabled(ownerIsRunning)
             .accessibilityHint(ownerIsRunning ? String(localized: "chat.message.editWait") : "")
             .accessibilityIdentifier("chat.message.edit.\(message.id.uuidString.lowercased())")
@@ -861,12 +870,8 @@ struct ChatBubble: View {
         }
     }
 
-    private var assistantMessage: some View {
-        let presentation = ChatAssistantPresentation(
-            message: message, streaming: isStreaming, modelRetry: modelRetry,
-            awaitingInteraction: hasPendingUserQuestion || awaitingApproval
-        )
-        return VStack(alignment: .leading, spacing: 5) {
+    private func assistantMessage(_ presentation: ChatAssistantPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             if !message.includeInContext {
                 Text(NSLocalizedString("chat.bubble.archived_to_session", value: "Archived to session memory", comment: "Message archived to session memory"))
                     .font(.caption2.weight(.semibold)).foregroundColor(DesignTokens.warningColor)
@@ -909,9 +914,15 @@ struct ChatBubble: View {
             : NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response")
     }
 
-    private func actionIconButton(systemImage: String, label: String, identifier: String, action: @escaping () -> Void) -> some View {
+    private func messageActionImage(_ asset: String) -> some View {
+        Image(asset).renderingMode(.template).resizable().scaledToFit()
+            .frame(width: messageIconSize, height: messageIconSize)
+            .foregroundStyle(DesignTokens.secondaryContentColor)
+    }
+
+    private func actionIconButton(asset: String, label: String, identifier: String, action: @escaping () -> Void) -> some View {
         Button { NolaHaptics.selection(); action() } label: {
-            Image(systemName: systemImage).font(.body).foregroundStyle(DesignTokens.secondaryContentColor).nolaTouchTarget()
+            messageActionImage(asset).nolaTouchTarget()
         }
         .buttonStyle(.nolaTactileControl).disabled(isStreaming)
         .accessibilityLabel(label).accessibilityIdentifier(identifier)
@@ -919,7 +930,7 @@ struct ChatBubble: View {
 
     @ViewBuilder private func quoteButton(_ text: String) -> some View {
         if readOnlyHistoryOwner == nil, let onQuote, !text.isEmpty {
-            actionIconButton(systemImage: "quote.bubble", label: String(localized: "chat.message.quote"), identifier: "chat.message.quote.\(message.id.uuidString.lowercased())") {
+            actionIconButton(asset: "nola-quote", label: String(localized: "chat.message.quote"), identifier: "chat.message.quote.\(message.id.uuidString.lowercased())") {
                 onQuote(text)
             }
         }
@@ -930,21 +941,18 @@ struct ChatBubble: View {
         return HStack(spacing: 2) {
             if !text.isEmpty {
                 copyButton(text).labelStyle(.iconOnly).disabled(isStreaming)
-                actionIconButton(systemImage: "chevron.left.forwardslash.chevron.right", label: NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"), identifier: "chat.message.raw.\(lowerID)") {
-                    manualCopy = RawOutput(text: text)
+                actionIconButton(asset: "nola-code", label: NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"), identifier: "chat.message.raw.\(lowerID)") {
+                    messageOutput = MessageOutput(destination: .raw, text: text)
                 }
             }
             quoteButton(text)
             if !text.isEmpty {
-                ShareLink(item: text) {
-                    Image(systemName: "square.and.arrow.up").font(.body).foregroundStyle(DesignTokens.secondaryContentColor).nolaTouchTarget()
+                actionIconButton(asset: "nola-share", label: NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"), identifier: "chat.message.share.\(lowerID)") {
+                    messageOutput = MessageOutput(destination: .share, text: text)
                 }
-                .buttonStyle(.nolaTactileControl).disabled(isStreaming)
-                .accessibilityLabel(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"))
-                .accessibilityIdentifier("chat.message.share.\(lowerID)")
             }
             if let retry {
-                actionIconButton(systemImage: "arrow.clockwise", label: retryActionTitle, identifier: "chat.message.retry.\(lowerID)", action: retry)
+                actionIconButton(asset: "nola-refresh", label: retryActionTitle, identifier: "chat.message.retry.\(lowerID)", action: retry)
             }
         }
         .font(.caption).padding(.top, 2)
@@ -955,7 +963,7 @@ struct ChatBubble: View {
             Label {
                 Text(NSLocalizedString("chat.message.copy", value: "Copy message", comment: "Copy chat message"))
             } icon: {
-                Image(systemName: showCopiedHint ? "checkmark" : "doc.on.doc")
+                messageActionImage(showCopiedHint ? "nola-check" : "nola-copy")
             }
             .font(.body).foregroundStyle(DesignTokens.secondaryContentColor).nolaTouchTarget()
         }
@@ -1054,7 +1062,7 @@ struct ChatBubble: View {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         UIPasteboard.general.string = text
         guard UIPasteboard.general.string == text else {
-            if manualCopy == nil { manualCopy = RawOutput(text: text) }
+            if messageOutput == nil { messageOutput = MessageOutput(destination: .raw, text: text) }
             return
         }
         NolaHaptics.success()

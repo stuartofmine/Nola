@@ -81,7 +81,18 @@ Create a separate invitation for each device. Keep QR codes, pairing links and s
 
 **How do I end access?** Forgetting a computer on the phone clears the saved connection and keeps your conversations. Under **Devices and invitations**, you can revoke an individual relay pairing. Direct connections share the computer’s access token. To invalidate it, change the token and reconnect the devices that should retain access. Turning off sharing affects all connected devices.
 
-In direct mode you can also use enabled device tools. For example, grant the relevant health permissions on the device, enable the source in the conversation and ask “Summarize steps and sleep over the past seven days. Mark missing dates.” Coverage depends on the platform, available records and permissions. Missing data is different from zero. Check the scope before sharing health information with a remote model.
+## Choose what a chat can read
+
+1. Open **Data sources** on the device that holds the data. Grant the system permissions you need for contacts, calendars or health records. Verify a file or website after adding it. Verify again if you move the file.
+2. Open **Data sources** in your chat and enable only what you need. On the web and Windows, look in **Context** for the conversation’s data sources. If a switch is unavailable, check the reason beside it. Local-only sources cannot be shared with cloud models or paired computers.
+3. If your phone connects directly to a model, you can now ask your question. With a paired computer, also allow that computer to request device tools in the chat settings and enable **Data sources**. Keep the phone online and check the scope of each request. Review the grant when switching computers.
+4. Try “Summarize steps and sleep over the past seven days. Mark missing dates.” Coverage depends on the device and permissions. Missing records differ from zero values.
+
+Nola agents dispatched from this chat can use the permitted readers within the limits of the chat, Bot and each agent’s tools. Turning off a source stops future reads. Content already in messages remains there. Choose sources separately for an automation.
+
+If a source you enabled becomes unavailable, you can still choose **Revoke access for this chat** beside it. Restoring the file or turning on the global default will leave it off in this chat until you enable it again.
+
+In a terminal, run `nola sessions sources <chat-id>` to view sources and usage. Run `nola sessions sources <chat-id> enable <source-id>` to turn one on. Replace `enable` with `disable` to turn it off. In the interactive terminal, use `/sources`, `/sources enable <source-id>` and `/sources disable <source-id>`.
 
 ## Continue a computer chat on your phone
 

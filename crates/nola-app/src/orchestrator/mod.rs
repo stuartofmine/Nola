@@ -506,6 +506,14 @@ pub(crate) struct RunScope<'a> { pub conversation: Option<&'a str>, pub workspac
 /// What a follow-up needs before it can start.
 enum Followup { Queued(WorkItem, Option<Value>), RunIsStopping }
 
+/// Only the lifetime of a live run can carry a device reader. A keeper or
+/// resumed worker reconstructs durable access from the owning conversation.
+#[derive(Clone, Default)]
+struct WorkerSources {
+    tools: Option<Arc<nola_tools::ToolDelegation>>,
+    parent_disclosure: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
 pub struct ExternalAgentOrchestrator {
     run_cancels: Mutex<HashMap<String, (Value, Arc<AtomicBool>)>>,
     backend_in_flight: Mutex<HashMap<String, usize>>,
@@ -536,6 +544,15 @@ impl ExternalAgentOrchestrator {
     pub fn create_and_start_run_with_options(
         &'static self, store: &Store, title: String, conversation_id: Option<String>,
         workspace_root: PathBuf, merge_policy: MergePolicy, specs: Vec<WorkItemSpec>, max_concurrency: Option<usize>,
+    ) -> Result<(OrchestrationRun, Vec<WorkItem>), String> {
+        self.dispatch(store, title, conversation_id, workspace_root, merge_policy, specs, max_concurrency, WorkerSources::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(
+        &'static self, store: &Store, title: String, conversation_id: Option<String>,
+        workspace_root: PathBuf, merge_policy: MergePolicy, specs: Vec<WorkItemSpec>, max_concurrency: Option<usize>,
+        sources: WorkerSources,
     ) -> Result<(OrchestrationRun, Vec<WorkItem>), String> {
         if specs.is_empty() { return Err("at least one work item is required".into()); }
         let workspace_root = nola_tools::canonicalize_clean(&workspace_root).ok().filter(|dir| dir.is_dir())
@@ -637,15 +654,15 @@ impl ExternalAgentOrchestrator {
             tx.put_module_record(KIND_ORCHESTRATION_RUN, &run.id, &run)?;
             claim_run(tx, &run.id)
         }).map_err(plain)?;
-        self.start_scheduler(store, run_id, owner);
+        self.start_scheduler(store, run_id, owner, sources);
         Ok((run, items))
     }
 
-    fn start_scheduler(&'static self, store: &Store, run_id: String, owner: Value) {
+    fn start_scheduler(&'static self, store: &Store, run_id: String, owner: Value, sources: WorkerSources) {
         if keeper::hand_over(store, &run_id, &owner) { return; }
         let cancel = self.accept(&run_id, owner.clone());
         let store = store.clone();
-        std::thread::spawn(move || self.run_scheduler_loop(store, run_id, owner, cancel));
+        std::thread::spawn(move || self.run_scheduler_loop(store, run_id, owner, cancel, sources));
     }
 
     /// The flag that stops a specific owner generation of a run in this process.
@@ -789,7 +806,7 @@ impl ExternalAgentOrchestrator {
             };
             match queued {
                 Followup::Queued(item, owner) => {
-                    if let Some(owner) = owner { self.start_scheduler(store, item.run_id.clone(), owner); }
+                    if let Some(owner) = owner { self.start_scheduler(store, item.run_id.clone(), owner, WorkerSources::default()); }
                     notify_scheduler();
                     settle_notifications(store, &item.run_id);
                     return Ok(item);

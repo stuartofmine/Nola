@@ -68,6 +68,20 @@ pub use workspace_isolation::{
 /// Optional host tool dispatch callback used by `code_exec` (`tools.<name>(args)`).
 pub type CodeModeDispatcher = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 
+/// A worker builds fresh tools in its own workspace. Only read-only source
+/// adapters survive the boundary. Device credentials never enter a queued task.
+pub struct ToolDelegation {
+    allowed: BTreeSet<String>,
+    readers: Vec<Arc<dyn ToolHandler>>,
+}
+
+impl ToolDelegation {
+    pub fn install(&self, registry: &mut ToolRegistry) {
+        registry.narrow_to(|name| self.allowed.contains(name));
+        for reader in &self.readers { registry.register(Arc::clone(reader)); }
+    }
+}
+
 /// Shared execution context passed to every `ToolHandler`.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -77,6 +91,7 @@ pub struct ToolContext {
     pub locale: &'static str,
     /// Whether results may leave this machine for the active model route.
     route_disclosure: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub delegation: Option<Arc<ToolDelegation>>,
     // Conversation-scoped extracted documents. Never resolve these IDs on disk.
     attachment_text: BTreeMap<String, Arc<str>>,
     pub file_state: Arc<FileAccessState>,
@@ -137,6 +152,7 @@ impl ToolContext {
             session_id: "default".to_string(),
             locale: "en",
             route_disclosure: None,
+            delegation: None,
             attachment_text: BTreeMap::new(),
             file_state: Arc::new(FileAccessState::default()),
             file_locks: Arc::new(FileLockRegistry::default()),
@@ -162,12 +178,23 @@ impl ToolContext {
     }
 
     pub fn with_route_disclosure(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        self.route_disclosure = Some(Arc::new(check));
+        // The child can return what it reads to its parent. Both models and
+        // their fallback routes must be allowed to see the result.
+        let parent = self.route_disclosure.take();
+        self.route_disclosure = Some(Arc::new(move || check() || parent.as_ref().is_some_and(|p| p())));
         self
+    }
+
+    pub fn inherit_route_disclosure(&mut self, parent: &Self) {
+        self.route_disclosure.clone_from(&parent.route_disclosure);
     }
 
     pub fn model_discloses_externally(&self) -> bool {
         self.route_disclosure.as_ref().is_none_or(|check| check())
+    }
+
+    pub fn disclosure_check(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+        self.route_disclosure.clone()
     }
 
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
@@ -197,8 +224,24 @@ impl ToolContext {
     }
 }
 
+/// A source can be revoked after a read and before the next physical model
+/// request. Check the actual result as well as the tool's initial visibility.
+pub trait SourceReader {
+    fn permits(&self, session: &str, cloud: bool, result: Option<(&Value, &Value)>) -> bool;
+    /// A reader that supplies named system blocks revalidates their IDs in
+    /// one snapshot immediately before each physical model request.
+    fn permitted_context(&self, _owner: &str, _cloud: bool, _ids: &[&str]) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+    fn delegable(&self) -> bool { true }
+    fn context(&self, _session: &str, _cloud: bool) -> Vec<nola_types::FrozenSystemBlock> {
+        Vec::new()
+    }
+}
+
 /// Trait implemented by every built-in, module, or MCP tool.
 pub trait ToolHandler: Send + Sync {
+    fn source_reader(&self) -> Option<&dyn SourceReader> { None }
     /// Original server, capability kind and name, before provider name normalization.
     fn mcp_identity(&self) -> Option<(&str, &str, &str)> { None }
     fn custom_tool_id(&self) -> Option<&str> { None }
@@ -306,6 +349,31 @@ impl ToolRegistry {
         self.handlers.get(name).cloned()
     }
 
+    pub fn narrow_to(&mut self, mut allowed: impl FnMut(&str) -> bool) {
+        self.handlers.retain(|name, _| allowed(name));
+        self.order.retain(|name| self.handlers.contains_key(name));
+        self.ambiguous_mcp.retain(|name| self.handlers.contains_key(name));
+    }
+
+    pub fn delegation(&self) -> ToolDelegation {
+        ToolDelegation {
+            allowed: self.order.iter().filter(|name|
+                self.handlers.get(*name).is_some_and(|tool| tool.source_reader().is_none())
+            ).cloned().collect(),
+            readers: self.delegable_source_readers().cloned().collect(),
+        }
+    }
+
+    pub fn delegable_source_readers(&self) -> impl Iterator<Item = &Arc<dyn ToolHandler>> {
+        self.source_readers().filter(|tool| tool.spec().read_only
+            && tool.source_reader().is_some_and(|source| source.delegable()))
+    }
+
+    pub fn source_readers(&self) -> impl Iterator<Item = &Arc<dyn ToolHandler>> {
+        self.order.iter().filter_map(|name| self.handlers.get(name))
+            .filter(|h| h.source_reader().is_some())
+    }
+
     pub fn session_tools(&self, session: &str) -> Vec<String> {
         self.order.iter()
             .filter(|name| self.handlers.get(*name).is_some_and(|h| h.expose_for_session(session)))
@@ -374,8 +442,20 @@ impl ToolRegistry {
 
     pub fn bot_allows(&self, name: &str, limits: &nola_types::conversation_access::BotCapabilities) -> bool {
         if limits.inherits_all() { return true; }
-        if matches!(name, "document_search" | "data_source_manage" | "data_source_query") && limits.data_sources.as_ref().is_some_and(BTreeSet::is_empty) {
-            return false;
+        if let Some(ids) = &limits.data_sources {
+            if ids.is_empty() && matches!(name, "document_search" | "data_source_manage") {
+                return false;
+            }
+            if let Some(source) = nola_types::conversation_access::DeviceRead::eventkit_reader(name) {
+                return source.mac_source().is_some_and(|id| ids.contains(id));
+            }
+            if let Some(tool) = nola_types::conversation_access::DeviceRead::named(name) {
+                return match tool.source(false) {
+                    None => !ids.is_empty(),
+                    Some(id) => ids.contains(id) || tool.source(true).is_some_and(|id| ids.contains(id))
+                        || tool.mac_source().is_some_and(|id| ids.contains(id)),
+                };
+            }
         }
         if matches!(name, "github_skill" | "device_github_skill_find" | "device_github_skill_install") && limits.skills.is_some() {
             return false;
@@ -426,6 +506,8 @@ impl ToolRegistry {
             let matches: Vec<Value> = self.search_specs(query).into_iter()
                 .filter(|spec| self.bot_allows(&spec.schema.name, limits) && !nola_types::conversation_access::spec_blocked(groups, spec))
                 .filter(|spec| spec.tier != ToolTier::InteractiveOnly || ctx.interactive_user_input)
+                .filter(|spec| self.handlers.get(&spec.schema.name).and_then(|h| h.source_reader())
+                    .is_none_or(|r| r.permits(&ctx.session_id, ctx.model_discloses_externally(), None)))
                 .take(limit)
                 .map(|spec| {
                     let activated = activate && spec.tier == ToolTier::Deferred

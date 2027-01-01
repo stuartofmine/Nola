@@ -15,6 +15,7 @@ struct ChatMoreSettingsSheet: View {
     @Binding var hybridClipboardEnabled: Bool
     @Binding var hybridLocationEnabled: Bool
     @Binding var hybridCalendarEnabled: Bool
+    @Binding var hybridDataSourcesHostID: String?
     @Binding var permissionMode: ApplePermissionMode
     @Binding var autoCompactTriggerPercent: Int
     @Binding var responseStyle: PromptResponseStyle?
@@ -299,6 +300,11 @@ struct ChatMoreSettingsSheet: View {
                         Toggle(isOn: $hybridClipboardEnabled) { Label(tr("chat.hybrid.clipboard", "Clipboard", comment: "Hybrid clipboard capability"), systemImage: "doc.on.clipboard") }
                         Toggle(isOn: $hybridLocationEnabled) { Label(tr("chat.hybrid.location", "Approximate location", comment: "Hybrid location capability"), systemImage: "location") }
                         Toggle(isOn: $hybridCalendarEnabled) { Label(tr("chat.hybrid.calendar", "Calendar", comment: "Hybrid calendar capability"), systemImage: "calendar") }
+                        Toggle(isOn: Binding(
+                            get: { hybridDataSourcesHostID == pairing.hostID },
+                            set: { hybridDataSourcesHostID = $0 ? pairing.hostID : nil }
+                        )) { Label(String(localized: "data_sources.title"), systemImage: "tray.full") }
+                        .accessibilityIdentifier("chat.host.data_sources")
                         Text(tr("chat.hybrid.capabilities.hint", "Only selected capabilities are shown to the host model. Every action still requires confirmation.", comment: "Hybrid capability list hint"))
                             .font(.subheadline).foregroundStyle(.primary)
                     }

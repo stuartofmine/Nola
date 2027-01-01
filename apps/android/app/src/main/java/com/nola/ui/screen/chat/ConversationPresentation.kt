@@ -54,6 +54,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     conversationWiki = "",
     selectedDataSourceIds = emptyList(),
     selectableSourceIds = emptySet(),
+    restrictedSourceActions = emptyMap(),
     agentPermissionRequest = null,
     agentPermissionAction = null,
     answerSources = emptyList(),

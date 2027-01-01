@@ -72,13 +72,25 @@ extension ChatManager {
         remoteRunObserver.cancel()
         activeGenerationId &+= 1
         let myGeneration = activeGenerationId
+        var settledConsumer: IOSAssistantJournalConsumer?
         let isWebProvider = (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider
         if isWebProvider { remoteStreamGeneration = myGeneration }
         defer {
             if remoteStreamGeneration == myGeneration { remoteStreamGeneration = nil }
             if activeGenerationId == myGeneration,
                (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
-                Task { [weak self] in await self?.restoreRemoteJournalIfNeeded() }
+                // Keep the send gate closed across the hand-off from the stream
+                // to the Host's can_submit observation. Completion is already visible.
+                let awaitingHost = settledConsumer != nil && remoteObservationForeground
+                if awaitingHost && !remoteObservationUnresolved { remoteObservationUnresolved = true }
+                Task { [weak self, settledConsumer] in
+                    guard let self, self.activeGenerationId == myGeneration else { return }
+                    let observing = await self.restoreRemoteJournalIfNeeded(settled: settledConsumer)
+                    if awaitingHost, !observing, self.activeGenerationId == myGeneration,
+                       !self.remoteRunObserver.isRunning, self.pendingRemoteRecovery == nil, self.remoteObservationUnresolved {
+                        self.remoteObservationUnresolved = false
+                    }
+                }
             }
         }
         committedAssistantOwner = nil; committedAssistantProjection = nil; committedJournalPresentation = nil
@@ -311,7 +323,7 @@ extension ChatManager {
                     userPrefs["external_session_id"] = sessionID
                 }
                 userPrefs["agent_mode"] = "true"
-                if hybridDeviceToolsEnabled {
+                if hybridDeviceToolsEnabled, UIApplication.shared.applicationState == .active {
                     userPrefs["hybrid_device_tools_enabled"] = "true"
                     userPrefs["hybrid_device_capabilities"] = hybridDeviceCapabilities.sorted().joined(separator: ",")
                     userPrefs["hybrid_device_result_egress_enabled"] = "true"
@@ -376,12 +388,16 @@ extension ChatManager {
                   let intent = try remoteStore.remoteSubmissionIntent(conversationID: conversationID) else {
                 throw IOSApplicationRuntimeError.rejected("Missing prepared remote submission")
             }
+            let advertisedSources: [String: Set<String>]
             let frozenPayload: AgentCoreJSONValue
             let bound: IOSRemoteSubmissionIntent
             var payload = journalProvider.makeHostAgentPayload(input: input)
             if let queuedMessageID { payload["queued_message_id"] = queuedMessageID }
             if let turns = editedTurn?.replacement { payload["replacement"] = ["from_run_id": turns.from_run_id, "latest_run_id": turns.latest_run_id] }
             do {
+                let identity = AgentCoreExpectedIdentity(hostId: intent.identity.source_host_id,
+                    clientId: intent.identity.client_id, sessionId: intent.identity.conversation_id)
+                advertisedSources = try advertiseDeviceSources(in: &payload, model: model, identity: identity)
                 try WebAgentProvider.checkQueuedCommand(payload)
                 frozenPayload = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))
                 bound = try remoteStore.bindRemoteSubmissionRequest(identity: intent.identity, request: payload)
@@ -391,13 +407,22 @@ extension ChatManager {
                 throw error
             }
             guard bound.phase == "bound", let digest = bound.request_digest else { throw IOSApplicationRuntimeError.rejected("Remote submission is not dispatchable") }
+            if !advertisedSources.isEmpty {
+                liveSourceTurn = LiveSourceTurn(identity: bound.identity, digest: digest, model: model, offered: advertisedSources)
+            }
             boundIdentity = bound.identity
             remoteSubmissionProviders[conversationID] = journalProvider
 
-            let eventStream = journalProvider.generateAgentEventStream(input: input, boundRequestDigest: digest, frozenPayload: frozenPayload)
+            let journalOwnsText = OSAllocatedUnfairLock(initialState: false)
+            let eventStream = journalProvider.generateAgentEventStream(input: input, boundRequestDigest: digest, frozenPayload: frozenPayload,
+                journalOwnsText: { journalOwnsText.withLock { $0 } })
             var sourceDispatchError: String?
             defer {
-                if myGeneration == activeGenerationId { cancelHostPermissionInteraction(); clearPendingV2UserQuestions() }
+                if myGeneration == activeGenerationId {
+                    if remoteSubmissionRetired { liveSourceTurn = nil }
+                    if liveSourceTurn == nil { cancelHostPermissionInteraction() }
+                    clearPendingV2UserQuestions()
+                }
             }
             for try await event in eventStream {
                 guard myGeneration == activeGenerationId else { throw CancellationError() }
@@ -448,6 +473,8 @@ extension ChatManager {
                     guard let cursor = journalConsumer.receivedAssistantCursor,
                           cursor.advances(previous, conversationID: conversationID, observedRunID: turnIdentity.submissionID)
                     else { continue }
+                    journalOwnsText.withLock { $0 = true }
+                    replyGoesOn()
                     if permissionOwnerProjectionRunID != bound.identity.submission_id, let owner = generationConversationId {
                         permissionOwnerProjectionRunID = bound.identity.submission_id
                         refreshPermissionOwnerProjection(conversationID: owner)
@@ -455,15 +482,16 @@ extension ChatManager {
                     await refreshRemoteJournalPresentation(journalConsumer)
                     // Changes to a running part only need the new content. The
                     // metadata window is read on admission and at the seal.
-                    if previous?.identity != cursor.identity { refreshCommittedAssistant() }
+                    if previous?.identity != cursor.identity {
+                        await refreshCommittedAssistant()
+                        guard myGeneration == activeGenerationId else { throw CancellationError() }
+                    }
                 case .assistantRunTerminalSealed(let hint):
                     guard let journalConsumer else { throw IOSApplicationRuntimeError.applicationUnavailable }
                     try await journalConsumer.receiveHint(hint, terminal: true)
                     guard myGeneration == activeGenerationId else { throw CancellationError() }
-                    remoteObservationUnresolved = false; observedRemoteRun = nil
-                    if let owner = generationConversationId { refreshPermissionOwnerProjection(conversationID: owner) }
-                    await refreshRemoteJournalPresentation(journalConsumer, forceWindow: true)
-                    refreshCommittedAssistant(); applyCommittedJournalText()
+                    // Settle once after the stream has also delivered its final
+                    // diagnostics and completion flags. The seal is durable now.
                 case .trace(let trace):
                     agentTraceContext.adopt(trace); _ = applyAgentTrace(trace)
                 case .permissionRequest(let request, _), .delegatedPermissionRequest(let request):
@@ -485,34 +513,9 @@ extension ChatManager {
                         }
                     )
                 case .deviceToolRequest(let request, let trace):
-                    agentTraceContext.adopt(trace); _ = applyAgentTrace(trace)
-                    guard sourceAdmitted, request.hostId == bound.identity.source_host_id, request.clientId == bound.identity.client_id,
-                          request.sessionId == generationConversationId?.uuidString, request.protocolVersion == 1,
-                          !request.nonce.isEmpty, request.expiresAt >= Int64(Date().timeIntervalSince1970) else {
-                        throw NolaError.llm(.invalidResponse(reason: "The device tool request did not match this paired host session."))
-                    }
-                    guard let prepared = prepareHybridDeviceTool(request) else {
-                        throw NolaError.llm(.invalidResponse(reason: "The paired host requested a device tool that is not enabled by the current Core plan."))
-                    }
-                    let displayRequest = HostAgentPermissionRequest(
-                        id: request.id, allowConversation: false, toolName: prepared.resolvedTool.toolId,
-                        argsPreview: request.argsPreview, match: prepared.permission.capability.rawValue,
-                        reason: NSLocalizedString("chat.permission.hybrid.request_reason", value: "The paired host is requesting a device capability. The result will return only to this host session.", comment: "Hybrid device request reason"),
-                        message: String(format: NSLocalizedString("chat.permission.hybrid.run_format", value: "Run %@ on this device", comment: "Hybrid device request action format"), AppleToolDisplayName.localized(prepared.resolvedTool.toolId) ?? prepared.resolvedTool.toolId),
-                        nonce: request.nonce, hostId: request.hostId, clientId: request.clientId, sessionId: request.sessionId,
-                        expiresAt: request.expiresAt, protocolVersion: request.protocolVersion, deviceBridge: true
-                    )
-                    cancelHostPermissionInteraction()
-                    let decision = try await hostPermissionSession.waitForDecision(displayRequest, conversationID: generationConversationId)
-                    guard myGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-                    hostPermissionSession.clear(requestID: displayRequest.id)
-                    let result = decision.isAllowed
-                        ? await executeHybridDeviceTool(request, prepared: prepared)
-                        : IOSAgentHostCallResult(callId: request.id, output: .object(["error": .string("Permission denied by user")]), isError: true)
-                    guard myGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-                    try await journalProvider.submitDeviceToolResult(deviceToolResultPayload(request: request, result: result))
-                    guard myGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-                    applyAgentTrace(AgentTraceAdapter.permissionResolved(requestId: request.id, toolName: request.toolName, allowed: decision.isAllowed, context: &agentTraceContext))
+                    guard sourceAdmitted else { throw IOSApplicationRuntimeError.invalidResponse }
+                    try await dispatchHostDeviceTool(request, trace: trace, owner: bound.identity,
+                        model: model, journalProvider: journalProvider, myGeneration: myGeneration)
                 case .externalSessionStarted(let backendID, let sessionID):
                     guard let conversationID = generationConversationId, let store = container.conversationStore,
                           var conversation = try store.getConversation(conversationId: conversationID),
@@ -641,7 +644,7 @@ extension ChatManager {
             guard myGeneration == activeGenerationId else { return finalClean }
 
             if currentConversationId == generationConversationId {
-                currentResponse = finalClean
+                if currentResponse != finalClean { currentResponse = finalClean }
                 thinking = thinkingEnabled ? finalThinking : ""
                 thinkingFinished = thinkingEnabled && !thinking.isEmpty
             }
@@ -659,6 +662,7 @@ extension ChatManager {
             latestResponseMeta = meta
             Task.detached { [weak self] in await self?.autoNameConversationIfNeeded(conversationId: conversationID) }
 
+            settledConsumer = journalConsumer
             finishHostTurn(journalConsumer, onConfirmedCompletion: advanceAfterSeal)
             logger.log(.info, "ChatManager", "Message processing sealed", metadata: ["responseLength": String(finalClean.count)])
             return finalClean
@@ -683,13 +687,16 @@ extension ChatManager {
                 }
                 if !remoteSubmissionRetired, let owner = generationConversationId,
                    let content = try? await settledHostJournal(journalConsumer, conversationID: owner, assistantID: turnIdentity.assistantMessageID, generation: myGeneration) {
+                    settledConsumer = journalConsumer
                     finishHostTurn(journalConsumer, onConfirmedCompletion: sourceAdmitted ? advanceAfterSeal : nil)
                     return content.text
                 }
             }
             if myGeneration == activeGenerationId {
-                refreshCommittedAssistant()
-                cancelHostPermissionInteraction()
+                await refreshCommittedAssistant()
+                guard myGeneration == activeGenerationId else { throw CancellationError() }
+                if remoteSubmissionRetired || error is CancellationError { liveSourceTurn = nil }
+                if liveSourceTurn == nil { cancelHostPermissionInteraction() }
                 clearPendingV2UserQuestions()
             }
             if error is CancellationError && myGeneration != activeGenerationId { throw error }
@@ -702,7 +709,109 @@ extension ChatManager {
         }
     }
 
+    /// Bound in memory at submission. An observed Run cannot create a device grant.
+    final class LiveSourceTurn {
+        let identity: IOSRemoteSubmissionIdentity
+        let digest: String
+        let model: ModelInfo
+        let offered: [String: Set<String>]
+        var delivered: Set<String> = []
+
+        init(identity: IOSRemoteSubmissionIdentity, digest: String, model: ModelInfo, offered: [String: Set<String>]) {
+            self.identity = identity
+            self.digest = digest
+            self.model = model.redactedForPersistence
+            self.offered = offered
+        }
+    }
+
+    func dispatchHostDeviceTool(_ request: HostDeviceToolRequest, trace: AgentTraceEvent?,
+                                owner: IOSRemoteSubmissionIdentity, model: ModelInfo,
+                                journalProvider: WebAgentProvider, myGeneration: UInt64) async throws {
+        guard request.hostId == owner.source_host_id, request.clientId == owner.client_id,
+              AppleRemoteHostAPI.sameOwner(request.sessionId, owner.conversation_id),
+              request.runID == nil || request.runID == owner.submission_id, request.protocolVersion == 1,
+              !request.nonce.isEmpty, request.isCurrent else {
+            throw NolaError.llm(.invalidResponse(reason: String(localized: "chat.access.denied")))
+        }
+        let turn = liveSourceTurn
+        let offeredIDs = turn?.offered[request.toolName] ?? []
+        let prepared: PreparedHybridDeviceTool?
+        let capability: String
+        if !offeredIDs.isEmpty || request.capability == .dataSources {
+            guard request.runID == owner.submission_id, turn?.identity == owner else {
+                throw NolaError.llm(.invalidResponse(reason: String(localized: "chat.access.denied")))
+            }
+            if turn?.delivered.contains(request.id) == true || hostPermissionSession.contains(requestID: request.id) { return }
+            let identity = AgentCoreExpectedIdentity(hostId: request.hostId, clientId: request.clientId, sessionId: request.sessionId)
+            guard !offeredIDs.isEmpty, request.capability == .dataSources,
+                  sourceEgress(model: model, identity: identity) != nil else {
+                let denied = await sourceToolResult(request, model: model, offeredIDs: offeredIDs, approved: false)
+                try await journalProvider.submitDeviceToolResult(denied)
+                turn?.delivered.insert(request.id)
+                return
+            }
+            prepared = nil
+            capability = AgentCoreCapability.dataSources.rawValue
+        } else {
+            guard let legacy = prepareHybridDeviceTool(request) else {
+                throw NolaError.llm(.invalidResponse(reason: String(localized: "chat.access.denied")))
+            }
+            prepared = legacy
+            capability = legacy.permission.capability.rawValue
+        }
+        if let trace { agentTraceContext.adopt(trace); _ = applyAgentTrace(trace) }
+        else { applyAgentTrace(AgentTraceAdapter.web(.deviceToolRequest(request, trace: trace), context: &agentTraceContext)) }
+        let displayRequest = HostAgentPermissionRequest(
+            id: request.id, allowConversation: false, toolName: request.toolName,
+            argsPreview: request.argsPreview, match: capability,
+            reason: NSLocalizedString("chat.permission.hybrid.request_reason", value: "The paired host is requesting a device capability. The result will return only to this host session.", comment: "Hybrid device request reason"),
+            message: String(format: NSLocalizedString("chat.permission.hybrid.run_format", value: "Run %@ on this device", comment: "Hybrid device request action format"), AppleToolDisplayName.localized(request.toolName) ?? request.toolName),
+            nonce: request.nonce, hostId: request.hostId, clientId: request.clientId, sessionId: request.sessionId,
+            expiresAt: request.expiresAt, protocolVersion: request.protocolVersion, deviceBridge: true
+        )
+        // Use the same FIFO as concurrent delegated permission challenges.
+        // A retry must not repeat a legacy side effect such as creating an event.
+        var legacyResult: IOSAgentHostCallResult?
+        startHostPermissionInteraction(
+            displayRequest, conversationId: currentConversationId,
+            isCurrent: { [weak self] in self?.activeGenerationId == myGeneration },
+            send: { [weak self] payload in
+                guard let self, self.activeGenerationId == myGeneration, !Task.isCancelled else { throw CancellationError() }
+                let resolution = payload["resolution"] as? [String: Any]
+                let approved = resolution?["decision"] as? String == HostAgentPermissionDecision.allowOnce.wireValue
+                let response: [String: Any]
+                if let prepared {
+                    let result: IOSAgentHostCallResult
+                    if approved && request.isCurrent {
+                        if let legacyResult { result = legacyResult }
+                        else {
+                            result = await self.executeHybridDeviceTool(request, prepared: prepared)
+                            legacyResult = result
+                        }
+                    } else {
+                        result = IOSAgentHostCallResult(callId: request.id,
+                            output: .object(["error": .string(String(localized: "permission.denied"))]), isError: true)
+                    }
+                    response = self.deviceToolResultPayload(request: request, result: result)
+                } else {
+                    response = await self.sourceToolResult(request, model: model, offeredIDs: offeredIDs, approved: approved)
+                }
+                guard self.activeGenerationId == myGeneration, !Task.isCancelled else { throw CancellationError() }
+                guard prepared != nil || self.liveSourceTurn === turn else { throw CancellationError() }
+                try await journalProvider.submitDeviceToolResult(response)
+                if prepared == nil { turn?.delivered.insert(request.id) }
+            },
+            onSubmitted: { [weak self] decision in
+                guard let self else { return }
+                self.applyAgentTrace(AgentTraceAdapter.permissionResolved(requestId: request.id,
+                    toolName: request.toolName, allowed: decision == .allowOnce, context: &self.agentTraceContext))
+            }
+        )
+    }
+
     private func finishHostTurn(_ consumer: IOSAssistantJournalConsumer, onConfirmedCompletion: (@MainActor () -> Void)?) {
+        liveSourceTurn = nil
         processingState = consumer.terminalResult?.value.blockedFeedback.map(ChatProcessingState.error) ?? .completed
         switch consumer.terminalResult?.value.kind {
         case .answered, .actionCompleted, .delegationAccepted: onConfirmedCompletion?()
@@ -718,19 +827,27 @@ extension ChatManager {
         }
         try Task.checkCancellation()
         guard generation == activeGenerationId else { throw CancellationError() }
-        await refreshRemoteJournalPresentation(consumer, forceWindow: true)
         let owner = IOSCommittedAssistantOwner(conversationID: conversationID.uuidString, assistantMessageID: assistantID, generation: generation)
-        guard let snapshot = try IOSCommittedAssistantProjection.load(from: container.applicationRuntime, owner: owner),
-              let cursor = snapshot.journalCursor else {
-            throw IOSApplicationRuntimeError.rejected("Completed Run is missing its committed assistant journal")
-        }
-        let content = try await committedJournalReader.read(at: cursor)
+        let visible = await refreshRemoteJournalPresentation(consumer, forceWindow: true, settling: owner)
         try Task.checkCancellation()
         guard generation == activeGenerationId else { throw CancellationError() }
-        remoteObservationUnresolved = false; observedRemoteRun = nil
+        // The root can be outside the visible window in a multi-message Run.
+        let snapshot: IOSCommittedAssistantProjection?
+        if let visible { snapshot = visible }
+        else { snapshot = try await IOSCommittedAssistantProjection.load(from: container.applicationRuntime, owner: owner) }
+        guard generation == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
+        guard let snapshot, let cursor = snapshot.journalCursor, cursor.identity.run_id == consumer.admissionCursor?.identity.run_id else {
+            throw IOSApplicationRuntimeError.rejected("Completed Run is missing its committed assistant journal")
+        }
+        let content: IOSJournalMessageContent
+        if let current = committedAssistantJournalContent, current.cursor == cursor { content = current }
+        else { content = try await committedJournalReader.read(at: cursor) }
+        try Task.checkCancellation()
+        guard generation == activeGenerationId else { throw CancellationError() }
+        if observedRemoteRun != nil { observedRemoteRun = nil }
         refreshPermissionOwnerProjection(conversationID: conversationID)
         refreshCommittedContextUsage(conversationID: conversationID)
-        refreshCommittedAssistant()
+        publishCommittedAssistant(snapshot, owner: owner, refreshContent: false)
         presentJournalContent(content, generation: generation)
         return content
     }
@@ -758,7 +875,7 @@ extension ChatManager {
         attachments: [ModelInput.Attachment], contextComponents: [AgentCoreContextComponent],
         promptComposition: AgentCorePromptComposition?, owningGeneration: UInt64,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
-        automationLease: IOSAutomationExecutionLease? = nil
+        automationLease: IOSAutomationExecutionLease? = nil, scheduledSources: Set<String>? = nil
     ) async throws -> (text: String, completed: Bool) {
         let applicationStore = container.applicationRuntime
         let canonicalIdentity = turnIdentity ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
@@ -817,7 +934,7 @@ extension ChatManager {
             if let owner = committedAssistantOwner, owner.generation != owningGeneration,
                owner.assistantMessageID == canonicalIdentity.assistantMessageID,
                IOSCommittedAssistantProjection.sameConversation(owner.conversationID, canonicalConversationID) {
-                refreshCommittedAssistant(owner: owner)
+                Task { [weak self] in await self?.refreshCommittedAssistant(owner: owner) }
             }
         }
 
@@ -825,7 +942,7 @@ extension ChatManager {
         let callbacks = IOSCoreAgentTurnCallbacks(
             onUserMessageCommitted: { [weak self] in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
-                self.submissionCommitted?(); self.refreshCommittedAssistant()
+                self.submissionCommitted?(); await self.refreshCommittedAssistant()
             },
             onTextDelta: { [weak self] delta in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
@@ -870,7 +987,7 @@ extension ChatManager {
             },
             onJournalCommitted: { [weak self] in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
-                flushPendingStreamDeltas(); self.refreshCommittedAssistant()
+                await self.refreshCommittedAssistant()
             },
             onApprovalRequest: { [weak self] request, expiresAtMs in
                 guard let self, self.activeGenerationId == owningGeneration else { return .deny }
@@ -914,6 +1031,24 @@ extension ChatManager {
                         }
                     }
                 }
+            },
+            onJournalCursor: { [weak self] cursor in
+                guard let self, self.activeGenerationId == owningGeneration,
+                      let conversationId, self.currentConversationId == conversationId,
+                      let owner = self.committedAssistantOwner, owner.generation == owningGeneration,
+                      owner.assistantMessageID == cursor.identity.assistant_message_id else { return false }
+                if self.committedAssistantProjection?.journalCursor?.identity != cursor.identity {
+                    await self.refreshCommittedAssistant()
+                }
+                guard self.activeGenerationId == owningGeneration, !Task.isCancelled,
+                      self.committedAssistantProjection?.journalCursor?.identity == cursor.identity else { return false }
+                // A committed prefix can already contain the next raw delta.
+                // Once admitted, the cursor is the single source for this draft.
+                streamFlushTask?.cancel(); streamFlushTask = nil
+                pendingTextDelta = ""; pendingReasoningDelta = ""
+                self.replyGoesOn()
+                self.refreshJournalPresentations([cursor])
+                return true
             }
         )
 
@@ -925,7 +1060,7 @@ extension ChatManager {
                 automationLease: automationLease, systemPrompt: systemPrompt,
                 attachments: attachments, systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
-                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName),
+                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName, offeredIDs: scheduledSources),
                 permissionProfile: permissionProfileOverride, localModelClient: localClient, hostExecutor: agentCoreHostExecutor,
                 onPumpCreated: { [weak self] pump in
                     guard let self, self.activeGenerationId == owningGeneration, !Task.isCancelled else { pump.cancel(); return }
@@ -941,12 +1076,16 @@ extension ChatManager {
 
         let finalText = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         if currentConversationId == conversationId {
-            if !finalText.isEmpty { currentResponse = finalText }
+            if !finalText.isEmpty, currentResponse != finalText { currentResponse = finalText }
             thinkingFinished = !thinking.isEmpty
         }
+        do {
+            try await refreshTerminalJournalWindow(conversationID: canonicalConversationID, generation: owningGeneration)
+        } catch {
+            if owningGeneration == activeGenerationId { await refreshCommittedAssistant() }
+        }
+        guard owningGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
         processingState = .completed
-        refreshCommittedAssistant()
-        try? await refreshTerminalJournalWindow(conversationID: canonicalConversationID, generation: owningGeneration)
         if let conversationId {
             refreshPermissionOwnerProjection(conversationID: conversationId)
             Task { @MainActor [weak self] in await self?.autoNameConversationIfNeeded(conversationId: conversationId) }
@@ -984,7 +1123,8 @@ extension ChatManager {
             permissionProfileOverride: permissionProfileOverride,
             turnIdentity: turnIdentity, userContentJSON: userContentJSON, attachments: attachments,
             contextComponents: contextComponents, promptComposition: promptComposition, owningGeneration: activeGenerationId,
-            goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, automationLease: automationLease
+            goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, automationLease: automationLease,
+            scheduledSources: automationSpec.map { Set($0.contextRefs.map(\.id)) }
         )
         if result.completed { onConfirmedCompletion?() }
         return result.text

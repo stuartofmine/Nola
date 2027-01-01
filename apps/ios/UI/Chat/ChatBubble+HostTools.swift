@@ -1347,7 +1347,7 @@ struct ChatImageLightboxSheet: View {
             }
         }
         .statusBarHidden(true)
-        .sheet(isPresented: $showShareSheet) { ChatImageShareSheet(image: image) }
+        .sheet(isPresented: $showShareSheet) { ChatShareSheet(item: image) }
         .onDisappear { toastTask?.cancel() }
     }
 
@@ -1403,9 +1403,12 @@ private final class ChatPhotoAlbumSaver: NSObject {
     }
 }
 
-private struct ChatImageShareSheet: UIViewControllerRepresentable {
-    let image: UIImage
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [image], applicationActivities: nil) }
+// Instantiate the system share service only after the user chooses to share.
+struct ChatShareSheet<Item>: UIViewControllerRepresentable {
+    let item: Item
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [item], applicationActivities: nil)
+    }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
@@ -1640,7 +1643,7 @@ private struct ChatVideoPlayerSheet: View {
             player?.pause()
             toastTask?.cancel()
         }
-        .sheet(isPresented: $showShareSheet) { ChatFileShareSheet(url: videoURL) }
+        .sheet(isPresented: $showShareSheet) { ChatShareSheet(item: videoURL) }
     }
 
     private func saveToPhotos() {
@@ -1683,13 +1686,6 @@ private final class ChatVideoAlbumSaver: NSObject {
         Task { @MainActor in onComplete(error) }
     }
 }
-
-private struct ChatFileShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 
 private extension IOSConversationProjectionV1.ToolPart {
     var isAutomationList: Bool {

@@ -125,16 +125,18 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        openChatWindowAction?()
-        for url in urls {
-            if url.scheme?.lowercased() == "nola-account" {
-                NotificationCenter.default.post(
-                    name: Notification.Name("nola.mac.accountUrlCallback"),
-                    object: nil,
-                    userInfo: ["url": url]
-                )
-            }
+        // Only the connections page holding the pending authorization can consume
+        // its callback. A duplicate or stale redirect must not open another chat.
+        for url in urls where url.scheme?.lowercased() == "nola-account" {
+            NotificationCenter.default.post(
+                name: Notification.Name("nola.mac.accountUrlCallback"),
+                object: nil,
+                userInfo: ["url": url]
+            )
+        }
+        if urls.contains(where: { $0.scheme?.lowercased() != "nola-account" }) {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            openChatWindowAction?()
         }
     }
 

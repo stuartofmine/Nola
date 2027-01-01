@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Conversation-scoped HealthKit tool for direct iPhone model turns.
+// HealthKit reads for Core-approved device tool calls.
 
 import Foundation
 
 @MainActor
 struct IOSHealthTool {
-    nonisolated static let name = "device_read_health"
-
     nonisolated enum Metric: String, CaseIterable, Sendable {
         case steps, distance, exercise, sleep
         case activeEnergy = "active_energy"
@@ -39,38 +37,22 @@ struct IOSHealthTool {
         let repository = HealthDashboardRepository(runtime: nil)
         self.init(enabled: { [weak container] in
             container?.healthDataSourceEnabled == true && container?.healthDataSource != nil
+                && HealthDataSource.hasCompletedAuthorizationRequest
         }, read: { try await repository.readMetric($0, start: $1, end: $2) })
     }
 
-    private func allowed(_ owner: String, _ runtime: IOSApplicationRuntime) throws -> Bool {
-        guard enabled(), UUID(uuidString: owner) != nil else { return false }
-        return try IOSConversationAccess.systemSources(owner, runtime: runtime).allowed
-            .contains(DataSourceType.health.conversationSourceKey)
-    }
+    var isAvailable: Bool { enabled() }
+
+    private var adapter: IOSDataSourceTools { .init(fetcher: nil, model: nil, health: self) }
 
     func schema(owner: String, runtime: IOSApplicationRuntime) throws -> [String: Any]? {
-        guard try allowed(owner, runtime) else { return nil }
-        let date: [String: Any] = ["type": "string", "description": "Local YYYY-MM-DD, today, or -Nd (e.g. -6d for six days ago)."]
-        return [
-            "name": Self.name, "read_only": true, "domain": "system", "tier": "core",
-            "description": """
-                Read Apple Health on this iPhone only when needed for the user's request. Batch relevant metrics and days in one call. \
-                Inclusive local dates, up to 31 days per call. For the last week including today use -6d through today. \
-                Returns daily totals for steps, walking/running distance, active energy and exercise, latest heart rates, \
-                latest sleep session ending each day and latest workout starting each day. Latest daily weight, body fat, blood oxygen, \
-                HRV (SDNN) and blood pressure readings include timestamps. Request both pressure metrics and only pair matching times. \
-                Missing values are unknown, never zero.
-                """,
-            "parameters": [
-                "type": "object", "additionalProperties": false,
-                "properties": [
-                    "metrics": ["type": "array", "items": ["type": "string", "enum": Metric.allCases.map(\.rawValue)],
-                                "minItems": 1, "maxItems": Metric.allCases.count] as [String: Any],
-                    "start_date": date, "end_date": date
-                ],
-                "required": ["metrics", "start_date", "end_date"]
-            ] as [String: Any]
-        ]
+        try adapter.schemas(owner: owner, runtime: runtime).first {
+            $0["name"] as? String == IOSDataSourceTools.Tool.health.rawValue
+        }
+    }
+
+    func respond(owner: String, runtime: IOSApplicationRuntime, arguments: Any) async -> [String: Any] {
+        await adapter.respond(.health, owner: owner, runtime: runtime, arguments: arguments)
     }
 
     private func days(_ args: [String: Any], now: Date) -> [DateInterval]? {
@@ -83,34 +65,28 @@ struct IOSHealthTool {
         func parse(_ key: String) -> Date? {
             guard let text = args[key] as? String else { return nil }
             if text == "today" { return today }
-            if text.hasPrefix("-"), text.hasSuffix("d"), let n = Int(text.dropFirst().dropLast()), (0...36500).contains(n) {
+            if text.hasPrefix("-"), text.hasSuffix("d"), let n = Int(text.dropFirst().dropLast()) {
                 return calendar.date(byAdding: .day, value: -n, to: today)
             }
             guard let date = format.date(from: text), format.string(from: date) == text else { return nil }
             return calendar.startOfDay(for: date)
         }
-        guard var start = parse("start_date"), let last = parse("end_date"), start <= last, last <= today else { return nil }
+        // Mixed relative and absolute dates only have a length in this device's time zone.
+        guard var start = parse("start_date"), let last = parse("end_date"), start <= last, last <= today,
+              let days = calendar.dateComponents([.day], from: start, to: last).day, days < 31 else { return nil }
         var result: [DateInterval] = []
         while start <= last {
-            guard result.count < 31, let next = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
             result.append(DateInterval(start: start, end: min(next, now)))
             start = next
         }
         return result
     }
 
-    func respond(owner: String, runtime: IOSApplicationRuntime, arguments: Any) async -> [String: Any] {
-        func error(_ code: String, _ message: String) -> [String: Any] {
-            ["is_error": true, "error_code": code, "error": message]
-        }
-        let unavailable = error("health_unavailable", HealthDashboardError.unavailable.localizedDescription)
-        guard (try? allowed(owner, runtime)) == true else { return unavailable }
-        guard let args = arguments as? [String: Any], args.count == 3,
-              let names = args["metrics"] as? [String], (1...Metric.allCases.count).contains(names.count),
-              Set(names).count == names.count, let ranges = days(args, now: Date()),
-              names.allSatisfy({ Metric(rawValue: $0) != nil }) else {
-            return error("invalid_health_metrics_or_date_range", String(format: String(localized: "error.llm.invalid_input"), "metrics, start_date, end_date"))
-        }
+    func readMetrics(_ args: [String: Any]) async -> [String: Any] {
+        let unavailable = IOSDataSourceTools.unavailable
+        guard isAvailable, let names = args["metrics"] as? [String],
+              let ranges = days(args, now: Date()) else { return unavailable }
         let stamp = ISO8601DateFormatter()
         stamp.timeZone = .current
         let day = ISO8601DateFormatter()
@@ -147,7 +123,7 @@ struct IOSHealthTool {
                 }
             }
         }
-        guard !Task.isCancelled, (try? allowed(owner, runtime)) == true else { return unavailable }
+        guard !Task.isCancelled, isAvailable else { return unavailable }
         if units.isEmpty && !failed.isEmpty { return unavailable }
         let output: [String: Any] = ["days": rows, "units": units, "failed_metrics": failed,
                                     "status": units.isEmpty ? "no_readable_data" : "ok"]

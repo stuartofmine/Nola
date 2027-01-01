@@ -41,6 +41,7 @@ struct MacDataCenterView: View {
     @State private var editingCanonicalSource: MacCanonicalDataSource?
     @State private var pendingDeleteCanonicalSource: MacCanonicalDataSource?
     @State private var presentsCanonicalEditor = false
+    @State private var sourceError: String?
     private var section: MacDataCenterSection {
         get { navigation.section }
         nonmutating set { navigation.section = newValue }
@@ -85,18 +86,17 @@ struct MacDataCenterView: View {
             } cancel: { editingWebSource = nil }
         }
         .sheet(isPresented: $presentsCanonicalEditor) {
-            MacCanonicalDataSourceEditor(existing: editingCanonicalSource, imapPresets: registry.imapPresets()) { name, kind, location, policy, maximumAgeMinutes, imapUsername, imapMailbox, imapPassword in
-                if registry.upsertCanonicalSource(
-                    id: editingCanonicalSource?.id, name: name, kind: kind, location: location, policy: policy,
-                    maximumAgeMinutes: maximumAgeMinutes, imapUsername: imapUsername, imapMailbox: imapMailbox, imapPassword: imapPassword
-                ) != nil {
-                    editingCanonicalSource = nil
-                    presentsCanonicalEditor = false
-                }
-            } cancel: {
+            MacCanonicalDataSourceEditor(existing: editingCanonicalSource, registry: registry) {
                 editingCanonicalSource = nil
                 presentsCanonicalEditor = false
             }
+        }
+        .alert(macDataCenterText("Error", "Error"), isPresented: Binding(
+            get: { sourceError != nil }, set: { if !$0 { sourceError = nil } }
+        )) {
+            Button(macDataCenterText("OK", "OK")) { sourceError = nil }
+        } message: {
+            Text(sourceError ?? "")
         }
         .confirmationDialog(
             macDataCenterText("mac.data_center.delete_source.title", "Delete Data Source?"),
@@ -316,9 +316,12 @@ struct MacDataCenterView: View {
 
     private func canonicalSourceCard(_ source: MacCanonicalDataSource) -> some View {
         MacCanonicalDataSourceCard(
-            source: source, contract: registry.contract(for: source.id) ?? source.validation.contract,
+            source: source, contract: source.validation.contract,
             policy: canonicalSourcePolicy(for: source),
-            setPolicy: { registry.setPolicy($0, for: source.id) },
+            setPolicy: {
+                do { try registry.setCanonicalPolicy($0, for: source) }
+                catch { sourceError = error.localizedDescription; registry.reloadCanonicalSources() }
+            },
             openEditor: { editingCanonicalSource = source; presentsCanonicalEditor = true },
             deleteSource: { pendingDeleteCanonicalSource = source }
         )
@@ -328,7 +331,7 @@ struct MacDataCenterView: View {
     private var sourceSnapshots: [MacDataSourceSnapshot] { service.snapshots.filter { $0.kind != .notifications } }
     private var totalSourceCount: Int { sourceSnapshots.count + webSources.sources.count + customCanonicalSources.count }
     private var attentionCustomCanonicalSources: [MacCanonicalDataSource] {
-        customCanonicalSources.filter { $0.lifecycle != .ready && (registry.contract(for: $0.id) ?? $0.validation.contract)?.isUsable != true }
+        customCanonicalSources.filter { $0.lifecycle != .ready }
     }
     private var attentionCount: Int { attentionSnapshots.count + attentionWebSources.count + attentionCustomCanonicalSources.count }
     private var isRefreshing: Bool { service.isRefreshing || !webSources.refreshingIDs.isEmpty }
@@ -346,7 +349,7 @@ struct MacDataCenterView: View {
     private var readyCount: Int {
         sourceSnapshots.filter { registry.contract(for: $0.sourceID)?.isUsable == true && $0.authorization == .available }.count
             + webSources.sources.filter { registry.contract(for: $0.dataSourceID)?.isUsable == true && $0.isEnabled }.count
-            + customCanonicalSources.filter { $0.lifecycle == .ready || (registry.contract(for: $0.id) ?? $0.validation.contract)?.isUsable == true }.count
+            + customCanonicalSources.filter { $0.lifecycle == .ready }.count
     }
 
     private var attentionSnapshots: [MacDataSourceSnapshot] {
@@ -907,12 +910,14 @@ private struct MacCanonicalDataSourceCard: View {
     }
 }
 
-private struct MacCanonicalDataSourceEditor: View {
-    let existing: MacCanonicalDataSource?
+struct MacCanonicalDataSourceEditor: View {
+    let registry: MacDataSourceRegistry
     let imapPresets: [AppleConnectorPreset]
-    let save: (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void
-    let cancel: () -> Void
+    let close: () -> Void
 
+    @State private var existing: MacCanonicalDataSource?
+    @State private var isSaving = false
+    @State private var saveError: String?
     @Environment(\.colorScheme) private var colorScheme
     @State private var name: String
     @State private var kind: MacCanonicalDataSourceKind
@@ -925,11 +930,13 @@ private struct MacCanonicalDataSourceEditor: View {
 
     init(
         existing: MacCanonicalDataSource?,
-        imapPresets: [AppleConnectorPreset] = [],
-        save: @escaping (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void,
-        cancel: @escaping () -> Void
+        registry: MacDataSourceRegistry,
+        close: @escaping () -> Void
     ) {
-        self.existing = existing; self.imapPresets = imapPresets; self.save = save; self.cancel = cancel
+        _existing = State(initialValue: existing)
+        self.registry = registry
+        self.imapPresets = registry.imapPresets()
+        self.close = close
         _name = State(initialValue: existing?.name ?? "")
         let initialKind = existing?.kind ?? .localFile
         _kind = State(initialValue: initialKind == .directory ? .localFolder : initialKind)
@@ -945,6 +952,50 @@ private struct MacCanonicalDataSourceEditor: View {
         }
         _imapUsername = State(initialValue: initialUsername)
         _imapMailbox = State(initialValue: initialMailbox)
+    }
+
+    // The separate web:* and system editors validate through their native readers.
+    // An IMAP draft references a Keychain item, which the Core probe cannot consume.
+    private var usesCoreProbe: Bool { kind.isLocalPath || kind == .http || kind == .rss }
+
+    private var saveTitle: String {
+        guard usesCoreProbe else { return macDataCenterText("Save", "Save") }
+        return existing == nil ? macDataCenterText("mac.web_sources.test_add", "Test & Add")
+                               : macDataCenterText("mac.web_sources.test_save", "Test & Save")
+    }
+
+    private func save() {
+        guard canSave, !isSaving else { return }
+        isSaving = true
+        saveError = nil
+        Task {
+            defer { isSaving = false }
+            do {
+                let saved = try registry.upsertCanonicalSource(
+                    existing: existing, name: name, kind: kind, location: location, policy: policy,
+                    maximumAgeMinutes: Int(maximumAgeMinutes) ?? 60, imapUsername: imapUsername,
+                    imapMailbox: imapMailbox, imapPassword: imapPassword
+                )
+                // Both stages write to the same record, including on a failed validation.
+                existing = saved
+                if usesCoreProbe {
+                    let checked = try await registry.probeCanonicalSource(saved)
+                    existing = checked
+                    let validation = checked.validation
+                    guard checked.lifecycle == .ready,
+                          validation.status == .verified || validation.status == .verifiedEmpty else {
+                        let title = macDataCenterText("mac.data_center.status.failed", "Validation failed")
+                        let detail = validation.diagnostic ?? validation.contract?.errorMessage ?? ""
+                        saveError = detail.isEmpty || detail == title ? title : title + "\n" + detail
+                        return
+                    }
+                }
+                close()
+            } catch {
+                saveError = error.localizedDescription
+                registry.reloadCanonicalSources()
+            }
+        }
     }
 
     private var pickerKinds: [MacCanonicalDataSourceKind] {
@@ -1062,24 +1113,27 @@ private struct MacCanonicalDataSourceEditor: View {
                 }
             }
             .formStyle(.grouped).scrollContentBackground(.hidden)
+            .disabled(isSaving)
             if kind == .imap { imapSecurityBanner }
-            HStack {
-                Spacer()
-                Button(macDataCenterText("Cancel", "Cancel"), action: cancel).buttonStyle(MacActionButtonStyle()).keyboardShortcut(.cancelAction)
-                Button(macDataCenterText("Save", "Save")) {
-                    let trimmedMailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedPassword = imapPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-                    save(
-                        name.trimmingCharacters(in: .whitespacesAndNewlines), kind,
-                        location.trimmingCharacters(in: .whitespacesAndNewlines), policy, max(1, Int(maximumAgeMinutes) ?? 60),
-                        kind == .imap ? imapUsername.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                        kind == .imap ? (trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox) : nil,
-                        kind == .imap && !trimmedPassword.isEmpty ? trimmedPassword : nil
-                    )
-                }
-                .keyboardShortcut(.return, modifiers: .command).buttonStyle(.nolaProminent).disabled(!canSave)
+            if let saveError {
+                Label(saveError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.body).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
+            HStack {
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                    if usesCoreProbe { Text(macDataCenterText("mac.web_sources.testing", "Testing connection…")) }
+                }
+                Spacer()
+                Button(macDataCenterText("Cancel", "Cancel"), action: close)
+                    .buttonStyle(MacActionButtonStyle()).keyboardShortcut(.cancelAction)
+                Button(saveTitle, action: save)
+                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.nolaProminent).disabled(!canSave)
+            }
+            .disabled(isSaving)
         }
+        .interactiveDismissDisabled(isSaving)
         .padding(22)
         .frame(minWidth: 500, idealWidth: 560, maxWidth: 640, minHeight: kind == .imap ? 540 : 360)
         .background(MacDesignColor.canvas)

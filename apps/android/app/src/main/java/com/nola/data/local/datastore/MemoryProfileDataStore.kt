@@ -307,9 +307,12 @@ class MemoryProfileDataStore @Inject constructor(
         return records
     }
 
+    internal suspend fun resourcePrincipalId(): String? = withContext(Dispatchers.IO) {
+        productSetting(RESOURCE_PRINCIPAL_SETTING_KEY, "").takeIf(String::isNotBlank)
+    }
+
     suspend fun getOrCreateResourcePrincipalId(): String = withContext(Dispatchers.IO) {
-        val existing: String = productSetting(RESOURCE_PRINCIPAL_SETTING_KEY, "")
-        if (existing.isNotBlank()) return@withContext existing
+        resourcePrincipalId()?.let { return@withContext it }
         UUID.randomUUID().toString().lowercase().also { putProductSetting(RESOURCE_PRINCIPAL_SETTING_KEY, it); bumpRevision() }
     }
 

@@ -13,7 +13,7 @@ final class IOSRemoteJournalPresentationCache {
 
     func loadIfNeeded(admission next: IOSRunMessageAdmissionCursor, generation nextGeneration: UInt64,
                       cursor: IOSAssistantJournalCursor?, force: Bool, isCurrent: () -> Bool,
-                      readWindow: (Int64?) throws -> IOSConversationProjectionWindowV1,
+                      readWindow: @MainActor (Int64?) async throws -> IOSConversationProjectionWindowV1,
                       sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     ) async throws -> IOSConversationProjectionWindowV1? {
         guard isCurrent() else { return nil }
@@ -45,7 +45,7 @@ final class IOSRemoteJournalPresentationCache {
                 isCurrent: isCurrent, readWindow: readWindow, sleep: sleep)
         } else {
             window = try await IOSLocalJournalWindowAdmission.read(isCurrent: isCurrent,
-                operation: { try readWindow(nil) }, sleep: sleep)
+                operation: { try await readWindow(nil) }, sleep: sleep)
         }
         guard isCurrent(), generation == nextGeneration, identity == next.identity, let window else { return nil }
         guard IOSCommittedAssistantProjection.sameConversation(window.projection.conversationID, next.identity.conversation_id) else {
@@ -84,18 +84,6 @@ nonisolated struct IOSCommittedAssistantOwner: Equatable, Sendable {
     let conversationID: String
     let assistantMessageID: String
     let generation: UInt64
-
-    /// Journal bodies and Message lifecycle metadata have independent clocks.
-    /// A matching native control wakeup may refresh metadata while it is still
-    /// missing/pending; it never supplies or fabricates the new Message state.
-    func needsLocalMetadataRefresh(sessionID: String?, runID: String?, expectedRunID: String,
-                                   currentGeneration: UInt64, projection: IOSCommittedAssistantProjection?) -> Bool {
-        guard generation == currentGeneration, let sessionID,
-              IOSCommittedAssistantProjection.sameConversation(sessionID, conversationID),
-              runID == expectedRunID else { return false }
-        guard let projection else { return true }
-        return projection.belongs(to: self) && projection.message.state == .pending
-    }
 }
 
 nonisolated struct IOSRecoveryObservationFence: Sendable {
@@ -155,16 +143,18 @@ nonisolated struct IOSCommittedAssistantProjection: Equatable, Sendable {
         surface = window.projection.surface
     }
 
-    static func load(
+    @concurrent static func load(
         from application: IOSApplicationRuntime,
-        owner: IOSCommittedAssistantOwner
-    ) throws -> Self? {
+        owner: IOSCommittedAssistantOwner,
+        beforeOrdinal: Int64? = nil
+    ) async throws -> Self? {
         // A Run can publish several assistant owners. Its root is not always
         // the latest row; locate the exact owner in bounded windows, never by
         // substituting the last message or materializing the entire history.
-        var before: Int64?
+        var before = beforeOrdinal
         while true {
-            let window = try application.loadConversationProjectionWindowV1(
+            try Task.checkCancellation()
+            let window = try await application.loadConversationProjectionWindowV1Async(
                 id: owner.conversationID, beforeOrdinal: before, limit: 32,
                 contentByteLimit: 512_000
             )

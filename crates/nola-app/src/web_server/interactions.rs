@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Pending human-in-the-loop approvals, questions, device-tool callbacks, and streaming channel reader.
 
-use crate::json_args::JsonValueExt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nola_engine::{InteractionHub, ConversationRuntime, PendingInteractionView};
-use nola_tools::{ToolContext, ToolHandler};
-use nola_types::{new_id, now_ms, ToolExecutionResult, ToolSpec};
+use nola_engine::{ConversationRuntime, PendingInteractionView};
 use serde_json::{json, Value};
-
-use crate::web_api::ms_to_rfc3339;
-
-use super::auth::{encode_sse_frame, generate_hex_token_32};
 
 const DEFAULT_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const SSE_KEEPALIVE_FRAME: &[u8] = b": keepalive\n\n";
@@ -230,165 +223,4 @@ pub(super) fn pending_permissions_list(
         })
         .take(16)
         .collect()
-}
-
-/// Hybrid device-tool proxy registered on a turn when a mobile/desktop client declares
-/// client-executed tools. Emits SSE `device_tool_request` and awaits REST callback resolution.
-pub(super) struct DeviceToolProxy {
-    pub(super) spec: ToolSpec,
-    pub(super) conversation_id: String,
-    pub(super) run_id: Option<String>,
-    pub(super) host_id: String,
-    pub(super) client_id: String,
-    pub(super) capability: String,
-    pub(super) tx: mpsc::SyncSender<Vec<u8>>,
-    pub(super) pending: Arc<InteractionHub>,
-    pub(super) cancel: Arc<AtomicBool>,
-    pub(super) crypto_tok: Option<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_device_tool_request_frame(
-    req_id: &str,
-    conversation_id: &str,
-    host_id: &str,
-    client_id: &str,
-    tool_name: &str,
-    capability: &str,
-    arguments: &Value,
-    nonce: &str,
-    expires_at_ms: i64,
-) -> Value {
-    let args_obj = if arguments.is_object() {
-        arguments.clone()
-    } else {
-        json!({})
-    };
-    json!({
-        "type": "device_tool_request",
-        "id": req_id,
-        "request_id": req_id,
-        "call_id": req_id,
-        "conversation_id": conversation_id,
-        "session_id": conversation_id,
-        "host_id": host_id,
-        "client_id": client_id,
-        "tool_name": tool_name,
-        "tool": tool_name,
-        "capability": capability,
-        "arguments": args_obj,
-        "args": args_obj,
-        "nonce": nonce,
-        "expires_at": expires_at_ms,
-        "expires_at_iso": ms_to_rfc3339(expires_at_ms),
-        "protocol_version": 1,
-        "trace": {
-            "type": "device_tool_request",
-            "id": req_id,
-            "request_id": req_id,
-            "tool_name": tool_name,
-            "session_id": conversation_id
-        }
-    })
-}
-
-pub(super) fn device_tool_callback_is_ok(payload: &Value) -> bool {
-    payload.bool_any(&["ok"])
-        .unwrap_or_else(|| match payload.get("error") {
-            Some(Value::Bool(b)) => !b,
-            Some(Value::Null) | None => true,
-            Some(Value::String(s)) => s.trim().is_empty(),
-            Some(_) => false,
-        })
-}
-
-impl ToolHandler for DeviceToolProxy {
-    fn spec(&self) -> ToolSpec {
-        self.spec.clone()
-    }
-
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let req_id = new_id();
-        let nonce = generate_hex_token_32();
-        let expires_at_ms = now_ms().saturating_add(120_000);
-        let rx = self.pending.register_device_tool_for_run(
-            req_id.clone(),
-            self.conversation_id.clone(),
-            self.run_id.clone(),
-            self.spec.schema.name.clone(),
-            self.capability.clone(),
-            args.clone(),
-            Some(self.client_id.clone()),
-            Some(expires_at_ms),
-        );
-        let frame = build_device_tool_request_frame(
-            &req_id,
-            &self.conversation_id,
-            &self.host_id,
-            &self.client_id,
-            &self.spec.schema.name,
-            &self.capability,
-            &args,
-            &nonce,
-            expires_at_ms,
-        );
-        let _ = self
-            .tx
-            .try_send(encode_sse_frame(&frame, self.crypto_tok.as_deref()));
-
-        let deadline = Instant::now() + Duration::from_secs(120);
-        let resolved = loop {
-            if self.cancel.load(Ordering::SeqCst) {
-                break None;
-            }
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(val) => break Some(val),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        break None;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-            }
-        };
-        self.pending
-            .remove_interaction(&self.conversation_id, &req_id);
-        match resolved {
-            Some(payload) => {
-                let is_ok = device_tool_callback_is_ok(&payload);
-                if is_ok {
-                    let result_val = payload
-                        .get("result")
-                        .or_else(|| payload.get("output"))
-                        .or_else(|| payload.get("payload"))
-                        .cloned()
-                        .unwrap_or(payload);
-                    let summary = result_val
-                        .as_str()
-                        .map(|s| s.chars().take(240).collect::<String>())
-                        .unwrap_or_else(|| {
-                            format!("Device tool '{}' completed", self.spec.schema.name)
-                        });
-                    ToolExecutionResult::ok_structured(result_val, summary)
-                } else {
-                    let msg = payload.str_any(&["error"])
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| {
-                            payload.str_any(&["output"])
-                                .filter(|s| !s.trim().is_empty())
-                        })
-                        .unwrap_or("device tool execution failed");
-                    ToolExecutionResult::err_structured("device_tool_error", msg, None)
-                }
-            }
-            None => ToolExecutionResult::err_structured(
-                "device_tool_timeout",
-                format!(
-                    "device tool '{}' timed out or was cancelled waiting for client callback",
-                    self.spec.schema.name
-                ),
-                None,
-            ),
-        }
-    }
 }

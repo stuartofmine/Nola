@@ -2174,11 +2174,10 @@
 
         const callbacks: Pick<
             V2StreamCallbacks,
-            | 'onTextEnds' | 'onStreamReset' | 'onTextDelta' | 'onReasoningDelta' | 'onToolStarted' | 'onToolFinished'
+            | 'onStreamReset' | 'onTextDelta' | 'onReasoningDelta' | 'onToolStarted' | 'onToolFinished'
             | 'onUiSurface' | 'onPermissionRequested' | 'onPermissionResolved' | 'onUserQuestion'
             | 'onUserQuestionResolved' | 'onDeviceToolRequest' | 'onStatusNotice' | 'onCompacted' | 'onExpertReply'
         > = {
-            onTextEnds: () => serial === generation ? frames.finish() : undefined,
             onStreamReset: () => {
                 if (serial !== generation) return;
                 frames.cancel();
@@ -2332,6 +2331,7 @@
 
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
         clearTimeout(observeRetry);
+        historyRequest?.abort();
         streamController?.abort();
         const controller = new AbortController();
         streamController = controller;
@@ -2388,7 +2388,6 @@
                     }
                     drawn = steps; text = nextText; reasoning = nextReasoning;
                 }, controller.signal);
-                if (last) await liveStream.callbacks.onTextEnds?.();
                 if (serial !== generation || controller.signal.aborted) return;
                 liveStream.finishDeltas(last?.text, last?.replyProgress);
                 if (last) settleAtEnd();
@@ -2775,14 +2774,14 @@
         }
     }
 
-    function refreshMessages(id: string) {
-        return loadV2MessagesWithUsage(id, undefined, { fromOrdinal: historyCursor ?? 0 });
+    function refreshMessages(id: string, signal?: AbortSignal) {
+        return loadV2MessagesWithUsage(id, signal, { fromOrdinal: historyCursor ?? 0 });
     }
 
-    function refreshConversation(id: string, includePlan = true) {
+    function refreshConversation(id: string, includePlan = true, signal?: AbortSignal) {
         return Promise.all([
-            refreshMessages(id),
-            includePlan ? getV2ConversationPlan(id).catch(() => null) : null,
+            refreshMessages(id, signal),
+            includePlan ? getV2ConversationPlan(id, signal).catch(() => null) : null,
         ]);
     }
 
@@ -3341,7 +3340,7 @@
     }
 
     async function reloadActiveConversation(conversationId: string, serial = generation, signal?: AbortSignal): Promise<void> {
-        const [canonical, plan] = await refreshConversation(conversationId);
+        const [canonical, plan] = await refreshConversation(conversationId, true, signal);
         if (signal?.aborted || serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
         applyHistoryUsage(canonical);
@@ -3605,12 +3604,12 @@
             });
             const updateAssistant = liveStream.updateMessage;
             const flushStreamDeltas = liveStream.flushDeltas;
-            const syncCanonicalAfterSend = async (includePlan: boolean, isError: boolean, dropUserOnFail: boolean) => {
+            const syncCanonicalAfterSend = async (includePlan: boolean, isError: boolean, dropUserOnFail: boolean, signal?: AbortSignal) => {
                 const currentAssistant = messages.find(m => m.id === assistantId);
                 const hasOutput = currentAssistant ? !isEmptyAssistantMessage(currentAssistant) : false;
                 try {
-                    const [canonical, plan] = await refreshConversation(conv.conversationId, includePlan);
-                    if (serial !== generation || active?.conversationId !== conv.conversationId) return;
+                    const [canonical, plan] = await refreshConversation(conv.conversationId, includePlan, signal);
+                    if (signal?.aborted || !isCurrentConversation(conv.conversationId, serial)) return;
                     if (plan) conversationPlan = plan;
                     if (isError && canonical.messages.length <= preSendMessageCount && !hasOutput) {
                         applyCanonicalMessages(canonical.messages);
@@ -3735,7 +3734,19 @@
                         }).catch(() => {});
                     }
                     const shouldFetchPlan = conversationPlan.enabled || conversationPlan.steps.length > 0 || conversationPlan.status !== 'idle';
-                    await syncCanonicalAfterSend(shouldFetchPlan, streamErrored, false);
+                    // Core persists the answer and releases the run before turn_completed.
+                    // Only edits need the new sequence numbers. A new turn or navigation
+                    // cancels this read, so a late page cannot overwrite a newer reply.
+                    if (sawTerminalEvent && !streamErrored && !hostSendsNext && !queueBusy
+                        && !cancelling && currentAssistant && !isEmptyAssistantMessage(currentAssistant)) {
+                        const refresh = new AbortController();
+                        historyRequest = refresh;
+                        void syncCanonicalAfterSend(shouldFetchPlan, false, false, refresh.signal).finally(() => {
+                            if (historyRequest === refresh) historyRequest = null;
+                        });
+                    } else {
+                        await syncCanonicalAfterSend(shouldFetchPlan, streamErrored, false);
+                    }
                 }
             } catch (cause) {
                 if (serial !== generation) return;
@@ -5007,7 +5018,7 @@
                                 {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming || !!historyRequest} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#key active?.conversationId}

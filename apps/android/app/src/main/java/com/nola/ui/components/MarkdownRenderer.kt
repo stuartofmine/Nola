@@ -319,7 +319,7 @@ private fun String.closesFence(marker: String): Boolean =
 
 private fun splitMermaidSegments(markdown: String, enableMermaid: Boolean = true): List<MarkdownSegment> {
     val hasImage = markdown.contains("![")
-    val hasDiagram = enableMermaid && (
+    val hasDiagram = enableMermaid && (markdown.contains("```") || markdown.contains("~~~")) && (
         markdown.contains("mermaid", ignoreCase = true) ||
             markdown.contains("svg", ignoreCase = true)
         )
@@ -1535,6 +1535,7 @@ private class MeasuredMarkdownTextView(
     }
 
     fun resetForReuse() {
+        plainTail = null
         clearAppends()
         removeCallbacks(notifyContentHeightRunnable)
         currentRenderKey = null
@@ -1581,12 +1582,12 @@ private class MeasuredMarkdownTextView(
             lines.getLineTop(lines.lineCount - 1) < visibleBounds.bottom
     }
 
-    private fun fadeVisibleAppend(rendered: android.text.Spanned): android.text.Spanned {
+    private fun trackAppend(rendered: android.text.Spanned, extendsPrevious: Boolean) {
         val old = text
         val now = android.os.SystemClock.uptimeMillis()
-        if (rendered.length <= old.length || (old.isNotEmpty() && !visibleTail()) || !rendered.startsWith(old)) {
+        if (rendered.length <= old.length || (old.isNotEmpty() && !visibleTail()) || !extendsPrevious) {
             clearAppends()
-            return rendered
+            return
         }
         // If the new text extends the old trailing grapheme, settle that cluster
         // and start at the first whole new character. Never split emoji or marks.
@@ -1600,11 +1601,16 @@ private class MeasuredMarkdownTextView(
         }
         if (from !in 0 until rendered.length) {
             clearAppends()
-            return rendered
+            return
         }
         if (from != old.length) clearAppends()
         while (appends.isNotEmpty() && now - appends.first().created >= NolaReplyMotion.appendMs) appends.removeFirst()
         appends.addLast(AppendedText(from, rendered.length, now))
+    }
+
+    private fun fadeVisibleAppend(rendered: android.text.Spanned): android.text.Spanned {
+        trackAppend(rendered, rendered.startsWith(text))
+        if (appends.isEmpty()) return rendered
         val spans = rendered as? android.text.Spannable ?: android.text.SpannableString(rendered)
         appends.forEach { spans.setSpan(it, it.start, it.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         return spans
@@ -1701,6 +1707,41 @@ private class MeasuredMarkdownTextView(
         return false
     }
 
+    // Keep DynamicLayout's measured paragraphs for an unstyled, append-only live block.
+    // The parser still sees the entire block, including Markdown completed by a later delta.
+    private var plainTail: android.text.SpannableStringBuilder? = null
+
+    init {
+        setSpannableFactory(object : android.text.Spannable.Factory() {
+            override fun newSpannable(source: CharSequence): android.text.Spannable =
+                plainTail?.takeIf { it === source } ?: super.newSpannable(source)
+        })
+    }
+
+    private fun appendPlainTail(rendered: android.text.Spanned): Boolean {
+        if (rendered.isEmpty() || rendered.getSpans(0, rendered.length, Any::class.java).isNotEmpty()) return false
+        val previous = plainTail
+        if (previous == null || previous !== text) {
+            if (text.isNotEmpty()) return false
+            val buffer = android.text.SpannableStringBuilder(fadeVisibleAppend(rendered))
+            plainTail = buffer
+            setText(buffer, BufferType.SPANNABLE)
+            return true
+        }
+        if (!rendered.startsWith(previous)) return false
+        // A trailing Markdown break can change the source before its next visible glyph.
+        if (rendered.length == previous.length) return true
+        trackAppend(rendered, extendsPrevious = true)
+        previous.getSpans(0, previous.length, AppendedText::class.java).forEach {
+            if (it !in appends) previous.removeSpan(it)
+        }
+        previous.append(rendered.toString(), previous.length, rendered.length)
+        appends.lastOrNull()?.let { span ->
+            previous.setSpan(span, span.start, span.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return true
+    }
+
     fun renderMarkdown(
         markwon: Markwon,
         markdown: String,
@@ -1709,7 +1750,10 @@ private class MeasuredMarkdownTextView(
         streamInProgress: Boolean,
     ) {
         val animateAppend = revealAppendedText && streamInProgress
-        if (!animateAppend) clearAppends()
+        if (!animateAppend) {
+            plainTail = null
+            clearAppends()
+        }
         if (currentRenderKey == renderKey) return
         currentRenderKey = renderKey
         val cacheKey = if (!streamInProgress) "${System.identityHashCode(markwon)}:$markdown" else null
@@ -1768,7 +1812,10 @@ private class MeasuredMarkdownTextView(
         if (cachedParsed == null && cacheKey != null && formulas.isEmpty()) {
             StaticMarkdownSpannedCache.put(cacheKey, rendered)
         }
-        markwon.setParsedMarkdown(this, if (animateAppend) fadeVisibleAppend(rendered) else rendered)
+        if (!animateAppend || !appendPlainTail(rendered)) {
+            plainTail = null
+            markwon.setParsedMarkdown(this, if (animateAppend) fadeVisibleAppend(rendered) else rendered)
+        }
         inlineCode = (text as? android.text.Spanned)?.getSpans(0, text.length, InlineCodeSpan::class.java) ?: emptyArray()
         // Markwon replaces the selection movement method on every render.
         movementMethod = if (isTextSelectable) android.text.method.ArrowKeyMovementMethod.getInstance() else null
@@ -1922,6 +1969,7 @@ internal fun normalizeLatexForMarkwon(
     previewLabel: String? = null,
 ): String {
     val source = normalizeHtmlLineBreaks(markdown)
+    if ('$' !in source && '\\' !in source) return source
     val builder = StringBuilder(source.length)
     fun appendFormula(body: String) {
         when {
@@ -2398,6 +2446,7 @@ private fun MarkdownTableContent(
 }
 
 private fun delimitBareWebURLs(source: String): String {
+    if ("://" !in source) return source
     if (!source.contains("http://", ignoreCase = true) && !source.contains("https://", ignoreCase = true)) return source
     val len = source.length
     val out = StringBuilder(len + 16)

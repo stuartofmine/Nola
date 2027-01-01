@@ -2,6 +2,7 @@
 package com.nola.core
 
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.data.local.journalNumber
 import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.llm.LlmClient
@@ -30,6 +31,43 @@ internal data class CoreTurnStartResult(
 )
 
 internal object AndroidCoreAgentTurnRunner {
+    // Core publishes each cumulative through cursor just before its native event.
+    // Batch only already queued text notifications. A cursor with no lookahead
+    // must be shown immediately, even if it turns out to be a text update.
+    private fun CoreAgentTurnSession.displayEvents(): Flow<CoreAgentTurnEvent> = flow {
+        coroutineScope {
+            val pending = events().produceIn(this)
+            for (first in pending) {
+                var event: CoreAgentTurnEvent? = first
+                var text: CoreAgentTurnEvent.JournalCommitted? = null
+                while (event is CoreAgentTurnEvent.JournalCommitted) {
+                    val following = pending.tryReceive().getOrNull()
+                    if (following !is CoreAgentTurnEvent.TextDelta) {
+                        text?.let { emit(it) }
+                        text = null
+                        emit(event)
+                        event = following
+                        break
+                    }
+                    if (text != null && !event.advances(text)) emit(text)
+                    text = event
+                    // The UI reads text only from the verified snapshot. Leave
+                    // reasoning, resets, tools, approvals and completion in order.
+                    do { event = pending.tryReceive().getOrNull() } while (event is CoreAgentTurnEvent.TextDelta)
+                }
+                text?.let { emit(it) }
+                event?.let { emit(it) }
+            }
+        }
+    }
+
+    private fun CoreAgentTurnEvent.JournalCommitted.advances(previous: CoreAgentTurnEvent.JournalCommitted): Boolean {
+        val before = previous.frame.obj("through") ?: return false
+        val after = frame.obj("through") ?: return false
+        return frame["source_host_id"] == previous.frame["source_host_id"] && frame["session_id"] == previous.frame["session_id"] &&
+            after["identity"] == before.getValue("identity") && after.journalNumber("sequence") > before.journalNumber("sequence")
+    }
+
     private val rustNativeTools = setOf("web_search", "web_fetch", "conversation_history", "conversation_recall", "memory_search", "memory_store", "memory_delete", "skill_invoke")
 
     fun buildRouteJson(model: AndroidTurnModelSnapshot, enableThinking: Boolean): JsonObject {
@@ -133,14 +171,19 @@ internal object AndroidCoreAgentTurnRunner {
 
         val events = flow {
             if (cancelledFlag.get()) throw CancellationException("Turn cancelled before start")
-            val scoped = if (model.model.executionCapabilities.toolCalls) dataTools.schemas(d.conversationId, modelName) else emptyList()
+            val scoped = dataTools.schemas(
+                d.conversationId, modelName, enabled = request.resultEgressAuthorized && model.model.executionCapabilities.toolCalls,
+                automation = d.automationSpec,
+            )
+            val advertised = AndroidConversationDataTools.advertisedSources(scoped)
             val tools = (reqJson.getValue("device_tools") as JsonArray) + scoped
             val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(tools))))
             sessionRef.set(session)
             if (cancelledFlag.get()) session.cancel()
             try {
                 var terminalEmitted = false
-                session.events().collect { ev ->
+                val stream = if (request.inputOrigin == DeviceAgentInputOrigin.INTERACTIVE_USER) session.displayEvents() else session.events()
+                stream.collect { ev ->
                     when (ev) {
                         is CoreAgentTurnEvent.UserMessageCommitted -> {
                             // The pump handle exists before Core validates the queued head.
@@ -152,8 +195,16 @@ internal object AndroidCoreAgentTurnRunner {
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
                             if (cancelledFlag.get()) return@collect
                             if (ev.toolName in AndroidConversationDataTools.names) {
-                                val r = dataTools.call(d.conversationId, modelName, ev.toolName, ev.arguments)
-                                session.respondDeviceTool(ev.requestId, r.output, r.error, r.code, r.summary); return@collect
+                                require(ev.requestId.isNotBlank() && ev.readOnly && ev.conversationId == d.conversationId &&
+                                    ev.runId == d.submissionId)
+                                val r = dataTools.call(d.conversationId, modelName, ev.toolName, ev.arguments,
+                                    advertised = advertised[ev.toolName].orEmpty()) {
+                                    !cancelledFlag.get() && (ev.expiresAtMs ?: 0L) > System.currentTimeMillis()
+                                }
+                                if (!cancelledFlag.get()) {
+                                    session.respondDeviceTool(ev.requestId, r.output, r.error, r.code, r.summary, ev.conversationId, ev.runId)
+                                }
+                                return@collect
                             }
                             val res = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, resolveCapability(ev.toolName, request.toolPlan), ev.arguments, null), request.toolPlan)
                             session.respondDeviceTool(ev.requestId, res.output, res.isError)

@@ -52,6 +52,7 @@ nonisolated enum AppleCommandContract {
         "conversation_transcript",
         "current_run",
         "custom_tools_list",
+        "data_source.device_tools",
         "data_source.get",
         "data_source.get_conversation_override",
         "data_source.list",

@@ -14,6 +14,14 @@ nonisolated struct IOSHybridCapabilitySettings: Codable, Equatable, Sendable {
     var clipboardEnabled = false
     var locationEnabled = false
     var calendarEnabled = false
+    // Missing on pre-data-source installations. A matching URL alone is never a grant.
+    var dataSourcesHostID: String?
+
+    @MainActor func allowsDataSources(for model: ModelInfo, hostID: String) -> Bool {
+        guard deviceToolsEnabled, !hostID.isEmpty, dataSourcesHostID == hostID,
+              let host = model.pairedHostConnection, host.hostID == hostID else { return false }
+        return !boundHostURL.isEmpty && boundHostURL == ModelSelectionManager.normalizedWebHostURL(host.baseURL.absoluteString)
+    }
 
     @MainActor static func load(store: IOSApplicationRuntime? = .shared) throws -> Self {
         guard let store else {
@@ -31,7 +39,7 @@ nonisolated struct IOSHybridCapabilitySettings: Codable, Equatable, Sendable {
         }
         let allowedKeys: Set<String> = [
             "schemaVersion", "boundHostURL", "deviceToolsEnabled", "filesEnabled",
-            "clipboardEnabled", "locationEnabled", "calendarEnabled"
+            "clipboardEnabled", "locationEnabled", "calendarEnabled", "dataSourcesHostID"
         ]
         let unknownKeys = Set(dictionary.keys).subtracting(allowedKeys)
         guard unknownKeys.isEmpty else {

@@ -713,7 +713,7 @@
             if (disposed || signal.aborted || conversationId !== convId || actionTokens.dataSourcesLoad !== token) return;
             dataSources = items;
         } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
+            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId && actionTokens.dataSourcesLoad === token) {
                 dataSourcesError = t($locale, 'chatDataSources.loadFailed');
             }
         } finally {
@@ -721,39 +721,48 @@
         }
     }
 
-    async function toggleDataSource(sourceId: string) {
+    function sourceStatus(source: V2DataSourceItem) {
+        switch (source.policy_reason) {
+            case 'cloud_disclosure_denied': return 'chatDataSources.localOnly';
+            case 'conversation_access_denied': return 'chatDataSources.restricted';
+            case 'authorization_unavailable': return 'chatDataSources.needsAccess';
+        }
+        if (source.validation_ready === false && source.policy_reason !== 'blocked') {
+            return source.validation_failed ? 'data_sources.state.failed' : 'data_sources.state.not_tested';
+        }
+        if (source.blocked) return 'chatDataSources.blocked';
+        return source.local_only ? 'chatDataSources.localOnly' : '';
+    }
+
+    async function setSourceEnabled(sourceId: string, enabled: boolean) {
         if (!conversationId || dataSourcesSaving) return;
         const target = dataSources.find(item => item.id === sourceId);
-        if (!target || target.blocked) return;
+        if (!target || (target.blocked && (enabled || target.local_override !== 'enabled'))) return;
         const convId = conversationId;
         const token = ++actionTokens.dataSourcesSave;
         ++actionTokens.dataSourcesLoad;
         dataSourcesLoading = false;
-        const previous = dataSources;
-        const next = dataSources.map(item => (item.id === sourceId ? { ...item, enabled: !item.enabled } : item));
-        dataSources = next;
         dataSourcesSaving = true;
         dataSourcesError = '';
         dataSourcesSaveController?.abort();
         const controller = new AbortController();
         dataSourcesSaveController = controller;
         const signal = controller.signal;
-        let saved = false;
         try {
-            await setV2ConversationDataSource(convId, sourceId, !target.enabled, signal);
-            saved = true;
-            const items = await listV2ConversationDataSources(convId, signal);
-            if (!disposed && !signal.aborted && conversationId === convId) {
+            const items = await setV2ConversationDataSource(convId, sourceId, enabled, signal);
+            if (!disposed && !signal.aborted && conversationId === convId && actionTokens.dataSourcesSave === token) {
                 dataSources = items;
             }
         } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                dataSourcesError = errorMessage(cause);
+            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId && actionTokens.dataSourcesSave === token) {
+                // A dropped response can follow a committed PATCH. Reconcile
+                // with Core when reachable, otherwise keep the last receipt.
+                await loadDataSources(convId, signal);
+                if (!disposed && !signal.aborted && conversationId === convId && actionTokens.dataSourcesSave === token) {
+                    dataSourcesError = t($locale, 'conversationAccess.saveError');
+                }
             }
         } finally {
-            if (!saved && !disposed && conversationId === convId && actionTokens.dataSourcesSave === token) {
-                dataSources = previous;
-            }
             if (dataSourcesSaveController === controller) {
                 dataSourcesSaveController = null;
             }
@@ -762,7 +771,7 @@
     }
 
     async function handleIndexDataSource(src: V2DataSourceItem) {
-        if (!conversationId || indexingSourceIds[src.id]) return;
+        if (!conversationId || !src.enabled || src.blocked || indexingSourceIds[src.id]) return;
         const convId = conversationId;
         indexingSourceIds = { ...indexingSourceIds, [src.id]: true };
         dataSourcesError = '';
@@ -933,7 +942,7 @@
 
     onCoreChange(['data_sources', 'memory', 'conversation_state', 'permissions', 'agents'], () => {
         if (conversationId && activeTab === 'context') loadTab(conversationId, 'context');
-    }, () => accessSaving);
+    }, () => accessSaving || dataSourcesSaving);
     // Files, restore points, plan and goal of this conversation can come from
     // another client, a tool or an automation while the panel is open.
     onCoreChange(['conversation_state', 'goals'], () => {
@@ -1720,10 +1729,15 @@
             <!-- 4. Data Sources Toggles -->
             <section class="inspector-section source-settings" data-testid="inspector-data-sources-section">
                 <div class="section-row">
-                    <h3>{t($locale, 'chatDataSources.title')}{#if dataSources.length} <span class="inspector-muted">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>{/if}</h3>
+                    <h3>
+                        {t($locale, 'chatDataSources.title')}
+                        {#if dataSources.length}
+                            <bdi class="source-count inspector-muted" dir="ltr">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</bdi>
+                        {/if}
+                    </h3>
                     {#if onopenPage}<button type="button" class="context-action compact-btn" onclick={() => onopenPage?.('/data-sources')}>{t($locale, 'chatDataSources.manage')}</button>{/if}
                 </div>
-                {#if dataSources.length}<p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>{/if}
+                {#if dataSources.length}<p class="source-scope">{t($locale, 'chatDataSources.scope')}</p>{/if}
                 {#if dataSourcesNotice}<p class="inspector-notice" role="status">{dataSourcesNotice}</p>{/if}
                 {#if dataSourcesLoading && !dataSources.length}
                     <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
@@ -1733,10 +1747,15 @@
                     <ul class="source-list">
                         {#each dataSources as src (src.id)}
                             {@const isBlocked = src.blocked}
+                            {@const status = sourceStatus(src)}
                             <li class="source-item" class:blocked={isBlocked}>
                                 <label class="source-toggle">
                                     <strong>{src.name}</strong>
-                                    <input type="checkbox" role="switch" checked={!isBlocked && src.enabled} disabled={dataSourcesSaving || isBlocked} onchange={() => void toggleDataSource(src.id)} />
+                                    <input type="checkbox" role="switch" checked={!isBlocked && src.enabled}
+                                        disabled={dataSourcesSaving || isBlocked} onchange={(event) => {
+                                            event.currentTarget.checked = src.enabled;
+                                            void setSourceEnabled(src.id, !src.enabled);
+                                        }} />
                                 </label>
                                 <div class="source-row">
                                     {#if src.location}
@@ -1744,9 +1763,14 @@
                                     {:else}
                                         <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
                                     {/if}
-                                    {#if isBlocked}
-                                        <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
-                                    {:else}
+                                    {#if status}
+                                        <span class="source-status">{t($locale, status)}</span>
+                                    {/if}
+                                    {#if isBlocked && src.local_override === 'enabled'}
+                                        <button type="button" class="index-btn" disabled={dataSourcesSaving}
+                                            aria-label={src.name + ' · ' + t($locale, 'securityPolicy.dataSources.revokeAccess')}
+                                            onclick={() => void setSourceEnabled(src.id, false)}>{t($locale, 'securityPolicy.dataSources.revokeAccess')}</button>
+                                    {:else if src.enabled && !isBlocked && src.indexable !== false && src.validation_ready !== false}
                                         <button type="button" class="index-btn" disabled={Boolean(indexingSourceIds[src.id])} onclick={() => void handleIndexDataSource(src)}>{indexingSourceIds[src.id] ? t($locale, 'chatInspector.indexing') : t($locale, 'chatInspector.indexNow')}</button>
                                     {/if}
                                 </div>
@@ -1959,9 +1983,9 @@
     .source-row { flex-wrap: wrap; }
     .source-location { flex: 1 1 110px; min-width: 0; }
     .source-location[open] { flex-basis: 100%; }
-    .source-location summary { min-height: 34px; padding-block: 8px; cursor: pointer; }
+    .source-location summary { width: 100%; display: flex; align-items: center;  min-height: 34px; padding-block: 8px; cursor: pointer; }
     .index-btn { min-height: 34px; padding: 2px 10px; font-size: var(--text-caption); }
-    .source-blocked-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--canvas); color: var(--muted); font-size: var(--text-micro); font-weight: 600; line-height: 1.4; }
+    .source-status { color: var(--content); font-size: var(--text-detail); line-height: 1.4; }
 
     /* Focus spotlight & delegation graph */
     .focus-spotlight { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--radius-card); box-shadow: var(--surface-shadow); }
@@ -2045,6 +2069,8 @@
     .access-pill-overridden { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
     .session-access-card .section-row,
     .source-settings .section-row { flex-wrap: wrap; }
+    .source-count { margin-inline-start: 6px; font-variant-numeric: tabular-nums; font-weight: 500; }
+    .source-scope { color: var(--content); margin: 0; font-size: var(--text-detail); line-height: 1.5; }
     .session-access-card .inspector-muted { flex: 1 1 150px; }
     .access-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); column-gap: 18px; }
     .access-option { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 0; font-size: var(--text-detail); overflow-wrap: anywhere; }

@@ -122,7 +122,7 @@ private final class MacHostChatDirectoryModel {
         if !automatic { loading = true }
         defer { if request == attempt { loading = false } }
         do {
-            let result = try await directory.loading(host, earlier: earlier)
+            let result = try await directory.loading(host, earlier: earlier, automatic: automatic)
             guard request == attempt, !Task.isCancelled else { return }
             directory = result
             problem = nil

@@ -7,6 +7,59 @@ use std::collections::BTreeSet;
 /// Model-only guidance. The permission gates independently enforce tool access.
 pub const WEB_DISABLED_GUIDANCE: &str = "Web search and browsing are disabled for this conversation. Do not use other tools to bypass this restriction. If asked to look something up or verify it online, say in the user's language that web access is off and you cannot verify it live. Distinguish prior knowledge or earlier sources from a fresh lookup. Never present a remembered URL as a verified source.";
 
+/// OS readers have stable tool IDs. Clients advertise availability, not policy
+/// or arbitrary schemas. A custom source is identified by its own record ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceRead { Contacts, Calendar, Reminders, Health, Custom }
+
+impl DeviceRead {
+    pub const ALL: [Self; 5] = [Self::Contacts, Self::Calendar, Self::Reminders, Self::Health, Self::Custom];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+
+    /// Headless macOS uses the same records as the native EventKit readers.
+    pub fn eventkit_reader(name: &str) -> Option<Self> {
+        match name {
+            "search_calendar_events" => Some(Self::Calendar),
+            "search_reminders" => Some(Self::Reminders),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Contacts => "device_search_contacts",
+            Self::Calendar => "device_search_calendar_events",
+            Self::Reminders => "device_search_reminders",
+            Self::Health => "device_read_health",
+            Self::Custom => "data_source_query",
+        }
+    }
+
+    pub const fn source(self, android: bool) -> Option<&'static str> {
+        Some(match self {
+            Self::Contacts => "system:contacts",
+            Self::Calendar => "system:calendars",
+            Self::Reminders => "system:reminders",
+            Self::Health if android => "health:android",
+            Self::Health => "system:health",
+            Self::Custom => return None,
+        })
+    }
+
+    pub const fn mac_source(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Contacts => "platform:contacts",
+            Self::Calendar => "platform:calendar",
+            Self::Reminders => "platform:reminders",
+            Self::Health => "platform:health",
+            Self::Custom => return None,
+        })
+    }
+}
+
 /// Scope aliases must resolve identically in the model handler and grant key.
 pub fn history_target<'a>(name: &str, args: &'a serde_json::Value) -> Option<&'a str> {
     let keys: &[&str] = match name {
@@ -71,7 +124,10 @@ pub const GROUPS: &[Group] = &[
     Group {
         id: "calendar",
         tools: &[
-            "device_search_calendar_events",
+            DeviceRead::Calendar.name(),
+            DeviceRead::Reminders.name(),
+            "search_calendar_events",
+            "search_reminders",
             "device_create_calendar_event",
         ],
         context_kinds: &[],

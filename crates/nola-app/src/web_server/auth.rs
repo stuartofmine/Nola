@@ -99,7 +99,7 @@ fn random_nonce_12() -> Result<[u8; 12], String> {
     Ok(nonce)
 }
 
-pub(super) fn generate_hex_token_32() -> String {
+pub(crate) fn generate_hex_token_32() -> String {
     hex::encode(random_bytes_32())
 }
 

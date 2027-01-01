@@ -8,9 +8,11 @@ nonisolated struct MacConversationSourceSelection: Decodable, Sendable {
     let sourceID: String
     let enabled: Bool
     let canSelect: Bool
+    let localOverride: MacCanonicalDataSourceOverride?
 
     enum CodingKeys: String, CodingKey {
         case sourceID = "source_id", enabled, canSelect = "can_select"
+        case localOverride = "local_override"
     }
 }
 
@@ -26,6 +28,7 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         expectedRevision: Int64,
         input: MacCanonicalDataSourceConfigurationUpdate
     ) throws -> MacCanonicalDataSource
+    func probeDataSource(id: String, expectedRevision: Int64) throws -> MacCanonicalDataSource
     func requestDataSourceValidation(
         id: String,
         expectedRevision: Int64,
@@ -44,12 +47,6 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         diagnostic: String,
         recordedAtMs: Int64
     ) throws -> MacCanonicalDataSource
-    func setDataSourceDefaultEnabled(
-        id: String,
-        expectedRevision: Int64,
-        enabled: Bool,
-        updatedAtMs: Int64
-    ) throws -> MacCanonicalDataSource
     func dataSource(id: String) throws -> MacCanonicalDataSource?
     /// Core decides what `model` may read. Without one it takes the model of the conversation.
     func resolveDataSources(conversationID: String?, model: String?) throws -> [MacConversationSourceSelection]
@@ -64,6 +61,7 @@ nonisolated protocol MacDataSourceApplicationClient: Sendable {
         conversationID: String,
         sourceID: String,
         value: MacCanonicalDataSourceOverride,
+        model: String?,
         updatedAtMs: Int64
     ) throws -> Bool
     func dataSourceOverride(

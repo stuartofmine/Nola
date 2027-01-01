@@ -203,6 +203,7 @@ pub use auth::{validate_same_origin, BoundedNonceCache};
 
 use activity::*;
 use attachments::*;
+use crate::source_write::SourceWrite;
 use auth::*;
 use chat_sse::*;
 
@@ -212,6 +213,7 @@ use interactions::*;
 use model_inventory::*;
 use network_guard::*;
 use paired::*;
+pub(crate) use paired::{is_paired_pin_read, is_replayable_journal_read};
 use static_assets::*;
 use tailcat::*;
 
@@ -964,7 +966,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     };
     let save_source = |request, operation| {
         let locale = reader_locale(&request);
-        reply_pair(request, save_data_source(&suite, &body, operation, locale).unwrap_or_else(|error| (500, json!({"error": error}))));
+        reply_pair(request, save_data_source(&suite, &body, operation, locale));
     };
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
@@ -1903,7 +1905,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
             }
             // A directory read is scoped to already-known conversations on this Host.
-            if paired && op == Some("read") && body.get("pin_ids").is_some() {
+            if is_paired_pin_read(&body) {
                 let Some(ids) = body.arr_any(&["pin_ids"]).filter(|ids| ids.len() <= 256) else {
                     return reply_err(req, 400, "invalid_pin_ids", crypto_tok);
                 };
@@ -2652,11 +2654,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crate::runtime_state::resolve_canonical_session_id(&store, raw)
             } else { conv_path_id(p, "/device-tool") };
             let req_id = body.str_any(&["request_id", "requestId", "call_id", "callId", "tool_call_id"]).map(str::trim).unwrap_or("").to_string();
-            let resolved = !req_id.is_empty() && pending_interactions.resolve_device_tool(Some(&conv_id), &req_id, body.clone());
+            let matches_owner = ["session_id", "conversation_id", "conversationId"].iter()
+                .all(|key| body.get(key).is_none_or(|v| v.as_str().is_some_and(|id| nola_types::same_session_id(id, &conv_id))));
+            let resolved = matches_owner && body.get("host_id").is_none_or(|id| id == host_id)
+                && !req_id.is_empty() && pending_interactions.resolve_device_tool(Some(&conv_id), &req_id, body.clone());
             if resolved {
                 let _ = store.append_event(&conv_id, "device_tool_result", json!({
                     "request_id": req_id, "resolved": true, "ok": body.bool_any(&["ok"]).unwrap_or(true),
-                    "tool": body.val_any(&["tool", "name"]).cloned().unwrap_or(Value::Null)
+                    "tool": body.val_any(&["tool_name", "tool", "name"]).cloned().unwrap_or(Value::Null)
                 }), 50_000);
             }
             reply(req, if resolved { 200 } else { 409 }, &json!({
@@ -2875,13 +2880,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, status, &payload);
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
-            let conv_id = conv_path_id(p, "/data-sources");
-            match conversation_source_projection(&store, &suite, &conv_id) {
-                Ok(payload) => reply_ok(req, &payload, crypto_tok),
-                Err((code, message)) => {
-                    let status = if code == "not_found" { 404 } else if code.starts_with("invalid_") { 400 } else { 500 };
-                    reply(req, status, &json!({"error": code, "message": message}));
-                }
+            let raw_id = conv_path_id(p, "/data-sources");
+            let conv_id = crate::runtime_state::resolve_canonical_session_id(&store, &raw_id);
+            match crate::web_api::conversation_source_items(&store, &conv_id) {
+                Ok(items) => reply_ok(req, &json!({"items":items}), crypto_tok),
+                Err(_) => reply_err(req, 500, "storage_error", crypto_tok),
             }
         }
         (Method::Get, "/api/workspace/directories") => {
@@ -2918,28 +2921,29 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
             }));
         }
-        (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
-            let owner = conv_path_id(p, "/data-sources");
-            let result = match (body["sourceId"].as_str().filter(|id| !id.is_empty()), body["enabled"].as_bool()) {
-                (Some(id), Some(enabled)) => crate::set_conversation_source(&store, &suite, &owner, id, enabled),
-                _ => Err(("invalid_argument", "Expected sourceId and enabled".to_string())),
+        (Method::Patch | Method::Post | Method::Put, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
+            let id = conv_path_id(p, "/data-sources");
+            let owner = crate::runtime_state::resolve_canonical_session_id(&store, &id);
+            let locale = reader_locale(&req);
+            let patch = req.method() == &Method::Patch;
+            let result = if patch {
+                match (body["sourceId"].as_str().filter(|id| !id.is_empty()), body["enabled"].as_bool()) {
+                    (Some(id), Some(enabled)) => crate::set_conversation_source(&store, &suite, &owner, id, enabled, locale),
+                    _ => Err(("invalid_argument", crate::reasons::explain("Expected sourceId and enabled", locale))),
+                }
+            } else {
+                let cloud = crate::conversation_model::discloses_to_cloud(&store, Some(&owner), None);
+                nola_modules::source_access::replace_conversation_bindings_for_model(&store, &owner, &body, cloud)
+                    .map_err(|(code, message)| (code, crate::reasons::explain(&message, locale)))
             };
             match result {
-                Ok(_) => reply(req, 200, &json!({"ok": true})),
-                Err((code, message)) => {
-                    let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
-                    reply(req, status, &json!({"error": code, "message": message}));
+                Ok(()) if patch => {
+                    // A committed change stays successful if the refresh fails.
+                    let items = crate::web_api::conversation_source_items(&store, &owner).ok();
+                    reply_ok(req, &json!({"ok": true, "items": items}), crypto_tok)
                 }
-            }
-        }
-        (Method::Post, p) | (Method::Put, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
-            let conv_id = conv_path_id(p, "/data-sources");
-            match nola_modules::source_access::replace_conversation_bindings(&store, &conv_id, &body) {
-                Ok(()) => reply(req, 200, &json!({"ok": true, "sources": body})),
-                Err((code, message)) => {
-                    let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
-                    reply(req, status, &json!({"error": code, "message": message}));
-                }
+                Ok(()) => reply_ok(req, &json!({"ok": true, "sources": body}), crypto_tok),
+                Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
             }
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") => {
@@ -4046,13 +4050,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(|out| (out, String::new(), Vec::new(), "action_completed"))
                 .map_err(|e| (e, String::new(), Vec::new()))
             } else {
-                let mut effective_prompt = prompt.clone();
-                if format == "data_source" {
-                    let ds_id = action.str_or(&["url"], "").trim();
-                    if !ds_id.is_empty() {
-                        effective_prompt.push_str(&nola_modules::data_sources::refresh_for_automation(&store, &conv_id, ds_id, network_allowed));
-                    }
-                }
                 match resolve_model_route(&cfg) {
                     Err(e) => Err((e, String::new(), Vec::new())),
                     Ok(mut route) => {
@@ -4069,12 +4066,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
                                 let mut auto_reg = suite.tool_registry();
                                 crate::register_media_generation_tools(&mut auto_reg, Arc::new(store.clone()), None);
+                                let cloud = caller.discloses_externally(&route);
                                 let engine = AgentEngine::new(store.clone(), Arc::new(auto_reg), caller);
                                 let mut ctx = ToolContext::new(&ws_root_path);
                                 ctx.permission_profile = policy.profile;
                                 ctx.network_allowed = network_allowed;
                                 let mut frozen_system_blocks = build_frozen_system_blocks(&ws_root_path, &cfg);
-                                match nola_modules::scheduler::turn_blocks(&suite, &action, &ws_root_path) {
+                                match nola_modules::scheduler::prepare_turn(
+                                    &suite, &action, &ws_root_path, &conv_id, network_allowed, cloud, None,
+                                ) {
                                     Ok(blocks) => frozen_system_blocks.extend(blocks),
                                     Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
                                 }
@@ -4088,7 +4088,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 let mut reasoning_buf = String::new();
                                 let mut tool_calls_buf: Vec<Value> = Vec::new();
                                 let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
-                                let run_res = engine.run(&ctx, &effective_prompt, run_cfg, |ev| match ev {
+                                let run_res = engine.run(&ctx, &prompt, run_cfg, |ev| match ev {
                                     nola_engine::AgentEvent::StreamReset => {
                                         reasoning_buf.clear();
                                     }
@@ -4251,8 +4251,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return reply(req, 400, &json!({"error": "invalid_argument"}));
             };
             let locale = reader_locale(&req);
-            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id), locale)
-                .unwrap_or_else(|error| (500, json!({"error": error}))));
+            reply_pair(req, save_data_source(&suite, &json!({"expected_revision": expected}), SourceWrite::Delete(id), locale));
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {
             let id = strip_id(p, "/api/data-sources/", "/index");

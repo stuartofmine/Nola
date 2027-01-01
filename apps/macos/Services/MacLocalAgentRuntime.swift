@@ -35,6 +35,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     let assistantMessageID: String
     let prompt: String
     let contextComponents: [MacCoreContextComponent]
+    let sourceTools: MacDeviceDataSources?
     let projectURL: URL
     let attachments: [MacPreparedAttachment]
     let modelID: String?
@@ -67,7 +68,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
     init(
         conversationID: String, submissionID: String = UUID().uuidString, queuedUserCommandID: String? = nil,
         userMessageID: String = UUID().uuidString, assistantMessageID: String? = nil,
-        prompt: String, contextComponents: [MacCoreContextComponent] = [], projectURL: URL, attachments: [MacPreparedAttachment] = [],
+        prompt: String, contextComponents: [MacCoreContextComponent] = [], sourceTools: MacDeviceDataSources? = nil, projectURL: URL, attachments: [MacPreparedAttachment] = [],
         modelID: String? = nil, modelProfileID: String? = nil, siwcProfile: MacSiwcProfileSelection? = nil,
         localModelEndpoint: MacMLXOpenAIService.Endpoint? = nil, endpoint: String? = nil, apiKey: String? = nil,
         contextWindowTokens: Int? = nil, modelTestMode: Bool = false, reasoningConfiguration: MacReasoningConfiguration? = nil,
@@ -80,7 +81,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         self.conversationID = conversationID; self.submissionID = submissionID
         self.queuedUserCommandID = queuedUserCommandID; self.userMessageID = userMessageID
         self.assistantMessageID = assistantMessageID ?? "\(submissionID):assistant"
-        self.prompt = prompt; self.contextComponents = contextComponents
+        self.prompt = prompt; self.contextComponents = contextComponents; self.sourceTools = sourceTools
         self.projectURL = projectURL; self.attachments = attachments
         self.modelID = modelID; self.modelProfileID = modelProfileID; self.siwcProfile = siwcProfile
         self.localModelEndpoint = localModelEndpoint; self.endpoint = endpoint; self.apiKey = apiKey
@@ -415,6 +416,8 @@ nonisolated struct MacActivePermissionPolicy: Codable, Sendable, Equatable {
 nonisolated private struct MacComputerBridgeRequest {
     let id: String
     let sessionID: String
+    let conversationID: String?
+    let runID: String?
     let toolName: String
     let arguments: [String: Any]
 }
@@ -1094,7 +1097,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         // Resolve the running local instance once for both wire surfaces. An
         // unavailable local model must fail, not silently become a cloud route.
         let localEndpoint = try resolvedLocalEndpoint(for: request)
-        let initialRequestData = try self.initialRequestData(for: request, localEndpoint: localEndpoint)
+        let tools = MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend)
+            ? try await request.sourceTools?.advertise() ?? [] : []
+        let initialRequestData = try self.initialRequestData(for: request, localEndpoint: localEndpoint, tools: tools)
         let requestReadyAt = ContinuousClock.now
 
         var environment = runtimeEnvironment(projectURL: request.projectURL, appEnvironment: request.appEnvironment)
@@ -1195,7 +1200,32 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     }
                     continue
                 }
-                if let bridgeRequest = Self.decodeComputerBridgeRequest(line), bridgeRequest.sessionID == conversationID {
+                let bridge = Self.decodeComputerBridgeRequest(line)
+                if let bridgeRequest = bridge, MacDeviceSourceTool(rawValue: bridgeRequest.toolName) != nil {
+                    guard bridgeRequest.sessionID == conversationID, bridgeRequest.conversationID == conversationID,
+                          bridgeRequest.runID == request.submissionID, !bridgeRequest.id.isEmpty,
+                          let input = run.input else { throw MacApplicationPortError.invalidResponse }
+                    let arguments = try MacCanonicalJSONValue(foundationValue: bridgeRequest.arguments)
+                    var reply: [String: Any] = ["type": "device_tool_result", "request_id": bridgeRequest.id,
+                                               "session_id": conversationID]
+                    do {
+                        guard let adapter = request.sourceTools else { throw MacApplicationPortError.invalidResponse }
+                        let output = try await adapter.read(name: bridgeRequest.toolName, arguments: arguments)
+                        reply["output"] = try output.foundationValue()
+                        reply["is_error"] = false
+                    } catch {
+                        reply["is_error"] = true
+                        reply["error_code"] = "source_unavailable"
+                        reply["error"] = String(localized: "Unavailable")
+                    }
+                    try Task.checkCancellation()
+                    guard runs[conversationID]?.runID == run.runID else { throw CancellationError() }
+                    var data = try JSONSerialization.data(withJSONObject: reply)
+                    data.append(0x0A)
+                    try await Self.write(data, to: input)
+                    continue
+                }
+                if let bridgeRequest = bridge, bridgeRequest.sessionID == conversationID {
                     var response = await MacComputerUseService.responseData(requestID: bridgeRequest.id,
                         toolName: bridgeRequest.toolName, arguments: bridgeRequest.arguments)
                     response.append(0x0A)
@@ -1435,7 +1465,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         return resolved == .null ? nil : try JSONSerialization.jsonObject(with: JSONEncoder().encode(resolved))
     }
 
-    private func initialRequestData(for request: MacLocalAgentRunRequest, localEndpoint: MacMLXOpenAIService.Endpoint?) throws -> Data {
+    private func initialRequestData(for request: MacLocalAgentRunRequest, localEndpoint: MacMLXOpenAIService.Endpoint?,
+                                    tools: [MacCanonicalJSONValue]) throws -> Data {
         let usesNolaModel = MacExecutionBackendPolicy.requiresNolaModel(request.executionBackend)
         let remoteCapabilities = usesNolaModel && localEndpoint == nil ? request.modelExecutionCapabilities : nil
         // Mac's canonical run command loads history itself. Share the same
@@ -1452,6 +1483,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "attachments": try request.attachments.map { try $0.payload(local: true, environment: request.appEnvironment) },
             "locale": ComposerCommand.locale,
         ]
+        if !tools.isEmpty { payload["device_tools"] = try tools.map { try $0.foundationValue() } }
         try MacRemoteContextPayload.apply(request.contextComponents, to: &payload)
         if let mode = request.permissionMode { payload["permission_profile"] = mode.rawValue }
         if let enabled = request.memoryEnabled { payload["memory_enabled"] = enabled }
@@ -1930,9 +1962,15 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
               let id = object["request_id"] as? String,
               let sessionID = object["session_id"] as? String,
               let toolName = object["tool_name"] as? String else { return nil }
+        if MacDeviceSourceTool(rawValue: toolName) != nil {
+            guard object["arguments"] is [String: Any], object["capability"] as? String == "data_sources",
+                  object["read_only"] as? Bool == true else { return nil }
+        }
         return MacComputerBridgeRequest(
             id: id,
             sessionID: sessionID,
+            conversationID: object["conversation_id"] as? String,
+            runID: object["run_id"] as? String,
             toolName: toolName,
             arguments: object["arguments"] as? [String: Any] ?? [:]
         )

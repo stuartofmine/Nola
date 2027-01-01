@@ -396,7 +396,11 @@ export interface V2TurnObservation {
 }
 export interface V2BrowserState { managedAvailable: boolean; managedConnected: boolean; nativeConnected: boolean; previewUrl?: string; pages: Array<{ id: string; title: string; url: string; active?: boolean }>; }
 export interface V2WorkspaceCheckpoint { id: string; label: string; summary?: string; createdAt?: string; }
-export interface V2DataSourceItem { id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean; }
+export interface V2DataSourceItem {
+    local_override?: 'enabled' | 'disabled' | 'inherit';
+    id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean;
+    policy_reason?: string | null; validation_ready?: boolean; validation_failed?: boolean; indexable?: boolean; local_only?: boolean;
+}
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
     wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null;
@@ -570,8 +574,6 @@ export interface V2StreamCallbacks {
     onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string, before?: number, after?: number) => void;
-    /** Something new is about to appear below the text. The event waits until the text is shown. */
-    onTextEnds?: () => Promise<void> | undefined;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[], replyProgress?: V2ReplyProgress) => void;
     onError?: (message: string, canonical?: CanonicalError) => void;
 }
@@ -842,10 +844,19 @@ export async function changeWorkspaceHistory(
     return true;
 }
 
+function conversationSources(items: unknown): V2DataSourceItem[] {
+    if (!Array.isArray(items) || !items.every(item => item && typeof item.id === 'string' && item.id &&
+        typeof item.name === 'string' && typeof item.kind === 'string' && typeof item.location === 'string' &&
+        typeof item.enabled === 'boolean' && typeof item.blocked === 'boolean' &&
+        (item.local_override === undefined || ['enabled', 'disabled', 'inherit'].includes(item.local_override)))) {
+        throw new Error('chatDataSources.loadFailed');
+    }
+    return items;
+}
+
 export async function listV2ConversationDataSources(conversationId: string, signal?: AbortSignal): Promise<V2DataSourceItem[]> {
     const { items } = await api<{ items: V2DataSourceItem[] }>(`${conversationUrl(conversationId)}/data-sources`, { signal });
-    if (!Array.isArray(items)) throw new Error('chatDataSources.loadFailed');
-    return items;
+    return conversationSources(items);
 }
 
 export async function setV2ConversationDataSource(
@@ -853,8 +864,12 @@ export async function setV2ConversationDataSource(
     sourceId: string,
     enabled: boolean,
     signal?: AbortSignal,
-): Promise<void> {
-    await patchJson(`${conversationUrl(conversationId)}/data-sources`, { sourceId, enabled }, signal);
+): Promise<V2DataSourceItem[]> {
+    const receipt = await patchJson<Obj>(`${conversationUrl(conversationId)}/data-sources`, { sourceId, enabled }, signal);
+    if (receipt.ok !== true) throw new Error('chatDataSources.loadFailed');
+    return receipt.items == null
+        ? listV2ConversationDataSources(conversationId, signal)
+        : conversationSources(receipt.items);
 }
 
 interface PdfPlan {
@@ -976,17 +991,10 @@ function parseSseEvent(frame: string): Record<string, unknown> | null {
 export function dispatchV2StreamFrame(
     frame: string,
     callbacks: V2StreamCallbacks,
-): Promise<void> | undefined {
+): void {
     const ev = parseSseEvent(frame);
-    if (!ev) return;
-    const waiting = ENDS_TEXT.has(String(ev.type)) ? callbacks.onTextEnds?.() : undefined;
-    if (waiting) return waiting.then(() => dispatchV2StreamEvent(ev, callbacks));
-    dispatchV2StreamEvent(ev, callbacks);
+    if (ev) dispatchV2StreamEvent(ev, callbacks);
 }
-
-/** Events that put something below the text shown so far. */
-const ENDS_TEXT = new Set(['tool_started', 'ui_surface', 'permission_requested', 'user_question', 'device_tool_request',
-    'expert_reply', 'room_reply', 'turn_completed', 'turn_failed', 'error']);
 
 function dispatchV2StreamEvent(
     ev: Record<string, unknown>,
@@ -1051,7 +1059,7 @@ const MAX_SSE_FRAME_BYTES = 16 * 1024 * 1024;
 
 /** Buffer one frame, not one ever-growing string per connection. Line
  * endings and UTF-8 scalars may be split at any network packet boundary. */
-async function readSseFrames(response: Response, handleFrame: (frame: string) => Promise<void> | undefined): Promise<void> {
+async function readSseFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) return;
     const decoder = new TextDecoder();
@@ -1060,7 +1068,6 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
     let lineStart = 0;
     let afterCr = false;
     let ended = false;
-    let handling: Promise<void> | undefined;
     function append(chunk: Uint8Array) {
         const needed = length + chunk.length;
         if (needed > MAX_SSE_FRAME_BYTES) {
@@ -1080,7 +1087,7 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
         if (bytes.length > 256 * 1024) bytes = new Uint8Array(8192);
         length = lineStart = 0;
         if (/^data:\s*\[DONE\]\s*$/m.test(frame)) return true;
-        if (frame.trim()) handling = handleFrame(frame);
+        if (frame.trim()) handleFrame(frame);
         return false;
     }
     const lf = new Uint8Array([10]);
@@ -1090,7 +1097,6 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
             if (done) {
                 ended = true;
                 flush();
-                if (handling) await handling;
                 return;
             }
             let start = 0;
@@ -1106,7 +1112,6 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
                 start = i + 1;
                 if (length === lineStart) {
                     if (flush()) return;
-                    if (handling) { await handling; handling = undefined; }
                 } else {
                     append(lf);
                     lineStart = length;

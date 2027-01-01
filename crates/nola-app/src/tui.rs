@@ -1558,8 +1558,6 @@ struct TuiApp {
     /// Whether the terminal window has the focus, if the terminal tells.
     focused: bool,
     stream_shown: usize,
-    /// Comes below the text, so it waits until the text is shown.
-    held_message: Option<WorkerMsg>,
     stream_carry: f64,
     stream_tick: Instant,
     stream_arrived: Instant,
@@ -2635,9 +2633,6 @@ impl TuiApp {
         if !selected.is_empty() {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(selected)));
         }
-        frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(
-            &self.store, &self.session_id, agent.is_some() || self.caller.discloses_externally(&route),
-        ));
         let approval_cb = self.ctx.interactive_user_input.then(|| self.build_approval_callback());
         self.subagents.set_approval_callback(approval_cb.clone());
 
@@ -2872,13 +2867,9 @@ impl TuiApp {
 
     fn drain_worker_messages(&mut self) -> bool {
         let mut dirty = false;
-        while let Some(msg) = self.held_message.take().or_else(|| self.worker_rx.try_recv().ok()) {
-            if matches!(msg, WorkerMsg::TurnFinished { .. } | WorkerMsg::AgentEvent(AgentEvent::ToolStarted { .. }))
-                && self.stream_pending() && self.stream_arrived.elapsed() < Duration::from_millis(600)
-            {
-                self.held_message = Some(msg);
-                break;
-            }
+        // Tool and turn boundaries consume the complete buffer. The reveal
+        // cursor only controls painting and must never hold up the worker queue.
+        while let Ok(msg) = self.worker_rx.try_recv() {
             dirty = true;
             match msg {
                 WorkerMsg::SideReply { ticket, result } => {
@@ -4110,7 +4101,7 @@ impl TuiApp {
             "" | "list" => self.cmd_shared("/sources", ""),
             "enable" | "disable" => {
                 if body.is_empty() { return self.push_usage("/sources"); }
-                match crate::set_conversation_source(&self.store, &self.suite, &self.session_id, body, sub == "enable") {
+                match crate::set_conversation_source(&self.store, &self.suite, &self.session_id, body, sub == "enable", self.locale) {
                     Ok(()) => self.push_system(format!("✓ {sub} {body}")),
                     Err((_, message)) => self.push_error(message),
                 }
@@ -4770,7 +4761,7 @@ impl TuiApp {
         let elapsed = self.stream_tick.elapsed().as_secs_f64();
         self.stream_tick = Instant::now();
         let waiting = &self.streaming_text[self.stream_shown..];
-        let quiet = if self.held_message.is_some() { f64::INFINITY } else { self.stream_arrived.elapsed().as_secs_f64() };
+        let quiet = self.stream_arrived.elapsed().as_secs_f64();
         self.stream_shown += reveal_step(waiting, elapsed, quiet, &mut self.stream_carry);
     }
 
@@ -6135,8 +6126,9 @@ fn workspace_registry(
     suite: &Arc<ModulesSuite>, db_path: &Path, subagents: &Arc<SubagentManager>, planning: &Arc<PlanningState>, _session_id: &str,
 ) -> Arc<ToolRegistry> {
     let mut registry = suite.tool_registry();
+    crate::macos_productivity::register_macos_productivity_tools(&mut registry, &suite.store, true);
     let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, _session_id);
-    subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, discovered_mcp_tools, Vec::new())));
+    subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, &registry, discovered_mcp_tools, Vec::new())));
     crate::orchestrator::tools::register_orchestration_tools(&mut registry, suite.store.clone());
     register_subagent_tools(subagents, &mut registry);
     crate::register_media_generation_tools(&mut registry, Arc::new(suite.store.clone()), db_path.parent().map(Path::to_path_buf));
@@ -6273,7 +6265,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let permission_profile = base_policy.profile;
 
     crate::execution_backends::ensure_external_expert_runner_registered();
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)).with_source_delivery_check(crate::check_source_delivery));
+    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)));
     let _ = subagents.reconcile_orphaned_tasks();
     let tx_sub = worker_tx.clone();
     subagents.set_observer(Some(Arc::new(move |snap| { let _ = tx_sub.send(WorkerMsg::SubagentUpdate(snap)); })));
@@ -6381,7 +6373,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         active_turn_session_id, first_turn, pin_new_model: model.is_some(), cancel,
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
-        transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, held_message: None, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
+        transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
         scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),

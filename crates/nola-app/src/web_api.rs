@@ -2134,17 +2134,38 @@ pub fn canonical_automation_format(raw: Option<&str>) -> String {
     }
 }
 
-/// Strictly normalize a `data_source` record so it always satisfies `dataSources.ts`'s `parseSource`
-/// validator (`id`, `name`, `kind`, `location`, `accessPolicy`, and optional `validationContract`).
+/// Add the effective conversation state without changing the source's global policy.
 pub(crate) fn conversation_data_source_catalog(
-    suite: &ModulesSuite, limits: &nola_types::conversation_access::BotCapabilities,
+    store: &Store, conversation: Option<&str>,
 ) -> Result<Vec<Value>, nola_store::StoreError> {
-    Ok(suite.list_records::<Value>("data_source")?.iter()
-        .filter(|d| d["deleted_at_ms"].is_null()
-            && limits.data_sources.as_ref().is_none_or(|ids| ids.contains(d.str_or(&["id"], ""))))
-        .map(normalize_data_source_record).collect())
+    let cloud = crate::conversation_model::discloses_to_cloud(store, conversation, None);
+    let rows = nola_modules::source_access::SourceAccess::catalog(store, conversation, cloud, nola_types::now_ms())?;
+    Ok(rows.into_iter().filter_map(|(record, state)| {
+        if state["outside_bot_scope"] == true { return None; }
+        let mut source = normalize_data_source_record(&record);
+        source["enabled"] = state["enabled"].clone();
+        source["blocked"] = json!(state["can_select"] != true);
+        source["validation_failed"] = json!(record["lifecycle"] == "failed" || record["validation"]["status"] == "failed");
+        for key in ["policy_reason", "local_only", "local_override", "indexable", "validation_ready"] {
+            source[key] = state[key].clone();
+        }
+        Some(source)
+    }).collect())
 }
 
+pub(crate) fn conversation_source_items(store: &Store, conversation: &str) -> Result<Vec<Value>, nola_store::StoreError> {
+    let mut sources = conversation_data_source_catalog(store, Some(conversation))?;
+    for source in &mut sources {
+        if let Some(fields) = source.as_object_mut() {
+            fields.retain(|key, _| matches!(key.as_str(),
+                "id" | "name" | "kind" | "location" | "enabled" | "blocked" | "local_only" | "local_override"
+                | "policy_reason" | "validation_ready" | "validation_failed" | "indexable" | "revision"));
+        }
+    }
+    Ok(sources)
+}
+
+/// Strictly normalize a data source for the source editor.
 pub fn normalize_data_source_record(raw: &Value) -> Value {
     use nola_modules::data_sources::{connector_kind, source_location};
     let id = raw.str_non_empty(&["id"]).map(str::to_owned).unwrap_or_else(new_id);

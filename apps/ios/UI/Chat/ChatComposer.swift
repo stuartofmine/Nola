@@ -391,13 +391,14 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
         return String(format: NSLocalizedString("chat.attachments.display_line_format", value: "%@: %@ (%@)", comment: "Attachment display line format: type, name, file size"), typeTitle, name, sizeLabel)
     }
 
-    static var supportedContentTypes: [UTType] {
+    // Resolving filename extensions asks Launch Services. Keep that work out of composer updates.
+    static let supportedContentTypes: [UTType] = {
         var types: [UTType] = [.image, .movie, .video, .mpeg4Movie, .quickTimeMovie, .pdf, .text, .plainText, .rtf, .html, .json, .xml, .commaSeparatedText, .zip, .archive]
         for ext in ["mp4", "mov", "m4v", "webm", "md", "markdown", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "odt", "ppt", "pptx", "pages", "numbers", "key", "zip", "tar", "gz", "tgz", "7z", "rar"] {
             if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
         }
         return types
-    }
+    }()
 
     static func importFiles(from result: Result<[URL], Error>, parserHost: ChatAttachmentParserHost? = nil, runtime: IOSApplicationRuntime? = nil) async throws -> ChatAttachmentImportResult {
         try await ChatAttachmentPipeline.importFiles(from: result, parserHost: parserHost, runtime: runtime)

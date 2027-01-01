@@ -127,7 +127,7 @@ impl ExternalAgentOrchestrator {
         Some(WorkerSlot { orch: self, backend: item.backend.clone(), id: item.id.clone(), active: Arc::clone(active) })
     }
 
-    pub(super) fn run_scheduler_loop(&'static self, store: Store, run_id: String, owner: Value, cancel: Arc<AtomicBool>) {
+    pub(super) fn run_scheduler_loop(&'static self, store: Store, run_id: String, owner: Value, cancel: Arc<AtomicBool>, sources: WorkerSources) {
         /// Gives the run up when the loop ends, also on a panic, but never a run another loop has taken over.
         struct Ownership { orch: &'static ExternalAgentOrchestrator, store: Store, run_id: String, owner: Value, cancel: Arc<AtomicBool> }
         impl Drop for Ownership {
@@ -234,9 +234,10 @@ impl ExternalAgentOrchestrator {
                 }) else { continue };
                 slots_used += 1;
                 let (store, run, items, cancel) = (store.clone(), run.clone(), items.clone(), Arc::clone(&cancel));
+                let sources = sources.clone();
                 std::thread::spawn(move || {
                     let _slot = slot;
-                    self.work(&store, &run, &items, claimed, retried, &cancel);
+                    self.work(&store, &run, &items, claimed, retried, &cancel, &sources);
                 });
             }
             drop(by_id);
@@ -268,9 +269,9 @@ impl ExternalAgentOrchestrator {
     }
 
     /// Run one attempt of an item and record what came of it.
-    fn work(&self, store: &Store, run: &OrchestrationRun, items: &[WorkItem], mut item: WorkItem, retried: bool, cancel: &Arc<AtomicBool>) {
+    fn work(&self, store: &Store, run: &OrchestrationRun, items: &[WorkItem], mut item: WorkItem, retried: bool, cancel: &Arc<AtomicBool>, sources: &WorkerSources) {
         let root = Path::new(&run.workspace_root);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker::attempt(store, run, items, &mut item, retried, cancel)))
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker::attempt(store, run, items, &mut item, retried, cancel, sources)))
             .unwrap_or_else(|payload| {
                 let message = payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned());
                 Outcome::Failed(format!("the task crashed: {}", message.as_deref().unwrap_or("unknown reason")))

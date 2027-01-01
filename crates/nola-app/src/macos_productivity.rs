@@ -14,7 +14,9 @@ mod macos_impl {
     use std::time::{Duration, Instant};
 
     use nola_tools::process_util::{configure_process_group, kill_process_group};
-    use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
+    use nola_store::Store;
+    use nola_tools::{SourceReader, ToolContext, ToolHandler, ToolRegistry};
+    use nola_types::conversation_access::DeviceRead;
     use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
     use serde_json::{json, Value};
 
@@ -465,7 +467,7 @@ function run() {
 }
 "#;
 
-    struct MacOsProductivityTool {
+    struct Operation {
         op: &'static str,
         description: &'static str,
         parameters: Value,
@@ -473,29 +475,60 @@ function run() {
         use_notes: bool,
     }
 
-    impl ToolHandler for MacOsProductivityTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                schema: ToolSchema {
-                    name: self.op.to_string(),
-                    description: self.description.to_string(),
-                    parameters: self.parameters.clone(),
-                },
-                tier: ToolTier::Deferred,
-                domain: CapabilityDomain::System,
-                read_only: self.read_only,
-            }
-        }
+    struct MacOsProductivityTool {
+        operation: Operation,
+        source: Option<(&'static str, Store)>,
+    }
 
-        fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-            let script = if self.use_notes { NOTES_JXA } else { EVENTKIT_JXA };
-            run_jxa(self.op, &args, script)
+    impl SourceReader for MacOsProductivityTool {
+        fn permits(&self, session: &str, cloud: bool, _result: Option<(&Value, &Value)>) -> bool {
+            self.source.as_ref().is_some_and(|(id, store)| {
+                nola_modules::source_access::conversation_source_allowed(store, session, id, cloud)
+                    .unwrap_or(false)
+            })
         }
     }
 
-    pub fn register_macos_productivity_tools(registry: &mut ToolRegistry) {
+    impl ToolHandler for MacOsProductivityTool {
+        fn source_reader(&self) -> Option<&dyn SourceReader> {
+            self.source.as_ref().map(|_| self as &dyn SourceReader)
+        }
+
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                schema: ToolSchema {
+                    name: self.operation.op.to_string(),
+                    description: self.operation.description.to_string(),
+                    parameters: self.operation.parameters.clone(),
+                },
+                tier: ToolTier::Deferred,
+                domain: CapabilityDomain::System,
+                read_only: self.operation.read_only,
+            }
+        }
+
+        fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+            let script = if self.operation.use_notes { NOTES_JXA } else { EVENTKIT_JXA };
+            let run = || run_jxa(self.operation.op, &args, script);
+            let Some((id, store)) = &self.source else { return run() };
+            let cloud = ctx.model_discloses_externally();
+            let allowed = || self.permits(&ctx.session_id, cloud, None);
+            let denied = || ToolExecutionResult::err_structured("source_unavailable", "source_unavailable", None);
+            if !allowed() { return denied(); }
+            let result = run();
+            if !allowed() { return denied(); }
+            if !result.is_error && nola_modules::data_sources::record_data_source_usage(
+                store, id, None, Some(&ctx.session_id), cloud,
+            ).is_err() {
+                return ToolExecutionResult::err_structured("storage_error", "storage_error", None);
+            }
+            result
+        }
+    }
+
+    pub fn register_macos_productivity_tools(registry: &mut ToolRegistry, store: &Store, readers_only: bool) {
         let defs = [
-            MacOsProductivityTool {
+            Operation {
                 op: "search_calendar_events",
                 description: "Search macOS Calendar events within a date range (ISO-8601 start_date/end_date) and optional text query.",
                 parameters: json!({
@@ -510,7 +543,7 @@ function run() {
                 read_only: true,
                 use_notes: false,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "create_calendar_event",
                 description: "Create a macOS Calendar event with title, ISO-8601 start_date, optional end_date or duration_minutes, location, notes, and calendar name.",
                 parameters: json!({
@@ -530,7 +563,7 @@ function run() {
                 read_only: false,
                 use_notes: false,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "search_reminders",
                 description: "Search macOS Reminders items (incomplete by default, or include_completed=true) with optional query.",
                 parameters: json!({
@@ -544,7 +577,7 @@ function run() {
                 read_only: true,
                 use_notes: false,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "create_reminder",
                 description: "Create a macOS Reminders item with title, optional due_date (ISO-8601), notes, priority (0-9), and list name.",
                 parameters: json!({
@@ -561,7 +594,7 @@ function run() {
                 read_only: false,
                 use_notes: false,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "update_reminder",
                 description: "Update an existing macOS Reminders item by identifier (title, notes, due_date, completed, priority).",
                 parameters: json!({
@@ -579,7 +612,7 @@ function run() {
                 read_only: false,
                 use_notes: false,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "search_notes",
                 description: "Search macOS Apple Notes by optional query and folder name, returning note IDs, titles, folders, and bounded previews.",
                 parameters: json!({
@@ -593,7 +626,7 @@ function run() {
                 read_only: true,
                 use_notes: true,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "create_note",
                 description: "Create a new macOS Apple Note (e.g., diary entry or summary) with title, body text, and optional folder name.",
                 parameters: json!({
@@ -608,7 +641,7 @@ function run() {
                 read_only: false,
                 use_notes: true,
             },
-            MacOsProductivityTool {
+            Operation {
                 op: "append_note",
                 description: "Append text to an existing macOS Apple Note matched by id or title (and optional folder).",
                 parameters: json!({
@@ -625,8 +658,13 @@ function run() {
                 use_notes: true,
             },
         ];
-        for tool in defs {
-            registry.register(Arc::new(tool));
+        for operation in defs {
+            let source_id = DeviceRead::eventkit_reader(operation.op).and_then(DeviceRead::mac_source);
+            if readers_only && source_id.is_none() { continue; }
+            registry.register(Arc::new(MacOsProductivityTool {
+                operation,
+                source: source_id.map(|id| (id, store.clone())),
+            }));
         }
     }
 }
@@ -635,4 +673,6 @@ function run() {
 pub(crate) use macos_impl::register_macos_productivity_tools;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn register_macos_productivity_tools(_registry: &mut nola_tools::ToolRegistry) {}
+pub(crate) fn register_macos_productivity_tools(
+    _registry: &mut nola_tools::ToolRegistry, _store: &nola_store::Store, _readers_only: bool,
+) {}

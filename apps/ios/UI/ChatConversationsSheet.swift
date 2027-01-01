@@ -152,8 +152,10 @@ struct ChatConversationsList: View {
     @State private var activeContinuityHost: AppleContinuityHost?
     @State private var activeHostDisplayName = ""
     @State private var hostCatalog = AppleHostChatDirectory()
-    @State private var hostDirectoryLoading = false
-    @State private var hostDirectoryError: String?
+    @State private var hostDirectoryRequest: UUID?
+    @State private var hostSelectionRevision = 0
+    private var hostDirectoryLoading: Bool { hostDirectoryRequest != nil }
+    @State private var hostDirectoryError: (reason: String, earlier: Bool)?
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
     @State private var previews: [UUID: IOSConversationListPreview] = [:]
     @State private var directorySnapshot: [IOSCanonicalConversationSummary]?
@@ -307,7 +309,11 @@ struct ChatConversationsList: View {
     var body: some View {
         let (pinnedConversations, regularConversations, archivedConversations) = sections()
         let hostConversations = visibleHostConversations
-        let hasHostSection = activeContinuityHost != nil || !hostProfiles.isEmpty
+        // A paired directory and the local shelf resolve independently. Don't
+        // announce "no results" or remove the picker while the host is pending.
+        let awaitingHost = !hostProfiles.isEmpty && activeContinuityHost == nil && hostDirectoryError == nil
+        let hasHostSection = !needsResponseOnly && (awaitingHost || hostDirectoryLoading || hostDirectoryError != nil
+            || !hostConversations.isEmpty || (hostProfiles.count > 1 && query.isEmpty))
         let archiveExpanded = needsResponseOnly || !query.isEmpty ? $isFilteredArchiveExpanded : $isArchivedSectionExpanded
         VStack(spacing: 0) {
             pinnedTopBar.padding(.horizontal, pageInset).padding(.top, 8).padding(.bottom, 6)
@@ -323,11 +329,11 @@ struct ChatConversationsList: View {
                     .listRowBackground(Color.clear).listRowSeparatorTint(DesignTokens.borderColor)
                     .accessibilityIdentifier("chat.history.error")
                 }
-                if directorySnapshot == nil && loadError == nil {
+                if directorySnapshot == nil && loadError == nil && !hasHostSection {
                     ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                } else if conversations.isEmpty && hostConversations.isEmpty && !hostDirectoryLoading && query.isEmpty && !needsResponseOnly && loadError == nil {
+                } else if conversations.isEmpty && !hasHostSection && query.isEmpty && !needsResponseOnly && loadError == nil {
                     emptyConversationsView.listRowSeparator(.hidden).listRowBackground(Color.clear)
-                } else if loadError == nil && pinnedConversations.isEmpty && regularConversations.isEmpty && archivedConversations.isEmpty && hostConversations.isEmpty {
+                } else if loadError == nil && pinnedConversations.isEmpty && regularConversations.isEmpty && archivedConversations.isEmpty && !hasHostSection {
                     if !query.isEmpty && !IOSConversationListPreview.missing(in: conversations, cache: previews, visit: previewRefreshRevision).isEmpty {
                         ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     } else {
@@ -362,13 +368,13 @@ struct ChatConversationsList: View {
                     Section {
                         ForEach(regularConversations, id: \.id) { conversationRow($0) }
                     } header: {
-                        if !pinnedConversations.isEmpty || (hasHostSection && !hostConversations.isEmpty) {
+                        if !pinnedConversations.isEmpty || hasHostSection {
                             IOSHubSectionHeader(title: String(localized: "workspace.today.recent"))
                                 .textCase(nil)
                         }
                     }
                 }
-                if hasHostSection && !needsResponseOnly && (!hostConversations.isEmpty || hostDirectoryLoading || hostDirectoryError != nil) {
+                if hasHostSection {
                     hostConversationsSection(hostConversations)
                 }
                 if !archivedConversations.isEmpty {
@@ -425,11 +431,14 @@ struct ChatConversationsList: View {
         .task {
             await refresh(automatic: true)
             await moveLocalArchiveToCore()
-            await refreshHostDirectory(retry: false)
+        }
+        // The host directory must not wait for local shelf migration or for
+        // the paired pin request at the end of the local list refresh.
+        .task(id: hostSelectionRevision) {
+            await refreshHostDirectory(retry: hostSelectionRevision != 0)
         }
         .onReceive(NotificationCenter.default.publisher(for: ModelSelectionManager.webHostCredentialsChanged).receive(on: RunLoop.main)) { _ in
-            userPinnedHostProfileID = nil
-            Task { await refreshHostDirectory(retry: true) }
+            selectHost(nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed).receive(on: RunLoop.main)) { _ in
             Task { await refresh(automatic: true) }
@@ -446,8 +455,9 @@ struct ChatConversationsList: View {
             Task { await refreshHostDirectory(retry: false) }
         }
         .refreshable {
-            await refresh(forcePreviews: true)
+            async let local: Void = refresh(forcePreviews: true)
             await refreshHostDirectory(retry: true)
+            await local
         }
         .task(id: SearchIndexIdentity(active: !query.isEmpty, revision: previewRefreshRevision)) {
             guard !query.isEmpty else { return }
@@ -495,16 +505,16 @@ struct ChatConversationsList: View {
         let copy = AppleContinuityText(locale)
         let headerTitle = activeHostDisplayName.isEmpty ? copy("hostTitle") : activeHostDisplayName
         Section {
-            if let hostDirectoryError, rows.isEmpty {
+            if let failure = hostDirectoryError {
                 HStack(spacing: 10) {
                     Image(systemName: "wifi.exclamationmark")
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
-                    Text(verbatim: copy(hostDirectoryError))
+                    Text(verbatim: copy(failure.reason))
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(copy("retry")) { Task { await refreshHostDirectory(retry: true) } }
+                    Button(copy("retry")) { Task { await refreshHostDirectory(earlier: failure.earlier, retry: true) } }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
                         .disabled(hostDirectoryLoading)
@@ -513,7 +523,7 @@ struct ChatConversationsList: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
-            } else if rows.isEmpty && hostDirectoryLoading {
+            } else if rows.isEmpty && (activeContinuityHost == nil || hostDirectoryLoading) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(verbatim: headerTitle)
@@ -525,11 +535,17 @@ struct ChatConversationsList: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
-            } else {
+            } else if rows.isEmpty && hostCatalog.rows.isEmpty {
+                Text(verbatim: copy("hostEmpty"))
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .listRowBackground(Color.clear)
+            }
+            if !rows.isEmpty {
                 ForEach(rows) { row in
                     hostConversationRow(row)
                 }
-                if hostCatalog.nextOffset != nil && query.isEmpty {
+                if hostCatalog.nextOffset != nil && query.isEmpty && hostDirectoryError == nil {
                     Button {
                         Task { await refreshHostDirectory(earlier: true) }
                     } label: {
@@ -565,8 +581,7 @@ struct ChatConversationsList: View {
                     Menu {
                         ForEach(hostProfiles) { profile in
                             Button {
-                                userPinnedHostProfileID = profile.hostID
-                                Task { await refreshHostDirectory() }
+                                selectHost(profile.hostID)
                             } label: {
                                 if profile.hostID == (activeContinuityHost?.hostID ?? userPinnedHostProfileID) {
                                     Label(profile.computerName, systemImage: "checkmark")
@@ -582,11 +597,11 @@ struct ChatConversationsList: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if hostDirectoryLoading && !rows.isEmpty {
-                    ProgressView().controlSize(.mini)
+                if hostDirectoryLoading {
+                    if !rows.isEmpty { ProgressView().controlSize(.mini) }
                 } else {
                     Button {
-                        Task { await refreshHostDirectory() }
+                        Task { await refreshHostDirectory(retry: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.caption.weight(.semibold))
@@ -608,7 +623,7 @@ struct ChatConversationsList: View {
         let displayTitle = row.displayTitle ?? copy("untitled")
         return Button {
             dismissSearchKeyboard()
-            guard let host = activeContinuityHost else {
+            guard let host = activeContinuityHost, host.stillSelected else {
                 showHostConversations = true
                 return
             }
@@ -679,8 +694,20 @@ struct ChatConversationsList: View {
         .accessibilityIdentifier("chat.handoff.select." + row.id)
     }
 
+    private func selectHost(_ id: String?) {
+        // Retire the previous rows and their owner together, before an old
+        // network response has a chance to populate the new selection.
+        userPinnedHostProfileID = id
+        hostDirectoryRequest = nil
+        activeContinuityHost = nil
+        activeHostDisplayName = hostProfiles.first { $0.hostID == id }?.computerName ?? ""
+        hostCatalog = AppleHostChatDirectory()
+        hostDirectoryError = nil
+        hostSelectionRevision += 1
+    }
+
     private func refreshHostDirectory(earlier: Bool = false, retry: Bool = false) async {
-        guard !hostDirectoryLoading else { return }
+        guard !hostDirectoryLoading, !Task.isCancelled else { return }
         let profiles = AppleContinuityHost.directoryProfiles()
         hostProfiles = profiles
         guard !profiles.isEmpty else {
@@ -690,8 +717,9 @@ struct ChatConversationsList: View {
             hostDirectoryError = nil
             return
         }
-        hostDirectoryLoading = true
-        defer { hostDirectoryLoading = false }
+        let request = UUID()
+        hostDirectoryRequest = request
+        defer { if hostDirectoryRequest == request { hostDirectoryRequest = nil } }
         do {
             let chosen: AppleContinuityHost
             if earlier, let current = activeContinuityHost {
@@ -704,10 +732,8 @@ struct ChatConversationsList: View {
                 chosen = try .active()
             }
             let baseCatalog = (earlier && activeContinuityHost?.hostID == chosen.hostID) ? hostCatalog : AppleHostChatDirectory()
-            let next = try await IOSHostReadGate.read(from: chosen.endpoint.baseURL, retry: retry || earlier) {
-                try await baseCatalog.loading(chosen, earlier: earlier)
-            }
-            guard !Task.isCancelled else { return }
+            let next = try await baseCatalog.loading(chosen, earlier: earlier, automatic: !retry)
+            guard !Task.isCancelled, hostDirectoryRequest == request, chosen.stillSelected else { return }
             activeContinuityHost = chosen
             let savedName = profiles.first(where: { $0.hostID == chosen.hostID })?.computerName.trimmingCharacters(in: .whitespacesAndNewlines)
             if let savedName, !savedName.isEmpty {
@@ -718,16 +744,12 @@ struct ChatConversationsList: View {
             hostCatalog = next
             hostDirectoryError = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, hostDirectoryRequest == request else { return }
             let reason = IOSConversationActions.failure(error, fallback: "loadFailed")
-            if !earlier {
-                hostDirectoryError = reason
-                if let pinnedID = userPinnedHostProfileID,
-                   let profile = profiles.first(where: { $0.hostID == pinnedID }) {
-                    activeHostDisplayName = profile.computerName
-                } else if let first = profiles.first {
-                    activeHostDisplayName = first.computerName
-                }
+            hostDirectoryError = (reason, earlier)
+            if activeContinuityHost == nil {
+                let selected = userPinnedHostProfileID.flatMap { id in profiles.first { $0.hostID == id } }
+                activeHostDisplayName = (selected ?? IOSPairedHostRoster.activeProfile())?.computerName ?? ""
             }
         }
     }

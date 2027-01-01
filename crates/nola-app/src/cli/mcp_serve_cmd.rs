@@ -171,7 +171,13 @@ pub(super) fn handle_mcp_serve_cmd(
     registry.unregister("conversation_history");
     crate::register_media_generation_tools(&mut registry, Arc::new(suite.store.clone()), None);
     // 4. Native macOS Calendar, Reminders & Apple Notes tools
-    crate::macos_productivity::register_macos_productivity_tools(&mut registry);
+    crate::macos_productivity::register_macos_productivity_tools(&mut registry, &suite.store, false);
+    // An independent MCP session has no source owner. A conversation-bound
+    // external process can use only direct read tools with live cloud consent.
+    let withheld: Vec<_> = registry.source_readers()
+        .filter(|tool| conversation_scope.is_none() || !tool.spec().read_only)
+        .map(|tool| tool.spec().schema.name).collect();
+    for name in withheld { registry.unregister(&name); }
     // 5. User-configured third-party & plugin MCP servers (bounded 3s concurrent discovery, self-loop guarded)
     let _mcp_manager_guard = if turn_policy.network_allowed {
         let vault = crate::config::open_vault_for_store(&suite.store).ok();
@@ -264,7 +270,9 @@ pub(super) fn handle_mcp_serve_cmd(
                     .all_specs()
                     .into_iter()
                     .filter(|spec| {
-                        conversation_scope.as_ref().is_none_or(|scope| {
+                        registry.get(&spec.schema.name).is_some_and(|h| h.source_reader()
+                            .is_none_or(|reader| reader.permits(&ctx.session_id, true, None)))
+                        && conversation_scope.as_ref().is_none_or(|scope| {
                             (scope.bot.inherits_all() || registry.bot_allows(&spec.schema.name, &scope.bot))
                                 && (scope.groups.is_empty()
                                     || !nola_types::conversation_access::spec_blocked(&scope.groups, spec))
@@ -304,7 +312,8 @@ pub(super) fn handle_mcp_serve_cmd(
                                 || (!scope.groups.is_empty()
                                     && nola_types::conversation_access::spec_blocked(&scope.groups, &spec))
                         });
-                        if scope_blocked {
+                        if scope_blocked || handler.source_reader().is_some_and(|r|
+                            !r.permits(&ctx.session_id, true, None)) {
                             json!({
                                 "jsonrpc": "2.0",
                                 "id": id,

@@ -1835,7 +1835,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 let window = UIWindow(windowScene: scene)
                 window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
                 window.backgroundColor = .systemBackground
-                let page = ChatMessageTimeline(conversationID: conversation, messages: history,
+                let page = ChatMessageTimeline(conversationID: conversation, slots: history.map(ChatMessageSlot.init),
                     activeAssistantMessageID: nil,
                     modelChoices: timelineModelChoices, modelNotice: nil,
                     hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
@@ -1905,7 +1905,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             func timeline() -> some View {
                 VStack(spacing: 0) {
                     ChatMessageTimeline(conversationID: conversation,
-                        messages: history + [ChatMessage(id: reply, role: .assistant, content: answer)],
+                        slots: (history + [ChatMessage(id: reply, role: .assistant, content: answer)]).map(ChatMessageSlot.init),
                         activeAssistantMessageID: reply,
                         modelChoices: timelineModelChoices, modelNotice: nil,
                         hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
@@ -3239,7 +3239,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             let window = UIWindow(windowScene: scene)
             window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             let root = NavigationStack {
-                ChatView(handoffTarget: target, autoAcquire: true, readingPositions: ChatReadingPositions()) {}
+                ChatView(handoffTarget: target, autoAcquire: true) {}
+                    .environment(\.chatReadingPositions, ChatReadingPositions())
             }
             .environmentObject(container)
             .environment(\.scenePhase, .active)

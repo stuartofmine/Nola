@@ -73,11 +73,6 @@ import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nola.core.AgentCoreNative
-import com.nola.core.AndroidContextCoordinator
-import com.nola.core.AndroidContextRequest
-import com.nola.core.AndroidContextRoute
-import com.nola.core.AgentCoreContextPrepareBudget
-import com.nola.core.modelReferences
 import com.nola.data.repository.AndroidDataSourceReader
 import com.nola.data.repository.AndroidDataSourceRepository
 import com.nola.domain.model.CustomDataSourceConfig
@@ -3110,6 +3105,76 @@ class RealModelE2EAndroidTest {
     }
 
     @Test
+    fun manualTaskReadsOnlyItsSelectedDeviceSource() {
+        val fixture = loadRealModelFixture()
+        assumeTrue("Provide a real tool-capable model for the manual device task",
+            fixture != null && InstrumentationRegistry.getArguments().getString("realLlmToolCalls") == "true")
+        requireIsolatedProductTestUser(context)
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val secure = SecureTokenStore(app)
+        val preferences = PreferenceDataStore(app, secure)
+        val store = MemoryProfileDataStore(app, secure, runtime)
+        val client = io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO)
+        val sources = AndroidDataSourceRepository(store, AndroidDataSourceReader(client))
+        val selected = UUID.randomUUID().toString()
+        val other = UUID.randomUUID().toString()
+        val code = kotlin.random.Random.nextInt(100000, 500000).toString()
+        val excluded = kotlin.random.Random.nextInt(500000, 1000000).toString()
+        val action = com.nola.data.local.db.entity.ScheduledActionEntity(
+            id = UUID.randomUUID().toString(), localUserId = "local", name = "Single report",
+            format = "data_source", url = selected, scheduleFrequency = "manual",
+            userPrompt = "List sources using data_source_query with {}. If there is exactly one, use that same tool " +
+                "with its source_id and return just the six-digit code from the row. Otherwise say UNAVAILABLE.",
+        )
+        try {
+            runBlocking {
+                preferences.setOnboardingCompleted()
+                preferences.setAgentModeEnabled(true)
+                configureRealLanModel(runtime, secure, store, preferences, requireNotNull(fixture))
+                for ((id, value) in listOf(selected to code, other to excluded)) {
+                    val file = context.getDatabasePath("$id.sqlite")
+                    SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+                        db.execSQL("CREATE TABLE sheet(code TEXT)")
+                        db.execSQL("INSERT INTO sheet VALUES(?)", arrayOf(value))
+                    }
+                    sources.validateAndUpsert(CustomDataSourceConfig(
+                        id = id, name = if (id == selected) "Selected report" else "Other report",
+                        location = file.absolutePath, kind = UnifiedDataSourceKind.Sqlite, allowCloudContext = true,
+                        accessPolicy = DataSourceAccessPolicy.DefaultEnabled,
+                    ))
+                    check(sources.automationChoices().any { it.id == id && !it.localOnly })
+                }
+            }
+            waitForWorkspaceReady()
+            lateinit var tasks: ScheduledActionsViewModel
+            composeRule.activityRule.scenario.onActivity { activity ->
+                tasks = androidx.lifecycle.ViewModelProvider(activity)[ScheduledActionsViewModel::class.java]
+                tasks.save(action)
+            }
+            composeRule.waitUntil(15_000) {
+                tasks.uiState.value.run { savingActionId == null && actions.any { it.id == action.id } }
+            }
+            val definition = checkNotNull(runtime.loadAutomationDefinition(action.id))
+            assertEquals(listOf("personal_data" to "data_source:$selected"), definition.spec.contextRefs)
+            composeRule.activityRule.scenario.onActivity { tasks.runNow(action.id) }
+            composeRule.waitUntil(120_000) {
+                tasks.uiState.value.latestResultsByAction[action.id]?.status?.let { it !in setOf("pending", "running") } == true
+            }
+            val receipt = checkNotNull(tasks.uiState.value.latestResultsByAction[action.id])
+            assertEquals("answered", receipt.status)
+            assertEquals(code, receipt.llmSummaryText?.trim())
+        } finally {
+            client.close()
+            runBlocking {
+                for (source in sources.sourceMetadata().filter { it.id == selected || it.id == other }) {
+                    sources.setEnabled(source.id, false)
+                }
+            }
+        }
+    }
+
+    @Test
     fun automationActivityReadsWithoutComposer() {
         try {
             checkAutomationHistory()
@@ -3215,19 +3280,11 @@ class RealModelE2EAndroidTest {
             composeRule.onNodeWithText(name).assertIsDisplayed()
             composeRule.onNodeWithText("Summarize the latest changes.").assertIsDisplayed()
             runBlocking {
-                val saved = sources.validateAndUpsert(local)
-                // The fixture owns this private database. A successful read alone must
-                // never authorize a local source. Grant it explicitly through Core.
-                check(sources.automationChoices().none { it.id == saved.id })
-                val canonical = com.nola.data.local.CanonicalDataSourceClient(runtime::execute)
-                val row = checkNotNull(canonical.get(saved.id))
-                val now = System.currentTimeMillis()
-                canonical.update(com.nola.data.local.CanonicalDataSourceDraft(
-                    id = row.id, name = row.name, kind = row.kind, configuration = row.configuration,
-                    accessPolicy = row.accessPolicy, authorization = row.authorization.copy(state = "authorized", observedAtMs = now),
-                    freshnessPolicy = row.freshnessPolicy, capabilities = row.capabilities,
-                    privacy = row.privacy, createdAtMs = row.createdAtMs, updatedAtMs = now,
-                ), row.revision)
+                // A readable app-owned SQLite file needs no system grant. It is
+                // eligible only after the user enables the source for new runs.
+                val optIn = sources.validateAndUpsert(local.copy(accessPolicy = DataSourceAccessPolicy.ConversationOptIn))
+                check(sources.automationChoices().none { it.id == optIn.id })
+                val saved = sources.validateAndUpsert(local.copy(canonicalRevision = optIn.canonicalRevision))
                 check(sources.automationChoices().any { it.id == saved.id && it.localOnly }) {
                     "Source not available after authorization: " + store.resolveDefaultDataSources()
                         .map { listOf(it.reason, it.policyReason, it.enabled, it.usable) }
@@ -3280,28 +3337,24 @@ class RealModelE2EAndroidTest {
             composeRule.onNodeWithText(local.name).assertIsDisplayed()
             composeRule.onNodeWithText(local.id).assertDoesNotExist()
 
-            val resolver = ScheduledActionSources(app, runtime, reader, sources,
-                com.nola.agent.context.ChatDataSourceUsageRecorder(sources))
+            val resolver = ScheduledActionSources(app, runtime, reader)
+            val tools = com.nola.core.AndroidConversationDataTools(
+                app, runtime, com.nola.data.health.AndroidHealthDataSource(app), sources,
+            )
             val session = "automation:nightly:conversation"
             runBlocking {
-                val denied = runCatching { resolver.load(action, definition.spec, session, "cloud", "configured:not-here") }
+                // Saving a registered source must not fetch its contents into the task prompt.
+                check(resolver.load(action, definition.spec, session, "local") == null)
+                val denied = runCatching { tools.schemas(session, "configured:not-here", automation = definition.spec) }
                 check(denied.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
-                val source = checkNotNull(resolver.load(action, definition.spec, session, "local", "local:phone"))
-                val prepared = AndroidContextCoordinator().prepare(AndroidContextRequest(
-                    route = AndroidContextRoute.Local,
-                    messages = listOf(buildJsonObject { put("role", "user"); put("content", definition.spec.prompt) }),
-                    components = listOf(source.component), tools = emptyList(),
-                    budget = AgentCoreContextPrepareBudget(contextWindowTokens = 8_192, reservedOutputTokens = 1_024),
-                ))
-                val refs = prepared.modelReferences()
-                resolver.validateForUse(source, session, prepared, refs, "local:phone")
-                check(refs.single().content.contains("v1.0") && refs.single().content.endsWith("[truncated]"))
-                assertEquals(1, runtime.listDataSourceUsage().count { it.sourceTitle == local.name &&
-                    it.consumer == "automation" && it.disclosedToCloud == false })
+                val offered = tools.schemas(session, "local:phone", automation = definition.spec)
+                assertEquals("data_source_query", offered.single().getValue("name").jsonPrimitive.content)
+                assertEquals(JsonArray(listOf(JsonPrimitive(local.id))), offered.single().getValue("source_ids"))
+                check(!offered.toString().contains("v1.0") && !offered.toString().contains(local.location))
+                check(runtime.listDataSourceUsage().none { it.sourceTitle == local.name && it.consumer == "automation" })
                 sources.setEnabled(local.id, false)
                 check(sources.automationChoices().none { it.id == local.id })
-                check(runCatching { resolver.load(action, definition.spec, session, "revoked", "local:phone") }.isFailure)
-                val revoked = runCatching { resolver.validateForUse(source, session, prepared, refs, "local:phone") }
+                val revoked = runCatching { tools.schemas(session, "local:phone", automation = definition.spec) }
                 check(revoked.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
             }
             chooseFormat("agent")

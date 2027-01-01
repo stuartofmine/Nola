@@ -148,6 +148,7 @@ nonisolated struct IOSCanonicalMemoryQuality: Codable, Equatable { let applicabl
 
 nonisolated struct IOSContextCompactionSource: Codable, Equatable {
     let conversation_id: String; let message_count: Int; let source_fingerprint, context_fingerprint: String
+    var has_archive_candidates: Bool? = nil
 }
 
 nonisolated extension AppleConfigurationCommitResult {
@@ -1137,9 +1138,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     @discardableResult
-    nonisolated func setDataSourceOverride(conversationID: String, sourceID: String, value: IOSCanonicalDataSourceOverride, updatedAtMs: Int64) throws -> Bool {
+    nonisolated func setDataSourceOverride(conversationID: String, sourceID: String, value: IOSCanonicalDataSourceOverride, updatedAtMs: Int64, model: String? = nil) throws -> Bool {
         try executeMutation(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "set_conversation_override", [
-            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs
+            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs,
+            "model": model, "locale": Locale.current.identifier
         ])))
     }
 
@@ -1370,13 +1372,14 @@ nonisolated enum IOSCanonicalDataSourceSelectionReason: String, Codable {
 
 nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable {
     let sourceID: String; let sourceRevision: Int64; let enabled, canSelect: Bool
+    let localOverride: IOSCanonicalDataSourceOverride?
     let policyReason: String?; let usable, shouldRefresh: Bool
     let reason: IOSCanonicalDataSourceSelectionReason
     let contentReference: IOSCanonicalDataSourceContentReference?
     let observedAtMs: Int64?; let schemaVersion: UInt32?
     enum CodingKeys: String, CodingKey {
         case enabled, usable, reason
-        case canSelect = "can_select", policyReason = "policy_reason", sourceID = "source_id"
+        case localOverride = "local_override", canSelect = "can_select", policyReason = "policy_reason", sourceID = "source_id"
         case sourceRevision = "source_revision", shouldRefresh = "should_refresh"
         case contentReference = "content_reference", observedAtMs = "observed_at_ms", schemaVersion = "schema_version"
     }

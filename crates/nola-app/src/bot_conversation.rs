@@ -567,7 +567,7 @@ pub(crate) fn catalog(
                 }
                 for source in store.list_module_records::<Value>("data_source").storage_err()? {
                     if source["deleted_at_ms"].is_null() {
-                        add(source.str_or(&["id"], ""), source.str_or(&["title","name"], ""), nola_modules::source_access::source_validation_ready(&source) && access.selection(&source)?.1);
+                        add(source.str_or(&["id"], ""), source.str_or(&["title","name"], ""), access.selection(&source)?.1);
                     }
                 }
             }

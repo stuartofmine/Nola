@@ -2087,17 +2087,25 @@ struct WebHostConfigurationView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 if usesRelay {
-                    // Error descriptions can include the invitation URL. Record only
-                    // the phase, elapsed time and error type, even in detailed logs.
+                    // Keep invitation URLs and dynamic error descriptions out of diagnostics.
+                    enum FailureKind: String { case runtime, pairing, network, decoding, other }
+                    let kind: FailureKind
+                    switch error {
+                    case is IOSApplicationRuntimeError: kind = .runtime
+                    case is WebHostPairingFailure: kind = .pairing
+                    case is URLError, NolaError.llm(.network): kind = .network
+                    case is DecodingError: kind = .decoding
+                    default: kind = .other
+                    }
                     Logger.shared.log(
                         .warn,
                         "ModelsView",
                         "Relay host verification failed",
                         metadata: [
                             "phase": step.rawValue,
-                            "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
-                            "errorType": String(describing: type(of: error)),
-                            "code": String((error as NSError).code)
+                            "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                            "kind": kind.rawValue,
+                            "errorCode": String((error as NSError).code)
                         ]
                     )
                 }

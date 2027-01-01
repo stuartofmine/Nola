@@ -163,7 +163,9 @@ impl ApprovalDelivery {
 enum InteractionResponder {
     Approval { tool_name: String, target_key: String, tx: ApprovalDelivery },
     UserQuestion { tx: mpsc::Sender<Option<String>> },
-    DeviceTool { tx: mpsc::Sender<Value> },
+    // A live paired challenge belongs to the responder. It must never be
+    // serialized into runtime snapshots, transcripts or the durable journal.
+    DeviceTool { tx: mpsc::Sender<Value>, challenge: Option<Box<Value>> },
 }
 
 struct PendingInteractionRecord {
@@ -321,7 +323,7 @@ impl InteractionHub {
         match responder {
             InteractionResponder::Approval { tx, .. } => { tx.send(ApprovalResolution::Deny); }
             InteractionResponder::UserQuestion { tx } => { let _ = tx.send(None); }
-            InteractionResponder::DeviceTool { tx } => {
+            InteractionResponder::DeviceTool { tx, .. } => {
                 let _ = tx.send(json!({ "ok": false, "error": reason }));
             }
         }
@@ -434,12 +436,34 @@ impl InteractionHub {
         tool_name: String, capability: String, arguments: Value,
         client_id: Option<String>, expires_at_ms: Option<i64>,
     ) -> mpsc::Receiver<Value> {
+        self.register_device_request(request_id, conversation_id, run_id, tool_name, capability, arguments,
+            client_id, expires_at_ms, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_device_request(
+        &self, request_id: String, conversation_id: String, run_id: Option<String>,
+        tool_name: String, capability: String, arguments: Value, client_id: Option<String>,
+        expires_at_ms: Option<i64>, challenge: Option<Box<Value>>,
+    ) -> mpsc::Receiver<Value> {
         self.register_channel(conversation_id.clone(), |now, tx| {
             let view = PendingInteractionView::DeviceTool {
                 request_id, conversation_id, run_id, tool_name, capability, arguments, client_id,
                 created_at_ms: now, expires_at_ms: Self::default_expiry(now, expires_at_ms),
             };
-            (view, InteractionResponder::DeviceTool { tx })
+            (view, InteractionResponder::DeviceTool { tx, challenge })
+        })
+    }
+
+    /// Re-deliver the original live challenge only to its admitted run and
+    /// client. Nothing remains to replay after answer, cancellation or expiry.
+    pub fn pending_device_requests(&self, conversation: &str, run: &str, host: &str, client: &str) -> Vec<Value> {
+        self.with_pruned(|st, _| {
+            st.queues.get(conversation).into_iter().flatten().filter_map(|r| {
+                let InteractionResponder::DeviceTool { challenge: Some(frame), .. } = &r.responder else { return None; };
+                (r.view.run_id() == Some(run) && frame["host_id"] == host && frame["client_id"] == client)
+                    .then(|| frame.as_ref().clone())
+            }).collect()
         })
     }
 
@@ -549,6 +573,20 @@ impl InteractionHub {
             let is_match = |r: &PendingInteractionRecord| {
                 r.view.request_id() == request_id
                     && matches!(r.responder, InteractionResponder::DeviceTool { .. })
+                    && match &r.view {
+                        PendingInteractionView::DeviceTool { capability, client_id: Some(client), tool_name, .. }
+                            if capability == "data_sources" => {
+                                let InteractionResponder::DeviceTool { challenge: Some(frame), .. } = &r.responder else {
+                                    return false;
+                                };
+                                payload["client_id"] == *client && payload["tool_name"] == *tool_name
+                                    && payload["ok"].is_boolean()
+                                    && payload["host_id"] == frame["host_id"] && payload["nonce"] == frame["nonce"]
+                                    && payload["session_id"].as_str().is_some_and(|id| nola_types::same_session_id(id, r.view.conversation_id()))
+                                    && payload.get("run_id").is_none_or(|id| id == &frame["run_id"])
+                            }
+                        _ => true,
+                    }
             };
             let cid = match conversation_id {
                 Some(cid) => cid.to_string(),
@@ -564,7 +602,7 @@ impl InteractionHub {
         });
         matches!(
             responder,
-            Some(InteractionResponder::DeviceTool { tx }) if tx.send(payload).is_ok()
+            Some(InteractionResponder::DeviceTool { tx, .. }) if tx.send(payload).is_ok()
         )
     }
 

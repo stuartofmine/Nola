@@ -229,7 +229,7 @@ public final class IOSAgentPermissionBroker {
             return await decision(request, granted: granted)
         case .clipboard:
             return allowOnce(request)
-        case .filesRead, .filesWrite, .network, .process, .computer, .skillContext, .none:
+        case .filesRead, .filesWrite, .network, .process, .computer, .skillContext, .dataSources, .none:
             return .unavailable(requestId: request.requestId, reason: "This capability has no iOS system-permission broker.")
         }
     }

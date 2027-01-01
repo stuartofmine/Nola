@@ -2,6 +2,7 @@ package com.nola.ui.screen.chat
 
 import com.nola.data.repository.AgentTraceRepository
 import com.nola.data.remote.api.RemoteRunKey
+import com.nola.data.remote.api.RemoteSubmissionIdentity
 import com.nola.data.remote.api.RemoteSubmissionIntent
 import com.nola.data.remote.api.RemoteSubmissionReceipt
 import com.nola.data.local.AndroidJournalTurn
@@ -17,6 +18,11 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+
+/** Exists only for a submission made by this process. A receipt alone cannot restore a grant. */
+internal class LiveSourceOffer(val identity: RemoteSubmissionIdentity, val tools: Map<String, Set<String>>) {
+    val answered = mutableSetOf<String>()
+}
 
 /** Run effects and projection belong to this owner, never to the selected tab. */
 internal class ChatRunSession(
@@ -41,6 +47,7 @@ internal class ChatRunSession(
     val queuedHere = linkedSetOf<String>()
     val queueMutations = kotlinx.coroutines.sync.Mutex()
     fun markTerminalCommitted() {
+        sourceOffer = null
         hasCommittedTerminalSeal = true
         state.update { it.copy(executionTeardownPending = runtime.hasOutstandingGeneration()) }
     }
@@ -67,6 +74,8 @@ internal class ChatRunSession(
     var initialKey: RemoteRunKey? = null
     var visibleHeads: List<JsonObject> = emptyList()
     var submission: RemoteSubmissionIntent? = null
+    // Only a live, admitted submission can answer source reads advertised by this phone.
+    var sourceOffer: LiveSourceOffer? = null
     var admitted = false
     var v2TurnCompleted = false
     var permissionSourceUnconfirmed = false
@@ -97,6 +106,7 @@ internal class ChatRunSession(
         return snapshot.processingState == ProcessingState.AwaitingRecovery && snapshot.executionHostBinding == null
     }
     fun dispose() {
+        sourceOffer = null
         retired = true
         steerRequest?.cancel()
         directHistoryJob?.cancel()

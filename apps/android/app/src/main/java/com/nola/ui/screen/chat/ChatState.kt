@@ -100,6 +100,8 @@ internal fun parseV2WorkspaceReview(raw: JsonObject): V2WorkspaceReviewState {
     )
 }
 
+enum class RestrictedSourceAction { Revoke, RestoreDefault }
+
 @Immutable
 data class ChatUiState(
     val expertContextOwner: com.nola.domain.model.AgentRoomContextOwner? = null,
@@ -174,6 +176,7 @@ data class ChatUiState(
     val customDataSources: List<CustomDataSourceConfig> = emptyList(),
     val selectedDataSourceIds: List<String> = emptyList(),
     val selectableSourceIds: Set<String> = emptySet(),
+    val restrictedSourceActions: Map<String, RestrictedSourceAction> = emptyMap(),
     val autoCompactTriggerPercent: Int = com.nola.data.local.CorePresentationPolicy.autoCompactDefault,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
@@ -430,3 +433,7 @@ internal fun ChatUiState.withRemoteOwnerAbsent(preserveSubmissionOutcome: Boolea
     error = if (preserveSubmissionOutcome) error else null,
     permissionConfigurationOwner = com.nola.data.local.PermissionConfigurationOwner.Inactive,
 )
+
+internal val ChatUiState.pairedSourcesEnabled: Boolean
+    get() = pairedHostIdentity.isNotBlank() && hybridDeviceToolsEnabled &&
+        com.nola.core.AndroidConversationDataTools.CAPABILITY in hybridDeviceCapabilities

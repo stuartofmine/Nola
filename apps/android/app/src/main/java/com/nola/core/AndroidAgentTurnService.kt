@@ -57,7 +57,7 @@ class AndroidAgentTurnService @Inject constructor(
     private val modelParametersStore: ModelParametersStore, private val preferences: PreferenceDataStore,
     private val openAiProvider: OpenAiProvider, private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore, private val memoryProfileDataStore: MemoryProfileDataStore,
-    private val dataTools: AndroidConversationDataTools,
+    internal val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
     @ApplicationContext context: Context,
 ) {

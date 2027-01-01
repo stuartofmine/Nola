@@ -343,10 +343,13 @@ internal fun ConversationListScreen(
                     }
                 }
             } else LazyColumn(
-                state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                state = listState, contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list"),
             ) {
+                // Keep the top stable when local rows arrive above a Host section.
+                // Once the reader scrolls past the gutter, the visible row owns the anchor.
+                item(key = "directory.top", contentType = "gutter") { Spacer(Modifier.height(6.dp)) }
                 if (partitioned.pinned.isNotEmpty()) {
                     item(key = "section.pinned", contentType = "section_header") {
                         NolaSectionTitle(

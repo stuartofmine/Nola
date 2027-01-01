@@ -59,15 +59,14 @@ fn log_mobile_probe(node: usize, phase: &'static str, result: &str, start: Insta
 }
 
 pub(super) fn is_worker_http_path(path: &str) -> bool {
-    path.starts_with("/api/workers/") || path.starts_with("/api/mobile/workers/")
+    super::api_route(path).is_some_and(|p| p.starts_with("workers/"))
 }
 
 pub(super) fn is_approve_http_path(path: &str) -> bool {
     let raw = path.split('?').next().unwrap_or(path);
-    let normalized = raw.strip_prefix("/api/mobile/").map(|rest| format!("/api/{rest}"));
-    let p = normalized.as_deref().unwrap_or(raw);
-    p == "/api/chat/agent/v2/device-tool"
-        || (p.starts_with("/api/chat/conversations/")
+    let Some(p) = super::api_route(raw) else { return false };
+    p == "chat/agent/v2/device-tool"
+        || (p.starts_with("chat/conversations/")
             && (p.ends_with("/permission")
                 || p.ends_with("/user-input")
                 || p.ends_with("/device-tool")
@@ -126,6 +125,7 @@ struct RelayConnHealth {
     last_pong_ms: Option<i64>,
 }
 
+#[derive(Clone)]
 struct OutboundNatsMsg {
     subject: String,
     payload: Vec<u8>,
@@ -165,7 +165,19 @@ impl SeqDedupWindow {
     }
 }
 
+// A single authenticated, read-only hello may arrive over several relays.
+// Keep only its sealed, data-free ACK for the duration of the race. Duplicate
+// deliveries never dispatch an operation or change the return path.
+struct PathAck {
+    request: u64,
+    nonce: String,
+    created: Instant,
+    sent: u32,
+    reply: OutboundNatsMsg,
+}
+
 struct PeerSessionState {
+    path_ack: Option<PathAck>,
     session_key: [u8; 32],
     last_relay_idx: usize,
     dedup: SeqDedupWindow,
@@ -536,13 +548,35 @@ impl DesktopRelayBridge {
         }
     }
 
+    fn desktop_reply(
+        gen: &BridgeGeneration,
+        session_key: [u8; 32],
+        subject: &str,
+        seq: u64,
+        payload: &Value,
+    ) -> Result<OutboundNatsMsg, String> {
+        let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+        let frame = seal_relay_frame(
+            &session_key,
+            &gen.identity.room_id,
+            "desktop",
+            DESKTOP_DEVICE_ID,
+            None,
+            subject,
+            seq,
+            &bytes,
+        )?;
+        let wire = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
+        Ok(OutboundNatsMsg { subject: subject.to_owned(), payload: wire })
+    }
+
     fn resolve_and_open_frame(
         &self,
         relay_idx: usize,
         gen: &BridgeGeneration,
         subject: &str,
         frame: &RelayEncryptedFrame,
-    ) -> Result<(String, RelaySender, [u8; 32], Value), String> {
+    ) -> Result<Option<(String, RelaySender, [u8; 32], Value)>, String> {
         if frame.room_id != gen.identity.room_id {
             return Err("room_id mismatch".into());
         }
@@ -636,16 +670,47 @@ impl DesktopRelayBridge {
         let peer = peers.entry(sender_id.clone()).or_insert_with(|| PeerSessionState {
             session_key,
             last_relay_idx: relay_idx,
+            path_ack: None,
             dedup: SeqDedupWindow::new(),
             tx_seq: initial_monotonic_seq(),
             recent_events: VecDeque::with_capacity(RECENT_LOG_RING_SIZE),
         });
-        if !peer.dedup.accept(frame.seq) {
+        let accepted = peer.dedup.accept(frame.seq);
+        if matches!(sender, RelaySender::Mobile)
+            && subject == format!("nola.r.{room}.cmd")
+            && payload["kind"] == "mobile.hello" && payload["path_probe"] == true
+        {
+            let start = Instant::now();
+            if accepted {
+                let state = format!("nola.r.{room}.state");
+                let ack = json!({ "kind": "state.path", "request_seq": frame.seq });
+                let reply = Self::desktop_reply(gen, session_key, &state, peer.tx_seq, &ack)?;
+                peer.tx_seq = peer.tx_seq.saturating_add(1);
+                peer.path_ack = Some(PathAck {
+                    request: frame.seq, nonce: frame.nonce.clone(), created: start, sent: 0, reply,
+                });
+            }
+            let mask = 1u32.checked_shl(relay_idx as u32).unwrap_or(0);
+            if let Some(ack) = peer.path_ack.as_mut().filter(|ack| {
+                ack.request == frame.seq && ack.nonce == frame.nonce && ack.sent & mask == 0
+                    && mask != 0 && ack.created.elapsed() < Duration::from_secs(3)
+            }) {
+                ack.sent |= mask;
+                let reply = ack.reply.clone();
+                drop(peers);
+                if let Some(tx) = gen.senders.get(relay_idx) {
+                    let result = if tx.send(reply).is_ok() { "queued" } else { "failed" };
+                    log_mobile_probe(relay_idx, "probe", result, start);
+                }
+            }
+            return Ok(None);
+        }
+        if !accepted {
             return Err("duplicate_seq".into());
         }
         peer.last_relay_idx = relay_idx;
 
-        Ok((sender_id, sender, session_key, payload))
+        Ok(Some((sender_id, sender, session_key, payload)))
     }
 
     fn send_encrypted_to_peer(
@@ -671,23 +736,9 @@ impl DesktopRelayBridge {
             }
             (peer.session_key, seq, peer.last_relay_idx)
         };
-        let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-        let frame = seal_relay_frame(
-            &session_key,
-            &gen.identity.room_id,
-            "desktop",
-            DESKTOP_DEVICE_ID,
-            None,
-            subject,
-            seq,
-            &bytes,
-        )?;
-        let wire = serde_json::to_vec(&frame).map_err(|e| e.to_string())?;
+        let reply = Self::desktop_reply(gen, session_key, subject, seq, payload)?;
         if let Some(tx) = gen.senders.get(relay_idx) {
-            return tx.send(OutboundNatsMsg {
-                subject: subject.to_string(),
-                payload: wire,
-            }).map_err(|_| "relay sender stopped".to_owned());
+            return tx.send(reply).map_err(|_| "relay sender stopped".to_owned());
         }
         Err("no active relay sender for peer".into())
     }
@@ -708,8 +759,8 @@ impl DesktopRelayBridge {
         // store, pushing the earlier request outside the receive window.
         let (sender_id, sender, session_key, payload) =
             match self.resolve_and_open_frame(relay_idx, gen, subject, &frame) {
-                Ok(v) => v,
-                Err(_) => return,
+                Ok(Some(v)) => v,
+                Ok(None) | Err(_) => return,
             };
 
         // Keep long-lived streams and worker jobs off the socket reader, with a bounded slot cap.
@@ -884,7 +935,7 @@ impl DesktopRelayBridge {
         }
 
         // Defense-in-depth: mobile relay peers cannot mutate host relay configuration/pairings.
-        if (path.starts_with("/api/relay/") || path.starts_with("/api/mobile/relay/")) && method != "GET" {
+        if super::api_route(path).is_some_and(|p| p.starts_with("relay/")) && method != "GET" {
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
@@ -955,12 +1006,8 @@ impl DesktopRelayBridge {
 
         let start = Instant::now();
         let upstream = builder.send();
-        let probe = match (method.as_str(), path) {
-            ("GET", "/api/me" | "/api/mobile/me") => Some("access"),
-            ("GET", "/api/agent/settings?view=models" | "/api/mobile/agent/settings?view=models") => Some("models"),
-            _ => None,
-        };
-        if let Some(phase) = probe {
+        // Avoid a log line for every publication of a live answer.
+        if let Some(phase) = super::local_proxy::short_mobile_read(payload).filter(|&p| p != "journal") {
             let result = upstream.as_ref().map(|r| r.status().as_u16().to_string())
                 .unwrap_or_else(|_| "failed".to_owned());
             log_mobile_probe(relay_idx, phase, &result, start);

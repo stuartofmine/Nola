@@ -40,8 +40,9 @@ extension ConversationRemoteTurnStore {
         return owner
     }
 
-    func submissionCommand<Result: Decodable>(_ type: String, _ fields: [String: AgentCoreJSONValue]) throws -> Result {
+    nonisolated func submissionCommand<Result: Decodable>(_ type: String, _ fields: [String: AgentCoreJSONValue]) throws -> Result {
         var fields = fields; fields["type"] = .string(type)
+        fields["locale"] = .string(ComposerCommand.locale)
         return try JSONDecoder().decode(Result.self, from: JSONEncoder().encode(executeRemoteJournalCommand(.object(fields))))
     }
     func remoteSubmissionIntent(conversationID: String) throws -> IOSRemoteSubmissionIntent? {

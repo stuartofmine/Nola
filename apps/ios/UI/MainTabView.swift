@@ -30,6 +30,10 @@ struct MainTabView: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var chatReadingPositions: ChatReadingPositions? = nil
+}
+
 struct IOSMainTabs: View {
     @Binding var selectedTabRawValue: String
     @Binding var workspacePage: IOSWorkspacePage
@@ -45,6 +49,8 @@ struct IOSMainTabs: View {
     @State private var informationRequests: [IOSInformationNavigationRequest] = []
     @State private var historySelection: IOSReadOnlyConversationHistory.Selection?
     @State private var requestedConversationID: UUID?
+    // All chat and host pickers in this window share the reader's position.
+    @State private var readingPositions = ChatReadingPositions()
 
     var body: some View {
         Group {
@@ -131,6 +137,7 @@ struct IOSMainTabs: View {
                     chatModelSetup = nil
                 }).environmentObject(container).toggleStyle(NolaSwitchToggleStyle())
         }
+        .environment(\.chatReadingPositions, readingPositions)
     }
 
     private var tabs: some View {
@@ -311,7 +318,6 @@ struct ChatNavigationView: View {
     @State private var path: [Destination] = []
     @State private var splitSelection: Destination = .compose
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var readingPositions = ChatReadingPositions()
     @State private var openingRequest: IOSOpeningHistory.Request?
     @State private var search = ""
     @State private var expertContinuation: IOSExpertHistoryContinuation?
@@ -381,10 +387,10 @@ struct ChatNavigationView: View {
     private func destinationView(_ destination: Destination, onBack: (() -> Void)?) -> some View {
         switch destination {
         case .handoff(let target):
-            ChatView(handoffTarget: target, autoAcquire: true, readingPositions: readingPositions, onBack: onBack)
+            ChatView(handoffTarget: target, autoAcquire: true, onBack: onBack)
                 .id(destination)
         case .compose, .conversation:
-            ChatView(readingPositions: readingPositions, openingRequest: openingRequest,
+            ChatView(openingRequest: openingRequest,
                      expertHistoryContinuation: expertContinuation, onBack: onBack)
                 .id(destination)
         }

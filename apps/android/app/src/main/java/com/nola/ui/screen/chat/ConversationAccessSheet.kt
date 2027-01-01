@@ -24,7 +24,10 @@ import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal data class ConversationAccessSource(val id: String, val name: String, val selected: Boolean, val available: Boolean, val reason: String?)
+internal data class ConversationAccessSource(
+    val id: String, val name: String, val selected: Boolean, val available: Boolean, val reason: String?,
+    val restrictedAction: RestrictedSourceAction? = null,
+)
 
 private data class ConversationAccessCacheEntry(
     val blocked: Set<String>,
@@ -60,30 +63,31 @@ internal fun ConversationAccessSheet(
     load: suspend () -> Set<String>,
     change: suspend (String, Boolean) -> Set<String>,
     loadSources: suspend () -> List<ConversationAccessSource>,
-    changeSource: suspend (String, Boolean) -> List<ConversationAccessSource>,
+    changeSource: suspend (String, Boolean?) -> List<ConversationAccessSource>,
     openDataSources: () -> Unit,
     openSettings: () -> Unit,
     openHost: () -> Unit,
     dismiss: () -> Unit,
     cacheKey: String = "",
+    shareSources: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    val cached = remember(cacheKey, remote) { if (remote) null else ConversationAccessCache.get(cacheKey) }
-    var blocked by remember(cacheKey, remote) { mutableStateOf<Set<String>?>(cached?.blocked) }
-    var failed by remember(cacheKey, remote) { mutableStateOf(false) }
-    var sources by remember(cacheKey, remote) { mutableStateOf(cached?.sources.orEmpty()) }
-    var saving by remember(cacheKey, remote) { mutableStateOf(false) }
-    var failedWrite by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
+    val cached = remember(cacheKey, remote, shareSources) { if (remote) null else ConversationAccessCache.get(cacheKey) }
+    var blocked by remember(cacheKey, remote, shareSources) { mutableStateOf<Set<String>?>(cached?.blocked) }
+    var failed by remember(cacheKey, remote, shareSources) { mutableStateOf(false) }
+    var sources by remember(cacheKey, remote, shareSources) { mutableStateOf(cached?.sources.orEmpty()) }
+    var saving by remember(cacheKey, remote, shareSources) { mutableStateOf(false) }
+    var failedWrite by remember(cacheKey, remote, shareSources) { mutableStateOf<(suspend () -> Unit)?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(cacheKey, remote, attempt) {
-        if (!remote) {
+    LaunchedEffect(cacheKey, remote, shareSources, attempt) {
+        if (!remote || shareSources) {
             failed = false
             try {
-                val groups = load()
+                val groups = if (remote) emptySet() else load()
                 val resolvedSources = loadSources()
                 blocked = groups
                 sources = resolvedSources
-                ConversationAccessCache.put(cacheKey, groups, resolvedSources)
+                if (!remote) ConversationAccessCache.put(cacheKey, groups, resolvedSources)
             }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { failed = true }
@@ -109,7 +113,14 @@ internal fun ConversationAccessSheet(
                     border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.chat_access_host), style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(if (shareSources) R.string.chat_hybrid_device_tools_hint else R.string.chat_access_host),
+                            style = MaterialTheme.typography.bodyMedium)
+                        if (!shareSources) {
+                            TextButton(onClick = openSettings, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text(stringResource(R.string.chat_hybrid_device_tools), Modifier.weight(1f))
+                                com.nola.ui.components.NolaPageChevron()
+                            }
+                        }
                         TextButton(
                             onClick = openHost,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("chat.access.manageHost"),
@@ -120,8 +131,9 @@ internal fun ConversationAccessSheet(
                         }
                     }
                 }
-            } else {
-                if (!agentMode || !supportsTools) {
+            }
+            if (!remote || shareSources) {
+                if (!agentMode || (!remote && !supportsTools)) {
                     Surface(
                         shape = RoundedCornerShape(NolaRadius.card),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -143,7 +155,7 @@ internal fun ConversationAccessSheet(
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     ) { Text(stringResource(R.string.settings_agent_mode), style = MaterialTheme.typography.labelMedium) }
                                 }
-                                if (!supportsTools) {
+                                if (!remote && !supportsTools) {
                                     FilledTonalButton(
                                         onClick = openModels,
                                         shape = RoundedCornerShape(NolaRadius.pill),
@@ -196,7 +208,7 @@ internal fun ConversationAccessSheet(
                         CircularProgressIndicator(Modifier.size(24.dp))
                     }
                 }
-                if (current != null) {
+                if (current != null && !remote) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             stringResource(R.string.chat_access_tools),
@@ -231,6 +243,8 @@ internal fun ConversationAccessSheet(
                             }
                         }
                     }
+                }
+                if (current != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             Modifier
@@ -259,9 +273,17 @@ internal fun ConversationAccessSheet(
                                             "conversation_access_denied" -> stringResource(R.string.chat_access_source_restricted)
                                             "cloud_disclosure_denied" -> rememberPermissionStrings()("dataSources.localOnly")
                                             "device_unavailable" -> stringResource(R.string.data_health_unavailable)
+                                            "source_unavailable" -> stringResource(R.string.data_sources_status_unavailable)
                                             "authorization_unavailable" -> stringResource(R.string.data_sources_status_access_needed)
                                             "blocked" -> stringResource(R.string.data_sources_policy_blocked_detail)
                                             else -> null
+                                        }
+                                        fun updateSource(value: Boolean?) {
+                                            persist {
+                                                val updatedSources = changeSource(source.id, value)
+                                                sources = updatedSources
+                                                if (!remote) blocked?.let { ConversationAccessCache.put(cacheKey, it, updatedSources) }
+                                            }
                                         }
                                         AccessSwitchRow(
                                             "chat.access.source.${source.id}",
@@ -269,12 +291,9 @@ internal fun ConversationAccessSheet(
                                             source.selected,
                                             !saving && source.available,
                                             detail,
-                                        ) { value ->
-                                            persist {
-                                                val updatedSources = changeSource(source.id, value)
-                                                sources = updatedSources
-                                                blocked?.let { ConversationAccessCache.put(cacheKey, it, updatedSources) }
-                                            }
+                                        ) { updateSource(it) }
+                                        source.restrictedAction?.let { action ->
+                                            RestrictedSourceButton(source.id, action, enabled = !saving, change = ::updateSource)
                                         }
                                         if (idx < sources.lastIndex) {
                                             HorizontalDivider(
@@ -292,6 +311,22 @@ internal fun ConversationAccessSheet(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+internal fun RestrictedSourceButton(
+    id: String, action: RestrictedSourceAction, enabled: Boolean = true, change: (Boolean?) -> Unit,
+) {
+    val revoke = action == RestrictedSourceAction.Revoke
+    TextButton(
+        onClick = { change(if (revoke) false else null) },
+        enabled = enabled,
+        modifier = Modifier.padding(horizontal = 8.dp)
+            .testTag(if (revoke) "chat.data-source.revoke.$id" else "chat.data-source.restore.$id"),
+    ) {
+        Text(if (revoke) rememberPermissionStrings()("dataSources.revokeAccess")
+            else stringResource(R.string.chat_data_source_restore_default))
     }
 }
 

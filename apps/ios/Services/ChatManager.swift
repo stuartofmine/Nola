@@ -328,7 +328,10 @@ public final class ChatManager: ObservableObject {
     let logger = Logger.shared
     /// The turn Core prepared for an edited question, and the turns a paired computer has to replace.
     var editedTurn: (identity: IOSCanonicalAgentTurnIdentity, replacement: AppleResendReplacement?)?
-    var activeGenerationId: UInt64 = 0
+    var activeGenerationId: UInt64 = 0 {
+        didSet { liveSourceTurn = nil }
+    }
+    var liveSourceTurn: LiveSourceTurn?
     var committedAssistantOwner: IOSCommittedAssistantOwner?
     lazy var committedJournalReader = IOSAssistantJournalReader(store: container.applicationRuntime)
     var committedJournalReadTask: Task<Void, Never>?
@@ -873,7 +876,8 @@ public final class ChatManager: ObservableObject {
                 }
             }
             if activeGenerationId == cancelledGeneration {
-                refreshCommittedAssistant()
+                await refreshCommittedAssistant()
+                guard activeGenerationId == cancelledGeneration else { return }
                 let startedObservation = await restoreRemoteJournalIfNeeded()
                 if activeGenerationId == cancelledGeneration, !startedObservation, processingState.blocksInput {
                     if let remoteCancelError {

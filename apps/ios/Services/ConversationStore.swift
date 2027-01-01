@@ -3,7 +3,7 @@ import Foundation
 
 nonisolated public enum ChatRole: String, Codable, Sendable { case user, assistant, system }
 
-nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable {
+nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let createdAt: Date
     public let summary, rawExcerpt: String
@@ -30,7 +30,7 @@ nonisolated public struct ConversationAgentRoomOwner: Equatable, Sendable {
     }
 }
 
-nonisolated public struct Conversation: Identifiable, Codable {
+nonisolated public struct Conversation: Identifiable, Codable, Sendable {
     public let id: UUID
     public var title, language, modelSelectionID, modelUnavailableReason: String?
     public var createdAt, lastActiveAt: Date
@@ -428,11 +428,11 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try queue.sync { try applicationRuntime.renameConversation(id: conversationId.uuidString, title: title, updatedAtMs: Date().millisecondsSince1970) }
     }
 
-    func setSourceSelection(owner: UUID, source: String, allowed: Bool) throws {
+    func setSourceSelection(owner: UUID, source: String, allowed: Bool, model: String? = nil) throws {
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversationHeader(id: owner.uuidString) else { throw IOSApplicationRuntimeError.invalidResponse }
             if UUID(uuidString: source) != nil {
-                try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source, value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970)
+                try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source, value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970, model: model)
             } else {
                 _ = try IOSConversationAccess.systemSources(stored.id, runtime: applicationRuntime, change: (source, allowed))
             }

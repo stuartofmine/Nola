@@ -274,6 +274,7 @@
             "history"
         ],
         "data_source": [
+            "device_tools",
             "get",
             "get_conversation_override",
             "list",

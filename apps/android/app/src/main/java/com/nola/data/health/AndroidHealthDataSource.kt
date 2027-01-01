@@ -72,7 +72,6 @@ class AndroidHealthDataSource @Inject constructor(
             "blood_oxygen" to OxygenSaturationRecord::class, "hrv" to HeartRateVariabilityRmssdRecord::class,
             "systolic_pressure" to BloodPressureRecord::class, "diastolic_pressure" to BloodPressureRecord::class,
         )
-        internal val metrics = records.keys
         val readPermissions = records.values.mapTo(mutableSetOf()) { HealthPermission.getReadPermission(it) }
 
         fun permissionContract() =
@@ -112,7 +111,7 @@ class AndroidHealthDataSource @Inject constructor(
     internal suspend fun query(metrics: Set<String>, start: LocalDate, end: LocalDate): JsonObject {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
-        require(metrics.isNotEmpty() && records.keys.containsAll(metrics))
+        // Mixed relative and absolute dates are resolved in the device time zone.
         require(ChronoUnit.DAYS.between(start, end) in 0L..30L && end <= today)
         val granted = safeGrantedPermissions()
         val rows = (0L..ChronoUnit.DAYS.between(start, end)).associate { offset ->

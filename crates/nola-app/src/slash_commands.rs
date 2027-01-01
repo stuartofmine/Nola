@@ -671,12 +671,12 @@ pub(crate) fn execute_in(
         }
 
         "/sources" => {
-            let sources = crate::web_api::conversation_data_source_catalog(suite, &limits()?).map_err(storage)?;
+            let sources = crate::web_api::conversation_data_source_catalog(store, conv_id).map_err(storage)?;
             let rows = sources.iter().map(|v| {
-                let state = match v["accessPolicy"].as_str() {
-                    Some("defaultEnabled") => toggle(true),
-                    Some("blocked") => toggle(false),
-                    _ => loc.pick(copy::MANUAL),
+                let state = if conv_id.is_some() || v["blocked"] == true || v["enabled"] == true {
+                    toggle(v["enabled"] == true && v["validation_ready"] == true)
+                } else {
+                    loc.pick(copy::MANUAL)
                 };
                 list.row(v.str_or(&["id"], ""), v.str_or(&["name", "id"], ""), state)
             });

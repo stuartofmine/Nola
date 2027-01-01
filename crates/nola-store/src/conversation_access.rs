@@ -2,7 +2,7 @@
 //! Stored conversation ownership and inherited restrictions.
 
 use crate::{Store, StoreError};
-use nola_types::conversation_access::BotCapabilities;
+use nola_types::conversation_access::{BotCapabilities, DeviceRead};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -113,12 +113,83 @@ pub fn owner_chain(
     }
 }
 
+/// Sources explicitly selected by an automation. A general task never gets
+/// unrelated sources merely because they are on by default in ordinary chats.
+#[derive(Default)]
+pub struct ScheduledSources {
+    pub ids: BTreeSet<String>,
+    pub registered: bool,
+    /// The user started this task directly on one source. A list of ambient
+    /// capabilities (e.g. the Mac's enabled system sources) is not an opt-in.
+    pub explicit_source: bool,
+}
+
+impl ScheduledSources {
+    pub fn read(definition: &Value) -> Self {
+        let spec = definition.pointer("/executionSpec/spec")
+            .or_else(|| definition.pointer("/execution_spec/spec")).unwrap_or(&Value::Null);
+        let refs = spec["context_refs"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let format = ["format", "actionKind", "action_kind"].into_iter()
+            .find_map(|key| definition[key].as_str().map(str::trim).filter(|v| !v.is_empty()));
+        let scope = spec.pointer("/execution_scope/kind").and_then(Value::as_str);
+        if ["schedule_format", "scheduleFormat"].iter().any(|key| definition[*key] == "ios.scheduled_url_report") {
+            let Some(id) = definition["id"].as_str().filter(|id| nola_types::is_session_uuid(id)) else {
+                return Self::default();
+            };
+            if scope != Some("device_local") || refs.len() != 1 || refs[0]["kind"] != "web_source" || refs[0]["id"] != id {
+                return Self::default();
+            }
+            return Self { ids: BTreeSet::from([id.to_owned()]), registered: false, explicit_source: true };
+        }
+        if format.is_some_and(|f| f.eq_ignore_ascii_case("data_source")) {
+            let id = ["url", "sourceId", "source_id"].into_iter()
+                .find_map(|key| definition[key].as_str().map(str::trim).filter(|v| !v.is_empty()));
+            let Some(id) = id else { return Self::default() };
+            if !refs.is_empty() && !(refs.len() == 1 && refs[0]["kind"] == "personal_data"
+                && refs[0]["id"].as_str().and_then(|s| s.strip_prefix("data_source:")) == Some(id)) {
+                return Self::default();
+            }
+            return Self { ids: BTreeSet::from([id.to_owned()]), registered: true, explicit_source: true };
+        }
+        let mut ids = BTreeSet::new();
+        for reference in refs {
+            let Some(id) = reference["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+            // The same UUID denotes different records on a Mac and on a phone.
+            // A one-off URL ("scheduled_source:…") is never a connector grant.
+            match (scope, reference["kind"].as_str()) {
+                (Some("local_workspace"), Some("personal_data"))
+                    if DeviceRead::ALL.iter().any(|reader| reader.mac_source() == Some(id)) => {
+                    ids.insert(id.to_owned());
+                }
+                (Some("local_workspace"), Some("web_source")) if nola_types::is_session_uuid(id) => {
+                    ids.insert(format!("web:{}", id.to_ascii_lowercase()));
+                }
+                (Some("device_local"), Some("web_source")) if nola_types::is_session_uuid(id) => {
+                    ids.insert(id.to_owned());
+                }
+                (Some("device_local"), Some("personal_data")) => {
+                    if let Some(source) = id.strip_prefix("data_source:").filter(|s| !s.trim().is_empty()) {
+                        ids.insert(source.to_owned());
+                    } else if DeviceRead::ALL.iter().any(|r| r.source(false) == Some(id) || r.source(true) == Some(id)) {
+                        ids.insert(id.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { ids, ..Self::default() }
+    }
+}
+
 /// Read the binding and conversation restrictions from the same WAL snapshot.
 #[derive(Default)]
 pub struct Scope {
     pub owners: Vec<String>,
     pub groups: BTreeSet<String>,
     pub bot: BotCapabilities,
+    /// Only a Bot or a dedicated registered-source task bound to the root
+    /// can supply an opt-in. Neither can override a denial or consent prompt.
+    pub root_selects_sources: bool,
 }
 
 pub fn scope(store: &Store, id: &str) -> Result<Scope, StoreError> {
@@ -126,23 +197,53 @@ pub fn scope(store: &Store, id: &str) -> Result<Scope, StoreError> {
 }
 
 impl crate::db::StoreTx<'_> {
+    /// Pin only the definition identity. Editing or deleting that definition
+    /// must not expand an admitted occurrence's access to data.
+    pub fn bind_scheduled_sources(&self, owner: &str, task: &str, revision: i64) -> Result<(), StoreError> {
+        if task.is_empty() || owner.is_empty() || revision <= 0 || crate::db::conversation_deleted_in(&|k| self.get_kv(k), owner)? {
+            return Err(StoreError::Other("Invalid automation source binding".into()));
+        }
+        let key = format!("scheduled_sources:{owner}");
+        let binding = json!({"task": task, "revision": revision});
+        match self.get_kv(&key)? {
+            Some(current) if current != binding => Err(StoreError::Other("Conflicting automation owner".into())),
+            Some(_) => Ok(()),
+            None => self.set_kv(&key, &binding),
+        }
+    }
+
     pub fn conversation_scope(&self, id: &str) -> Result<Scope, StoreError> {
         let owners = owner_chain(&|k| self.get_kv(k), id)?;
         let mut groups = BTreeSet::new();
         let mut bot = BotCapabilities::default();
+        let mut root_selects_sources = false;
         for owner in &owners {
             if let Some(value) = self.get_kv(&format!("conversation_access:{owner}"))? {
                 groups.extend(serde_json::from_value::<BTreeSet<String>>(value)?);
             }
             // Project only the limits, never deserialize avatars for every tool.
             if let Some(limits) = self.bot_capabilities(owner)? {
+                if owners.last() == Some(owner) {
+                    root_selects_sources = limits.data_sources.is_some();
+                }
                 bot.intersect(limits);
+            }
+            if let Some(binding) = self.get_kv(&format!("scheduled_sources:{owner}"))? {
+                let task = binding["task"].as_str().unwrap_or_default();
+                let selected = self.get_module_record::<Value>("automation", task)?
+                    .filter(|d| !task.is_empty() && Some(d["revision"].as_i64().unwrap_or(1)) == binding["revision"].as_i64())
+                    .map(|d| ScheduledSources::read(&d)).unwrap_or_default();
+                if owners.last() == Some(owner) && selected.explicit_source {
+                    root_selects_sources = true;
+                }
+                bot.intersect(BotCapabilities { data_sources: Some(selected.ids), ..Default::default() });
             }
         }
         Ok(Scope {
             owners,
             groups,
             bot,
+            root_selects_sources,
         })
     }
 }

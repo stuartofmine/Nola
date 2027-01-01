@@ -21,6 +21,7 @@ interface ContextRepository {
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
         access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
+        readOnly: Boolean = false,
     ): List<AgentCoreContextComponent>
 
     suspend fun searchMemory(
@@ -40,9 +41,11 @@ class ContextRepositoryImpl @Inject constructor(
         sessionMemory: String,
         compactedEntries: List<CompactedMemoryEntry>,
         access: com.nola.data.local.AndroidConversationAccess,
+        readOnly: Boolean,
     ): List<AgentCoreContextComponent> {
         val profile = memoryProfileDataStore.contextProfile(access.blockedContextKinds)
-        val resourcePrincipalId = memoryProfileDataStore.getOrCreateResourcePrincipalId()
+        val resourcePrincipalId = if (readOnly) requireNotNull(memoryProfileDataStore.resourcePrincipalId())
+            else memoryProfileDataStore.getOrCreateResourcePrincipalId()
         val enabledSkills = profile.uploadedSkills.filter {
             it.enabled && it.content.isNotBlank() &&
                 AndroidManagedResourceAccess.canReadContent(it, resourcePrincipalId)

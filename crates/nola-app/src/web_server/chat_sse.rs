@@ -27,9 +27,9 @@ use crate::web_api::session_meta_key;
 use super::auth::{canonical_error, encode_sse_frame, encode_sse_serializable, respond_api_json};
 use super::helpers::{
     apply_conversation_model_selection, collect_conversation_context_blocks,
-    dispatch_selected_experts_parallel, extract_hybrid_device_tool_specs,
+    dispatch_selected_experts_parallel,
 };
-use super::interactions::{ChannelReader, DeviceToolProxy};
+use super::interactions::ChannelReader;
 use super::paired::PairedTurnJournal;
 use super::WebServerState;
 
@@ -565,6 +565,28 @@ fn prepare_chat_turn(
         }
     }
 
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
+    if let Some(turn) = &paired_turn {
+        send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
+    }
+    let client_id_for_device_tools = paired_turn.as_ref().and_then(|turn| turn.receipt.pointer("/identity/client_id"))
+        .or_else(|| body.get("client_id")).or_else(|| body.get("clientId"))
+        .or_else(|| body.pointer("/device_bridge/client_id")).or_else(|| body.pointer("/deviceBridge/clientId"))
+        .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("nola-client").to_string();
+    let hybrid_device_tools = crate::device_bridge::Declaration::paired(
+        &store, &body, &host_id, &client_id_for_device_tools, &conversation_id,
+    );
+    let (device_tx, device_token) = (tx.clone(), crypto_tok.clone());
+    let can_recover = resumable && paired_turn.is_some();
+    let devices = Arc::new(crate::device_bridge::Channel {
+        owner: conversation_id.clone(), run: Some(runtime_run_id.clone()),
+        pending: runtime.interactions(), cancel: Arc::clone(&cancel), timeout: Duration::from_secs(120),
+        peer: Some((host_id.clone(), client_id_for_device_tools)),
+        send: Box::new(move |frame| device_tx.try_send(encode_sse_frame(&frame, device_token.as_deref())).is_ok()
+            || (can_recover && frame["capability"] == crate::device_sources::CAPABILITY)),
+    });
+    let cancel_for_reader = Arc::clone(&cancel);
+
     // Multi-agent `@expert` room execution when `selectedExperts` is non-empty on legacy composers.
     if !main_agent_dispatch && !selected_expert_ids.is_empty() {
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
@@ -573,11 +595,6 @@ fn prepare_chat_turn(
                 return Err((500, json!({"error": e.user_friendly_message()})));
             }
         };
-        let (tx_room, rx_room) = mpsc::sync_channel::<Vec<u8>>(256);
-        if let Some(turn) = &paired_turn {
-            send_sse(&tx_room, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
-        }
-        let cancel_for_reader = Arc::clone(&cancel);
         let requested_room_id = body.str_non_empty(&["roomId", "room_id"]).map(ToString::to_string);
         std::thread::spawn(move || {
             let turn_guard = cancel_guard;
@@ -593,9 +610,11 @@ fn prepare_chat_turn(
                 Some(room_attr),
             );
             let (prompt, media) = turn_attachments.finish(&prompt, None);
+            let mut readers = nola_tools::ToolRegistry::default();
+            if !is_external_turn { devices.register(&store, &mut readers, hybrid_device_tools, true); }
             let room_res = dispatch_selected_experts_parallel(
                 &suite, caller, route, policy, &effective_workspace_root, &conversation_id,
-                requested_room_id.as_deref(), &selected_expert_ids, &prompt, &media, Arc::clone(&cancel),
+                requested_room_id.as_deref(), &selected_expert_ids, &prompt, &media, Arc::clone(&cancel), &readers,
             );
             let _commit_guard = crate::runtime_state::conversation_commit_guard();
             match room_res {
@@ -605,7 +624,7 @@ fn prepare_chat_turn(
                         runtime.record_expert_reply(&conversation_id, reply.clone());
                         let expert_name = reply.str_or(&["expert_name", "name"], "Expert");
                         let content = reply.str_or(&["content"], "");
-                        send_sse(&tx_room, &json!({
+                        send_sse(&tx, &json!({
                             "type": "expert_reply", "session_id": conversation_id, "room_id": room_id,
                             "expert_id": reply.get("expert_id").cloned().unwrap_or(Value::Null),
                             "expert_name": expert_name, "role": reply.get("role").cloned().unwrap_or(Value::Null),
@@ -626,7 +645,7 @@ fn prepare_chat_turn(
                     } else {
                         "completed"
                     };
-                    if session_accepts_turn_result(&store, &conversation_id, &tx_room, crypto_tok.as_deref()) {
+                    if session_accepts_turn_result(&store, &conversation_id, &tx, crypto_tok.as_deref()) {
                         let mut payload = json!({
                             "run_id": runtime_run_id, "content": final_content, "reasoning": "", "toolCalls": [], "uiSurfaces": [],
                             "status": status, "roomId": room_id, "expertReplies": replies
@@ -634,9 +653,9 @@ fn prepare_chat_turn(
                         if !sse_route_model.is_empty() { payload["model_id"] = json!(sse_route_model); }
                         if let Some(ref b) = turn_execution_backend { payload["execution_backend"] = json!(b); }
                         if commit_assistant_turn(&store, &conversation_id, payload, paired_turn,
-                            status, &final_content, "", &tx_room, crypto_tok.as_deref())
+                            status, &final_content, "", &tx, crypto_tok.as_deref())
                         {
-                            send_sse(&tx_room, &json!({
+                            send_sse(&tx, &json!({
                                 "type": "turn_completed", "session_id": conversation_id, "room_id": room_id,
                                 "final_text": final_content, "expert_replies": replies, "status": status,
                                 "cancelled": was_cancelled, "stop_reason": (status == "incomplete").then_some("incomplete")
@@ -646,25 +665,21 @@ fn prepare_chat_turn(
                 }
                 Err(e) => {
                     let _ = runtime.finish_turn_error(&conversation_id, e.clone());
-                    if session_accepts_turn_result(&store, &conversation_id, &tx_room, crypto_tok.as_deref()) {
+                    if session_accepts_turn_result(&store, &conversation_id, &tx, crypto_tok.as_deref()) {
                         PairedTurnJournal::finish(paired_turn, &store, "failed", "", "");
                         let ce = nola_types::CanonicalError::from_code("room_turn_failed", e.clone());
-                        send_sse(&tx_room, &json!({
+                        send_sse(&tx, &json!({
                             "type": "error", "session_id": conversation_id, "message": e, "error_detail": ce
                         }), crypto_tok.as_deref());
                     }
                 }
             }
             drop(turn_guard);
-            let _ = tx_room.try_send(b"data: [DONE]\n\n".to_vec());
+            let _ = tx.try_send(b"data: [DONE]\n\n".to_vec());
         });
-        return Ok(StartedTurn { frames: rx_room, cancel: cancel_for_reader, resumable, run_id: public_run_id });
+        return Ok(StartedTurn { frames: rx, cancel: cancel_for_reader, resumable, run_id: public_run_id });
     }
 
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
-    if let Some(turn) = &paired_turn {
-        send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
-    }
     let (tx_ap_req, crypto_ap_req) = (tx.clone(), crypto_tok.clone());
     let (tx_ap_res, crypto_ap_res, cancel_ap_res) = (tx.clone(), crypto_tok.clone(), Arc::clone(&cancel));
     let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
@@ -716,11 +731,6 @@ fn prepare_chat_turn(
     );
 
     let agent_questions = Arc::clone(&user_input_cb);
-    let client_id_for_device_tools = body.get("client_id").or_else(|| body.get("clientId"))
-        .or_else(|| body.pointer("/device_bridge/client_id")).or_else(|| body.pointer("/deviceBridge/clientId"))
-        .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("nola-client").to_string();
-    let hybrid_device_tools = extract_hybrid_device_tool_specs(&body);
-    let cancel_for_reader = Arc::clone(&cancel);
 
     std::thread::spawn(move || {
         let turn_guard = cancel_guard;
@@ -785,7 +795,7 @@ fn prepare_chat_turn(
         if paired_mobile {
             crate::verify_runtime::register_mobile_verification_tool(&mut registry, store.clone());
         } else {
-            crate::macos_productivity::register_macos_productivity_tools(&mut registry);
+            crate::macos_productivity::register_macos_productivity_tools(&mut registry, &store, false);
         }
         let discovered_mcp_tools = if is_external_turn {
             Vec::new()
@@ -793,13 +803,7 @@ fn prepare_chat_turn(
             crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false)
         };
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
-        for (spec, capability) in hybrid_device_tools {
-            registry.register(Arc::new(DeviceToolProxy {
-                spec, conversation_id: conversation_id.clone(), run_id: Some(runtime_run_id.clone()),
-                host_id: host_id.clone(), client_id: client_id_for_device_tools.clone(), capability,
-                tx: tx.clone(), pending: runtime.interactions(), cancel: Arc::clone(&cancel), crypto_tok: crypto_tok.clone(),
-            }));
-        }
+        if !is_external_turn { devices.register(&store, &mut registry, hybrid_device_tools, false); }
         let subagents = {
             let mut guard = subagent_manager.lock().unwrap();
             if let Some(existing) = guard.as_ref() {
@@ -817,9 +821,8 @@ fn prepare_chat_turn(
         subagents.configure_parent_for(&conversation_id, nola_engine::ParentSessionConfig {
             route: route.clone(), policy: policy.clone(), hooks: hooks.clone(),
             parent_cancel: Some(Arc::clone(&cancel)), approval_callback: Some(Arc::clone(&approval_cb)),
-            tool_factory: Some(crate::build_subagent_tool_factory(&suite, discovered_mcp_tools, active_toolsets.clone())),
+            tool_factory: Some(crate::build_subagent_tool_factory(&suite, &registry, discovered_mcp_tools, active_toolsets.clone())),
         });
-        subagents.set_source_delivery_check(Some(crate::check_source_delivery));
         register_subagent_tools(&subagents, &mut registry);
         let (cluster_bus, cluster_blackboard) = (subagents.cluster_bus(), subagents.cluster_blackboard());
         struct SubagentParentGuard { mgr: Arc<SubagentManager>, conversation_id: String }
@@ -833,7 +836,6 @@ fn prepare_chat_turn(
         nola_modules::custom_tools::apply_active_toolsets(&store, &mut registry, &active_toolsets);
         drop(planning);
 
-        let discloses_externally = caller.discloses_externally(&route);
         let mut ctx = ToolContext::new(&effective_workspace_root);
         let allow_read = !is_external_turn && registry.get("read_file").is_some();
         let (prompt, user_media) = turn_attachments.finish(&prompt, allow_read.then_some(&mut ctx));
@@ -847,7 +849,7 @@ fn prepare_chat_turn(
         ctx.browser = browser_manager;
 
         let mut frozen_blocks = build_frozen_system_blocks(&effective_workspace_root, &cfg);
-        frozen_blocks.extend(collect_conversation_context_blocks(&store, &suite, &conversation_id, &settings, discloses_externally));
+        frozen_blocks.extend(collect_conversation_context_blocks(&store, &suite, &conversation_id, &settings));
         if !requested_experts.is_empty() {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(requested_experts)));
         }

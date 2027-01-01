@@ -141,10 +141,12 @@ final class MacDataSourceRegistry {
     private(set) var persistenceError: String?
     private(set) var overrideDisplayRevision: UInt64 = 0
 
+    private func isCustomSource(_ source: MacCanonicalDataSource) -> Bool {
+        source.kind != .platform && source.kind != .web && !source.id.hasPrefix("platform:") && !source.id.hasPrefix("web:")
+    }
+
     var customCanonicalSources: [MacCanonicalDataSource] {
-        canonicalSources.filter {
-            $0.kind != .platform && $0.kind != .web && !$0.id.hasPrefix("platform:") && !$0.id.hasPrefix("web:")
-        }
+        canonicalSources.filter { isCustomSource($0) }
     }
 
     func imapPresets() -> [AppleConnectorPreset] {
@@ -186,13 +188,13 @@ final class MacDataSourceRegistry {
         }
     }
 
-    func setConversationOverride(_ enabled: Bool?, sourceID: String, conversationID: String) {
+    func setConversationOverride(_ enabled: Bool?, sourceID: String, conversationID: String, model: String? = nil) {
         defer { overrideDisplayRevision &+= 1 }
         do {
             guard let dataSourceClient, try dataSourceClient.setDataSourceOverride(
                 conversationID: conversationID, sourceID: sourceID,
                 value: enabled == true ? .enabled : (enabled == false ? .disabled : .inherit),
-                updatedAtMs: Self.timestamp(.now)
+                model: model, updatedAtMs: Self.timestamp(.now)
             ) else { throw MacApplicationPortError.serviceUnavailable }
             persistenceError = nil
         } catch { persistenceError = error.localizedDescription }
@@ -222,20 +224,13 @@ final class MacDataSourceRegistry {
 
     func loadOverridesForDisplay(conversationID: String?, sourceIDs: [String]) async throws -> [String: Bool] {
         guard let conversationID else { return [:] }
-        let client = dataSourceClient
-        return try await MacConversationReadTask.run {
-            guard let client else { throw MacApplicationPortError.serviceUnavailable }
-            var result: [String: Bool] = [:]
-            for id in Set(sourceIDs) {
-                try Task.checkCancellation()
-                switch try client.dataSourceOverride(conversationID: conversationID, sourceID: id) {
-                case .inherit: break
-                case .enabled: result[id] = true
-                case .disabled: result[id] = false
-                }
-            }
-            return result
+        let rows = try await displayedSelections(conversationID: conversationID, model: nil)
+        var result: [String: Bool] = [:]
+        for id in sourceIDs {
+            guard let value = rows[id]?.localOverride, value != .inherit else { continue }
+            result[id] = value == .enabled
         }
+        return result
     }
 
     func contract(for sourceID: String) -> MacDataSourceContract? { contracts[sourceID] }
@@ -251,9 +246,13 @@ final class MacDataSourceRegistry {
 
     func canAccess(_ sourceID: String, permission: AgentCoreResourcePermission) -> Bool {
         guard let source = try? dataSourceClient?.dataSource(id: sourceID) else { return false }
+        return canAccess(source, permission: permission)
+    }
+
+    private func canAccess(_ source: MacCanonicalDataSource, permission: AgentCoreResourcePermission) -> Bool {
         let record = metadata(from: source)?.accessRecord
         return AgentCoreResourceAccess.evaluate(
-            resourceID: sourceID, kind: .dataSource,
+            resourceID: source.id, kind: .dataSource,
             ownerID: record?.ownerID, revision: record?.revision ?? 1, permission: permission
         )?.allowed == true
     }
@@ -380,6 +379,12 @@ final class MacDataSourceRegistry {
         } catch { persistenceError = error.localizedDescription }
     }
 
+    func webSource(for record: MacCanonicalDataSource) -> MacWebSource? {
+        guard record.kind == .web, let source = metadata(from: record)?.webSource,
+              record.id == source.dataSourceID, record.configuration.location == source.url else { return nil }
+        return source
+    }
+
     func canonicalWebSources() -> [MacWebSource] {
         ((try? dataSourceClient?.listDataSources()) ?? []).compactMap {
             $0.kind == .web ? metadata(from: $0)?.webSource : nil
@@ -406,21 +411,72 @@ final class MacDataSourceRegistry {
 
     func reloadCanonicalSources() { loadCanonical() }
 
+    private func requireCustomEdit(_ source: MacCanonicalDataSource) throws {
+        guard isCustomSource(source), canAccess(source, permission: .editContent) else {
+            throw MacApplicationPortError.rejected(String(localized: "Access Denied"))
+        }
+    }
+
+    // A policy edit must leave the connector's configuration and validation in Core.
+    func setCanonicalPolicy(_ policy: MacDataSourceAccessPolicy, for source: MacCanonicalDataSource) throws {
+        guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
+        try requireCustomEdit(source)
+        let saved = try dataSourceClient.updateDataSourceConfiguration(
+            id: source.id, expectedRevision: source.revision,
+            input: MacCanonicalDataSourceConfigurationUpdate(
+                name: source.name, kind: source.kind, configuration: source.configuration, accessPolicy: policy.rawValue,
+                authorization: source.authorization, freshnessPolicy: source.freshnessPolicy,
+                capabilities: source.capabilities, privacy: source.privacy, updatedAtMs: Self.timestamp(.now)
+            )
+        )
+        applyCustomSource(saved)
+    }
+
+    func probeCanonicalSource(_ source: MacCanonicalDataSource) async throws -> MacCanonicalDataSource {
+        guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
+        try requireCustomEdit(source)
+        guard canAccess(source, permission: .readContent) else {
+            throw MacApplicationPortError.rejected(String(localized: "Access Denied"))
+        }
+        let checked = try await MacConversationReadTask.run {
+            try dataSourceClient.probeDataSource(id: source.id, expectedRevision: source.revision)
+        }
+        guard checked.id == source.id, checked.revision > source.revision else {
+            throw MacApplicationPortError.invalidResponse
+        }
+        // A failed probe also commits a revision. Keep it for the next edit.
+        guard let current = canonicalSources.first(where: { $0.id == source.id }),
+              current.revision <= checked.revision else {
+            throw MacApplicationPortError.rejected(String(localized: "Configuration changed elsewhere and has been refreshed. Retry your change."))
+        }
+        applyCustomSource(checked)
+        return checked
+    }
+
+    private func applyCustomSource(_ source: MacCanonicalDataSource) {
+        if let index = canonicalSources.firstIndex(where: { $0.id == source.id }) { canonicalSources[index] = source }
+        else { canonicalSources.append(source) }
+        contracts[source.id] = source.validation.contract
+        policies[source.id] = MacDataSourceAccessPolicy(rawValue: source.accessPolicy)
+        overrideDisplayRevision &+= 1
+        persistenceError = nil
+    }
+
     @discardableResult
     func upsertCanonicalSource(
-        id: String? = nil, name: String, kind: MacCanonicalDataSourceKind, location: String,
+        existing: MacCanonicalDataSource? = nil, name: String, kind: MacCanonicalDataSourceKind, location: String,
         policy: MacDataSourceAccessPolicy = .conversationOptIn, maximumAgeMinutes: Int = 60,
         imapUsername: String? = nil, imapMailbox: String? = nil, imapPassword: String? = nil
-    ) -> MacCanonicalDataSource? {
+    ) throws -> MacCanonicalDataSource {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, !trimmedLocation.isEmpty else { return nil }
-        let sourceID = id ?? "ds:\(UUID().uuidString.lowercased())"
+        guard !trimmedName.isEmpty, !trimmedLocation.isEmpty, kind != .platform, kind != .web else {
+            throw MacApplicationPortError.invalidResponse
+        }
+        if let existing { try requireCustomEdit(existing) }
+        let sourceID = existing?.id ?? "ds:\(UUID().uuidString.lowercased())"
         ensureOwnedResource(sourceID, persist: false)
-        policies[sourceID] = policy
         do {
-            guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
-            let existing = try dataSourceClient.dataSource(id: sourceID)
             var envelope = existing.flatMap(metadata(from:)) ?? MacCanonicalDataSourceMetadata()
             envelope.accessRecord = accessRecords[sourceID] ?? envelope.accessRecord
             var parameters: [String: MacCanonicalJSONValue] = ["metadataJSON": .string(try Self.encodeString(envelope))]
@@ -452,12 +508,11 @@ final class MacDataSourceRegistry {
                 authorization: MacCanonicalDataSourceAuthorization(state: .notRequired, capability: nil, observedAtMs: Self.timestamp(.now)),
                 maximumAgeMinutes: maximumAgeMinutes, existing: existing
             )
-            overrideDisplayRevision &+= 1
-            persistenceError = nil
+            applyCustomSource(saved)
             return saved
         } catch {
             persistenceError = error.localizedDescription
-            return nil
+            throw error
         }
     }
 
@@ -467,7 +522,7 @@ final class MacDataSourceRegistry {
             let records = try dataSourceClient.listDataSources()
             canonicalSources = records
             for record in records {
-                if let contract = record.validation.contract { contracts[record.id] = contract }
+                contracts[record.id] = record.validation.contract
                 policies[record.id] = MacDataSourceAccessPolicy(rawValue: record.accessPolicy)
                 if let access = metadata(from: record)?.accessRecord { accessRecords[record.id] = access }
             }
@@ -573,8 +628,9 @@ final class MacDataSourceRegistry {
                 diagnostic: contract.errorMessage ?? String(localized: "Validation failed"), recordedAtMs: now
             )
             : try dataSourceClient.recordDataSourceValidationSuccess(id: id, validationToken: validationToken, contract: contract, recordedAtMs: now)
-        if validated.lifecycle == .ready {
-            _ = try dataSourceClient.setDataSourceDefaultEnabled(id: id, expectedRevision: validated.revision, enabled: policy != .blocked, updatedAtMs: now)
+        // Core owns the default switch across policy changes and revalidation.
+        if let index = canonicalSources.firstIndex(where: { $0.id == validated.id }) {
+            canonicalSources[index] = validated
         }
     }
 

@@ -56,11 +56,11 @@ nonisolated public struct UserUploadedContextItem: Codable, Equatable, Identifia
     }
 }
 
-nonisolated public enum ChatMemoryNamespace: String, Codable, Equatable { case longTerm = "long_term", userPreferences = "user_preferences" }
-nonisolated public enum ChatMemoryRecordKind: String, Codable, Equatable { case semantic, procedural }
-nonisolated public enum ChatMemoryRetention: String, Codable, Equatable { case durable, session, ephemeral }
+nonisolated public enum ChatMemoryNamespace: String, Codable, Equatable, Sendable { case longTerm = "long_term", userPreferences = "user_preferences" }
+nonisolated public enum ChatMemoryRecordKind: String, Codable, Equatable, Sendable { case semantic, procedural }
+nonisolated public enum ChatMemoryRetention: String, Codable, Equatable, Sendable { case durable, session, ephemeral }
 
-nonisolated public struct ChatMemoryProvenance: Codable, Equatable {
+nonisolated public struct ChatMemoryProvenance: Codable, Equatable, Sendable {
     public var source: String
     public var sourceID, model, route: String?
     public var conversationID, messageID: UUID?
@@ -69,7 +69,7 @@ nonisolated public struct ChatMemoryProvenance: Codable, Equatable {
     }
 }
 
-nonisolated public struct ChatMemoryRecord: Codable, Equatable, Identifiable {
+nonisolated public struct ChatMemoryRecord: Codable, Equatable, Identifiable, Sendable {
     public var id, text: String
     public var owner: CoreMemoryOwner
     public var namespace: ChatMemoryNamespace
@@ -89,7 +89,7 @@ nonisolated public struct ChatMemoryRecord: Codable, Equatable, Identifiable {
     }
 }
 
-nonisolated public struct ChatMemoryProfile: Codable, Equatable {
+nonisolated public struct ChatMemoryProfile: Codable, Equatable, Sendable {
     var canonicalMemorySnapshot: [IOSCanonicalMemoryRecord]? = []
     var uploadedDocumentRevision: Int64?
     var uploadedDocumentsReadable = false

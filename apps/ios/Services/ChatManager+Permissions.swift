@@ -361,6 +361,80 @@ extension ChatManager {
         }
     }
 
+    /// A device source grant is local to the verified host and this submission.
+    /// Re-read the persisted switch at each boundary, including after OS reads.
+    func sourceEgress(model: ModelInfo, identity: AgentCoreExpectedIdentity) -> IOSAgentResultEgressAuthorization? {
+        guard !Task.isCancelled, hybridDeviceToolsEnabled, hybridDeviceCapabilities.contains("data_sources"),
+              UIApplication.shared.applicationState == .active,
+              let host = identity.hostId, let session = identity.sessionId,
+              let owner = currentConversationId, UUID(uuidString: session) == owner,
+              let settings = try? IOSHybridCapabilitySettings.load(store: container.applicationRuntime),
+              settings.allowsDataSources(for: model, hostID: host) else { return nil }
+        return .explicitUserApproval(identity: identity, userApproved: true)
+    }
+
+    func advertiseDeviceSources(in payload: inout [String: Any], model: ModelInfo,
+                                identity: AgentCoreExpectedIdentity) throws -> [String: Set<String>] {
+        guard let host = identity.hostId, let client = identity.clientId, let owner = identity.sessionId,
+              payload["expected_host_id"] as? String == host, payload["client_id"] as? String == client,
+              let session = payload["conversationId"] as? String, AppleRemoteHostAPI.sameOwner(session, owner),
+              sourceEgress(model: model, identity: identity) != nil
+        else { return [:] }
+        let adapter = IOSDataSourceTools(fetcher: container.urlFetcher, model: model.coreName,
+                                         health: IOSHealthTool(container: container), hostID: host)
+        let tools = try adapter.schemas(owner: session, runtime: container.applicationRuntime)
+        guard !tools.isEmpty else { return [:] }
+        var offered: [String: Set<String>] = [:]
+        for tool in tools {
+            guard let name = tool["name"] as? String, let ids = tool["source_ids"] as? [String],
+                  !ids.isEmpty, offered[name] == nil else { throw IOSApplicationRuntimeError.invalidResponse }
+            offered[name] = Set(ids)
+        }
+        var bridge = payload["device_bridge"] as? [String: Any] ?? [:]
+        let legacy = bridge["tools"] as? [[String: Any]] ?? []
+        bridge["protocol_version"] = 1
+        bridge["host_id"] = host
+        bridge["client_id"] = client
+        bridge["session_id"] = session
+        bridge["allow_result_egress"] = true
+        bridge["tools"] = legacy + tools.map { tool in
+            var row = tool
+            row["allow_result_egress"] = true
+            return row
+        }
+        payload["device_bridge"] = bridge
+        return offered
+    }
+
+    func sourceToolResult(_ request: HostDeviceToolRequest, model: ModelInfo, offeredIDs: Set<String>, approved: Bool) async -> [String: Any] {
+        let identity = AgentCoreExpectedIdentity(hostId: request.hostId, clientId: request.clientId, sessionId: request.sessionId)
+        var payload: [String: Any] = [
+            "protocol_version": request.protocolVersion, "nonce": request.nonce, "request_id": request.id,
+            "host_id": request.hostId, "client_id": request.clientId, "session_id": request.sessionId,
+            "conversation_id": request.sessionId, "tool_name": request.toolName, "ok": false,
+            "result": [String: Any](),
+            "error_code": "permission_denied", "error": String(localized: "permission.denied")
+        ]
+        guard approved, request.isCurrent, let tool = IOSDataSourceTools.Tool(rawValue: request.toolName),
+              let grant = sourceEgress(model: model, identity: identity),
+              let args = try? request.arguments.foundationValue() else { return payload }
+        let adapter = IOSDataSourceTools(fetcher: container.urlFetcher, model: model.coreName,
+                                         health: IOSHealthTool(container: container), hostID: request.hostId, offeredIDs: offeredIDs)
+        let reply = await adapter.respond(tool, owner: request.sessionId, runtime: container.applicationRuntime, arguments: args)
+        guard request.isCurrent, grant.expiresAtMs > Int64(Date().timeIntervalSince1970 * 1_000),
+              sourceEgress(model: model, identity: identity) != nil else { return payload }
+        guard reply["is_error"] as? Bool == false, let output = reply["output"] as? [String: Any] else {
+            payload["error_code"] = reply["error_code"] as? String ?? "source_unavailable"
+            payload["error"] = reply["error"] as? String ?? String(localized: "data_sources.inline.unavailable.title")
+            return payload
+        }
+        payload["ok"] = true
+        payload["result"] = output
+        payload.removeValue(forKey: "error_code")
+        payload.removeValue(forKey: "error")
+        return payload
+    }
+
     struct PreparedHybridDeviceTool {
         let plan: AgentCorePreparedToolPlan
         let resolvedTool: AgentCoreResolvedTool
@@ -368,6 +442,10 @@ extension ChatManager {
     }
 
     func prepareHybridDeviceTool(_ request: HostDeviceToolRequest) -> PreparedHybridDeviceTool? {
+        if let reader = IOSDataSourceTools.Tool(rawValue: request.toolName) {
+            guard reader == .calendar, !hybridDeviceCapabilities.contains("data_sources"),
+                  hybridDeviceCapabilities.contains("calendar") else { return nil }
+        }
         let identity = AgentCoreExpectedIdentity(
             hostId: request.hostId,
             clientId: request.clientId,
@@ -381,7 +459,7 @@ extension ChatManager {
             for: .hybrid,
             expectedIdentity: identity,
             isForeground: UIApplication.shared.applicationState == .active,
-            allowedCapabilities: hybridDeviceCapabilities,
+            allowedCapabilities: hybridDeviceCapabilities.subtracting(["data_sources"]),
             resultEgressAuthorization: resultEgressAuthorization,
             scopedGrants: agentCorePermissionBroker.scopedGrants
         ),

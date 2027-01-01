@@ -380,6 +380,7 @@ internal fun ChatScreen(
     val activeGrantHost by viewModel.activeGrantHostId.collectAsStateWithLifecycle(initialValue = "")
     var preferredComputer by remember { mutableStateOf<String?>(null) }
     var showComputerConversations by remember { mutableStateOf(false) }
+    var openingComputerChat by remember { mutableStateOf<String?>(null) }
     var connectForHandoff by remember { mutableStateOf(false) }
     var pairedForHandoff by remember { mutableStateOf(false) }
     var inlineHostComputers by remember { mutableStateOf<List<ComputerSource>>(emptyList()) }
@@ -484,13 +485,24 @@ internal fun ChatScreen(
         )
     }
     if (showComputerConversations) {
+        fun dismissComputerPicker() {
+            openingComputerChat?.let { owner ->
+                continuity.leave(owner)
+                if (viewModel.uiState.value.conversationId == owner) returnToDirectory()
+            }
+            openingComputerChat = null
+            showComputerConversations = false
+        }
         ComputerConversationPicker(
-            viewModel, dismiss = { showComputerConversations = false },
+            viewModel, dismiss = ::dismissComputerPicker,
             connect = { showComputerConversations = false; connectForHandoff = true },
             manage = { showComputerConversations = false; onOpenHost() },
             preferredHost = preferredComputer,
-        ) {
-            showComputerConversations = false
+            opening = openingComputerChat != null,
+        ) { owner ->
+            // The bookmark is committed. Enter the detail behind the sheet so
+            // the normal lock observer can verify the lease and load history.
+            openingComputerChat = owner
             setShowConversations(false)
         }
     }
@@ -1117,6 +1129,8 @@ internal fun ChatScreen(
     val transcriptStates = rememberSaveableStateHolder()
     val currentModel = state.currentModel
     val isWebHostModel = currentModel?.source == ModelInfo.ModelSource.WebHost
+    val remoteAccess = isWebHostModel || state.executionHostBinding != null
+    val shareSources = remoteAccess && state.pairedSourcesEnabled && activeGrantHost == state.pairedHostIdentity
     // The confirmed handoff already identifies the destination. Don't briefly
     // label it as a local chat while the host's model catalogue is loading.
     val displayComputerName = handoff?.takeIf { it.held }?.computerName?.takeIf(String::isNotBlank)
@@ -1327,7 +1341,10 @@ internal fun ChatScreen(
                             conversationWiki = state.conversationWiki, longTermMemory = state.longTermMemory, userPreferences = state.userPreferences,
                             mcpServers = state.mcpServers, uploadedSkills = state.uploadedSkills, hostUploadedSkills = state.hostUploadedSkills,
                             hostUploadedDocuments = state.hostUploadedDocuments, hostMcpServers = state.hostMcpServers, uploadedDocuments = state.uploadedDocuments,
-                            dataSources = state.dataSources, selectedDataSourceIds = state.selectedDataSourceIds, selectableSourceIds = state.selectableSourceIds,
+                            dataSources = state.dataSources,
+                            selectedDataSourceIds = if (!remoteAccess || shareSources) state.selectedDataSourceIds else emptyList(),
+                            selectableSourceIds = if (!remoteAccess || shareSources) state.selectableSourceIds else emptySet(),
+                            restrictedSourceActions = if (!remoteAccess || shareSources) state.restrictedSourceActions else emptyMap(),
                             onDataSourceEnabledChange = { id, allowed -> viewModel.setConversationDataSourceEnabled(id, allowed) { requestSourcePermission(id) } },
                             onDataSourceRestoreDefault = viewModel::restoreConversationDataSourceDefault,
                             onSessionMemoryChange = viewModel::updateSessionMemory, onConversationKnowledgeChange = viewModel::updateConversationKnowledge,
@@ -1368,7 +1385,10 @@ internal fun ChatScreen(
                         draftParameters = state.currentParameters, reasoningEfforts = state.availableReasoningEfforts,
                         conversationId = state.conversationId, generationOverride = state.generationOverride,
                         onAgentModeChange = viewModel::setAgentMode, onPermissionModeChange = viewModel::savePermissionMode,
-                        onHybridDeviceToolsChange = viewModel::setHybridDeviceToolsEnabled, onHybridDeviceCapabilityChange = viewModel::setHybridDeviceCapability,
+                        onHybridDeviceToolsChange = { viewModel.setHybridDeviceToolsEnabled(state.pairedHostIdentity, it) },
+                        onHybridDeviceCapabilityChange = { capability, enabled ->
+                            viewModel.setHybridDeviceCapability(state.pairedHostIdentity, capability, enabled)
+                        },
                         onForgetHostPairing = viewModel::forgetHostPairing, onAutoCompactPercentChange = viewModel::setAutoCompactPercent,
                         onResponseStyleChange = viewModel::saveResponseStyle, onSaveParameters = viewModel::saveModelParameters,
                         onSaveGenerationOverride = viewModel::saveGenerationOverride, onReloadParameters = viewModel::beginParameterEditing,
@@ -1392,9 +1412,9 @@ internal fun ChatScreen(
         )
     }
 
-    if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source) {
+    if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source, state.pairedHostIdentity, shareSources) {
         ConversationAccessSheet(
-            cacheKey = accessOwner, remote = isWebHostModel || state.executionHostBinding != null, agentMode = state.agentMode,
+            cacheKey = accessOwner, remote = remoteAccess, shareSources = shareSources, agentMode = state.agentMode,
             supportsTools = state.currentModel?.executionCapabilities?.toolCalls == true,
             openModels = { showAccess = false; onOpenModels() }, load = { viewModel.conversationAccess(accessOwner) },
             change = { group, allowed -> viewModel.conversationAccess(accessOwner, group, allowed) },
@@ -1434,7 +1454,21 @@ internal fun ChatScreen(
     val navigationState = remember { SeekableTransitionState(showConversations) }
     val navigationTransition = rememberTransition(navigationState, label = "conversationNavigation")
     LaunchedEffect(showConversations) {
-        navigationState.animateTo(showConversations)
+        if (!showConversations && openingComputerChat != null) navigationState.snapTo(false)
+        else navigationState.animateTo(showConversations)
+    }
+    openingComputerChat?.let { owner ->
+        val resolved = handoff?.blocked == true || (handoff?.held == true && !openingBookmark &&
+            (presentationReady || state.processingState == ProcessingState.Error))
+        if (showConversations || state.conversationId != owner ||
+            (resolved && (dualPane || !navigationState.currentState))) {
+            // Reveal either the actual transcript or its actionable error page.
+            LaunchedEffect(owner) {
+                androidx.compose.runtime.withFrameNanos { }
+                openingComputerChat = null
+                showComputerConversations = false
+            }
+        }
     }
     ConversationBackGestureHandler(
         canHandleBack = !dualPane && !showConversations && inspector == null &&
@@ -2867,17 +2901,22 @@ internal fun ChatTranscript(
     val listState = key(owner) {
         rememberLazyListState(initialFirstVisibleItemIndex = rows.tailIndex)
     }
-    var hydratedInitialTail by remember(owner) { mutableStateOf(timelineMessages.isNotEmpty()) }
-    LaunchedEffect(owner, timelineMessages.isNotEmpty()) {
-        if (!hydratedInitialTail && timelineMessages.isNotEmpty()) {
-            hydratedInitialTail = true
-            listState.scrollToItem(rows.tailIndex)
-        }
-    }
+    // Only reader navigation survives a switch. A fast reply can pause the
+    // current view, but its old pixel offset is stale when the chat opens again.
     var followsLatest by rememberSaveable(owner) { mutableStateOf(true) }
+    var holdingReply by remember(owner) { mutableStateOf(false) }
     val replyHold = remember(owner) { ReplyHold() }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
+    var hydratedInitialTail by remember(owner) { mutableStateOf(false) }
+    LaunchedEffect(owner, openingConversation, timelineMessages.isNotEmpty()) {
+        if (!hydratedInitialTail && !openingConversation && timelineMessages.isNotEmpty()) {
+            hydratedInitialTail = true
+            if (followsLatest && !userScrollSession && !reviewingPermission &&
+                scrollToMessageId == null && state.compactionSourceTargetId == null
+            ) listState.scrollToItem(rows.tailIndex)
+        }
+    }
     val density = LocalDensity.current
     val permissionNavigation = rows.permission
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
@@ -2947,6 +2986,7 @@ internal fun ChatTranscript(
     LaunchedEffect(scrollToBottomNonce) {
         if (scrollToBottomNonce > 0) {
             replyHold.expectReply()
+            holdingReply = false
             followsLatest = true
             userScrollSession = false
             reviewingPermission = false
@@ -2974,6 +3014,7 @@ internal fun ChatTranscript(
             if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
                 userScrollSession = true
                 pendingAnchor = null
+                holdingReply = false
                 followsLatest = false
                 reviewingPermission = false
             } else if (interaction is androidx.compose.foundation.interaction.DragInteraction.Cancel ||
@@ -2991,6 +3032,7 @@ internal fun ChatTranscript(
                 if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput && available.y != 0f) {
                     userScrollSession = true
                     reviewingPermission = false
+                    holdingReply = false
                     towardLatest = available.y < 0f
                     if (!towardLatest) followsLatest = false
                 }
@@ -3063,13 +3105,13 @@ internal fun ChatTranscript(
     val currentReply by rememberUpdatedState(reply.takeUnless { rows.endsWithQuestion })
     val currentWritten by rememberUpdatedState(timelineMessages.lastOrNull()?.text?.isNotBlank() == true)
     fun holdReply(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
-        if (!moves || !followsLatest) return
+        if (!moves || !followsLatest || holdingReply) return
         val row = layout.visibleItemsInfo.firstOrNull { it.key == currentReply } ?: return
         // Its rows are measured one after another when the chat opens. That is not a new reply.
         if (readBefore != null && row.key == ChatTimelineMotionPolicy.itemKey(owner, readBefore)) return
         val viewport = layout.viewportEndOffset - layout.viewportStartOffset
         if (!replyHold.holds(row.key, currentWritten, row.size, viewport, android.os.SystemClock.uptimeMillis())) return
-        followsLatest = false
+        holdingReply = true
         // The beginning moves up to where there is room to read. It never moves back.
         val margin = minOf(with(density) { 140.dp.toPx() }, viewport * (1 - NolaReplyMotion.holdToFraction))
         val distance = row.offset - margin
@@ -3086,7 +3128,7 @@ internal fun ChatTranscript(
     )
     LaunchedEffect(listState, state.compactionSourceStatus, live, rows.endsWithQuestion, hasPendingPermission) {
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
-        fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
+        fun shouldFollow() = followsLatest && !holdingReply && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward &&
             (moves || rows.endsWithQuestion || hasPendingPermission)
 
@@ -3138,7 +3180,7 @@ internal fun ChatTranscript(
                 }
             }
         }
-        val showLatest = !openingConversation && !followsLatest && canShowLatestShortcut && timelineMessages.isNotEmpty()
+        val showLatest = !openingConversation && (!followsLatest || holdingReply) && canShowLatestShortcut && timelineMessages.isNotEmpty()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -3438,6 +3480,7 @@ internal fun ChatTranscript(
                 onClick = {
                     fabHaptics.selection()
                     reviewingPermission = false
+                    holdingReply = false
                     followsLatest = true
                     userScrollSession = false
                     permissionScope.launch { scrollToLatestContent(animated = true) }

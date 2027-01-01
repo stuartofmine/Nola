@@ -166,6 +166,8 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
     let admission: IOSRunMessageAdmissionCursor
     let terminal_seal: IOSAssistantRunTerminalSeal?
     let permissions: [AgentCoreJSONValue]
+    // Ephemeral challenges, never part of a journal cursor or persisted intent.
+    let device_requests: [AgentCoreJSONValue]?
     let can_submit: Bool
     var submission_receipt: IOSSourceSubmissionReceipt? = nil
     var context_usage: IOSCommittedRunContextUsage? = nil

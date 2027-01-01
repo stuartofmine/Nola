@@ -123,7 +123,7 @@ private struct IOSHostConversationDirectory: View {
             .task(id: watchingLocks) {
                 while !Task.isCancelled, watchingLocks {
                     do { try await Task.sleep(for: .seconds(12)) } catch { return }
-                    await load()
+                    await load(automatic: true)
                 }
             }
         }
@@ -356,7 +356,7 @@ private struct IOSHostConversationDirectory: View {
         return IOSPairedHostProfile.computerName(for: url, reported: reported)
     }
 
-    private func load(earlier: Bool = false) async {
+    private func load(earlier: Bool = false, automatic: Bool = false) async {
         guard !loading, visible, !earlier || nextOffset != nil else { return }
         loading = true
         defer { loading = false }
@@ -378,7 +378,7 @@ private struct IOSHostConversationDirectory: View {
                   expectedEndpoint.map({ AppleHostConnectionSetup.sameEndpoint($0, current.endpoint.baseURL) }) != false
             else { throw AppleContinuityError.unpaired }
             if host == nil { hostName = displayName(current, reported: nil) }
-            let next = try await catalog.loading(current, earlier: earlier)
+            let next = try await catalog.loading(current, earlier: earlier, automatic: automatic)
             guard !Task.isCancelled, visible else { return }
             hostName = displayName(current, reported: next.reportedName)
             host = current
@@ -471,7 +471,6 @@ struct IOSHostHandoffTarget: Hashable, Identifiable {
 struct IOSHostHandoffSurface: View {
     let target: IOSHostHandoffTarget
     var autoAcquire: Bool = true
-    var readingPositions: ChatReadingPositions? = nil
     var onBack: (() -> Void)? = nil
     private var host: AppleContinuityHost { target.host }
     private var hostName: String { target.hostName }
@@ -490,7 +489,9 @@ struct IOSHostHandoffSurface: View {
     @State private var focused = false
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
     private var title: String { row.displayTitle ?? copy("untitled") }
-    private var timelineConversationID: UUID { UUID(uuidString: row.id) ?? IOSHostHandoffSession.liveID(row.id) }
+    // Scope reading positions to this computer and store as well as the chat.
+    // Requests and message actions continue to use the original row ID.
+    private var timelineConversationID: UUID { AppleCanonicalMessageIdentity.stableUUID(for: target.id) }
     private var handoffBotIdentity: AppleBotReplyIdentity? {
         guard let name = row.botName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
         return AppleBotReplyIdentity(id: row.botId ?? row.id, name: name, avatarColor: nil)
@@ -590,7 +591,6 @@ struct IOSHostHandoffSurface: View {
                     IOSHostHandoffTranscriptHost(
                         session: session,
                         timelineConversationID: timelineConversationID,
-                        readingPositions: readingPositions,
                         handoffBotIdentity: handoffBotIdentity,
                         rowID: row.id,
                         onQuoteFocus: { focused = true }
@@ -761,7 +761,7 @@ struct IOSHostHandoffSurface: View {
 private struct IOSHostHandoffTranscriptHost: View {
     let session: IOSHostHandoffSession
     let timelineConversationID: UUID
-    let readingPositions: ChatReadingPositions?
+    @Environment(\.chatReadingPositions) private var readingPositions
     let handoffBotIdentity: AppleBotReplyIdentity?
     let rowID: String
     let onQuoteFocus: () -> Void
@@ -775,7 +775,7 @@ private struct IOSHostHandoffTranscriptHost: View {
         )
         ChatMessageTimeline(
             conversationID: timelineConversationID,
-            messages: rows,
+            slots: rows.map(ChatMessageSlot.init),
             activeAssistantMessageID: live?.id,
             modelChoices: ChatModelChoices(
                 selectedModel: nil,

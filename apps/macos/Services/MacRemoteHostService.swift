@@ -227,6 +227,8 @@ nonisolated struct MacSavedRemoteHost: Identifiable, Codable, Equatable, Sendabl
     var lastModelCount: Int?
     var lastLatencyMs: Int?
     var lastTransportLabel: String?
+    // A fresh grant invalidates callbacks from before a revoke/re-enable.
+    var deviceSourceGrant: UUID? = nil
 
     var transportLabel: String {
         if let stored = lastTransportLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
@@ -608,6 +610,29 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
 
     func listSavedHosts() -> [MacSavedRemoteHost] { configurationLock.withLock { decodeSavedHostsLocked() } }
 
+    func deviceSourceHost(_ target: MacRemoteSubmissionTarget) -> MacSavedRemoteHost? {
+        configurationLock.withLock {
+            guard let expected = target.configuration.expectedHostID,
+                  let host = decodeSavedHostsLocked().first(where: { $0.hostID == expected }),
+                  host.baseURLString == target.configuration.baseURL.absoluteString,
+                  !target.configuration.token.isEmpty, loadTokenForHostLocked(host) == target.configuration.token,
+                  (try? storedConfiguration()?.clientID) == target.clientID else { return nil }
+            return host
+        }
+    }
+
+    func setDeviceSourceAccess(_ enabled: Bool, for host: MacSavedRemoteHost) throws {
+        try configurationLock.withLock {
+            var hosts = decodeSavedHostsLocked()
+            guard host.hostID?.isEmpty == false, let i = hosts.firstIndex(of: host) else {
+                throw MacRemoteHostError.notConfigured
+            }
+            hosts[i].deviceSourceGrant = enabled ? UUID() : nil
+            try encodeSavedHostsLocked(hosts)
+        }
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
     func activeHostID() -> String? {
         configurationLock.withLock {
             guard let id = userDefaults.string(forKey: activeHostIDKey), decodeSavedHostsLocked().contains(where: { $0.id == id }) else { return nil }
@@ -634,6 +659,12 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
             let targetHost: MacSavedRemoteHost
             if let idx = existingIndex {
                 var updated = hosts[idx]
+                if updated.deviceSourceGrant != nil,
+                   updated.hostID != effectiveHostID || updated.baseURLString != normalizedURL ||
+                   (tlsCertificateSHA256 != nil && updated.tlsCertificateSHA256 != tlsCertificateSHA256) ||
+                   loadTokenForHostLocked(updated) != normalizedToken {
+                    updated.deviceSourceGrant = nil
+                }
                 if let effectiveHostID { updated.hostID = effectiveHostID }
                 if let trimmedName, !trimmedName.isEmpty { updated.displayName = trimmedName }
                 updated.baseURLString = normalizedURL
@@ -1048,6 +1079,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     private struct RunStream: Equatable {
         let runID: String
         let id = UUID()
+        let sources: MacDeviceDataSources?
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
     private var runStreams: [String: RunStream] = [:]
     private var runTargets: [String: MacRemoteSubmissionTarget] = [:]
@@ -1404,11 +1437,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
     }
 
-    /// Catch up only to this committed notification. Subsequent source output
-    /// cannot move the read window or become an implicit completion condition.
+    /// An expired live wake-up may advance within the same message. Seals
+    /// and recovery always use the exact cursor they were given.
     private func synchronizeAssistantJournal(
         through: MacAssistantJournalCursor, conversationID: String, configuration: MacRemoteHostConfiguration,
-        application: MacApplicationPort
+        application: MacApplicationPort, live: Bool = false
     ) async throws -> MacAssistantJournalCursor {
         guard let sourceHostID = configuration.expectedHostID,
               through.identity.conversation_id == conversationID,
@@ -1416,8 +1449,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         var state = try application.assistantJournalReceptionState(sourceHostID: sourceHostID, through: through)
         while !state.complete {
             try Task.checkCancellation()
-            let result: MacAssistantJournalPage = try await journalRequest(.records(after: state.after, through: through), configuration: configuration)
-            for record in try result.validatedRecords(after: state.after, through: through) {
+            let result: MacAssistantJournalPage = try await journalRequest(.records(after: state.after, through: through, live: live), configuration: configuration)
+            for record in try result.validatedRecords(after: state.after, through: through, live: live) {
                 _ = try await ingestAssistantJournalRecord(record, sourceHostID: sourceHostID,
                     configuration: configuration, application: application)
             }
@@ -1676,7 +1709,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             configuration: configuration
         )
         try Task.checkCancellation()
-        guard let observation else {
+        guard var observation else {
             guard expectedRunID == nil else { throw MacRemoteHostError.invalidResponse }
             return MacRemoteRunObservationBatch(observation: nil, events: [])
         }
@@ -1715,6 +1748,16 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 retire(stream, conversationID: conversationID)
             }
         }
+        if observation.recovery == .observe, observation.status == "running",
+           let stream = runStreams[conversationID], stream.runID == observation.run_id,
+           stream.sources != nil, let requests = observation.device_requests {
+            for frame in requests {
+                try Task.checkCancellation()
+                try await dispatchSourceRequest(frame, conversationID: conversationID, stream: stream,
+                    configuration: configuration)
+            }
+        }
+        observation.device_requests = nil
         var events = cursors.map { cursor in
             MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
                 assistantJournalCursor: cursor).bindingCanonicalRun(observation.run_id)
@@ -1829,11 +1872,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         // not merely whichever heads happen to be current on successive reads.
         // Application admits the terminal only after its required content is
         // durable; neither the HTTP notification nor this query unlocks the UI.
-        let seal: MacAssistantRunTerminalSeal? = try await journalRequest(
-            .terminalSeal(conversationID: conversationID, runID: runID), configuration: configuration)
+        let read: TerminalRead? = try await journalRequest(
+            .terminalSeal(conversationID: conversationID, runID: runID, includePage: true), configuration: configuration)
         var recovered: [MacAssistantJournalCursor] = []
-        if let seal {
-            recovered = try await synchronizeSealedAssistantFrontier(seal, conversationID: conversationID,
+        if let read {
+            recovered = try await synchronizeSealedAssistantFrontier(read, conversationID: conversationID,
                 runID: runID, configuration: configuration)
         }
         for _ in 0..<64 {
@@ -1914,9 +1957,18 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
     }
 
-    private func synchronizeSealedAssistantFrontier(_ seal: MacAssistantRunTerminalSeal,
+    private typealias TerminalRead = AppleAssistantRunTerminalRead<MacCanonicalJSONValue, MacCommittedRunContextUsage>
+
+    private func synchronizeSealedAssistantFrontier(_ read: TerminalRead,
         conversationID: String, runID: String,
         configuration: MacRemoteHostConfiguration) async throws -> [MacAssistantJournalCursor] {
+        let seal = read.seal
+        // Both passes must use the same immutable frontier. A resumed reception
+        // can already be past the first page when staging starts.
+        func manifest(after entry: String) async throws -> MacAssistantRunTerminalManifestPage {
+            if entry == "0", let page = read.page { return page.manifest }
+            return try await journalRequest(.terminalManifest(seal, afterEntry: entry), configuration: configuration)
+        }
         func number(_ value: String) -> UInt64? {
             guard let decoded = UInt64(value), String(decoded) == value else { return nil }
             return decoded
@@ -1942,8 +1994,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         while !reception.manifest_complete {
             try Task.checkCancellation()
             guard let start = number(reception.next_entry) else { throw MacRemoteHostError.invalidResponse }
-            let page: MacAssistantRunTerminalManifestPage = try await journalRequest(
-                .terminalManifest(seal, afterEntry: reception.next_entry), configuration: configuration)
+            let page = try await manifest(after: reception.next_entry)
             guard page.seal == seal, page.after_entry == reception.next_entry,
                   let next = number(page.next_entry), next > start, next <= total,
                   page.entries.count <= 64, UInt64(page.entries.count) == next - start,
@@ -1958,8 +2009,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         var recovered: [MacAssistantJournalCursor] = []
         while after < total {
             try Task.checkCancellation()
-            let page: MacAssistantRunTerminalManifestPage = try await journalRequest(
-                .terminalManifest(seal, afterEntry: String(after)), configuration: configuration)
+            let page = try await manifest(after: String(after))
             guard page.seal == seal, page.after_entry == String(after),
                   let next = number(page.next_entry), next > after, next <= total,
                   page.entries.count <= 64, UInt64(page.entries.count) == next - after,
@@ -1988,21 +2038,28 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let committed = try application.commitReceivedAssistantRunTerminal(sourceHostID: sourceHostID, seal: seal)
         guard committed.seal == seal, committed.next_entry == seal.entry_count,
               committed.manifest_complete, committed.committed else { throw MacRemoteHostError.invalidResponse }
+        if let usage = read.page?.context_usage {
+            try await receiveContextUsage(usage, conversationID: conversationID, runID: runID, configuration: configuration)
+        }
         return recovered
     }
 
     private func recoverTerminalEvent(conversationID: String, runID: String,
         configuration: MacRemoteHostConfiguration, expectedDigest: String? = nil) async throws -> MacLocalAgentEvent? {
         try Task.checkCancellation()
-        let seal: MacAssistantRunTerminalSeal? = try await journalRequest(
-            .terminalSeal(conversationID: conversationID, runID: runID), configuration: configuration)
-        guard let seal else { return nil }
+        let result: TerminalRead? = try await journalRequest(
+            .terminalSeal(conversationID: conversationID, runID: runID, includePage: true), configuration: configuration)
+        guard let read = result else { return nil }
+        let seal = read.seal
         guard expectedDigest == nil || seal.seal_digest == expectedDigest else { throw MacRemoteHostError.invalidResponse }
-        _ = try await synchronizeSealedAssistantFrontier(seal, conversationID: conversationID,
+        _ = try await synchronizeSealedAssistantFrontier(read, conversationID: conversationID,
             runID: runID, configuration: configuration)
-        let usage: MacCommittedRunContextUsage? = try await journalRequest(.contextUsage(seal.identity), configuration: configuration)
-        if let usage {
-            try await receiveContextUsage(usage, conversationID: conversationID, runID: runID, configuration: configuration)
+        // An attached page also answers the usage query when its value is nil.
+        if read.page == nil {
+            let usage: MacCommittedRunContextUsage? = try await journalRequest(.contextUsage(seal.identity), configuration: configuration)
+            if let usage {
+                try await receiveContextUsage(usage, conversationID: conversationID, runID: runID, configuration: configuration)
+            }
         }
         return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
             assistantRunTerminalSealDigest: seal.seal_digest).bindingCanonicalRun(runID)
@@ -2097,8 +2154,12 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                       intent.identity.submission_id == submission.ticket.identity.submissionID,
                       intent.identity.source_host_id == configuration.expectedHostID,
                       intent.identity.client_id == submission.target.clientID else { throw MacRemoteHostError.invalidResponse }
+                if payload["execution_backend"] as? String == "nola",
+                   let bridge = try await submission.sourceTools?.bridge() {
+                    wirePayload["device_bridge"] = try bridge.foundationValue()
+                }
                 let semanticRequest = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self,
-                    from: JSONSerialization.data(withJSONObject: payload))
+                    from: JSONSerialization.data(withJSONObject: wirePayload))
                 let bound = try configurationStore.applicationPort.bindRemoteSubmissionRequest(
                     identity: intent.identity, request: semanticRequest)
                 submissionIdentity = intent.identity
@@ -2115,7 +2176,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 submission.ticket.rejectBeforeTransport()
                 throw error
             }
-            runStream = RunStream(runID: submission.ticket.identity.submissionID)
+            runStream = RunStream(runID: submission.ticket.identity.submissionID,
+                                  sources: wirePayload["device_bridge"] == nil ? nil : submission.sourceTools)
             runStreams[conversationID] = runStream
             runTargets[conversationID] = submission.target
         }
@@ -2433,6 +2495,27 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return try await sendMobileTaskPayload(method: "POST", configuration: configuration, path: path, jsonBody: payload, acceptedStatuses: acceptedStatuses)
     }
 
+    // Both delivery paths are encrypted. Recovery may resume a live offer,
+    // never create a new grant for an observed or restored conversation.
+    private func dispatchSourceRequest(_ frame: MacCanonicalJSONValue, conversationID: String, stream: RunStream,
+                                       configuration: MacRemoteHostConfiguration) async throws {
+        guard runStreams[conversationID] == stream,
+              let sources = stream.sources, let target = runTargets[conversationID],
+              let host = target.configuration.expectedHostID, host == configuration.expectedHostID,
+              target.configuration.baseURL == configuration.baseURL, target.configuration.token == configuration.token,
+              let intent = try configurationStore.applicationPort.remoteSubmissionIntent(conversationID: conversationID),
+              intent.phase == .admitted, intent.identity.submission_id == stream.runID,
+              intent.identity.client_id == target.clientID, intent.identity.source_host_id == host else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard let reply = try await sources.respond(frame, runID: stream.runID) else { return }
+        try Task.checkCancellation()
+        guard runStreams[conversationID] == stream,
+              let payload = try reply.foundationValue() as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
+        _ = try await sendMobileTaskPayload(method: "POST", configuration: configuration,
+            path: "chat/conversations/\(conversationID)/device-tool", jsonBody: payload)
+    }
+
     func parseFrame(
         _ frame: String,
         configuration: MacRemoteHostConfiguration,
@@ -2444,6 +2527,16 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             throw MacRemoteHostError.invalidResponse
         }
         guard var object = try await mapClientError({ try AppleSSEFrameParser.decodeJSONFrame(frame, token: configuration.token) }) else {
+            return nil
+        }
+        if object["type"] as? String == "device_tool_request" {
+            guard let envelope = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any],
+                  envelope["type"] as? String == "encrypted", let expectedRunID,
+                  let stream = runStreams[expectedConversationID], stream.runID == expectedRunID else {
+                throw MacRemoteHostError.invalidResponse
+            }
+            try await dispatchSourceRequest(MacCanonicalJSONValue(foundationValue: object),
+                conversationID: expectedConversationID, stream: stream, configuration: configuration)
             return nil
         }
         if object["type"] as? String == "submission_receipt" {
@@ -2518,7 +2611,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             }
             guard let accepted = try await AppleLiveJournalCatchUp.receive(notification.through, synchronize: { cursor in
                 try await self.synchronizeAssistantJournal(through: cursor, conversationID: expectedConversationID,
-                    configuration: configuration, application: self.configurationStore.applicationPort)
+                    configuration: configuration, application: self.configurationStore.applicationPort, live: true)
             }, heads: { after in
                 try await self.journalRequest(.heads(conversationID: expectedConversationID,
                     runID: notification.through.identity.run_id, afterMessageID: after), configuration: configuration)

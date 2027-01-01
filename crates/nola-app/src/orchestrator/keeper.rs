@@ -78,6 +78,6 @@ pub(crate) fn keep(store: &Store, run_id: &str, token: &str) -> Result<(), Strin
         let store = store.clone();
         std::thread::spawn(move || if signals.forever().next().is_some() { orchestrator.close(&store); });
     }
-    orchestrator.run_scheduler_loop(store.clone(), run_id.to_owned(), owner, cancel);
+    orchestrator.run_scheduler_loop(store.clone(), run_id.to_owned(), owner, cancel, WorkerSources::default());
     Ok(())
 }

@@ -127,6 +127,7 @@ fun ChatContextScreen(
     dataSources: List<UnifiedDataSource> = emptyList(),
     selectedDataSourceIds: List<String> = emptyList(),
     selectableSourceIds: Set<String> = emptySet(),
+    restrictedSourceActions: Map<String, RestrictedSourceAction> = emptyMap(),
     onDataSourceEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
     onDataSourceRestoreDefault: (String) -> Unit = {},
     onSessionMemoryChange: (String) -> Unit,
@@ -271,7 +272,7 @@ fun ChatContextScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(NolaSpacing.lg)) {
             if (displayMode == ContextDisplayMode.Sources) {
-                DataSourceCatalogSection(dataSources, selectedDataSourceIds, selectableSourceIds, onDataSourceEnabledChange, onDataSourceRestoreDefault)
+                DataSourceCatalogSection(dataSources, selectedDataSourceIds, selectableSourceIds, restrictedSourceActions, onDataSourceEnabledChange, onDataSourceRestoreDefault)
                 return@Column
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -410,7 +411,7 @@ fun ChatContextScreen(
                         }
                     }
                     Spacer(Modifier.height(NolaSpacing.md))
-                    DataSourceCatalogSection(dataSources, selectedDataSourceIds, selectableSourceIds, onDataSourceEnabledChange, onDataSourceRestoreDefault)
+                    DataSourceCatalogSection(dataSources, selectedDataSourceIds, selectableSourceIds, restrictedSourceActions, onDataSourceEnabledChange, onDataSourceRestoreDefault)
                     Spacer(Modifier.height(NolaSpacing.md))
                     ContextTextEditorSection(R.string.chat_session_memory, R.string.chat_session_memory_placeholder, localSessionMemory, { localSessionMemory = it }, 140.dp, 8)
                 }
@@ -737,6 +738,7 @@ private fun DataSourceCatalogSection(
     dataSources: List<UnifiedDataSource>,
     selectedDataSourceIds: List<String>,
     selectableSourceIds: Set<String>,
+    restrictedSourceActions: Map<String, RestrictedSourceAction>,
     onEnabledChange: (String, Boolean) -> Unit,
     onRestoreDefault: (String) -> Unit
 ) {
@@ -768,6 +770,11 @@ private fun DataSourceCatalogSection(
                 onEnabledChange = onEnabledChange,
                 onRestoreDefault = onRestoreDefault
             )
+            restrictedSourceActions[source.id]?.let { action ->
+                RestrictedSourceButton(source.id, action) { value ->
+                    if (value == null) onRestoreDefault(source.id) else onEnabledChange(source.id, value)
+                }
+            }
         }
     }
 }
