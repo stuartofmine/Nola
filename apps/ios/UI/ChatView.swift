@@ -740,6 +740,9 @@ struct ChatView: View {
     }
 
     @State private var modelCatalog = ChatModelMenuCatalog(profiles: [])
+    /// The model this chat asks for while it has none that it can use.
+    @State private var missingModelID: String?
+    @State private var bots = IOSBotDirectory()
     private var availableModels: [ModelInfo] { modelCatalog.models }
     @State private var catalogTask: Task<Void, Never>?
     @State private var catalogFailed = false
@@ -1465,7 +1468,7 @@ struct ChatView: View {
                 catalogTask?.cancel()
                 catalogTask = nil
                 catalogFailed = false
-                do { modelCatalog = try ChatModelMenuCatalog(profiles: container.applicationRuntime.listModelProfiles()) }
+                do { modelCatalog = try ChatModelMenuCatalog(profiles: container.applicationRuntime.listModelProfilesWithOff()) }
                 catch { attachmentImportMessage = error.localizedDescription; return }
                 selectChatModel(model)
             }
@@ -1606,6 +1609,8 @@ struct ChatView: View {
             }
             .onCoreChange([.models, .agents, .conversations, .conversationState], refresh: refreshCoreModelSelection)
             .onCoreChange([.models], refresh: refreshAvailableChatModels)
+            .task(id: selectedModel?.isWebBackend == true ? selectedModel?.baseURL : nil) { await bots.load(container, inComposer: true) }
+            .onCoreChange([.agents]) { Task { await bots.load(container, inComposer: true) } }
             .modifier(FollowsLocalRun(chatManager: container.chatManager, conversationID: container.chatManager.currentConversationId))
             .onCoreChange([.agents], refresh: refreshLocalExpertDirectory)
             .onCoreChange([.permissions, .settings]) {
@@ -2328,6 +2333,7 @@ struct ChatView: View {
             conversationSubtitle: currentConversationSubtitle,
             modelConnectionLabel: selectedModel?.isWebBackend == true && hostConnectionPhase == .connected
                 ? (activeHostModelDisplayName ?? currentModelConnectionLabel) : currentModelConnectionLabel,
+            stoppedModelName: missingModelID.flatMap { modelCatalog.offNames[$0] },
             modelSourceLabel: currentModelSourceLabel,
             modelTint: currentModelTint,
             hostConnectionPhase: hostConnectionPhase,
@@ -2359,6 +2365,8 @@ struct ChatView: View {
             verifyConversationID: currentHostOwner,
             onChooseHostProject: { openHostWorkspacePicker(.workspace) },
             botIdentity: activeBotIdentity,
+            botChoices: ChatBotChoices(directory: bots, current: activeBotIdentity, onHost: selectedModel?.isWebBackend == true,
+                                       hasMessages: !messageSlots.isEmpty, onSelect: chooseBot),
             onOpenBotSettings: activeBotIdentity != nil ? {
                 if selectedModel?.isWebBackend == true {
                     composerFocused = false
@@ -3865,7 +3873,7 @@ struct ChatView: View {
         let runtime = container.applicationRuntime
         catalogTask = Task { @MainActor in
             do {
-                let profiles = try await runtime.listModelProfilesAsync()
+                let profiles = try await runtime.listModelProfilesWithOffAsync()
                 guard !Task.isCancelled else { return }
                 modelCatalog = ChatModelMenuCatalog(profiles: profiles)
             } catch {
@@ -3931,6 +3939,26 @@ struct ChatView: View {
         container.chatManager.selectModel(model, persistAsDefault: false)
         refreshHostSkillsIfNeeded(for: model)
         return true
+    }
+
+    /// A Bot answers here while nothing has been said, and otherwise in a conversation of its own.
+    /// The message being written goes along.
+    private func chooseBot(_ bot: IOSBotRecord?, fromHost: Bool) {
+        let owner = container.chatManager.currentConversationId
+        let same = bot?.id == activeBotIdentity?.id && fromHost == (selectedModel?.isWebBackend == true)
+        guard !isImportingAttachments, !same else { return }
+        composerFocused = false
+        Task { @MainActor in
+            let chosen = await bots.choose(bot, fromHost: fromHost, in: owner, container)
+            guard container.chatManager.currentConversationId == owner else { return }
+            guard let chosen, let next = UUID(uuidString: chosen) else {
+                attachmentImportMessage = bots.errorMessage
+                return
+            }
+            guard next != owner else { refreshCoreModelSelection(); return }
+            composerDrafts.handOver(to: next)
+            NotificationCenter.default.post(name: .nolaOpenChatTab, object: next)
+        }
     }
 
     private func setConversationResponseStyle(_ style: PromptResponseStyle?) {
@@ -4824,6 +4852,8 @@ struct ChatView: View {
     private func applyConversationModel(_ conversation: Conversation) {
         // A Core projection never writes a new selection or pins an inherited default.
         selectedModel = conversation.selectedModelInfo
+        missingModelID = selectedModel != nil ? nil : conversation.botModelOverride
+            ?? conversation.modelSelectionID.flatMap { $0.split(separator: ":", maxSplits: 1).last.map(String.init) }
         if let model = selectedModel {
             if container.chatManager.selectedModelInfo != model {
                 container.chatManager.selectModel(model, persistAsDefault: false)

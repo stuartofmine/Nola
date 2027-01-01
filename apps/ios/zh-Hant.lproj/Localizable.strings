@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "主機停用";
 "chat.context.mcp.host.header" = "宿主機 MCP";
 "chat.context.mcp.host.footer" = "連接、授權和能力發現由宿主機管理；此設備顯示本次會話可用的能力。";
-"chat.context.mcp.host.connected" = "已連接";
-"chat.context.mcp.host.unavailable" = "不可用";
 "chat.context.mcp.host.catalog_count" = "能力目錄 · %d 項";
 "chat.context.mcp.host.tools" = "工具";
 "chat.context.mcp.host.resources" = "資源";
@@ -2550,3 +2548,13 @@
 "tools.sheet.edit_tool.title" = "編輯自訂工具";
 "tools.action.edit" = "編輯";
 "tools.action.save" = "儲存";
+"mcp.state.available" = "已連線";
+"mcp.state.sign_in" = "需要登入";
+"mcp.state.unavailable" = "無法連線";
+"mcp.state.unknown" = "尚未檢查";
+"mcp.state.checking" = "正在連線…";
+"mcp.sign_in" = "登入";
+"mcp.sign_out" = "登出";
+"mcp.check_again" = "重新檢查";
+"mcp.finish_sign_in" = "請在開啟的網頁中完成登入。";
+"mcp.sign_in_on_computer" = "請在執行 Nola 的電腦上登入。";

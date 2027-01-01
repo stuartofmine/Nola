@@ -241,6 +241,7 @@ nonisolated struct ChatCapabilityLibrarySnapshot: Sendable {
     let uploadedSkills: [UserUploadedContextItem]
     let mcpServers: [UserMCPServer]
     var skillLabels: [UUID: (title: String, summary: String)] = [:]
+    var mcpStates: [UUID: AppleMCPServerState] = [:]
 
     func skillTitle(_ item: UserUploadedContextItem) -> String {
         skillLabels[item.id]?.title ?? item.name
@@ -316,13 +317,15 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 }
                 throw IOSApplicationRuntimeError.rejected("Cannot decode Skill: \(record.id)")
             }
+            var states: [UUID: AppleMCPServerState] = [:]
             let servers = try applicationRuntime.listMCPServers().map { record in
                 guard let item = record.userMCPServer else {
                     throw IOSApplicationRuntimeError.rejected("Cannot decode MCP configuration: \(record.id)")
                 }
+                states[item.id] = record.state
                 return item
             }
-            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, skillLabels: labels)
+            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, skillLabels: labels, mcpStates: states)
         }
     }
 

@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "Host disattivato";
 "chat.context.mcp.host.header" = "MCP host";
 "chat.context.mcp.host.footer" = "Connessione, autorizzazione e rilevamento delle capacità sono gestiti dall'host; questo dispositivo mostra ciò che è disponibile per questa conversazione.";
-"chat.context.mcp.host.connected" = "Connesso";
-"chat.context.mcp.host.unavailable" = "Non disponibile";
 "chat.context.mcp.host.catalog_count" = "Catalogo delle capacità · %d elementi";
 "chat.context.mcp.host.tools" = "Strumenti";
 "chat.context.mcp.host.resources" = "Risorse";
@@ -2516,3 +2514,13 @@
 "tools.sheet.edit_tool.title" = "Modifica strumento personalizzato";
 "tools.action.edit" = "Modifica";
 "tools.action.save" = "Salva";
+"mcp.state.available" = "Connesso";
+"mcp.state.sign_in" = "Accesso richiesto";
+"mcp.state.unavailable" = "Connessione non riuscita";
+"mcp.state.unknown" = "Non ancora verificato";
+"mcp.state.checking" = "Connessione…";
+"mcp.sign_in" = "Accedi";
+"mcp.sign_out" = "Esci";
+"mcp.check_again" = "Controlla di nuovo";
+"mcp.finish_sign_in" = "Completa l’accesso nella pagina che si è aperta.";
+"mcp.sign_in_on_computer" = "Accedi dal computer su cui è in esecuzione Nola.";

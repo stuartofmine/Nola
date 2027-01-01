@@ -854,7 +854,8 @@ nonisolated enum AppleRemoteHostAPI {
         switch status {
         case "committed":
             guard let receipt, receipt.snapshot.identity == input.interaction.identity, receipt.snapshot.revision > input.interaction.expected_surface_revision,
-                  receipt.snapshot.revision - input.interaction.expected_surface_revision == 1, receipt.queued_submission_id == nil || receipt.queued_submission_id == input.submission_id else { return .unknown(mismatchMessage) }
+                  // A local click counts from the state as it is now.
+                  input.interaction.action?.isLocal == true || receipt.snapshot.revision - input.interaction.expected_surface_revision == 1, receipt.queued_submission_id == nil || receipt.queued_submission_id == input.submission_id else { return .unknown(mismatchMessage) }
             return .committed(receipt)
         case "rejected", "conflict": return .rejected(message ?? rejectedDefault)
         default: return .unknown(message ?? unknownDefault)

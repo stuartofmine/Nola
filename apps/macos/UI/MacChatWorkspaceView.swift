@@ -845,6 +845,8 @@ struct MacChatWorkspaceView: View {
         .onCoreChange([.conversations]) { Task { await model.followConversationDirectory() } }
         .onCoreChange([.models, .conversationState]) { model.refreshSelectedContextUsage() }
         .onCoreChange([.agents]) { Task { await roomWorkspace.refreshExpertDirectory() } }
+        .task { await model.refreshComposerBots() }
+        .onCoreChange([.agents]) { Task { await model.refreshComposerBots() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             model.refreshModelConfiguration()
             Task { await refreshRemoteHostConnection() }
@@ -2341,6 +2343,7 @@ struct MacChatWorkspaceView: View {
             baseTitle = [selectedExecutionBackendDisplayName, model.selectedExternalModel(in: activeExecutionBackendDescriptor)?.displayName, extEffort]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
+        if let bot = model.selectedConversation?.botReplyIdentity { return "\(bot.name) · \(baseTitle)" }
         return model.executionHost == .remote ? "\(hostSelectorTitle) · \(baseTitle)" : baseTitle
     }
 
@@ -2351,7 +2354,21 @@ struct MacChatWorkspaceView: View {
     private var modelSelector: some View {
         let _ = externalModelPreferencesRevision
         let externalBackends = activeExecutionBackendCatalog.filter { $0.id != "nola" }
+        let choiceCopy = AppleModelChoiceText(.current), bot = model.selectedConversation?.botReplyIdentity
         return Menu {
+            if model.executionHost == .local, bot != nil || !model.composerBots.isEmpty {
+                // A Bot has its own memory. With messages already here it answers in a new conversation.
+                Section(model.selectedMessages.isEmpty ? "Bot" : "Bot · " + choiceCopy("newChat")) {
+                    ForEach(model.composerBots) { row in
+                        Button { model.chooseBot(row.id) } label: { bot?.id == row.id ? Label(row.name, systemImage: "checkmark") : Label(row.name, image: NolaConcept.bots.asset) }
+                    }
+                    if bot != nil, model.selectedMessages.isEmpty {
+                        Button { model.chooseBot(nil) } label: { Label(choiceCopy("withoutBot"), systemImage: "arrow.uturn.backward") }
+                    }
+                }
+                Divider()
+            }
+            if let bot { Text(verbatim: choiceCopy("botModel", ["name": bot.name])) }
             Button {
                 if !usesNolaModelBackend { model.selectExecutionBackend(MacExecutionBackendOption(id: "nola", displayName: "Nola"), available: true) }
                 model.restoreDefaultModelInheritance()
@@ -2503,11 +2520,15 @@ struct MacChatWorkspaceView: View {
                 }
             }
             Button(action: manageChatModels) { Label(String(localized: "Manage Models…"), systemImage: "slider.horizontal.3") }
+            Button { selectedSection = .bots } label: { Label(choiceCopy("manageBots"), image: NolaConcept.bots.asset) }
         } label: {
             Label { Text(modelSelectorTitle).lineLimit(1).truncationMode(.tail) }
-            icon: { Image(systemName: model.executionHost == .remote ? "network" : "cpu") }
+            icon: {
+                if bot != nil { NolaConcept.bots.image.frame(width: 15, height: 15) }
+                else { Image(systemName: model.executionHost == .remote ? "network" : "cpu") }
+            }
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
+            .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : usesNolaModelBackend && model.stoppedModelName != nil ? MacDesignColor.warning : .primary)
         }
         .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 260)).frame(maxWidth: 260).fixedSize(horizontal: true, vertical: false)
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in

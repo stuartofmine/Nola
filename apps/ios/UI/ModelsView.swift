@@ -38,17 +38,21 @@ nonisolated enum IOSModelSetupSection: Int {
 }
 
 private nonisolated struct IOSProviderRows: Sendable {
-    let providers: [IOSManualModelProvider]
+    var providers: [IOSManualModelProvider]
     var routes: [String: (providerID: String, revision: Int64)] = [:]
+    /// Which connection a model belongs to and what Core calls it there.
+    var switches: [String: (connection: String, model: String)] = [:]
+    var off: Set<String> = []
 
     init(service: IOSModelConnectionService, profiles: [IOSCanonicalModelProfile]) throws {
         providers = try service.manualProviders()
         let ids = Set(providers.map(\.id))
-        guard !ids.isEmpty else { return }
-        for profile in profiles where profile.enabled && profile.deletedAtMs == nil && profile.runtime == "remote" {
+        for profile in profiles where profile.deletedAtMs == nil && profile.runtime == "remote" {
             guard let source = try? JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
-                  let id = source["connectionID"] as? String, ids.contains(id) else { continue }
-            routes[profile.id] = (id, profile.revision)
+                  let id = source["connectionID"] as? String else { continue }
+            switches[profile.id] = (id, profile.modelName)
+            if !profile.enabled { off.insert(profile.id) }
+            if ids.contains(id) { routes[profile.id] = (id, profile.revision) }
         }
     }
 }
@@ -78,6 +82,7 @@ struct ModelsView: View {
     @State private var apiDraft = IOSModelSetupDraft()
     @State private var addingProvider = false
     @State private var providerRows: IOSProviderRows?
+    @State private var switches = AppleModelSwitches()
     @State private var editingProvider: IOSManualModelProvider?
     @State private var loadFailed = false
     @State private var hostHasDraft = false
@@ -335,6 +340,7 @@ struct ModelsView: View {
             }
         }
         .scrollDismissesKeyboard(.immediately)
+        .modelSwitchNotice(switches)
         .sheet(item: $editingProvider) { provider in
             NavigationStack {
                 IOSManualProviderEditor(provider: provider, service: IOSModelConnectionService(application: container.applicationRuntime)) { deleted in
@@ -479,6 +485,7 @@ struct ModelsView: View {
         if let providers = providerRows?.providers, !providers.isEmpty {
             VStack(spacing: 0) {
                 ForEach(providers) { provider in
+                    HStack(spacing: 12) {
                     Button { editingProvider = provider } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
@@ -502,6 +509,14 @@ struct ModelsView: View {
                     }
                     .buttonStyle(.nolaTactileControl)
                     .accessibilityIdentifier("model.connection.edit." + provider.id)
+                    modelSwitch(provider.id, saved: provider.connection.enabled, label: AppleModelChoiceText(.current)("useConnection"))
+                        .accessibilityIdentifier("model.connection.switch." + provider.id)
+                    }
+                    if !isConnected(provider.id) {
+                        Text(verbatim: AppleModelChoiceText(.current)("connectionOff")).font(.footnote)
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, DesignTokens.spacing_md)
+                    }
                     if provider.id != providers.last?.id { Divider() }
                 }
             }
@@ -554,7 +569,49 @@ struct ModelsView: View {
         }
     }
 
+    /// Without a model the whole connection is meant. A press counts at once.
+    private func modelSwitch(_ connection: String, _ model: String? = nil, saved: Bool, label: String) -> some View {
+        Toggle(isOn: Binding(get: { switches.shows(connection, model: model, saved: saved) }, set: { on in
+            switches.press(.init(connection_id: connection, model_ids: model.map { [$0] }, enabled: on),
+                           using: IOSModelConnectionService(application: container.applicationRuntime)) { change in
+                // Show what was saved until the list is read again.
+                if let names = change.model_ids {
+                    for (id, route) in providerRows?.switches ?? [:] where route.connection == connection && names.contains(route.model) {
+                        if change.enabled { providerRows?.off.remove(id) } else { providerRows?.off.insert(id) }
+                    }
+                } else if let index = providerRows?.providers.firstIndex(where: { $0.id == connection }) {
+                    providerRows?.providers[index].connection.enabled = change.enabled
+                }
+                reloadModels()
+            } failed: {
+                runtimeErrorTitle = mLoc("model.center.selection_error.title", "Could not select model")
+                runtimeError = $0.localizedDescription
+            }
+        })) { Text(verbatim: label) }
+            .labelsHidden().tint(DesignTokens.actionColor)
+    }
+
+    private func isOff(_ model: ModelInfo) -> Bool {
+        guard let rows = providerRows, let route = rows.switches[model.id] else { return false }
+        return !switches.shows(route.connection, model: route.model, saved: !rows.off.contains(model.id))
+    }
+
+    private func isConnected(_ connection: String) -> Bool {
+        switches.shows(connection, saved: providerRows?.providers.first { $0.id == connection }?.connection.enabled ?? true)
+    }
+
     private func modelRow(_ model: ModelInfo) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            modelDisclosure(model)
+            if let route = providerRows?.switches[model.id] {
+                modelSwitch(route.connection, route.model, saved: providerRows?.off.contains(model.id) != true, label: model.name)
+                    .disabled(!isConnected(route.connection)).frame(minHeight: 54)
+                    .accessibilityIdentifier("model.switch.\(model.id)")
+            }
+        }
+    }
+
+    private func modelDisclosure(_ model: ModelInfo) -> some View {
         DisclosureGroup(isExpanded: Binding(get: { detailTarget?.id == model.id }, set: { detailTarget = $0 ? model : nil })) {
             modelDetailContent(model)
         } label: {
@@ -567,7 +624,8 @@ struct ModelsView: View {
                     .background(isSelected(model) ? DesignTokens.actionColor : DesignTokens.rowFillColor,
                                 in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.name).font(.body.weight(isSelected(model) ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1)
+                    Text(model.name).font(.body.weight(isSelected(model) ? .semibold : .medium))
+                        .foregroundStyle(isOff(model) ? DesignTokens.secondaryContentColor : DesignTokens.contentColor).lineLimit(1)
                     Text(modelDetail(model)).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -601,7 +659,7 @@ struct ModelsView: View {
                     Label(mLoc("model.center.active", "Active"), systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.actionColor)
                         .padding(.horizontal, 14).padding(.vertical, 8).background(DesignTokens.accentSubtleColor, in: Capsule())
-                } else {
+                } else if !isOff(model) {
                     Button { select(model) } label: {
                         Text(mLoc("model.center.use", "Use")).font(.subheadline.weight(.semibold)).padding(.horizontal, 16).padding(.vertical, 8)
                     }
@@ -733,9 +791,9 @@ struct ModelsView: View {
         let service = IOSModelConnectionService(application: container.applicationRuntime)
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
-                let profiles = try service.application.listModelProfiles()
+                let profiles = try service.application.listModelProfilesWithOff()
                 let selected = Result { try ModelSelectionManager.lastSelectedModel(using: service.application) }
-                return (profiles.compactMap(ModelSelectionManager.modelInfo(from:)),
+                return (profiles.compactMap { $0.runtime == "remote" ? ModelSelectionManager.storedModelInfo(from: $0) : ModelSelectionManager.modelInfo(from: $0) },
                         selected, try? IOSProviderRows(service: service, profiles: profiles))
             }.value
             guard !Task.isCancelled, generation == modelsReloadGeneration else { return }

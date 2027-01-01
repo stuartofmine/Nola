@@ -99,7 +99,7 @@ extension ChatManager {
         let resolvedUserMessageID = userMessageID ?? UUID()
         let turnIdentity: IOSCanonicalAgentTurnIdentity
         if let editedTurn { turnIdentity = editedTurn.identity }
-        else if let queuedUIInput { turnIdentity = queuedUIInput.identity }
+        else if let queuedUIInput { turnIdentity = queuedUIInput }
         else if let remoteQueuedUIIdentity { turnIdentity = remoteQueuedUIIdentity }
         else if let assistantMessageID {
             turnIdentity = try IOSCanonicalAgentTurnIdentity(userMessageID: resolvedUserMessageID, validatingVisibleAssistantMessageID: assistantMessageID)
@@ -258,7 +258,7 @@ extension ChatManager {
                     attachments: attachments, inputOrigin: inputOrigin, expectedConfigurationRevision: submittedConfigurationRevision,
                     expectedParentMessageID: submittedParentMessageID,
                     contextComponents: (preparedCorePayload?.contextComponents ?? []) + (try mainExpertSelectionComponents(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions)),
-                    promptComposition: preparedPromptComposition, queuedUserAdmission: queuedUIInput?.admission,
+                    promptComposition: preparedPromptComposition,
                     goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
                     expectedModel: expectedModel,
                     onConfirmedCompletion: onConfirmedCompletion
@@ -1101,7 +1101,7 @@ extension ChatManager {
         inputOrigin: AgentCoreInputOrigin, expectedConfigurationRevision: Int64? = nil,
         expectedParentMessageID: String? = nil, contextComponents: [AgentCoreContextComponent] = [],
         promptComposition: AgentCorePromptComposition? = nil, automationLease: IOSAutomationExecutionLease? = nil,
-        automationSpec: IOSAutomationExecutionSpec? = nil, queuedUserAdmission: IOSQueuedUserAdmission? = nil,
+        automationSpec: IOSAutomationExecutionSpec? = nil,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
         expectedModel: ModelInfo? = nil,
         onConfirmedCompletion: (@MainActor () -> Void)? = nil

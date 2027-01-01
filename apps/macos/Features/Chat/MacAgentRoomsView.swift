@@ -781,6 +781,7 @@ private struct MacBotSettingsDraft: Equatable {
     var permissionProfile = ""
     var enabled = true
     var mobileAccessible = false
+    var showInComposer = true
     var capabilities = AppleBotCapabilities()
     var tags: [String] = []
     var tagInput = ""
@@ -798,6 +799,7 @@ private struct MacBotSettingsDraft: Equatable {
         permissionProfile = bot.permission_profile ?? ""
         enabled = bot.enabled
         mobileAccessible = bot.isMobileAccessible
+        showInComposer = bot.show_in_composer ?? true
         capabilities = bot.capabilities ?? AppleBotCapabilities()
         tags = bot.resolvedTags
     }
@@ -1260,8 +1262,14 @@ struct MacBotsCenterView: View {
                                 .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
-                                // Card 2: Host & Mobile Access
+                                // Card 2: where a person finds this Bot
                                 VStack(alignment: .leading, spacing: 8) {
+                                    Toggle(botCopy("inComposerToggle"), isOn: $form.showInComposer)
+                                        .toggleStyle(.macSwitch).accessibilityIdentifier("bot-in-composer")
+                                    Text(botCopy("inComposerHint"))
+                                        .font(.callout)
+                                        .foregroundStyle(.primary)
+                                    Divider().padding(.vertical, 6)
                                     Text(botCopy("hostMobileAccess"))
                                         .font(.callout.weight(.semibold))
                                         .foregroundStyle(.primary)
@@ -1744,6 +1752,7 @@ struct MacBotsCenterView: View {
                         permissionProfile: submission.permissionProfile,
                         enabled: submission.enabled,
                         mobileAccessible: submission.mobileAccessible,
+                        showInComposer: submission.showInComposer,
                         tags: submission.tags, capabilities: submission.capabilities,
                         expectedUpdatedAtMs: revision
                     )

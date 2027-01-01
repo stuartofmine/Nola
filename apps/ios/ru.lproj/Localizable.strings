@@ -656,8 +656,6 @@
 "chat.context.documents.host.disabled" = "Хост отключен";
 "chat.context.mcp.host.header" = "MCP хоста";
 "chat.context.mcp.host.footer" = "Хост управляет подключением, авторизацией и обнаружением возможностей; устройство показывает доступные для этого разговора возможности.";
-"chat.context.mcp.host.connected" = "Подключено";
-"chat.context.mcp.host.unavailable" = "Недоступно";
 "chat.context.mcp.host.catalog_count" = "Каталог возможностей · %d элементов";
 "chat.context.mcp.host.tools" = "Инструменты";
 "chat.context.mcp.host.resources" = "Ресурсы";
@@ -2773,3 +2771,13 @@
 "tools.sheet.edit_tool.title" = "Редактировать пользовательский инструмент";
 "tools.action.edit" = "Изменить";
 "tools.action.save" = "Сохранить";
+"mcp.state.available" = "Подключено";
+"mcp.state.sign_in" = "Нужен вход";
+"mcp.state.unavailable" = "Нет подключения";
+"mcp.state.unknown" = "Ещё не проверено";
+"mcp.state.checking" = "Подключение…";
+"mcp.sign_in" = "Войти";
+"mcp.sign_out" = "Выйти";
+"mcp.check_again" = "Проверить снова";
+"mcp.finish_sign_in" = "Завершите вход на открывшейся странице.";
+"mcp.sign_in_on_computer" = "Войдите на компьютере, на котором работает Nola.";

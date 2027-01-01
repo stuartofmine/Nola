@@ -316,7 +316,7 @@ public final class ChatManager: ObservableObject {
     var remoteUIWakeRequested = false
     var remoteUIWakeSuppressed = false
     var rejectedUIQueue: (conversationID: UUID, provider: WebAgentProvider, sourceStoreEpoch: String, receipt: IOSSourceSubmissionReceipt)?
-    var queuedUIInput: (admission: IOSQueuedUserAdmission, identity: IOSCanonicalAgentTurnIdentity)?
+    var queuedUIInput: IOSCanonicalAgentTurnIdentity?
     var queuedSuccessorReady = false
     var queuedSuccessorTask: Task<Void, Never>?
     var executionContextManager: ContextManager?

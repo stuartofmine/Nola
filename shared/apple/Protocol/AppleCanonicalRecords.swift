@@ -78,6 +78,22 @@ nonisolated struct AppleCanonicalRemoteSyncPageResult: Codable, Equatable, Senda
     let cursor: Int64
 }
 
+/// What the last contact with an MCP server showed. Core finds and keeps it.
+nonisolated struct AppleMCPServerState: Decodable, Hashable, Sendable {
+    let availability, error, protocolVersion: String?
+    let signedIn: Bool?
+    let checkedAtMs: Int64?
+    let tools, resources, resourceTemplates, prompts: [String: AppleCoreJSONValue]?
+
+    private enum CodingKeys: String, CodingKey {
+        case availability, error, tools, resources, prompts
+        case protocolVersion = "protocol_version"
+        case signedIn = "signed_in"
+        case checkedAtMs = "checked_at_ms"
+        case resourceTemplates = "resource_templates"
+    }
+}
+
 nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
     let id: String
     let displayName: String
@@ -87,6 +103,8 @@ nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    /// Only what Core answered has one.
+    var state: AppleMCPServerState?
 
     private enum CodingKeys: String, CodingKey {
         case id, enabled, revision
@@ -97,6 +115,23 @@ nonisolated struct AppleCanonicalMCPServer: Codable, Equatable, Sendable {
         case deletedAtMs = "deleted_at_ms"
     }
 }
+
+nonisolated extension AppleCanonicalMCPServer {
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(String.self, forKey: .id)
+        displayName = try row.decode(String.self, forKey: .displayName)
+        enabled = try row.decode(Bool.self, forKey: .enabled)
+        configurationJSON = try row.decode(String.self, forKey: .configurationJSON)
+        revision = try row.decode(Int64.self, forKey: .revision)
+        createdAtMs = try row.decode(Int64.self, forKey: .createdAtMs)
+        updatedAtMs = try row.decode(Int64.self, forKey: .updatedAtMs)
+        deletedAtMs = try row.decodeIfPresent(Int64.self, forKey: .deletedAtMs)
+        state = try AppleMCPServerState(from: decoder)
+    }
+}
+
+nonisolated struct AppleMCPSignIn: Decodable, Sendable { let id: String; let address: String? }
 
 nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
     let id: String
@@ -112,9 +147,12 @@ nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    /// Core's answer: it only makes pictures or videos, so nobody can chat with it.
+    var onlyMedia: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id, provider, runtime, selected, enabled, revision
+        case onlyMedia = "only_media"
         case displayName = "display_name"
         case modelName = "model_name"
         case sourceJSON = "source_json"
@@ -169,6 +207,7 @@ nonisolated struct AppleCanonicalModelProfile: Codable, Equatable, Sendable {
         createdAtMs = try container.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
         updatedAtMs = try container.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? createdAtMs
         deletedAtMs = try container.decodeIfPresent(Int64.self, forKey: .deletedAtMs)
+        onlyMedia = try container.decodeIfPresent(Bool.self, forKey: .onlyMedia)
     }
 }
 

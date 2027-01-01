@@ -121705,85 +121705,85 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "التفويض مطلوب"
+            "value": "يلزم تسجيل الدخول"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorisierung erforderlich"
+            "value": "Anmeldung nötig"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Authorization Required"
+            "value": "Sign-in needed"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorización necesaria"
+            "value": "Requiere iniciar sesión"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorisation requise"
+            "value": "Connexion requise"
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "प्राधिकरण आवश्यक है"
+            "value": "साइन-इन ज़रूरी"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Otorisasi Diperlukan"
+            "value": "Perlu masuk"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorizzazione richiesta"
+            "value": "Accesso richiesto"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "認証が必要"
+            "value": "サインインが必要"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "인증 필요"
+            "value": "로그인 필요"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Autorização obrigatória"
+            "value": "Precisa de login"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Требуется авторизация"
+            "value": "Нужен вход"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要授权"
+            "value": "需要登录"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要授權"
+            "value": "需要登入"
           }
         }
       }
@@ -121883,85 +121883,441 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "تم الإعداد"
+            "value": "لم يُفحص بعد"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Konfiguriert"
+            "value": "Noch nicht geprüft"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configured"
+            "value": "Not checked yet"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configurado"
+            "value": "Sin comprobar"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configuré"
+            "value": "Pas encore vérifié"
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "कॉन्फ़िगर किया गया"
+            "value": "अभी जाँचा नहीं गया"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Terkonfigurasi"
+            "value": "Belum diperiksa"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configurato"
+            "value": "Non ancora verificato"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "設定済み"
+            "value": "未確認"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "구성됨"
+            "value": "아직 확인 안 됨"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Configurado"
+            "value": "Ainda não verificado"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Настроено"
+            "value": "Ещё не проверено"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已配置"
+            "value": "尚未检查"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已設定"
+            "value": "尚未檢查"
+          }
+        }
+      }
+    },
+    "mac.extensions.mcp.sign_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسجيل الدخول"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anmelden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciar sesión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se connecter"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "साइन इन करें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masuk"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accedi"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サインイン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entrar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войти"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入"
+          }
+        }
+      }
+    },
+    "mac.extensions.mcp.check_again": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التحقق مرة أخرى"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erneut prüfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check again"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar de nuevo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier à nouveau"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "फिर से जाँचें"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Periksa lagi"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlla di nuovo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一度確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 확인"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверить снова"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检查"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新檢查"
+          }
+        }
+      }
+    },
+    "mac.extensions.mcp.finish_sign_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أكمل تسجيل الدخول في الصفحة التي فُتحت."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schließe die Anmeldung auf der geöffneten Seite ab."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish signing in on the page that opened."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina de iniciar sesión en la página que se abrió."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminez la connexion sur la page ouverte."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खुले हुए पेज पर साइन-इन पूरा करें।"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selesaikan proses masuk di halaman yang terbuka."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completa l’accesso nella pagina che si è aperta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開いたページでサインインを完了してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "열린 페이지에서 로그인을 완료하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conclua o login na página que abriu."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершите вход на открывшейся странице."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在打开的网页中完成登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在開啟的網頁中完成登入。"
+          }
+        }
+      }
+    },
+    "mac.extensions.mcp.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر الاتصال"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Verbindung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t connect"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede conectar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connexion impossible"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कनेक्ट नहीं हो सका"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidak bisa terhubung"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connessione non riuscita"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결할 수 없음"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não conecta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет подключения"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法連線"
           }
         }
       }

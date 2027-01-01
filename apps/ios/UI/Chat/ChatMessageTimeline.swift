@@ -529,6 +529,7 @@ struct ChatMessageTimeline: View {
     private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followState = ChatTimelineFollowButtonState()
+    @State private var interfaceUse = AppleInterfaceUse()
     @State private var replyHold = AppleReplyHold()
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
@@ -667,6 +668,16 @@ struct ChatMessageTimeline: View {
                 prependAnchor = nil
                 guard anchor.conversationID == conversationID, !userScrolling else { return }
                 proxy.scrollTo(anchor, anchor: .top)
+            }
+            .environment(\.appleInterfaceUse, interfaceUse)
+            .onChange(of: activeAssistantMessageID != nil || ownerIsRunning, initial: true) { _, live in
+                // Someone who uses an interface in the reply keeps it in place. The text below goes on without moving it.
+                interfaceUse.begins = !live ? {} : {
+                    guard followState.followsLatest else { return }
+                    reengageFollowAtLatestOnDeceleration = false
+                    followState.followsLatest = false
+                    cancelFollow()
+                }
             }
             .clipped()
             .accessibilityIdentifier(viewportAccessibilityIdentifier)
@@ -1047,7 +1058,7 @@ struct ChatMessageTimeline: View {
                             geometryUpdates.visibleAnchor = anchor
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            if isActiveAssistant || isLatestAssistant, followState.followsLatest,
+                            if isActiveAssistant || (isLatestAssistant && replyHold.watches(message.id)), followState.followsLatest,
                                replyHold.holds(message.id, written: !message.content.isEmpty, height: height, viewport: viewportHeight) {
                                 followState.followsLatest = false
                                 reengageFollowAtLatestOnDeceleration = false

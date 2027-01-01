@@ -410,6 +410,8 @@ extension ChatManager {
     func submitUIInteraction(_ input: AppleUISubmission<AgentCoreJSONValue>) async -> AppleUISubmissionOutcome<AgentCoreJSONValue> {
         do {
             let source = try uiIntentSource(identity: input.interaction.identity)
+            // A click that only changes the interface sends nothing, so there is nothing to look up after a break.
+            if input.interaction.action?.isLocal == true { return await deliverUIInteraction(input, source: source) }
             let journal = uiIntentJournal
             try journal.stage(input, source: source)
             let outcome = await deliverUIInteraction(input, source: source)
@@ -659,8 +661,7 @@ extension ChatManager {
             throw IOSApplicationRuntimeError.rejected("Invalid queued UI input identity")
         }
         let item = try envelope.item(commandID: commandID)
-        queuedUIInput = (.init(commandID: commandID, leaseOwner: leaseOwner, deliveryAttempt: lease.delivery_attempt),
-            .init(queuedSubmissionID: commandID, userMessageID: item.id))
+        queuedUIInput = .init(queuedSubmissionID: commandID, userMessageID: item.id)
         defer { queuedUIInput = nil }
         _ = try await processMessage(item.action.summary, inputOrigin: .interactiveUser)
     }

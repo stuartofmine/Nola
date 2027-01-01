@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "호스트 사용 안 함";
 "chat.context.mcp.host.header" = "호스트 MCP";
 "chat.context.mcp.host.footer" = "연결, 인증 및 기능 탐색은 호스트에서 관리합니다. 이 기기에는 현재 대화에서 사용할 수 있는 기능이 표시됩니다.";
-"chat.context.mcp.host.connected" = "연결됨";
-"chat.context.mcp.host.unavailable" = "사용할 수 없음";
 "chat.context.mcp.host.catalog_count" = "기능 목록 · %d개";
 "chat.context.mcp.host.tools" = "도구";
 "chat.context.mcp.host.resources" = "리소스";
@@ -2550,3 +2548,13 @@
 "tools.sheet.edit_tool.title" = "사용자 지정 도구 편집";
 "tools.action.edit" = "편집";
 "tools.action.save" = "저장";
+"mcp.state.available" = "연결됨";
+"mcp.state.sign_in" = "로그인 필요";
+"mcp.state.unavailable" = "연결할 수 없음";
+"mcp.state.unknown" = "아직 확인 안 됨";
+"mcp.state.checking" = "연결 중…";
+"mcp.sign_in" = "로그인";
+"mcp.sign_out" = "로그아웃";
+"mcp.check_again" = "다시 확인";
+"mcp.finish_sign_in" = "열린 페이지에서 로그인을 완료하세요.";
+"mcp.sign_in_on_computer" = "Nola를 실행하는 컴퓨터에서 로그인하세요.";

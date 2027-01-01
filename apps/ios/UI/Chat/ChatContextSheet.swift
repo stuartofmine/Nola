@@ -1048,6 +1048,15 @@ struct ChatContextSheet: View {
         }.padding(.vertical, 4)
     }
 
+    private func hostMCPBadge(_ availability: String?) -> String {
+        switch availability {
+        case "available": String(localized: "mcp.state.available")
+        case "authorization_required": String(localized: "mcp.state.sign_in")
+        case "unavailable": String(localized: "mcp.state.unavailable")
+        default: String(localized: "mcp.state.unknown")
+        }
+    }
+
     @ViewBuilder
     private func hostMCPServersList(items: [UserMCPServer]) -> some View {
         if !items.isEmpty {
@@ -1056,8 +1065,11 @@ struct ChatContextSheet: View {
                 ForEach(items) { server in
                     infoCard {
                         mcpServerHeader(name: server.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.host_mcp.default_name") : server.name,
-                                        badge: String(localized: server.availability == "available" ? "chat.context.mcp.host.connected" : "chat.context.mcp.host.unavailable"),
+                                        badge: hostMCPBadge(server.availability),
                                         active: server.availability == "available", endpoint: server.endpoint, description: server.description)
+                        if server.availability == "authorization_required" {
+                            Text("mcp.sign_in_on_computer").font(.caption).foregroundColor(.secondary)
+                        }
                         if let version = server.protocolVersion, !version.isEmpty {
                             Text("MCP \(version)").font(.caption2.monospaced()).foregroundColor(.secondary)
                         }

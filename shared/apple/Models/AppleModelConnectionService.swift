@@ -293,16 +293,13 @@ nonisolated final class AppleModelConnectionService: Sendable {
         #endif
         return (reference, secret)
     }
-    func disconnect(_ snapshot: AppleModelConnectionSnapshot) throws -> AppleModelConnectionSnapshot { try setConnectionEnabled(snapshot, enabled: false) }
-    func reconnect(_ snapshot: AppleModelConnectionSnapshot) throws -> AppleModelConnectionSnapshot { try setConnectionEnabled(snapshot, enabled: true) }
-    private func setConnectionEnabled(_ snapshot: AppleModelConnectionSnapshot, enabled: Bool) throws -> AppleModelConnectionSnapshot {
-        var document = snapshot.document; document.connection.enabled = enabled
-        let updated: AppleModelConnectionSnapshot = try command([
-            "type": .string("save_connection"), "input": try Self.toJSONValue(document.connection),
-            "expected_revision": .signedInteger(snapshot.revision), "updated_at_ms": now,
-        ])
+    /// Turn models or a whole connection on or off. Nothing else about them changes.
+    func switchModels(_ change: AppleModelSwitch) throws -> AppleModelSwitch.Answer {
+        guard case .object(var request) = try Self.toJSONValue(change) else { throw rejectedError("invalid model switch") }
+        request["type"] = .string("set_availability")
+        let answer: AppleModelSwitch.Answer = try command(request)
         notifyConfigurationDidChange()
-        return updated
+        return answer
     }
     private func account(_ id: String) throws -> AppleModelAccountSnapshot? {
         try command(["type": .string("get_account"), "id": .string(id)])
@@ -613,7 +610,7 @@ nonisolated extension AppleModelConnectionService {
 /// A revision-bound view of a device-managed provider. The editor never
 /// needs the secret or its storage reference.
 nonisolated struct IOSManualModelProvider: Identifiable, Equatable, Sendable {
-    let connection: AppleModelConnectionSnapshot.Connection
+    var connection: AppleModelConnectionSnapshot.Connection
     let revision: Int64
     let accountRevision: Int64?
     var id: String { connection.id }

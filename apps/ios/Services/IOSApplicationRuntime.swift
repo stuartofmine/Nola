@@ -470,6 +470,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try await runDetached { try $0.listModelProfiles() }
     }
 
+    nonisolated func listModelProfilesWithOffAsync() async throws -> [IOSCanonicalModelProfile] {
+        try await runDetached { try $0.listModelProfilesWithOff() }
+    }
+
     // MARK: - Domain Operations
 
     func saveDataSource(_ submission: IOSCanonicalDataSourceSubmission, expectedRevision: Int64? = nil) throws -> IOSCanonicalDataSource {

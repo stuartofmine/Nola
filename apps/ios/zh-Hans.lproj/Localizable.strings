@@ -744,8 +744,6 @@
 "chat.context.documents.host.disabled" = "主机停用";
 "chat.context.mcp.host.header" = "宿主机 MCP";
 "chat.context.mcp.host.footer" = "连接、授权和能力发现由宿主机管理；此设备显示本次会话可用的能力。";
-"chat.context.mcp.host.connected" = "已连接";
-"chat.context.mcp.host.unavailable" = "不可用";
 "chat.context.mcp.host.catalog_count" = "能力目录 · %d 项";
 "chat.context.mcp.host.tools" = "工具";
 "chat.context.mcp.host.resources" = "资源";
@@ -2903,3 +2901,13 @@
 "tools.sheet.edit_tool.title" = "编辑自定义工具";
 "tools.action.edit" = "编辑";
 "tools.action.save" = "保存";
+"mcp.state.available" = "已连接";
+"mcp.state.sign_in" = "需要登录";
+"mcp.state.unavailable" = "无法连接";
+"mcp.state.unknown" = "尚未检查";
+"mcp.state.checking" = "正在连接…";
+"mcp.sign_in" = "登录";
+"mcp.sign_out" = "退出登录";
+"mcp.check_again" = "重新检查";
+"mcp.finish_sign_in" = "请在打开的网页中完成登录。";
+"mcp.sign_in_on_computer" = "请在运行 Nola 的电脑上登录。";

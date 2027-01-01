@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "होस्ट अक्षम है";
 "chat.context.mcp.host.header" = "होस्ट MCP";
 "chat.context.mcp.host.footer" = "कनेक्शन, प्राधिकरण और क्षमता खोज होस्ट द्वारा प्रबंधित की जाती है; यह डिवाइस इस बातचीत के लिए जो उपलब्ध है वह दिखाता है।";
-"chat.context.mcp.host.connected" = "कनेक्टेड";
-"chat.context.mcp.host.unavailable" = "अनुपलब्ध";
 "chat.context.mcp.host.catalog_count" = "क्षमता कैटलॉग · %d आइटम";
 "chat.context.mcp.host.tools" = "टूल";
 "chat.context.mcp.host.resources" = "संसाधन";
@@ -2516,3 +2514,13 @@
 "tools.sheet.edit_tool.title" = "कस्टम टूल संपादित करें";
 "tools.action.edit" = "संपादित करें";
 "tools.action.save" = "सहेजें";
+"mcp.state.available" = "कनेक्टेड";
+"mcp.state.sign_in" = "साइन-इन ज़रूरी";
+"mcp.state.unavailable" = "कनेक्ट नहीं हो सका";
+"mcp.state.unknown" = "अभी जाँचा नहीं गया";
+"mcp.state.checking" = "कनेक्ट हो रहा है…";
+"mcp.sign_in" = "साइन इन करें";
+"mcp.sign_out" = "साइन आउट करें";
+"mcp.check_again" = "फिर से जाँचें";
+"mcp.finish_sign_in" = "खुले हुए पेज पर साइन-इन पूरा करें।";
+"mcp.sign_in_on_computer" = "उस कंप्यूटर पर साइन इन करें जिस पर Nola चल रहा है।";

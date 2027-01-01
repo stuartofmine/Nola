@@ -106,6 +106,13 @@ final class MacTranscriptScrollController {
     /// The reply that stays at its beginning. The view stops once it is there.
     @ObservationIgnored private var heldReplyID: UUID?
 
+    /// For the interfaces in the rows.
+    @ObservationIgnored private(set) lazy var interfaceUse: AppleInterfaceUse = {
+        let use = AppleInterfaceUse()
+        use.begins = { [weak self] in self?.interfaceUsed() }
+        return use
+    }()
+
     var followsLatest: Bool { intent == .latest }
     var isScrolling: Bool { isActivelyScrolling }
 
@@ -222,6 +229,20 @@ final class MacTranscriptScrollController {
         setIntent(.reading)
         cancelPendingViewportSave()
         invalidateLayout()
+    }
+
+    /// Someone who uses an interface in the reply keeps it in place. The text below goes on without moving it.
+    private func interfaceUsed() {
+        guard intent == .latest, liveReplyEnds == .infinity else { return }
+        generation &+= 1
+        followLockUntil = 0
+        heldReplyID = nil
+        animatesNextReconcile = false
+        programmaticAnimationGeneration = nil
+        invalidateLayout()
+        captureReadingAnchor()
+        setIntent(.reading)
+        scheduleViewportSave()
     }
 
     func userScrolled(distanceFromBottom: CGFloat) {

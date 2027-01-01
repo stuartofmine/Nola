@@ -11,6 +11,7 @@ nonisolated private struct AppleSharedText: Sendable {
     static let workerPairing = load("worker-pairing")
     static let relayPairing = load("relay-pairing")
     static let permissions = load("permissions")
+    static let modelChoice = load("model-choice")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -120,6 +121,13 @@ nonisolated struct ApplePermissionText: Sendable {
     private let text: AppleSharedText
     init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.permissions) }
     func callAsFunction(_ name: String) -> String { text.value("securityPolicy." + name, [:]) }
+}
+
+/// The list beside the message field and the switches of models.
+nonisolated struct AppleModelChoiceText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.modelChoice) }
+    func callAsFunction(_ name: String, _ values: [String: String] = [:]) -> String { text.value("modelChoice." + name, values) }
 }
 
 nonisolated struct AppleContinuityText: Sendable {

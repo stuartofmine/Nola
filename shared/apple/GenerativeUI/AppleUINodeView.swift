@@ -16,7 +16,6 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
     let present: (String) -> Void
     var depth = 0
     var presentationOnly = false
-    var actionsDisabled = false
     var isStreaming = false
     var staggerIndex = 0
     var onTextFocusChanged: (String, Bool) -> Void = { _, _ in }
@@ -107,7 +106,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                     .buttonStyle(AppleUIButtonStyle(variant: variant, fontScale: fontScale))
                     .padding(.top, variant == "primary" ? 4 : 0)
                     .accessibilityIdentifier("a2ui.action.\(node.component_id)")
-                    .disabled(actionsDisabled || node.actions["action"] == nil || !node.validation_errors.isEmpty)
+                    .disabled(node.actions["action"] == nil || !node.validation_errors.isEmpty)
                 }
             case "TextField":
                 let labelText = label(node), placeholder = node.props["placeholder"]?.journalString ?? "", variant = node.props["variant"]?.journalString
@@ -278,7 +277,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         return ForEach(Array(childIDs.enumerated()), id: \.element) { index, child in
             let explicitWeight = scalar(snapshot.nodes[child]?.props["weight"], as: Double.self) ?? 0
             AnyView(AppleUINodeView(id: child, snapshot: snapshot, value: value, edit: edit, dispatch: dispatch, present: present,
-                depth: depth + 1, presentationOnly: presentationOnly || labelOnly, actionsDisabled: actionsDisabled,
+                depth: depth + 1, presentationOnly: presentationOnly || labelOnly,
                 isStreaming: isStreamingActive, staggerIndex: index, onTextFocusChanged: onTextFocusChanged))
                 .layoutValue(key: AppleUIChildWeight.self, value: weighted ? (equalizeRowChildren ? 1 : CGFloat(explicitWeight)) : 0)
         }
@@ -966,9 +965,10 @@ private struct AppleUIChartView: View {
             ZStack(alignment: .bottom) {
                 dashedGridlines(count: 3, color: gridColor).frame(height: barPlotHeight).padding(.bottom, 22)
                 HStack(alignment: .bottom, spacing: 10) {
-                    ForEach(Array(series.enumerated()), id: \.element.id) { idx, datum in
+                    ForEach(series) { datum in
                         let barHeight = max(CGFloat(max(datum.value, 0) / maxValue) * barPlotHeight, datum.value > 0 ? 4 : 0)
-                        let barColor = appleUIParseColor(datum.colorSpec, fallbackIndex: idx, colorScheme: colorScheme)
+                        // Bars are one series. Only slices need colours to tell them apart.
+                        let barColor = appleUIParseColor(datum.colorSpec, fallbackIndex: 0, colorScheme: colorScheme)
                         VStack(spacing: 4) {
                             Text(appleUIFormatMetricNumber(datum.value, unit: unit)).font(.caption2.monospacedDigit()).foregroundStyle(secondaryFg)
                                 .lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 2).background(Color("NolaSurfaceRaised").opacity(0.88)).frame(height: 16)
@@ -1094,18 +1094,23 @@ private struct AppleUIMetricView: View {
         let trendColors = appleUISemanticToneColors(tone: trendTone, colorScheme: colorScheme)
         VStack(alignment: .leading, spacing: 6) {
             if !label.isEmpty { Text(label).font(.caption.weight(.medium)).foregroundStyle(secondaryFg) }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(value).font(.title2.weight(.semibold).monospacedDigit()).tracking(-0.4).foregroundStyle(primaryFg).textSelection(.enabled)
-                if let delta, !delta.isEmpty {
-                    HStack(spacing: 3) {
-                        Image(systemName: trendIcon).font(.caption2.weight(.bold))
-                        Text(delta).font(.caption.weight(.semibold).monospacedDigit())
+            Text(value).font(.title2.weight(.semibold).monospacedDigit()).tracking(-0.4).foregroundStyle(primaryFg)
+                .lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
+            // The change has a line of its own, so it also fits when two stand side by side on a phone.
+            if delta?.isEmpty == false || caption?.isEmpty == false {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let delta, !delta.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: trendIcon).font(.caption2.weight(.bold))
+                            Text(delta).font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .fixedSize()
+                        .foregroundStyle(trendColors.foreground).padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(trendColors.background, in: Capsule()).overlay(Capsule().strokeBorder(trendColors.border, lineWidth: 0.75))
                     }
-                    .foregroundStyle(trendColors.foreground).padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(trendColors.background, in: Capsule()).overlay(Capsule().strokeBorder(trendColors.border, lineWidth: 0.75))
+                    if let caption, !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(secondaryFg).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let caption, !caption.isEmpty { Text(caption).font(.caption).foregroundStyle(secondaryFg).fixedSize(horizontal: false, vertical: true) }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading).appleUIRaisedCard(colorScheme: colorScheme)
     }

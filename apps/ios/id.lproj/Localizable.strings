@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "Host dinonaktifkan";
 "chat.context.mcp.host.header" = "MCP Host";
 "chat.context.mcp.host.footer" = "Koneksi, otorisasi, dan penemuan kemampuan dikelola oleh host; perangkat ini menampilkan apa yang tersedia untuk percakapan ini.";
-"chat.context.mcp.host.connected" = "Terhubung";
-"chat.context.mcp.host.unavailable" = "Tidak tersedia";
 "chat.context.mcp.host.catalog_count" = "Katalog kapabilitas · %d item";
 "chat.context.mcp.host.tools" = "Alat";
 "chat.context.mcp.host.resources" = "Sumber daya";
@@ -2516,3 +2514,13 @@
 "tools.sheet.edit_tool.title" = "Edit Alat Kustom";
 "tools.action.edit" = "Edit";
 "tools.action.save" = "Simpan";
+"mcp.state.available" = "Terhubung";
+"mcp.state.sign_in" = "Perlu masuk";
+"mcp.state.unavailable" = "Tidak bisa terhubung";
+"mcp.state.unknown" = "Belum diperiksa";
+"mcp.state.checking" = "Menghubungkan…";
+"mcp.sign_in" = "Masuk";
+"mcp.sign_out" = "Keluar";
+"mcp.check_again" = "Periksa lagi";
+"mcp.finish_sign_in" = "Selesaikan proses masuk di halaman yang terbuka.";
+"mcp.sign_in_on_computer" = "Masuk di komputer yang menjalankan Nola.";

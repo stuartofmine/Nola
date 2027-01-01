@@ -1987,9 +1987,17 @@ extension MacApplicationPort {
         return try executeRPC("worktree_fanout_cleanup", params)
     }
 
-    func botsList() throws -> [MacBotRecord] {
-        let resp: MacBotListResponse = try executeRPC("bots_list", [:])
+    /// With `inComposer` only those that a person can pick beside the message field.
+    func botsList(inComposer: Bool = false) throws -> [MacBotRecord] {
+        let resp: MacBotListResponse = try executeRPC("bots_list", ["in_composer": inComposer])
         return resp.bots
+    }
+
+    /// Nil leaves the Bot. The answer names the conversation to show, which is a new one when this one has messages.
+    func chooseBot(_ botID: String?, conversationID: String?) throws -> String {
+        struct Choice: Decodable { let conversation_id: String }
+        let choice: Choice = try executeRPC("conversation_choose_bot", ["bot_id": botID, "conversation_id": conversationID])
+        return choice.conversation_id
     }
 
     func botContext(_ id: String) throws -> AppleBotContextResponse {
@@ -2026,6 +2034,7 @@ extension MacApplicationPort {
         permissionProfile: String? = nil,
         enabled: Bool = true,
         mobileAccessible: Bool = false,
+        showInComposer: Bool = true,
         tags: [String] = [],
         capabilities: AppleBotCapabilities? = nil,
         expectedUpdatedAtMs: Int64? = nil
@@ -2041,6 +2050,7 @@ extension MacApplicationPort {
             "permission_profile": permissionProfile,
             "enabled": enabled,
             "mobile_accessible": mobileAccessible,
+            "show_in_composer": showInComposer,
             "tags": tags,
         ]
         if let id, !id.isEmpty { params["id"] = id }
@@ -2090,6 +2100,7 @@ nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let permission_profile: String?
     let enabled: Bool
     let mobile_accessible: Bool?
+    let show_in_composer: Bool?
     let tags: [String]?
     let capabilities: AppleBotCapabilities?
     let created_at_ms: Int64

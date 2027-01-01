@@ -616,8 +616,6 @@
 "chat.context.documents.host.disabled" = "المضيف معطّل";
 "chat.context.mcp.host.header" = "MCP للمضيف";
 "chat.context.mcp.host.footer" = "تتم إدارة الاتصال والتفويض واكتشاف القدرات بواسطة المضيف؛ يعرض هذا الجهاز ما هو متاح لهذه المحادثة.";
-"chat.context.mcp.host.connected" = "متصل";
-"chat.context.mcp.host.unavailable" = "غير متاح";
 "chat.context.mcp.host.catalog_count" = "دليل القدرات · %d عناصر";
 "chat.context.mcp.host.tools" = "الأدوات";
 "chat.context.mcp.host.resources" = "الموارد";
@@ -2516,3 +2514,13 @@
 "tools.sheet.edit_tool.title" = "تعديل الأداة المخصصة";
 "tools.action.edit" = "تعديل";
 "tools.action.save" = "حفظ";
+"mcp.state.available" = "متصل";
+"mcp.state.sign_in" = "يلزم تسجيل الدخول";
+"mcp.state.unavailable" = "تعذّر الاتصال";
+"mcp.state.unknown" = "لم يُفحص بعد";
+"mcp.state.checking" = "جارٍ الاتصال…";
+"mcp.sign_in" = "تسجيل الدخول";
+"mcp.sign_out" = "تسجيل الخروج";
+"mcp.check_again" = "التحقق مرة أخرى";
+"mcp.finish_sign_in" = "أكمل تسجيل الدخول في الصفحة التي فُتحت.";
+"mcp.sign_in_on_computer" = "سجّل الدخول على الكمبيوتر الذي يشغّل Nola.";

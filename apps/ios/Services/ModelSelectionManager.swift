@@ -761,7 +761,12 @@ public final class ModelSelectionManager {
     }
 
     nonisolated static func modelInfo(from profile: IOSCanonicalModelProfile) -> ModelInfo? {
-        guard profile.enabled, profile.deletedAtMs == nil,
+        profile.enabled ? storedModelInfo(from: profile) : nil
+    }
+
+    /// Also a model that is turned off. Only the page with the switches shows those.
+    nonisolated static func storedModelInfo(from profile: IOSCanonicalModelProfile) -> ModelInfo? {
+        guard profile.deletedAtMs == nil,
               ["remote", "mlx", "agent-host"].contains(profile.runtime),
               let data = profile.sourceJSON.data(using: .utf8),
               let source = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }

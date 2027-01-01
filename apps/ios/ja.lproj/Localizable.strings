@@ -655,8 +655,6 @@
 "chat.context.documents.host.disabled" = "ホスト無効";
 "chat.context.mcp.host.header" = "ホスト MCP";
 "chat.context.mcp.host.footer" = "接続、認証、機能検出はホストが管理し、このデバイスには現在の会話で利用できる機能が表示されます。";
-"chat.context.mcp.host.connected" = "接続済み";
-"chat.context.mcp.host.unavailable" = "利用不可";
 "chat.context.mcp.host.catalog_count" = "機能カタログ · %d 件";
 "chat.context.mcp.host.tools" = "ツール";
 "chat.context.mcp.host.resources" = "リソース";
@@ -2759,3 +2757,13 @@
 "tools.sheet.edit_tool.title" = "カスタムツールを編集";
 "tools.action.edit" = "編集";
 "tools.action.save" = "保存";
+"mcp.state.available" = "接続済み";
+"mcp.state.sign_in" = "サインインが必要";
+"mcp.state.unavailable" = "接続できません";
+"mcp.state.unknown" = "未確認";
+"mcp.state.checking" = "接続中…";
+"mcp.sign_in" = "サインイン";
+"mcp.sign_out" = "サインアウト";
+"mcp.check_again" = "もう一度確認";
+"mcp.finish_sign_in" = "開いたページでサインインを完了してください。";
+"mcp.sign_in_on_computer" = "Nola を実行しているパソコンでサインインしてください。";

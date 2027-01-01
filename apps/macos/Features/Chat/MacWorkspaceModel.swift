@@ -221,6 +221,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> {
         do {
             let source = try uiIntentSource(identity: input.interaction.identity)
+            // A click that only changes the interface sends nothing, so there is nothing to look up after a break.
+            if input.interaction.action?.isLocal == true { return await deliverUIInteraction(input, source: source) }
             let journal = try uiIntentJournal()
             try journal.stage(input, source: source)
             let outcome = await deliverUIInteraction(input, source: source)
@@ -1280,7 +1282,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     var configuredModelOptions: [MacChatModelOption] {
         if executionHost == .remote {
-            return remoteModelProfiles.map { profile in
+            return remoteModelProfiles.filter { !$0.onlyMedia }.map { profile in
                 let duplicatedLabel = remoteModelProfiles.filter { $0.displayName == profile.displayName }.count > 1
                 return MacChatModelOption(source: .connectedHost, modelID: profile.modelName,
                     displayName: duplicatedLabel ? "\(profile.displayName) · \(profile.profileID)" : profile.displayName,
@@ -1371,8 +1373,16 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         #endif
         if let profileID = modelSelectionResolution.profileID,
            let matched = availableModelOptions.first(where: { ($0.configurationID ?? $0.modelID) == profileID }) { return matched }
+        // A chat that named a model keeps it. Another one never steps in for a model that is off or gone.
+        if case .unavailable = modelSelectionResolution { return nil }
         if availableModelOptions.count == 1 { return availableModelOptions[0] }
         return nil
+    }
+
+    /// The name of a model that this conversation chose and somebody turned off.
+    var stoppedModelName: String? {
+        guard case let .unavailable(profileID, _, .disabled) = modelSelectionResolution else { return nil }
+        return localModelCatalog?.entries.first { $0.candidate.profileID == profileID }?.option.displayName
     }
 
     var executionHost: MacExecutionHost {
@@ -3379,7 +3389,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         updateUserInputWaits(durable + live, for: owner)
     }
 
-    var activeModelName: String { selectedModelOption?.displayName ?? String(localized: "Not configured") }
+    var activeModelName: String {
+        selectedModelOption?.displayName ?? stoppedModelName.map { $0 + " · " + AppleModelChoiceText(.current)("modelOff") } ?? String(localized: "Not configured")
+    }
 
     var activeHostName: String { executionHost.title }
 
@@ -3544,6 +3556,59 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             installNewConversation(try canonicalRepository.createEmptyConversation(), select: true, started: started)
         } catch {
             reportCreateFailure(error, started: started)
+        }
+    }
+
+    /// The Bots that a person can pick beside the message field.
+    private(set) var composerBots: [MacBotRecord] = []
+    @ObservationIgnored private var choosingBot = false
+
+    func refreshComposerBots() async {
+        let port = modelApplication
+        guard let bots = try? await Task.detached(priority: .utility, operation: { try port.botsList(inComposer: true) }).value,
+              bots != composerBots else { return }
+        composerBots = bots
+    }
+
+    /// A conversation without messages changes its partner. One with messages stays as it is, and
+    /// the Bot answers in another one, which takes over the message being written.
+    func chooseBot(_ botID: String?) {
+        guard let canonicalRepository, let owner = selectedConversationID, !choosingBot, !continuity.locked(owner),
+              selectedConversation?.botId != botID else { return }
+        choosingBot = true
+        let port = modelApplication, known = selectedConversation?.isPersisted == true ? owner : nil, started = ProcessInfo.processInfo.systemUptime
+        Task { @MainActor in
+            defer { choosingBot = false }
+            do {
+                // An edit that is still being saved belongs to the earlier partner.
+                try? await waitForModelConfigurationCommit(conversationID: owner)
+                if !loadedDraftIDs.contains(owner) { await restoreDraft(conversationID: owner) }
+                let id = try await Task.detached(priority: .userInitiated) { try port.chooseBot(botID, conversationID: known) }.value
+                guard let next = try await canonicalRepository.loadAsync(conversationID: id)?.conversation else { throw MacApplicationPortError.invalidResponse }
+                if let mode = try? ApplePermissionMode.configured(next.permissionModeRawValue, default: defaultPermissionMode) { committedPermissionModes[id] = mode }
+                let stays = selectedConversationID == owner
+                if id == owner, let index = conversations.firstIndex(where: { $0.id == owner }) {
+                    let browser = conversations[index].browserSnapshot
+                    conversations[index] = next
+                    conversations[index].browserSnapshot = browser
+                    guard stays else { return }
+                    refreshModelConfiguration()
+                    syncActivePermissionForSelectedConversation()
+                    refreshSelectedContextUsage()
+                    return
+                }
+                let text = draftsByConversation[owner], mentions = mentionsByConversation[owner], files = attachmentsByConversation[owner]
+                installNewConversation(next, select: stays, started: started)
+                guard stays else { return }
+                for (place, text, mentions, files) in [(id, text, mentions, files), (owner, nil, nil, nil)] {
+                    draftsByConversation[place] = text
+                    mentionsByConversation[place] = mentions
+                    attachmentsByConversation[place] = files ?? []
+                    persistDraft(conversationID: place, attachmentsChanged: true)
+                }
+            } catch MacApplicationServiceError.rejected("bot_paused") {
+                conversationOperationError = AppleBotText(.current)("paused")
+            } catch { conversationOperationError = error.localizedDescription }
         }
     }
 

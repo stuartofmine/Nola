@@ -34,8 +34,3 @@ nonisolated struct IOSLocalRun: Decodable, Equatable, Sendable {
     let run_id, assistant_message_id: String
 }
 
-nonisolated struct IOSQueuedUserAdmission: Sendable {
-    let commandID: String
-    let leaseOwner: String
-    let deliveryAttempt: Int64
-}

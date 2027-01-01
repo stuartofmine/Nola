@@ -91,6 +91,7 @@ nonisolated struct AppleDynamicRPCCommand: Encodable {
 }
 
 nonisolated struct AppleTypedCommand: Encodable { let type: String }
+nonisolated struct AppleListProfilesCommand: Encodable { let type = "list_profiles", include_off = true }
 nonisolated struct AppleInputCommand<Input: Encodable>: Encodable { let type: String; let input: Input }
 nonisolated struct AppleIDCommand: Encodable { let type, id: String }
 nonisolated struct AppleLimitCommand: Encodable { let type: String; let limit: Int }
@@ -170,6 +171,8 @@ nonisolated extension AppleApplicationCommandExecutor {
     func modelProfile(_ id: String) throws -> AppleCanonicalModelProfile? { try executeOptionalCommand(AppleDomainEnvelope.model(AppleIDCommand(type: "get_profile", id: id))) }
     func modelProfile(id: String) throws -> AppleCanonicalModelProfile? { try modelProfile(id) }
     func listModelProfiles() throws -> [AppleCanonicalModelProfile] { try executeListCommand(AppleDomainEnvelope.model(AppleTypedCommand(type: "list_profiles")), wrapperKeys: ["profiles", "items", "records"]) }
+    /// Also the models that a person turned off. Only the page with the switches shows those.
+    func listModelProfilesWithOff() throws -> [AppleCanonicalModelProfile] { try executeListCommand(AppleDomainEnvelope.model(AppleListProfilesCommand()), wrapperKeys: ["profiles", "items", "records"]) }
     @discardableResult func deleteModelProfile(_ id: String, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.model(AppleDeleteCommand(type: "delete_profile", id: id, deletedAtMs: deletedAtMs))) }
     @discardableResult func deleteModelProfile(id: String) throws -> Bool { try deleteModelProfile(id, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)) }
 
@@ -187,6 +190,12 @@ nonisolated extension AppleApplicationCommandExecutor {
     @discardableResult func deleteMCPServer(_ expected: AppleCanonicalMCPServer, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.mcp(AppleRevisionDeleteCommand(type: "delete_checked", id: expected.id, expected_revision: expected.revision, deleted_at_ms: deletedAtMs))) }
     @discardableResult func deleteMCPServer(expected: AppleCanonicalMCPServer, deletedAtMs: Int64) throws -> Bool { try deleteMCPServer(expected, deletedAtMs: deletedAtMs) }
     @discardableResult func deleteMCPServer(id: String, deletedAtMs: Int64) throws -> Bool { try executeBoolCommand(AppleDomainEnvelope.mcp(AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs))) }
+    /// Both go on in the background; the state of the server tells when they are done.
+    @discardableResult func checkMCPServer(id: String) throws -> AppleCanonicalMCPServer { try executeCommand(AppleDomainEnvelope.mcp(AppleIDCommand(type: "check", id: id))) }
+    @discardableResult func signOutMCPServer(id: String) throws -> AppleCanonicalMCPServer { try executeCommand(AppleDomainEnvelope.mcp(AppleIDCommand(type: "sign_out", id: id))) }
+    /// Starts a sign-in. The address for the browser follows, when the server has told it.
+    func startMCPSignIn(id: String) throws -> AppleMCPSignIn { try executeCommand(AppleDomainEnvelope.mcp(AppleIDCommand(type: "sign_in", id: id))) }
+    func mcpSignInAddress(id: String) throws -> AppleMCPSignIn { try executeCommand(AppleDomainEnvelope.mcp(AppleIDCommand(type: "sign_in_address", id: id))) }
     func listMCPServers() throws -> [AppleCanonicalMCPServer] { try executeListCommand(AppleDomainEnvelope.mcp(AppleTypedCommand(type: "list")), wrapperKeys: ["servers", "items", "records"]) }
 
     // Data Sources

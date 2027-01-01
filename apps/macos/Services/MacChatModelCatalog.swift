@@ -28,6 +28,7 @@ struct MacChatModelCatalog {
         let endpoints = try remote.endpointSnapshot(from: profiles, includeCredentials: false).endpoints
         let configuredModels = remote.configuredModels(from: profiles)
         let automaticOrder = configuredModels.map(\.profileID)
+        let onlyMedia = Set(profiles.filter { $0.onlyMedia == true }.map(\.id))
         let capabilityStatuses = Dictionary(uniqueKeysWithValues: configuredModels.map {
             ($0.profileID, $0.executionCapabilityStatus)
         })
@@ -38,7 +39,7 @@ struct MacChatModelCatalog {
                     displayName: Self.formattedDisplayName(modelName: model.displayName, sourceName: normalizedSource),
                     configurationID: model.id),
                     candidate: MacChatModelCandidate(profileID: model.id,
-                        allowedForChat: model.capabilities.contains(.chat),
+                        allowedForChat: model.capabilities.contains(.chat) && !onlyMedia.contains(model.id),
                         availability: endpoint.isEnabled && model.isEnabled ? .available : .disabled),
                     sourceName: normalizedSource,
                     executionCapabilityStatus: capabilityStatuses[model.id])
@@ -51,7 +52,7 @@ struct MacChatModelCatalog {
                 displayName: Self.formattedDisplayName(modelName: model.displayName, sourceName: normalizedSource),
                 configurationID: model.profileID),
                 candidate: MacChatModelCandidate(profileID: model.profileID,
-                    allowedForChat: model.capabilities.contains(.chat), availability: .available),
+                    allowedForChat: model.capabilities.contains(.chat) && !onlyMedia.contains(model.profileID), availability: .available),
                 sourceName: normalizedSource, executionCapabilityStatus: model.executionCapabilityStatus)
         }
         let automaticRank = Dictionary(

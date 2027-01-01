@@ -45,15 +45,8 @@ nonisolated struct MacConnRelayStatusPayload: Decodable, Equatable, Sendable {
     let account: MacConnRelayAccountPayload?
     let traffic: MacConnRelayTrafficPayload?
 
-    /// Authoritative official-relay classification from Core (falls back to domain check for older hosts).
-    var isOfficialRelays: Bool {
-        if let using_official_relays { return using_official_relays }
-        guard !relays.isEmpty else { return true }
-        return relays.allSatisfy { raw in
-            guard let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else { return false }
-            return host == "relay.nola.top" || host.hasSuffix(".relay.nola.top")
-        }
-    }
+    /// Core knows which relays are official.
+    var isOfficialRelays: Bool { using_official_relays == true }
 
     static let portalOrigin = "https://account.nola.top"
 
@@ -233,7 +226,6 @@ final class MacConnectionSharing {
     private struct PendingLink {
         let room: String
         let nonce: String
-        let expires: Int64
         let authentication: Task<URL, Error>
     }
 
@@ -247,7 +239,7 @@ final class MacConnectionSharing {
     }
 
     func linkAccount(_ session: WebAuthenticationSession) async {
-        guard ready, let status, status.isOfficialRelays, !status.isLinked,
+        guard ready, let status, status.isOfficialRelays,
               status.accountPortal != nil, info.origin.port != nil else { return }
         let room = status.room_id
         let generation = linkGeneration
@@ -283,7 +275,7 @@ final class MacConnectionSharing {
             let task = Task { @MainActor in
                 try await session.authenticate(using: url, callback: .customScheme("nola-account"), additionalHeaderFields: [:])
             }
-            pendingLink = PendingLink(room: room, nonce: String(parts[2]), expires: expires, authentication: task)
+            pendingLink = PendingLink(room: room, nonce: String(parts[2]), authentication: task)
             authentication = task
         }
         guard let authentication else { return }
@@ -302,42 +294,23 @@ final class MacConnectionSharing {
         }
     }
 
-    // Both AuthenticationServices and Launch Services may deliver the same URL.
-    // Claim only the active challenge, synchronously, before any network suspension.
+    // Both AuthenticationServices and Launch Services may deliver the same URL. Claim only the
+    // active challenge, synchronously, before any network suspension. Core reads and checks the rest.
     @discardableResult
     func acceptAccountCallback(_ url: URL) async -> Bool {
-        guard let pending = pendingLink,
-              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              parts.scheme?.lowercased() == "nola-account",
-              parts.host == "linked" || parts.host == "cancel",
-              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
-              parts.percentEncodedPath == "/" + pending.nonce else { return false }
-        let items = parts.queryItems ?? []
-        let labels = items.filter { $0.name == "label" }
-        let rooms = items.filter { $0.name == "room" || $0.name == "room_id" }
-        guard labels.count <= 1, rooms.count <= 1,
-              rooms.allSatisfy({ $0.value == pending.room }) else { return false }
+        guard let pending = pendingLink, url.scheme?.lowercased() == "nola-account",
+              url.lastPathComponent == pending.nonce else { return false }
         cancelAccountLink()
         NSApplication.shared.activate(ignoringOtherApps: true)
-        guard parts.host == "linked" else { return true }
-        guard Double(pending.expires) > Date.now.timeIntervalSince1970, status?.room_id == pending.room,
-              status?.isOfficialRelays == true, status?.isLinked == false else {
-            actionFailed = true
-            return true
-        }
         let generation = linkGeneration
-        let label = labels.first?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         await change {
-            var body: [String: Any] = ["nonce": pending.nonce, "room_id": pending.room]
-            if let label, !label.isEmpty, label.utf8.count <= 128,
-               label.rangeOfCharacter(from: .controlCharacters) == nil { body["account_label"] = label }
             let updated = try await AppleRemoteHostHTTP.sendDecodable(
                 MacConnRelayStatusPayload.self, endpoint: localAdminEndpoint,
                 url: localAdminEndpoint.url(path: "relay/account-link/complete"),
-                method: "POST", timeout: 10, jsonBody: body, encryptBody: true
+                method: "POST", timeout: 10, jsonBody: ["callback": url.absoluteString], encryptBody: true
             )
             guard generation == linkGeneration else { return }
-            guard updated.room_id == pending.room, updated.isLinked else { throw URLError(.badServerResponse) }
+            guard updated.room_id == pending.room else { throw URLError(.badServerResponse) }
             apply(try updated.validated())
         }
         return true
@@ -1738,18 +1711,19 @@ struct MacConnectionsWorkspacePage: View {
                                 .controlSize(.small)
                                 .accessibilityIdentifier("connections.account.manage")
                             }
-                        } else {
-                            Button {
-                                Task { await sharing.linkAccount(accountSession) }
-                            } label: {
-                                Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .controlSize(.small)
-                            .disabled(!sharing.ready || portalURL == nil)
-                            .accessibilityIdentifier("connections.account.link")
                         }
+                        // Also when linked: for another account, or after this Mac was removed on the account page.
+                        Button {
+                            Task { await sharing.linkAccount(accountSession) }
+                        } label: {
+                            Label(linked ? relayLabel("connections.share.account.relink") : relayLabel("connections.share.linkAccount"),
+                                  systemImage: linked ? "arrow.triangle.2.circlepath" : "person.crop.circle.badge.plus")
+                                .font(.system(size: 13, weight: linked ? .medium : .semibold))
+                        }
+                        .buttonStyle(MacActionButtonStyle())
+                        .controlSize(.small)
+                        .disabled(!sharing.ready || portalURL == nil)
+                        .accessibilityIdentifier("connections.account.link")
                     }
                 }
 

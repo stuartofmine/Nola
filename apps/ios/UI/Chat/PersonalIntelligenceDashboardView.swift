@@ -581,6 +581,7 @@ struct PersonalCapabilitiesLibraryView: View {
             notice = nil
         }
         .refreshable { if selectedKind == .plugins { refreshPluginHosts() } else { await reloadAsync() } }
+        .onCoreChange([.capabilities]) { Task { await reloadAsync() } }
         .onChange(of: selectedKind) { _, kind in
             query = ""
             notice = nil
@@ -624,7 +625,7 @@ struct PersonalCapabilitiesLibraryView: View {
             case .pluginManagement(let page):
                 IOSSafariBrowser(url: page.url) { activeSheet = nil }.ignoresSafeArea()
             case .editor(let item):
-                PersonalCapabilityEditorView(item: item, errorMessage: errorMessage, isSaving: isSaving) { saveEditor(item, name: $0, detail: $1, primary: $2) }
+                PersonalCapabilityEditorView(item: item, errorMessage: errorMessage, isSaving: isSaving, connection: connection(of: item)) { saveEditor(item, name: $0, detail: $1, primary: $2) }
             case .githubSkillInstall:
                 GitHubSkillInstallSheet(
                     onInstalled: { installed in
@@ -838,7 +839,8 @@ struct PersonalCapabilitiesLibraryView: View {
                             title: item.name.isEmpty ? "MCP" : item.name, detail: item.description.isEmpty ? item.endpoint : item.description,
                             icon: "nola-link", enabled: item.enabled,
                             onToggle: { toggleMCP(item, enabled: $0) }, onEdit: { openMCP(item) },
-                            onDelete: { prepareMCPDeletion(item) }, identifier: "intelligence.capabilities.mcp.\(item.id.uuidString)"
+                            onDelete: { prepareMCPDeletion(item) }, identifier: "intelligence.capabilities.mcp.\(item.id.uuidString)",
+                            mcpState: item.enabled ? .some(profile.mcpStates[item.id]) : nil
                         )
                         .disabled(pendingEdits.contains(item.id))
                     }
@@ -971,6 +973,12 @@ struct PersonalCapabilitiesLibraryView: View {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    private func connection(of item: PersonalCapabilityEditorItem) -> MCPConnectionSection? {
+        // The state is about the saved server.
+        guard case .mcp(.some(let saved), let server) = item, server.enabled, let core = IOSApplicationRuntime.shared else { return nil }
+        return MCPConnectionSection(serverID: saved.id, state: profile.mcpStates[server.id], core: core)
+    }
+
     private func openMCP(_ item: UserMCPServer) {
         do {
             let store = try mcpStore(), itemID = item.id
@@ -1053,6 +1061,8 @@ private struct PersonalCapabilityCard: View {
     let onEdit, onDelete: () -> Void
     let identifier: String
     var onUse: (() -> Void)?
+    /// Set for a server that is on. It has no state before the first contact.
+    var mcpState: AppleMCPServerState??
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1072,6 +1082,7 @@ private struct PersonalCapabilityCard: View {
                                 .font(.subheadline).lineSpacing(2).lineLimit(3)
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
                         }
+                        if let mcpState { MCPStateLabel(state: mcpState) }
                     }
                     .foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
                     .padding(.vertical, 10)
@@ -1110,6 +1121,70 @@ private struct PersonalCapabilityCard: View {
     }
 }
 
+/// One dot and a few words: what the last contact with a server showed.
+struct MCPStateLabel: View {
+    let state: AppleMCPServerState?
+    var isBusy = false
+
+    private var look: (LocalizedStringKey, Color) {
+        if isBusy { return ("mcp.state.checking", DesignTokens.secondaryContentColor) }
+        switch state?.condition {
+        case .available: return ("mcp.state.available", DesignTokens.successColor)
+        case .signInNeeded: return ("mcp.state.sign_in", DesignTokens.warningColor)
+        case .unavailable: return ("mcp.state.unavailable", DesignTokens.dangerColor)
+        case .unknown, nil: return ("mcp.state.unknown", DesignTokens.secondaryContentColor)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(look.1).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(look.0)
+            if let state, state.condition == .available, state.offers > 0, !isBusy {
+                Text(String(format: String(localized: "chat.context.mcp.host.catalog_count"), state.offers))
+            }
+        }
+        .font(.footnote.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
+    }
+}
+
+/// The connection of a saved server, at the top of its editor.
+struct MCPConnectionSection: View {
+    private struct Page: Identifiable { let url: URL; var id: URL { url } }
+    let serverID: String
+    let state: AppleMCPServerState?
+    let core: IOSApplicationRuntime
+    @StateObject private var contact = AppleMCPContact()
+    @State private var page: Page?
+
+    private var isBusy: Bool { contact.isBusy(state) }
+
+    var body: some View {
+        Section {
+            MCPStateLabel(state: state, isBusy: isBusy)
+                .onChange(of: state) { _, now in
+                    contact.met(now)
+                    if now?.condition == .available { page = nil }
+                }
+                // Nola stays on the screen behind this page, so it is there when the browser comes back.
+                .sheet(item: $page) { page in IOSSafariBrowser(url: page.url) { self.page = nil }.ignoresSafeArea() }
+            if let failure = contact.failure { Text(failure).font(.footnote).foregroundStyle(DesignTokens.dangerColor) }
+            else if contact.isInBrowser { Text("mcp.finish_sign_in").font(.footnote).foregroundStyle(.secondary) }
+            else if state?.condition == .unavailable, let error = state?.error, !isBusy {
+                Text(error).font(.footnote).foregroundStyle(.secondary).lineLimit(8).textSelection(.enabled)
+            }
+            if state?.condition == .signInNeeded {
+                Button("mcp.sign_in") { contact.signIn(serverID, core: core) { page = Page(url: $0); return true } }
+                    .disabled(isBusy).accessibilityIdentifier("mcp.sign_in")
+            }
+            Button("mcp.check_again") { contact.check(serverID, state, core: core) }.disabled(isBusy).accessibilityIdentifier("mcp.check")
+            if state?.signedIn == true {
+                Button("mcp.sign_out", role: .destructive) { contact.signOut(serverID, core: core) }.disabled(isBusy).accessibilityIdentifier("mcp.sign_out")
+            }
+        }
+    }
+}
+
 struct PersonalCapabilityEditorView: View {
     private enum Field { case name, detail, primary }
     @Environment(\.dismiss) private var dismiss
@@ -1117,6 +1192,7 @@ struct PersonalCapabilityEditorView: View {
     let item: PersonalCapabilityEditorItem
     let errorMessage: String?
     let isSaving: Bool
+    private let connection: MCPConnectionSection?
     let onSave: (String, String, String) -> Void
     @State private var name: String
     @State private var detail: String
@@ -1136,7 +1212,9 @@ struct PersonalCapabilityEditorView: View {
         return isSkill ? !primary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : endpointIsValid
     }
 
-    init(item: PersonalCapabilityEditorItem, errorMessage: String?, isSaving: Bool = false, onSave: @escaping (String, String, String) -> Void) {
+    init(item: PersonalCapabilityEditorItem, errorMessage: String?, isSaving: Bool = false, connection: MCPConnectionSection? = nil,
+         onSave: @escaping (String, String, String) -> Void) {
+        self.connection = connection
         self.item = item; self.errorMessage = errorMessage; self.isSaving = isSaving; self.onSave = onSave
         switch item {
         case .skill(_, let v): _name = State(initialValue: v.name); _detail = State(initialValue: v.description); _primary = State(initialValue: v.content)
@@ -1149,6 +1227,7 @@ struct PersonalCapabilityEditorView: View {
             Form {
                 Group {
                     if let errorMessage { Section { Text(errorMessage).foregroundStyle(DesignTokens.dangerColor) } }
+                    connection
                     Section {
                         if case .skill(_, let skill) = item { GitHubSkillSourceLink(reference: skill.packageReference) }
                         TextField(piText("personal.capabilities.name", "Name"), text: $name)
