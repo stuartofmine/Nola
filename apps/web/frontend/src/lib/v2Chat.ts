@@ -807,7 +807,8 @@ export async function patchV2ConversationConfiguration(
     patch: {
         permissionProfile?: V2PermissionProfile;
         reasoningEffort?: V2ReasoningEffort;
-        knowledge?: string | { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string };
+        /** `base` is the text that the edit began from. Core refuses an edit of a text that changed since. */
+        knowledge?: { keyPointsMarkdown?: string; wikiMarkdown?: string; base?: { keyPointsMarkdown: string; wikiMarkdown: string } };
         executionBackend?: string;
         selectedModelId?: string;
         selectedModelSource?: string;
@@ -815,7 +816,10 @@ export async function patchV2ConversationConfiguration(
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Obj }> {
-    return patchJson(`${conversationUrl(conversationId)}/configuration`, patch, signal);
+    const result = await patchJson<{ status: string; snapshot?: Obj }>(`${conversationUrl(conversationId)}/configuration`, patch, signal);
+    // Core answers a refusal with a status of its own, not with an HTTP error.
+    if (result.status === 'committed') return result;
+    throw new ApiError(result.status === 'not_found' ? 404 : 409, t(get(locale), result.status === 'not_found' ? 'chatKnowledge.missing' : 'chatKnowledge.changedElsewhere'), result.status);
 }
 
 export async function getV2WorkspaceReview(conversationId: string, signal?: AbortSignal, hostId?: string): Promise<WorkspaceReview> {

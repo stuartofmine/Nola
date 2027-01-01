@@ -7,7 +7,7 @@
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
-    import { api, errorMessage, isAbortError } from '../lib/api';
+    import { ApiError, api, errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     import {
@@ -361,6 +361,8 @@
     let knowledgeSaving = $state(false);
     let knowledgeNotice = $state('');
     let knowledgeError = $state('');
+    // Saving was refused because the text also changed elsewhere. Now only the person decides which one stays.
+    let knowledgeConflict = $state(false);
 
     let disposed = false;
     let tabController: AbortController | null = null;
@@ -389,7 +391,7 @@
         dataSourcesSaveController = null;
         for (const k of Object.keys(actionTokens) as Array<keyof typeof actionTokens>) actionTokens[k]++;
         planBusy = diffLoading = diffBusy = compacting = false;
-        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = workingContextSaving = accessLoading = accessSaving = false;
+        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = knowledgeConflict = workingContextSaving = accessLoading = accessSaving = false;
         stoppingTaskIds = new Set();
         conversationAccess = selectedFocusTaskId = diffSnapshot = memoryEnabledOverride = null;
         displayedTasks = [];
@@ -630,12 +632,16 @@
         }
     }
 
-    async function loadDiffAndCheckpoints(convId: string, signal: AbortSignal) {
+    // A refresh nobody asked for keeps the message about the person's last action and disables nothing.
+    // It clears only an error of reading, once reading works again.
+    const unread = new Set<'changes' | 'sources' | 'knowledge' | 'access'>();
+
+    async function loadDiffAndCheckpoints(convId: string, signal: AbortSignal, quiet = false) {
         const token = ++actionTokens.diffLoad, host = hostId;
         const current = () => !disposed && !signal.aborted && token === actionTokens.diffLoad &&
             convId === conversationId && host === hostId && activeTab === 'artifacts';
         diffLoading = checkpointsLoading = true;
-        diffError = '';
+        if (!quiet) diffError = '';
         checkpointsFailed = false;
         void listV2WorkspaceCheckpoints(convId, signal).then(items => {
             if (current()) checkpoints = items;
@@ -650,9 +656,11 @@
             const result = await getV2WorkspaceReview(convId, signal, host);
             if (!current()) return;
             diffSnapshot = result;
-            if (result.failed) diffError = 'chatInspector.reviewUnavailable';
+            if (unread.delete('changes')) diffError = '';
+            if (result.failed) { unread.add('changes'); diffError = 'chatInspector.reviewUnavailable'; }
         } catch (cause) {
             if (!current() || isAbortError(cause)) return;
+            unread.add('changes');
             diffSnapshot = null;
             diffError = workspaceErrorKey(cause);
         } finally {
@@ -703,17 +711,17 @@
         }
     }
 
-    async function loadDataSources(convId: string, signal: AbortSignal) {
+    async function loadDataSources(convId: string, signal: AbortSignal, quiet = false) {
         const token = ++actionTokens.dataSourcesLoad;
-        dataSourcesLoading = true;
-        dataSourcesError = '';
-        dataSourcesNotice = '';
+        if (!quiet) { dataSourcesLoading = true; dataSourcesError = dataSourcesNotice = ''; }
         try {
             const items = await listV2ConversationDataSources(convId, signal);
             if (disposed || signal.aborted || conversationId !== convId || actionTokens.dataSourcesLoad !== token) return;
             dataSources = items;
+            if (unread.delete('sources')) dataSourcesError = '';
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId && actionTokens.dataSourcesLoad === token) {
+                unread.add('sources');
                 dataSourcesError = t($locale, 'chatDataSources.loadFailed');
             }
         } finally {
@@ -792,30 +800,40 @@
         }
     }
 
-    async function loadKnowledge(convId: string, signal: AbortSignal) {
+    async function loadKnowledge(convId: string, signal: AbortSignal, quiet = false) {
         const token = ++actionTokens.knowledgeLoad;
-        knowledgeLoading = true;
-        knowledgeError = '';
-        knowledgeNotice = '';
+        if (!quiet) { knowledgeLoading = true; knowledgeError = knowledgeNotice = ''; }
         try {
             const cfg = await getV2ConversationConfiguration(convId, signal);
             if (disposed || signal.aborted || conversationId !== convId) return;
-            const wasKnowledgeDirty = knowledgeDirty;
-            savedKeyPoints = cfg.keyPointsMarkdown;
-            savedWiki = cfg.wikiMarkdown;
+            // An edit stays, and so does the text it began from: Core compares that one when it is saved.
+            if (keyPointsDraft === savedKeyPoints) keyPointsDraft = savedKeyPoints = cfg.keyPointsMarkdown;
+            if (wikiDraft === savedWiki) wikiDraft = savedWiki = cfg.wikiMarkdown;
             knowledgeLoaded = true;
             memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
-            if (!wasKnowledgeDirty) {
-                keyPointsDraft = cfg.keyPointsMarkdown;
-                wikiDraft = cfg.wikiMarkdown;
-            }
+            if (unread.delete('knowledge')) knowledgeError = '';
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
+                unread.add('knowledge');
                 knowledgeError = errorMessage(cause);
             }
         } finally {
             if (!disposed && actionTokens.knowledgeLoad === token) knowledgeLoading = false;
         }
+    }
+
+    function saveEditedKnowledge() {
+        if (knowledgeDirty && !knowledgeSaving && !knowledgeConflict) void saveKnowledge();
+    }
+
+    function reloadKnowledge() {
+        if (!conversationId) return;
+        if (knowledgeConflict) {
+            keyPointsDraft = savedKeyPoints;
+            wikiDraft = savedWiki;
+            knowledgeConflict = false;
+        }
+        void loadKnowledge(conversationId, nextTabSignal());
     }
 
     async function saveKnowledge() {
@@ -828,23 +846,27 @@
         const signal = nextActionSignal();
         const nextKeyPoints = keyPointsDraft;
         const nextWiki = wikiDraft;
-        const patch: { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string } = {};
-        if (nextKeyPoints !== savedKeyPoints) {
-            patch.keyPointsMarkdown = nextKeyPoints;
-            patch.summary = nextKeyPoints;
-        }
-        if (nextWiki !== savedWiki) {
-            patch.wikiMarkdown = nextWiki;
-        }
         try {
-            await patchV2ConversationConfiguration(convId, { knowledge: patch }, signal);
+            await patchV2ConversationConfiguration(convId, { knowledge: {
+                keyPointsMarkdown: nextKeyPoints, wikiMarkdown: nextWiki, base: { keyPointsMarkdown: savedKeyPoints, wikiMarkdown: savedWiki },
+            } }, signal);
             if (disposed || signal.aborted || conversationId !== convId) return;
+            knowledgeConflict = false;
             savedKeyPoints = nextKeyPoints;
             savedWiki = nextWiki;
             knowledgeNotice = t($locale, 'chatKnowledge.saved');
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
                 knowledgeError = errorMessage(cause);
+                if (!(cause instanceof ApiError && cause.status === 409)) return;
+                // Saving again means to replace the other text.
+                knowledgeConflict = true;
+                const cfg = await getV2ConversationConfiguration(convId, signal).catch(() => null);
+                if (!cfg || disposed || signal.aborted || conversationId !== convId) return;
+                if (nextKeyPoints === savedKeyPoints) keyPointsDraft = cfg.keyPointsMarkdown;
+                if (nextWiki === savedWiki) wikiDraft = cfg.wikiMarkdown;
+                savedKeyPoints = cfg.keyPointsMarkdown;
+                savedWiki = cfg.wikiMarkdown;
             }
         } finally {
             if (!disposed && actionTokens.knowledgeSave === token) knowledgeSaving = false;
@@ -874,20 +896,21 @@
         }
     }
 
-    async function loadConversationAccess(convId: string, signal: AbortSignal) {
+    async function loadConversationAccess(convId: string, signal: AbortSignal, quiet = false) {
         const token = ++actionTokens.accessLoad;
-        accessLoading = true;
-        accessError = '';
+        if (!quiet) { accessLoading = true; accessError = ''; }
         try {
             const snap = await fetchConversationAccess(convId, { signal });
             if (!disposed && !signal.aborted && conversationId === convId && actionTokens.accessLoad === token) {
                 conversationAccess = snap;
+                if (unread.delete('access')) accessError = '';
             }
         } catch (cause) {
             if (disposed || signal.aborted || isAbortError(cause) || conversationId !== convId) return;
             if (isNotFoundApiError(cause)) {
                 conversationAccess = { conversation_id: convId, blocked: [], blocked_tools: [], blocked_context_kinds: [], is_overridden: false };
             } else {
+                unread.add('access');
                 accessError = errorMessage(cause);
             }
         } finally {
@@ -913,17 +936,17 @@
         }
     }
 
-    function loadTab(convId: string, tab: InspectorRegion) {
+    function loadTab(convId: string, tab: InspectorRegion, quiet = false) {
         const signal = nextTabSignal();
         if (tab === 'tasks') {
             void loadPlan(convId, signal);
             if (!document.hidden) connectTasksEvents(convId);
         } else if (tab === 'artifacts') {
-            void loadDiffAndCheckpoints(convId, signal);
+            void loadDiffAndCheckpoints(convId, signal, quiet);
         } else if (tab === 'context') {
-            void loadConversationAccess(convId, signal);
-            void loadDataSources(convId, signal);
-            void loadKnowledge(convId, signal);
+            void loadConversationAccess(convId, signal, quiet);
+            void loadDataSources(convId, signal, quiet);
+            void loadKnowledge(convId, signal, quiet);
         }
     }
 
@@ -941,8 +964,8 @@
     });
 
     onCoreChange(['data_sources', 'memory', 'conversation_state', 'permissions', 'agents'], () => {
-        if (conversationId && activeTab === 'context') loadTab(conversationId, 'context');
-    }, () => accessSaving || dataSourcesSaving);
+        if (conversationId && activeTab === 'context') loadTab(conversationId, 'context', true);
+    }, () => accessSaving || dataSourcesSaving || knowledgeSaving || workingContextSaving);
     // Files, restore points, plan and goal of this conversation can come from
     // another client, a tool or an automation while the panel is open.
     onCoreChange(['conversation_state', 'goals'], () => {
@@ -951,12 +974,12 @@
         if (activeTab === 'tasks' && tabController) {
             refreshToken++;
             void loadPlan(conversationId, tabController.signal);
-        } else refreshCurrentTab();
+        } else refreshCurrentTab(true);
     }, () => streaming || diffBusy || planBusy);
-    function refreshCurrentTab() {
+    function refreshCurrentTab(quiet = false) {
         if (!conversationId) return;
         refreshToken++;
-        loadTab(conversationId, activeTab);
+        loadTab(conversationId, activeTab, quiet);
     }
 
     $effect(() => {
@@ -1060,7 +1083,7 @@
 {/snippet}
 
 {#snippet refreshBtn(docked = false)}
-    <button type="button" class="inspector-icon-btn" class:inspector-docked-refresh={docked} title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')} onclick={refreshCurrentTab}>
+    <button type="button" class="inspector-icon-btn" class:inspector-docked-refresh={docked} title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')} onclick={() => refreshCurrentTab()}>
         <PrototypeIcon name="refresh" size={15} />
     </button>
 {/snippet}
@@ -1378,7 +1401,7 @@
             {#if taskFeedOffline}
                 <div class="section-row" role="alert">
                     <span class="inspector-error">{t($locale, 'chatInspector.tasksOffline')}</span>
-                    <button class="compact-btn" type="button" onclick={refreshCurrentTab}>{t($locale, 'shell.retry')}</button>
+                    <button class="compact-btn" type="button" onclick={() => refreshCurrentTab()}>{t($locale, 'shell.retry')}</button>
                 </div>
             {/if}
             <!-- 1. Active Plan Proposal (highest priority when pending approval or active) -->
@@ -1663,13 +1686,13 @@
                     <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
                 {:else}
                     {#if knowledgeSubTab === 'points'}
-                        <textarea class="knowledge-textarea compact" rows="4" bind:value={keyPointsDraft} onblur={() => { if (knowledgeDirty && !knowledgeSaving) void saveKnowledge(); }} placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')} aria-label={t($locale, 'chatKnowledge.knowledgePoints')} disabled={knowledgeSaving}></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={keyPointsDraft} onblur={saveEditedKnowledge} placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')} aria-label={t($locale, 'chatKnowledge.knowledgePoints')} disabled={knowledgeSaving}></textarea>
                     {:else}
-                        <textarea class="knowledge-textarea compact" rows="4" bind:value={wikiDraft} onblur={() => { if (knowledgeDirty && !knowledgeSaving) void saveKnowledge(); }} placeholder={t($locale, 'chatKnowledge.wiki')} aria-label={t($locale, 'chatKnowledge.wiki')} disabled={knowledgeSaving}></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={wikiDraft} onblur={saveEditedKnowledge} placeholder={t($locale, 'chatKnowledge.wiki')} aria-label={t($locale, 'chatKnowledge.wiki')} disabled={knowledgeSaving}></textarea>
                     {/if}
                     <div class="inspector-btn-row">
                         <button type="button" class="primary compact-btn" disabled={knowledgeSaving || !knowledgeDirty} onclick={saveKnowledge}>{knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}</button>
-                        <button type="button" class="compact-btn context-action" disabled={knowledgeSaving} onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}>{t($locale, 'chatKnowledge.reload')}</button>
+                        <button type="button" class="compact-btn context-action" disabled={knowledgeSaving} onclick={reloadKnowledge}>{t($locale, 'chatKnowledge.reload')}</button>
                     </div>
                     {#if knowledgeNotice}
                         <p class="inspector-notice" role="status">{knowledgeNotice}</p>

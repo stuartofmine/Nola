@@ -4724,7 +4724,7 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
 
 test('Real Chrome E2E for edits begun while a page follows a change made elsewhere', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
-        const { query, ready, fill, viewport } = pageActions(cdp);
+        const { query, ready, click, fill, viewport } = pageActions(cdp);
         const send = async (resource, method, data) => {
             const response = await fetch(baseUrl + resource, {
                 method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
@@ -4751,6 +4751,50 @@ test('Real Chrome E2E for edits begun while a page follows a change made elsewhe
                 + ' && document.activeElement === ' + query(selector)), true, selector + ' lost focus or was disabled');
         };
         await viewport(1190, 940);
+
+        // Saving tells this page too. Its refresh leaves the message and the switches beside it alone.
+        const chat = encodeURIComponent((await send('/api/chat/conversations', 'POST', { title: 'Facts' })).conversationId);
+        const facts = '.knowledge-textarea', access = '[data-testid="inspector-session-access-section"] input[role=switch]';
+        await cdp.navigate(baseUrl + '/chat?conversation=' + chat);
+        await click('[data-testid="inspector-toggle-context"]');
+        await ready(query(facts) + '?.matches(":enabled") && ' + query(access) + '?.matches(":enabled")');
+        await cdp.evalJson(`window.blinks = 0; new MutationObserver(all => { window.blinks += all.filter(one => one.target.matches('[role=switch]')).length; })
+            .observe(document.querySelector('[data-testid="inspector-session-access-section"]'), { subtree: true, attributeFilter: ['disabled'] });true`);
+        await fill(facts, 'The gate code is 4711');
+        await cdp.evalJson(query(facts) + '.blur();true');
+        const notice = query('[data-testid="inspector-knowledge-section"] .inspector-notice');
+        await ready('Boolean(' + notice + ')');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.deepEqual(await cdp.evalJson(`[Boolean(${notice}), window.blinks]`), [true, 0]);
+        await send('/api/chat/conversations/' + chat + '/configuration', 'PATCH', { knowledge: { keyPointsMarkdown: 'The gate code is 4712' } });
+        await ready(query(facts) + '.value === "The gate code is 4712"');
+        // An edit that began before someone else's is refused once, and both texts are still there.
+        const notes = change => send('/api/chat/conversations/' + chat + '/configuration', 'PATCH', { knowledge: change });
+        const stored = async () => (await (await fetch(baseUrl + '/api/chat/conversations/' + chat + '/configuration')).json()).knowledge.keyPointsMarkdown;
+        const section = '[data-testid="inspector-knowledge-section"] ', refused = query(section + '[role=alert]');
+        const press = index => cdp.evalJson(`document.querySelectorAll('${section}.inspector-btn-row button')[${index}].click();true`);
+        const both = async theirs => {
+            await cdp.evalJson(query(facts) + '.focus();true');
+            await fill(facts, 'My own words');
+            await notes({ keyPointsMarkdown: theirs, wikiMarkdown: 'A page by ' + theirs });
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            await cdp.evalJson(query(facts) + '.blur();true');
+            await ready('Boolean(' + refused + ') && ' + query(facts) + '.matches(":enabled")');
+            assert.deepEqual([await cdp.evalJson(query(facts) + '.value'), await stored()], ['My own words', theirs]);
+            // Leaving the field again is no decision.
+            await cdp.evalJson(query(facts) + '.focus();' + query(facts) + '.blur();true');
+            await new Promise(resolve => setTimeout(resolve, 600));
+            assert.equal(await stored(), theirs);
+        };
+        await both('Ada');
+        await press(1);
+        await ready(query(facts) + '.value === "Ada" && !' + refused);
+        await both('Bo');
+        await press(0);
+        await ready('Boolean(' + notice + ') && !' + refused);
+        assert.equal(await stored(), 'My own words');
+        await cdp.evalJson(`document.querySelectorAll('${section}[role=tab]')[1].click();true`);
+        await ready(query(facts) + '.value === "A page by Bo"');
 
         const { bot } = await send('/api/bots', 'POST', { name: 'Shared Bot', description: 'First' });
         const name = 'input[value="Shared Bot"], .bot-detail input[type=text]';
@@ -4869,8 +4913,16 @@ test('Real Chrome E2E for messaging worker, concurrent approvals and unavailable
         await click(toggle);
         await ready(query(toggle) + '?.checked');
         assert.equal((await access()).open_dm, false);
+        // While the dialog is open, somebody is admitted from another device. The form shows it.
+        await request(item + '/pairing/approve', 'POST', { sender_id: '10004' });
+        await ready(query(users) + '?.value === "10001, 10002, 10004"');
+        await request(item + '/access', 'PUT', { allowed_users: ['10001', '10002'] });
+        await ready(query(users) + '?.value === "10001, 10002"');
         await fill(users, '10002, 10003');
+        // What is being typed stays as it is.
         await request(item + '/pairing/approve', 'POST', { sender_id: '123456' });
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        assert.equal(await cdp.evalJson(query(users) + '.value'), '10002, 10003');
         await click(commit);
         await ready(query(dialog + ' [role=alert]') + '?.textContent.includes("合并") && ' + query(users) + '?.value.includes("123456")');
         assert.deepEqual((await access()).allowed_users, ['10001', '10002', '123456']);
@@ -9329,6 +9381,18 @@ test('Real Chrome E2E: assistant defaults live in Core and reach open pages from
         await cdp.navigate(baseUrl + '/chat?new=1');
         await ready(`${local}.defaultExecutionBackend === 'nola'`);
         assert.equal((await saved()).default_execution_backend, 'nola');
+
+        // A page reads Core's values and only then asks for the feed. What changed in between still arrives.
+        await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ const original = window.fetch; let held;
+            window.fetch = (input, options) => held || !String(input?.url ?? input).includes('/api/changes') ? original(input, options)
+                : (held = new Promise(go => { window.letFeedStart = go; }).then(() => original(input, options))); }` });
+        await cdp.navigate(baseUrl + '/settings?section=agent');
+        await ready(`${field('claude_code')}?.value === 'nola' && !!window.letFeedStart`);
+        await elsewhere({ default_execution_backend: 'codex' });
+        await new Promise(resolve => setTimeout(resolve, 500));
+        assert.equal(await cdp.evalJson(`${field('claude_code')}.value`), 'nola');
+        await cdp.evalJson('letFeedStart();true');
+        await ready(`${field('claude_code')}?.value === 'codex'`);
     });
 });
 

@@ -88,10 +88,11 @@
     let hookSettingsChanged = false;
     let hookListChanged = false;
     let bridgeChanged = false;
+    // Reading again keeps the message about the person's last action.
+    let hooksReadFailed = false;
     async function loadUserHooks() {
         if (hooksLoading || hooksBusy || disposed) return;
         hooksLoading = true;
-        hooksError = '';
         try {
             const res = await api<{ user_hooks?: CommandHookItem[]; user_hooks_unreadable?: boolean }>('/api/settings/hooks');
             if (disposed) return;
@@ -100,8 +101,9 @@
             cachedUserHooks = userHooks;
             hooksUnreadable = res.user_hooks_unreadable === true;
             hooksReady = !hooksUnreadable;
+            if (hooksReadFailed) { hooksReadFailed = false; hooksError = ''; }
         } catch {
-            if (!disposed) hooksError = t($locale, 'settings.readFailed');
+            if (!disposed) { hooksReadFailed = true; hooksError = t($locale, 'settings.readFailed'); }
         } finally {
             if (!disposed) hooksLoading = false;
         }
