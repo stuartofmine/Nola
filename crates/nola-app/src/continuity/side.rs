@@ -3,6 +3,7 @@
 //! continuation, draft patch, agent wake-up or mutation receipt.
 use super::*;
 use nola_llm::privacy::PrivacyRedactor;
+use nola_modules::handoff::{validate_access, ToolClaim};
 use nola_types::{FrozenSystemBlock, HistoryMessage, StructuredModelRequest};
 use std::{
     collections::HashSet,
@@ -130,6 +131,35 @@ fn context(store: &Store, id: &str, lang: TuiLocale, limit: usize, chat_text_onl
     blocks.concat()
 }
 
+// The TUI can ask from an unsaved draft. Distinguish it from a deleted
+// conversation and validate the handoff against the same snapshot.
+fn source_session(store: &Store, id: &str) -> Result<(Option<Session>, Option<ToolClaim>), Error> {
+    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        return Err(failure("invalid_argument"));
+    }
+    store.with_read_snapshot(|view| {
+        let row = runtime_state::session_in_snapshot(view, id)?;
+        let owner = row.as_ref().map_or(id, |s| s.id.as_str());
+        if view.conversation_deleted(owner)? {
+            return Ok(Err(failure("conversation_not_found")));
+        }
+        Ok(ToolClaim::from_record(owner, view.get_kv(&key(owner))?.as_ref()).map(|claim| (row, claim)))
+    }).map_err(storage)?
+}
+
+// The device may have handed the conversation back and acquired it again
+// while the model was answering. Bind both sides of the call to one grant.
+fn check_source(
+    view: &nola_store::db::StoreSnapshot<'_>,
+    id: &str,
+    claim: Option<&ToolClaim>,
+) -> Result<Result<(), Error>, StoreError> {
+    if view.conversation_deleted(id)? {
+        return Ok(Err(failure("conversation_not_found")));
+    }
+    Ok(validate_access(id, view.get_kv(&key(id))?.as_ref(), claim))
+}
+
 pub(crate) fn side_question(
     store: &Store,
     id: &str,
@@ -152,14 +182,11 @@ pub(crate) fn side_question_with_cancel(
     if question.is_empty() || question.len() > 12_288 {
         return Err(invalid_input(lang));
     }
-    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
-        return Err(failure("invalid_argument"));
-    }
-    let row = crate::runtime_state::get_session_case_insensitive(store, id).map_err(storage)?;
+    let (row, claim) = source_session(store, id)?;
     let scope_id = row.as_ref().map_or(id, |r| r.id.as_str()).to_owned();
-    if row.is_some() {
-        authorize(store, &scope_id)?;
-    }
+    let revalidate = || {
+        store.with_read_snapshot(|view| check_source(view, &scope_id, claim.as_ref())).map_err(storage)?
+    };
     let _admission = Admission::enter(store, &scope_id).map_err(|(code, _)| {
         (
             code,
@@ -257,9 +284,7 @@ pub(crate) fn side_question_with_cancel(
         history:vec![HistoryMessage::User { content:payload.to_string(),media:Vec::new() }],
         ephemeral_tail_reminders:Vec::new(),max_output_tokens:output,json_schema:None,
     };
-    if row.is_some() {
-        authorize(store, &scope_id)?;
-    }
+    revalidate()?;
     route.max_output_tokens = Some(output);
     route.prompt_cache_key = None;
     let result = crate::config::shared_llm_client(42)
@@ -275,9 +300,7 @@ pub(crate) fn side_question_with_cancel(
     if answer.is_empty() || answer.len() > 128 * 1024 {
         return Err(failed(lang));
     }
-    if row.is_some() {
-        authorize(store, &scope_id)?;
-    }
+    revalidate()?;
     Ok(answer.to_string())
 }
 
@@ -295,10 +318,8 @@ pub(crate) fn promote_side_question(
     if question.is_empty() || question.len() > 12_288 || answer.is_empty() || answer.len() > 128 * 1024 {
         return Err(invalid_input(lang));
     }
-    let source_row = store.get_session(source_id).map_err(storage)?;
-    if let Some(ref row) = source_row {
-        authorize(store, &row.id)?;
-    }
+    let (source_row, claim) = source_session(store, source_id)?;
+    let source_id = source_row.as_ref().map_or(source_id, |s| s.id.as_str());
 
     let now = now_ms();
     let new_id = nola_types::new_id();
@@ -325,47 +346,47 @@ pub(crate) fn promote_side_question(
         }
     };
 
-    let workspace_root = source_row
-        .as_ref()
-        .map(|r| r.workspace_root.clone())
-        .filter(|w| !w.trim().is_empty())
-        .unwrap_or_else(|| workspace_fallback.display().to_string());
-    let source_meta = store
-        .get_kv(&crate::web_api::session_meta_key(source_id))
-        .ok()
-        .flatten();
-    let source_settings = store
-        .get_kv(&format!("conv_settings:{source_id}"))
-        .ok()
-        .flatten();
-    let source_control = crate::runtime_state::load_conversation_control_state(store, source_id);
-
     let cfg = crate::config::load_active_config(store);
     let fallback_route = crate::conversation_model::stored_route(store, &cfg, source_row.as_ref()).ok();
-    let model_connection = source_row
-        .as_ref()
-        .and_then(|r| r.model_connection.clone())
-        .or_else(|| fallback_route.as_ref().map(|r| r.connection_id.clone()));
-    let model_id = source_row
-        .as_ref()
-        .and_then(|r| r.model_id.clone())
-        .or_else(|| source_control.model_override.clone())
-        .or_else(|| fallback_route.as_ref().map(|r| r.model.clone()));
-
-    let new_session = nola_types::Session {
-        id: new_id.clone(),
-        title: title.clone(),
-        workspace_root,
-        model_connection,
-        model_id,
-        created_at_ms: now,
-        updated_at_ms: now + 1,
-    };
     let user_msg_id = nola_types::new_id();
     let assistant_msg_id = nola_types::new_id();
 
+    let state = nola_engine::loop_runner::promoted_exchange_state(question, answer)
+        .map_err(|_| failure("storage_error"))?;
     store
         .with_write_tx(|tx| {
+            if let Err(err) = check_source(&tx.snapshot(), source_id, claim.as_ref())? {
+                return Ok(Err(err));
+            }
+            let source_meta = tx.get_kv(&crate::web_api::session_meta_key(source_id))?;
+            let source_settings = tx.get_kv(&format!("conv_settings:{source_id}"))?;
+            let source_control = runtime_state::read_control(&tx.snapshot(), source_id)?;
+            let source_row = tx.get_session(source_id)?;
+            let workspace_root = source_row
+                .as_ref()
+                .map(|r| r.workspace_root.clone())
+                .filter(|w| !w.trim().is_empty())
+                .unwrap_or_else(|| workspace_fallback.display().to_string());
+
+            let model_connection = source_row
+                .as_ref()
+                .and_then(|r| r.model_connection.clone())
+                .or_else(|| fallback_route.as_ref().map(|r| r.connection_id.clone()));
+            let model_id = source_row
+                .as_ref()
+                .and_then(|r| r.model_id.clone())
+                .or_else(|| source_control.model_override.clone())
+                .or_else(|| fallback_route.as_ref().map(|r| r.model.clone()));
+
+            let new_session = nola_types::Session {
+                id: new_id.clone(),
+                title: title.clone(),
+                workspace_root,
+                model_connection,
+                model_id,
+                created_at_ms: now,
+                updated_at_ms: now + 1,
+            };
             tx.upsert_session(&new_session)?;
             tx.append_event(
                 &new_id,
@@ -392,15 +413,7 @@ pub(crate) fn promote_side_question(
                 }),
                 nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
             )?;
-            tx.set_kv(
-                &format!("session_state:{new_id}"),
-                &json!({
-                    "history": [
-                        { "role": "user", "content": question, "media": [] },
-                        { "role": "assistant", "content": answer, "reasoning": null, "tool_calls": [] }
-                    ]
-                }),
-            )?;
+            tx.set_kv(&format!("session_state:{new_id}"), &state)?;
             let mut next_meta = json!({
                 "promoted_from_conversation_id": source_id,
                 "promoted_from_side_question": true,
@@ -436,7 +449,11 @@ pub(crate) fn promote_side_question(
                     }
                 }
             }
-            if source_control.model_override.is_some() || source_control.reasoning_effort.is_some() {
+            if source_control.plan_mode {
+                tx.set_kv(&format!("plan_mode:{new_id}"), &json!(true))?;
+            }
+            if source_control.model_override.is_some() || source_control.reasoning_effort.is_some()
+                || !source_control.active_toolset_ids.is_empty() {
                 tx.set_kv(
                     &format!("session_draft:{new_id}"),
                     &json!({
@@ -451,9 +468,9 @@ pub(crate) fn promote_side_question(
                     }),
                 )?;
             }
-            Ok(())
+            Ok(Ok(()))
         })
-        .map_err(storage)?;
+        .map_err(map_storage)??;
 
     crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(json!({

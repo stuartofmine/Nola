@@ -1295,8 +1295,14 @@
         }
         return -1;
     }
+    const needsNewChat = $derived(canonicalError?.code === 'corrupted_session_state');
+    // Dismissing the strip doesn't make an unreadable conversation writable.
+    const failedContext = $derived(runtimeSnapshot?.conversation_id === active?.conversationId
+        && runtimeSnapshot?.phase === 'failed' ? runtimeSnapshot.last_error_detail : null);
+    const unreadableSession = $derived(needsNewChat ? canonicalError
+        : failedContext?.code === 'corrupted_session_state' ? failedContext : null);
     const canRetryError = $derived(
-        Boolean(error) && error !== staleQueueError && !streaming && !sending && (lastFailedPrompt?.retryDraft
+        Boolean(error) && !unreadableSession && error !== staleQueueError && !streaming && !sending && (lastFailedPrompt?.retryDraft
             ? withQuote((draft.startsWith('//') ? draft.slice(1) : draft).trim(), quotedMessage) === lastFailedPrompt.text
             : lastFailedPrompt !== null || (runtimeSnapshot?.phase === 'failed'
                 && runtimeSnapshot.last_error === error && findLastUserMessageIndex() >= 0)),
@@ -3472,6 +3478,11 @@
         const quote = options.quote;
         if (quote && quotes.get(draftKeyBeforeSend) !== quote) return;
         if ((!text && !attached.length && !uiAction) || toolsetSaving || streaming || cancelling || sending) return;
+        if (unreadableSession) {
+            canonicalError = unreadableSession;
+            error = unreadableSession.user_message;
+            return;
+        }
         if (active && surfaceCommitConversation === active.conversationId) {
             pushToast(t($locale, 'chatPage.surfaceBusy'), 'error');
             return;
@@ -5018,7 +5029,7 @@
                                 {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming || !!historyRequest} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} readOnly={!!unreadableSession} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming || !!historyRequest} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#key active?.conversationId}
@@ -5089,11 +5100,13 @@
                             </div>
                         {:else if formattedError}
                             {@const recovery = canonicalError?.recovery_action}
-                            {@const secondaryRecovery = recovery === 'compact_and_retry' && active
-                                ? { label: t($locale, 'chatInspector.compactContext'), action: () => void handleCompactAndRetry() }
-                                : (recovery === 'configure_model' || recovery === 'switch_model' || recovery === 'reauthenticate')
-                                    ? { label: t($locale, 'models.title'), action: () => openManagementTab('/models') }
-                                    : null}
+                            {@const secondaryRecovery = needsNewChat
+                                ? { label: t($locale, 'shell.conversations.new'), action: startNewChat }
+                                : recovery === 'compact_and_retry' && active
+                                    ? { label: t($locale, 'chatInspector.compactContext'), action: () => void handleCompactAndRetry() }
+                                    : (recovery === 'configure_model' || recovery === 'switch_model' || recovery === 'reauthenticate')
+                                        ? { label: t($locale, 'models.title'), action: () => openManagementTab('/models') }
+                                        : null}
                             <InlineError
                                 {formattedError}
                                 canRetry={canRetryError && !permissionBlocked}

@@ -404,7 +404,7 @@ struct ChatView: View {
     }
 
     init(handoffTarget: IOSHostHandoffTarget,
-         autoAcquire: Bool = true,
+         autoAcquire: Bool = false,
          onBack: (() -> Void)? = nil) {
         self.onBack = onBack
         self.openingRequest = nil
@@ -3245,6 +3245,7 @@ struct ChatView: View {
     }
 
     private func enqueueCurrentDraft() {
+        if handleTemporaryQuestion() { return }
         guard canQueueDraft else { return }
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -3441,6 +3442,14 @@ struct ChatView: View {
         }
         return true
     }
+    /// Temporary questions never enter the ordinary turn or its persistent queue.
+    /// The disabled command palette must not activate other slash commands here.
+    private func handleTemporaryQuestion() -> Bool {
+        guard ComposerCommand.parseIOSInput(inputText)?.command == .btw else { return false }
+        _ = executeComposerCommand()
+        return true
+    }
+
     private func executeComposerCommand() -> Bool {
         guard let parsed = ComposerCommand.parseIOSInput(inputText) else { return false }
         let rawInput = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3461,7 +3470,7 @@ struct ChatView: View {
             composerFocused = false
             commandError = nil
             if parsed.argument.isEmpty {
-                inputText = ""
+                composerDrafts.acknowledgeSubmittedText(draftTicket)
                 conversationActions.ask("", onPromote: openPromotedSideConversation)
             } else {
                 conversationActions.ask(parsed.argument, onPromote: openPromotedSideConversation) {
@@ -4016,6 +4025,7 @@ struct ChatView: View {
     }
 
     private func sendMessage(skipSlashCommands: Bool = false, queued: AppleQueuedMessageItem? = nil) {
+        if !skipSlashCommands, queued == nil, handleTemporaryQuestion() { return }
         guard permissionReadyForSubmission, !processingState.blocksInput,
               container.chatManager.canBeginNewMessage else { return }
         errorPresentation.clear()

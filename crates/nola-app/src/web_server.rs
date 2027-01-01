@@ -1787,18 +1787,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") => {
             let id = conv_path_id(p, "/messages");
             if parse_query_str(query, "preview_only").as_deref() == Some("true") {
-                reply_ok(req, &crate::web_api::conversation_preview(&store, &id), crypto_tok);
+                let preview = crate::web_api::conversation_preview(&store, &id, Some(reader_locale(&req)));
+                reply_ok(req, &preview, crypto_tok);
                 return;
             }
             if parse_query_str(query, "window_only").as_deref() == Some("true") {
-                let page = crate::web_api::conversation_message_window(
+                let mut page = crate::web_api::conversation_message_window(
                     &store, &id, parse_query_i64(query, "before_ordinal"),
                     parse_query_i64(query, "from_ordinal"), parse_query_i64(query, "limit"),
                 );
+                if let Some(rows) = page["messages"].as_array_mut() {
+                    let locale = reader_locale(&req);
+                    for row in rows { crate::reasons::describe_failure(row, locale); }
+                }
                 reply_ok(req, &page, crypto_tok);
                 return;
             }
-            let (messages, events) = reconstruct_v2_messages(&store, &id);
+            let (mut messages, events) = reconstruct_v2_messages(&store, &id);
+            let locale = reader_locale(&req);
+            for row in &mut messages { crate::reasons::describe_failure(row, locale); }
             let latest_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
             reply(req, 200, &json!({
                 "conversationId": id, "messages": messages, "events": events,

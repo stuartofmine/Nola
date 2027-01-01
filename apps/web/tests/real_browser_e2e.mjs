@@ -2011,6 +2011,9 @@ test('Real Chrome E2E for one lost request that never shows as an outage', { tim
         await viewport(1120, 800);
         await cdp.navigate(baseUrl + '/chat?conversation=' + id);
         await ready(query('#chat-composer:enabled') + ' && ' + query('.composer-context-bar .workspace-pill-btn'));
+        // The editor can be used while the model catalog is still loading.
+        // Establish the initial screen before dropping the first handoff poll.
+        await ready(query('.chat-shell .empty-state') + ' && !' + query('.chat-error-strip'));
         // Every notice that comes or goes counts, however short it stays.
         await cdp.evalJson(`(() => {
             window.flickers = [];
@@ -2206,7 +2209,7 @@ async function startScriptedModel() {
 
 // API hosts are fixed. A configurable endpoint must never receive this credential.
 async function chatToolModel() {
-    if (useOpenAI) return { endpoint: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' };
+    if (useOpenAI) return { endpoint: 'https://api.openai.com/v1', model: 'gpt-6-luna' };
     const port = Number(process.env.NOLA_E2E_LLAMA_PORT ?? await (scriptedModel ??= startScriptedModel()));
     assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
     const endpoint = 'http://127.0.0.1:' + port + '/v1';
@@ -2774,10 +2777,9 @@ if (useOpenAI || scripted) test('Real Chrome E2E for reading earlier lines durin
         const jump = '.scroll-latest-btn';
         await fill('#chat-composer', '列出 32 个适合城市漫步的地点类型。用 Markdown 编号列表，每行写中文、英文和一句短评。不要使用工具。');
         await click('.composer-send-btn');
-        await ready(body + ' && ' + pane + '.scrollHeight > ' + pane + '.clientHeight + 180 && ' + query('.composer-stop-btn'), 45000);
-        const length = await cdp.evalJson(body + '.textContent.length');
-        // Follow the live tail, then interrupt it while new lines are still
-        // arriving. A pending animation must not pull the reader back down.
+        // Capture the first movement. By the time a fast reply overflows the
+        // viewport the first follow animation can already be over.
+        await ready(body + '?.textContent.length && ' + query('.composer-stop-btn'), 45000);
         await cdp.evalJson('(' + (() => {
             const pane = document.querySelector('.transcript');
             const trace = window.liveFollow = { steps: 0, largest: 0, reverse: 0, jumpFrames: 0 };
@@ -2794,13 +2796,34 @@ if (useOpenAI || scripted) test('Real Chrome E2E for reading earlier lines durin
             window.followRaf = requestAnimationFrame(sample);
             return true;
         }).toString() + ')()');
-        await ready('window.liveFollow.steps >= 4 && ' + query('.composer-stop-btn'), 15000);
-        const follow = await cdp.evalJson('cancelAnimationFrame(window.followRaf);window.liveFollow');
-        t.diagnostic('Live follow ' + JSON.stringify(follow));
+        let follow;
+        try {
+            await ready('window.liveFollow.steps >= 4 && ' + pane + '.scrollHeight > ' + pane +
+                '.clientHeight + 180 && ' + query('.composer-stop-btn'), 15000);
+        } catch (error) {
+            await screenshot(cdp, 'live-follow-timeout');
+            throw error;
+        } finally {
+            follow = await cdp.evalJson('cancelAnimationFrame(window.followRaf);window.liveFollow');
+            t.diagnostic('Live follow ' + JSON.stringify(follow));
+        }
+        const length = await cdp.evalJson(body + '.textContent.length');
         assert.equal(follow.jumpFrames, 0, 'The latest button should stay hidden while following a live reply');
         assert.ok(follow.reverse <= 1, 'Appending list items should not reverse the follow direction');
         const scrollUp = () => cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 80, y: 220, deltaX: 0, deltaY: -400 });
+        // A single wheel gesture must interrupt follow. How far it moves
+        // depends on the content already delivered by the live model.
+        const initialTop = await cdp.evalJson(pane + '.scrollTop');
         await scrollUp();
+        await ready(query(jump) + ' && ' + pane + '.scrollTop < ' + initialTop);
+        const readingTop = await cdp.evalJson(pane + '.scrollTop');
+        const readingLength = await cdp.evalJson(body + '.textContent.length');
+        await ready(body + '.textContent.length > ' + readingLength + ' && ' + query(jump), 15000);
+        assert.ok(await cdp.evalJson(pane + '.scrollTop') <= readingTop + 1, 'New output must not pull the reader back down');
+        for (let i = 0; i < 8 && await cdp.evalJson(pane + '.scrollTop') > 1; i++) {
+            await scrollUp();
+            await new Promise(resolve => setTimeout(resolve, 70));
+        }
         await ready(query(jump) + ' && ' + pane + '.scrollTop <= 1');
         await cdp.evalJson('(' + (() => {
             const pane = document.querySelector('.transcript');
@@ -2850,12 +2873,15 @@ if (useOpenAI || scripted) test('Real Chrome E2E for expanding a table during a 
         const id = await createToolChat(baseUrl, '城市漫步', '只读文件', 'read_file', wsDir);
         await viewport(390, 844, true);
         await cdp.navigate(baseUrl + '/chat?conversation=' + id);
-        await fill('#chat-composer', '只输出一张 Markdown 表格，表头为地点、公里、分钟，分隔行为 | :--- | :---: | ---: |。写十二行，第一行地点写河岸，最后一行地点写有一百多年历史的市中心植物园南门。后两列只写数字。不要调用工具。');
+        const places = ['河岸', '旧桥', '书店', '河滨公园', '博物馆', '古城门', '画廊', '南街', '老邮局', '剧院', '市集', '有一百多年历史的市中心植物园南门'];
+        const route = places.map((name, i) => [name, String(i + 1), String((i + 1) * 12)]);
+        await fill('#chat-composer', '把下面十二行数据逐字转成一张 Markdown 表格，表头为地点、公里、分钟，分隔行为 | :--- | :---: | ---: |。保留所有数字，不能留空。只输出表格，不要调用工具。\n' +
+            route.map(row => row.join(',')).join('\n'));
         await click('.composer-send-btn');
         const card = '.message.assistant .table-card';
         const modal = 'dialog.table-modal[open]';
         const columns = () => cdp.evalJson(`Array.from(${query(card + ' tbody tr')}.cells, cell => cell.getBoundingClientRect().x)`);
-        const rows = selector => cdp.evalJson(`Array.from(${query(selector + ' tbody')}.rows, row => row.textContent)`);
+        const rows = selector => cdp.evalJson(`Array.from(${query(selector + ' tbody')}.rows, row => Array.from(row.cells, cell => cell.innerText.trim()))`);
         await ready(query(card + ' tbody tr:nth-child(2)') + ' && ' + query('.composer-stop-btn'), 45000);
         const initial = await columns();
         await click(card + ' .table-actions button:last-child');
@@ -2864,7 +2890,16 @@ if (useOpenAI || scripted) test('Real Chrome E2E for expanding a table during a 
         await ready('!' + query('.composer-stop-btn, .message.assistant .fresh'), 45000);
         const final = await rows(card);
         assert.ok(final.length > early.length, 'The expanded table must receive subsequent rows');
+        // Both views share the same parser. Equal views alone can pass with an empty grid.
+        const history = await fetch(baseUrl + '/api/chat/conversations/' + id + '/messages', { headers: { Origin: baseUrl } });
+        assert.ok(history.ok);
+        const source = (await history.json()).messages.at(-1).content;
+        const cells = source.trim().split(/\r?\n/).slice(2).map(line =>
+            line.trim().replace(/^\||\|$/g, '').split('|').map(value => value.trim()));
+        if (useOpenAI) assert.deepEqual(cells, route, 'The model must return the full supplied route');
+        assert.deepEqual(final, cells, 'Every displayed cell must match the saved Markdown');
         assert.deepEqual(await rows(modal), final);
+        await screenshot(cdp, 'table-live-portrait');
         const current = await columns();
         assert.ok(initial.length === 3 && initial.every((x, i) => Math.abs(x - current[i]) < 1));
         await viewport(650, 320, true);
@@ -2874,8 +2909,14 @@ if (useOpenAI || scripted) test('Real Chrome E2E for expanding a table during a 
         await ready(query(modal + ' tbody tr:last-child') + '.getBoundingClientRect().bottom <= innerHeight && '
             + query(modal + ' .table-modal-head') + '.getBoundingClientRect().top >= 0');
         await screenshot(cdp, 'table-live-landscape');
+        assert.deepEqual(await rows(modal), cells);
         await escape();
         await ready('!' + query(modal));
+        await viewport(390, 844, true);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await ready(query(card + ' tbody tr:nth-child(12)'));
+        assert.deepEqual(await rows(card), cells);
+        await screenshot(cdp, 'table-reopened');
     });
 });
 
@@ -3060,16 +3101,18 @@ test('Real Chrome E2E for parallel file activity and retained order', { timeout:
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light');true");
         await cdp.navigate(url);
-        await fill('#chat-composer', 'Call the read_file tool twice in the same response. Use these exact two relative paths: ' +
-            '`report.txt` and `code.txt`. Read both files in parallel. Return their first lines.');
+        await fill('#chat-composer', 'In one response issue exactly two parallel read_file calls, first `report.txt` then `code.txt`. ' +
+            'Use only the relative path argument for each. Read the entire files, without line or range limits. Return their first lines.');
         // A small file can finish in one frame. Observe the actual render instead of slowing down SSE.
         await cdp.evalJson('(' + (() => {
             const trace = window.readTrace = [];
+            let opened = false;
             const observer = new MutationObserver(() => {
                 const trigger = document.querySelector('.message.assistant .process-trigger:enabled');
                 if (!trigger) return;
                 // One click on a running row of the live preview opens this call in the full history.
-                document.querySelector('.live-tool-row[data-status=running]')?.click();
+                const running = document.querySelector('.live-tool-row[data-status=running]');
+                if (!opened && running) { opened = true; running.click(); }
                 const rows = [...document.querySelectorAll('.tool-card')];
                 if (rows.length !== 2) return;
                 const states = rows.map(row => row.dataset.status).join(',');
@@ -3089,10 +3132,19 @@ test('Real Chrome E2E for parallel file activity and retained order', { timeout:
         await click('.composer-send-btn');
         await ready(query('.composer-stop-btn'));
         await ready('window.readTrace.length || !' + query('.composer-stop-btn'), 45000);
-        await Promise.all([
-            screenshot(cdp, 'parallel-files-light'),
-            ready('window.readTrace.some(r => r.states === "completed,completed")', 10000),
-        ]);
+        try {
+            await Promise.all([
+                screenshot(cdp, 'parallel-files-light'),
+                ready('window.readTrace.some(r => r.states === "completed,completed")', 10000),
+            ]);
+        } catch (error) {
+            const { messages } = await (await fetch(baseUrl + '/api/chat/conversations/' + id + '/messages?window_only=true')).json();
+            const calls = messages.flatMap(m => m.toolCalls ?? m.tool_calls ?? []);
+            t.diagnostic('Saved calls ' + JSON.stringify(calls.map(c => [c.status, c.started_at_ms, c.finished_at_ms])));
+            t.diagnostic('Visible states ' + JSON.stringify(await cdp.evalJson('window.readTrace.map(row => row.states)')));
+            await screenshot(cdp, 'parallel-files-timeout');
+            throw error;
+        }
         // Finishing a slow read must not replace the input the reader opened.
         assert.match(await cdp.evalJson(query('.tool-card[open] pre.interactive-args') + '?.textContent || ""'), /report\.txt/);
         assert.ok(await cdp.evalJson('!!' + query('.tool-card[open] .tool-switch[data-pane="out"]')));

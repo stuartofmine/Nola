@@ -470,7 +470,7 @@ struct IOSHostHandoffTarget: Hashable, Identifiable {
 /// keeping the ephemeral lease and remote draft strictly isolated from local `ConversationStore`.
 struct IOSHostHandoffSurface: View {
     let target: IOSHostHandoffTarget
-    var autoAcquire: Bool = true
+    let autoAcquire: Bool
     var onBack: (() -> Void)? = nil
     private var host: AppleContinuityHost { target.host }
     private var hostName: String { target.hostName }
@@ -832,6 +832,13 @@ private struct IOSHostHandoffComposerHost: View {
 
     private var copy: AppleContinuityText { AppleContinuityText(locale) }
 
+    private func sendDraft() {
+        focused = false
+        // Let the lease owner route temporary questions before sending or queueing.
+        let temporary = ComposerCommand.parseIOSInput(session.draft)?.command == .btw
+        session.send(locale: locale, parseSlashCommands: temporary)
+    }
+
     var body: some View {
         VStack(spacing: 6) {
             if let serverError = session.serverError, !serverError.isEmpty {
@@ -879,19 +886,13 @@ private struct IOSHostHandoffComposerHost: View {
                 focus: $focused,
                 onBeginAttachFiles: nil,
                 onRemoveAttachment: { _ in },
-                onSend: {
-                    focused = false
-                    session.send(locale: locale, parseSlashCommands: false)
-                },
+                onSend: sendDraft,
                 onStop: {
                     session.stopActiveRun()
                 },
                 permissionReady: session.pending == nil,
                 queueReady: !session.changing && !session.draftInFlight && session.warning != "uncertain",
-                onQueueMessage: {
-                    focused = false
-                    session.send(locale: locale, parseSlashCommands: false)
-                },
+                onQueueMessage: sendDraft,
                 placeholderText: String(
                     format: NSLocalizedString("chat.composer.placeholder_host", value: "Message %@…",
                         comment: "Composer placeholder when connected to a remote host"),

@@ -150,11 +150,13 @@ nola_heal_dangling_mbx_target_symlink() {
     done
 }
 
-# Pin macOS deployment target and release non-incremental settings so
-# standalone CLI/release Cargo invocations share 100% of Cargo + mbx
-# fingerprints with Xcode's NolaCore / NolaRuntime build phases.
+# Match NolaCore's minimum OS versions when building outside Xcode. Otherwise
+# C dependencies can default to the installed SDK's much newer OS version.
 nola_apple_darwin_env_init() {
     case "${1:-}" in
+        *-apple-ios|*-apple-ios-sim)
+            export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+            ;;
         *-apple-darwin|"")
             if [ "$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || :)" = Darwin ]; then
                 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"

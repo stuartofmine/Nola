@@ -45,6 +45,8 @@ internal data class SideQuestion(
     val owner: String,
     val question: String,
     val answer: String? = null,
+    val sourceConversation: String? = null,
+    val sourceHost: String? = null,
     val failed: Boolean = false,
     val promoting: Boolean = false,
     val promoteFailed: Boolean = false,
@@ -64,6 +66,7 @@ internal class ChatContinuity(
     private val bookmarkHostId: suspend (String) -> String?,
     private val ownSessions: suspend (String) -> Set<String>,
     private val open: suspend (WebAgentProvider.Config, ComputerConversation, String?) -> String,
+    private val savePromotion: suspend (WebAgentProvider.Config, String, String) -> String,
     private val relinquish: (String) -> Unit,
 ) {
     private val acquiring = Mutex()
@@ -185,6 +188,13 @@ internal class ChatContinuity(
     }
 
     fun owns(id: String) = currentOwner.value == id && lease?.valid() == true
+    fun ownsRun(id: String, host: WebAgentProvider.Config, remoteId: String): Boolean {
+        val current = lease ?: return false
+        return currentOwner.value == id && current.valid() && current.conversation == remoteId &&
+            current.host.expectedHostId == host.expectedHostId && current.host.clientId == host.clientId &&
+            current.host.hostBaseUrl == host.hostBaseUrl && current.host.pinnedCertificateSha256 == host.pinnedCertificateSha256 &&
+            current.host.token == host.token
+    }
     fun ownerHostId(id: String?): String? = if (id != null && owns(id)) lease?.host?.expectedHostId else null
 
     suspend fun ensureWritable(id: String) {
@@ -260,7 +270,9 @@ internal class ChatContinuity(
                 if (target.host != null) ensureWritable(id)
                 val answer = if (target.host != null) api.sideAnswer(target.host, target.id, pending.question, locale)
                     else withContext(Dispatchers.IO) { runtime.sideAnswer(id, pending.question, locale) }
-                if (side.value === pending) side.value = pending.copy(answer = answer)
+                if (side.value === pending) side.value = pending.copy(
+                    answer = answer, sourceConversation = target.id, sourceHost = target.host?.expectedHostId,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -271,15 +283,20 @@ internal class ChatContinuity(
 
     fun promote(id: String, question: String, answer: String, locale: String, onPromoted: (String) -> Unit) {
         val current = side.value ?: return
-        if (current.owner != id || current.pending || current.promoting || question.isBlank() || answer.isBlank()) return
+        if (current.owner != id || current.question != question || current.answer != answer ||
+            current.pending || current.promoting || question.isBlank() || answer.isBlank()) return
         val promotingState = current.copy(promoting = true, promoteFailed = false)
         side.value = promotingState
         sideRequest = scope.launch {
             try {
                 val target = route(id)
-                if (target.host != null) ensureWritable(id)
-                val promotedId = if (target.host != null) api.promoteSideQuestion(target.host, target.id, question, answer, locale)
-                    else withContext(Dispatchers.IO) { runtime.promoteSideQuestion(id, question, answer, locale) }
+                check(target.id == current.sourceConversation && target.host?.expectedHostId == current.sourceHost)
+                val promotedId = if (target.host != null) {
+                    ensureWritable(id)
+                    val (remoteId, title) = api.promoteSideQuestion(target.host, target.id, question, answer, locale)
+                    // The Host created a new chat. Its ID is not a local conversation ID.
+                    savePromotion(target.host, remoteId, title ?: question)
+                } else withContext(Dispatchers.IO) { runtime.promoteSideQuestion(id, question, answer, locale) }
                 if (side.value === promotingState) {
                     side.value = null
                     onPromoted(promotedId)

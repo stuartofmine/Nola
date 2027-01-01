@@ -269,8 +269,9 @@ struct MacConversationCanvas: View {
                     if failure.recoveryAction == .compactAndRetry {
                         Button(String(localized: "Compact", table: "Chat")) {
                             Task {
-                                _ = await model.compactSelectedConversation()
-                                model.dismissLocalSubmissionFailure()
+                                guard model.localSubmissionFailure == failure,
+                                      await model.compactSelectedConversation() else { return }
+                                model.dismissLocalSubmissionFailure(failure)
                             }
                         }
                         .font(.caption.weight(.semibold))
@@ -284,7 +285,7 @@ struct MacConversationCanvas: View {
                         .foregroundStyle(MacDesignColor.brand)
                         .buttonStyle(.plain)
                     }
-                    dismissButton(identifier: "chat.local.dismissSubmissionFailure") { model.dismissLocalSubmissionFailure() }
+                    dismissButton(identifier: "chat.local.dismissSubmissionFailure") { model.dismissLocalSubmissionFailure(failure) }
                 }
             }.accessibilityIdentifier("chat.local.submissionFailure")
         }
@@ -301,7 +302,7 @@ struct MacConversationCanvas: View {
                                text: String(localized: "Waiting for the host to confirm this submission.", table: "Chat")) {
                 Button(String(localized: "Retry")) { model.recheckRemoteRun() }
                     .font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
-                Button(String(localized: "Cancel")) { Task { await model.cancelPendingRemoteSubmission() } }
+                Button(String(localized: "Cancel")) { Task { await model.cancelPendingRemoteSubmission(pending.identity) } }
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary).buttonStyle(.plain)
                     .accessibilityIdentifier("chat.remote.cancelSubmission")
             }

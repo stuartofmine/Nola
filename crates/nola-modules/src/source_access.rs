@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Source eligibility shared by conversation projections, Host context, and model delivery.
 
-use nola_store::{conversation_access, db::StoreSnapshot, Store, StoreError};
+use nola_store::{conversation_access, db::StoreSnapshot, Store, StoreError, StoreTx};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -297,6 +297,88 @@ fn binding_id(item: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+fn remove_binding(bindings: &mut Value, source: &str) -> bool {
+    let remove = |list: &mut Value| {
+        list.as_array_mut().is_some_and(|items| {
+            let before = items.len();
+            items.retain(|item| binding_id(item) != Some(source));
+            before != items.len()
+        })
+    };
+    let mut changed = remove(bindings);
+    if let Some(map) = bindings.as_object_mut() {
+        for &key in ENABLED_BINDINGS.iter().chain(DISABLED_BINDINGS) {
+            if let Some(list) = map.get_mut(key) {
+                changed |= remove(list);
+            }
+        }
+    }
+    changed
+}
+
+/// Retiring an ID also revokes the chat grants. Packaged connectors can
+/// return under the same ID after a fresh installation.
+pub(crate) fn forget_source(tx: &StoreTx<'_>, source: &str) -> Result<(), StoreError> {
+    let suffix = format!(":{source}");
+    // Source IDs can contain colons (e.g. "platform:contacts"). Do not
+    // interpret another connector's final component as its whole ID.
+    let longer: Vec<_> = tx.list_module_record_ids("data_source")?.into_iter()
+        .filter(|id| id.ends_with(&suffix)).map(|id| format!(":{id}")).collect();
+    for (key, _) in tx.snapshot().kv_prefix("ds_override:")? {
+        if key.ends_with(&suffix) && !longer.iter().any(|id| key.ends_with(id)) {
+            tx.delete_kv(&key)?;
+        }
+    }
+    for (key, mut bindings) in tx.snapshot().kv_prefix("conv_data_sources:")? {
+        if remove_binding(&mut bindings, source) {
+            tx.set_kv(&key, &bindings)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn authorize_change(
+    tx: &StoreTx<'_>, owner: &str, claim: Option<&crate::handoff::ToolClaim>,
+) -> Result<Result<(), Failure>, StoreError> {
+    if tx.conversation_deleted(owner)? {
+        return Ok(Err(("not_found", "Conversation was deleted".into())));
+    }
+    let lease = tx.get_kv(&crate::handoff::key(owner))?;
+    Ok(crate::handoff::validate_access(owner, lease.as_ref(), claim))
+}
+
+fn require_selectable(access: &SourceAccess, record: &Value) -> Result<(), Failure> {
+    match access.selection(record)? {
+        (_, true) => Ok(()),
+        (_, false) => Err(("forbidden", SOURCE_NOT_SELECTABLE.into())),
+    }
+}
+
+/// Creation by a model includes selection for its chat. Check before either
+/// write so a refused grant cannot leave a global connector behind.
+pub(crate) fn register_for_turn(
+    suite: &crate::ModulesSuite, owner: &str, source: &nola_types::DataSourceRecord, cloud: bool,
+) -> Result<(), Failure> {
+    suite.store.with_write_tx(|tx| {
+        if let Err(error) = authorize_change(tx, owner, suite.turn_claim.as_ref())? {
+            return Ok(Err(error));
+        }
+        let id = source.id.as_str();
+        if tx.get_module_record::<Value>("data_source", id)?.is_some() {
+            return Ok(Err(("conflict", "Source ID already exists".into())));
+        }
+        let view = tx.snapshot();
+        let access = SourceAccess::from_scope(&view, view.conversation_scope(owner)?, cloud)?;
+        let record = serde_json::to_value(source)?;
+        if let Err(error) = require_selectable(&access, &record) {
+            return Ok(Err(error));
+        }
+        tx.put_module_record("data_source", id, &record)?;
+        tx.set_kv(&format!("ds_override:{owner}:{id}"), &serde_json::json!("enabled"))?;
+        Ok(Ok(()))
+    }).map_err(|e| ("storage_error", e.to_string()))?
+}
+
 /// Validate new grants in the same transaction as the write. A grant saved
 /// while blocked could otherwise take effect when the policy changes later.
 /// Always allow a conversation to discard a grant.
@@ -310,10 +392,8 @@ fn validate_grants(
     }
     let access = SourceAccess::from_scope(view, view.conversation_scope(owner)?, cloud)?;
     for (_, record) in records {
-        match access.selection(&record) {
-            Ok((_, true)) => {}
-            Ok((_, false)) => return Ok(Err(("forbidden", SOURCE_NOT_SELECTABLE.into()))),
-            Err(error) => return Ok(Err(error)),
+        if let Err(error) = require_selectable(&access, &record) {
+            return Ok(Err(error));
         }
     }
     Ok(Ok(()))
@@ -356,8 +436,8 @@ pub fn replace_conversation_bindings_for_model(
     let grants: Vec<_> = selections.iter().filter_map(|(id, &enabled)| enabled.then_some(id.as_str())).collect();
     store
         .with_write_tx(|tx| {
-            if tx.conversation_deleted(owner)? {
-                return Ok(Err(("not_found", "Conversation was deleted".into())));
+            if let Err(error) = authorize_change(tx, owner, None)? {
+                return Ok(Err(error));
             }
             if let Err(error) = validate_grants(&tx.snapshot(), owner, cloud, &grants)? {
                 return Ok(Err(error));
@@ -392,8 +472,8 @@ pub fn set_conversation_override_for_model(
     let bindings_key = format!("conv_data_sources:{owner}");
     store
         .with_write_tx(|tx| {
-            if tx.conversation_deleted(owner)? {
-                return Ok(Err(("not_found", "Conversation was deleted".into())));
+            if let Err(error) = authorize_change(tx, owner, None)? {
+                return Ok(Err(error));
             }
             if canonical == "enabled" {
                 if let Err(error) = validate_grants(&tx.snapshot(), owner, cloud, &[source])? {
@@ -404,22 +484,7 @@ pub fn set_conversation_override_for_model(
                 return Ok(Err(("not_found", "Data source does not exist".into())));
             }
             if let Some(mut bindings) = tx.get_kv(&bindings_key)? {
-                let remove = |list: &mut Value| {
-                    list.as_array_mut().is_some_and(|items| {
-                        let before = items.len();
-                        items.retain(|item| binding_id(item) != Some(source));
-                        before != items.len()
-                    })
-                };
-                let mut changed = remove(&mut bindings);
-                if let Some(map) = bindings.as_object_mut() {
-                    for &key in ENABLED_BINDINGS.iter().chain(DISABLED_BINDINGS) {
-                        if let Some(list) = map.get_mut(key) {
-                            changed |= remove(list);
-                        }
-                    }
-                }
-                if changed {
+                if remove_binding(&mut bindings, source) {
                     tx.set_kv(&bindings_key, &bindings)?;
                 }
             }

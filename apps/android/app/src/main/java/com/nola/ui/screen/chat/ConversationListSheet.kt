@@ -99,7 +99,7 @@ internal fun ConversationListScreen(
     hostComputers: List<ComputerSource> = emptyList(),
     hostLoading: Boolean = false,
     hostError: String? = null,
-    acquiringHostConversationId: String? = null,
+    selectedHostId: String? = null,
     onSelectHostComputer: (String) -> Unit = {},
     onRefreshHostDirectory: () -> Unit = {},
     onLoadEarlierHostConversations: (() -> Unit)? = null,
@@ -255,8 +255,9 @@ internal fun ConversationListScreen(
                     row.id.lowercase() !in localIds && (query.isEmpty() || row.matches(query))
                 }
             }
-            val showHostSection = !needsResponseOnly && (hostDirectory != null || hostComputers.isNotEmpty()) &&
-                (query.isEmpty() || visibleHostRows.isNotEmpty())
+            val showHostSection = !needsResponseOnly && (hostDirectory != null || hostComputers.isNotEmpty() || hostError != null) &&
+                (query.isEmpty() || visibleHostRows.isNotEmpty() || hostError != null || hostDirectory?.nextOffset != null ||
+                    hostComputers.size > 1)
             val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
                 (!needsResponseOnly || waiting(it.id)) &&
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
@@ -288,7 +289,8 @@ internal fun ConversationListScreen(
             }
             // An empty directory is a page state. A zero-height loading item can
             // disappear before its delay finishes and leave no visible controls.
-            if (visible.isEmpty() && visibleHostRows.isEmpty() && !hostLoading && error == null) {
+            val hostControls = showHostSection && (hostError != null || hostDirectory?.nextOffset != null || hostComputers.size > 1)
+            if (visible.isEmpty() && visibleHostRows.isEmpty() && !hostLoading && error == null && !hostControls) {
                 if (!directoryLoaded) {
                     var showProgress by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) { delay(300); showProgress = true }
@@ -371,7 +373,9 @@ internal fun ConversationListScreen(
                 if (showHostSection) {
                     item(key = "section.host", contentType = "host_section_header") {
                         var switchExpanded by remember { mutableStateOf(false) }
+                        val displayedHost = hostDirectory?.source?.hostId ?: selectedHostId
                         val hostLabel = hostDirectory?.displayName
+                            ?: hostComputers.firstOrNull { it.hostId == displayedHost }?.name
                             ?: hostComputers.firstOrNull()?.name
                             ?: stringResource(R.string.handoff_directory)
                         Row(
@@ -399,7 +403,7 @@ internal fun ConversationListScreen(
                                     }
                                     NolaMenu(expanded = switchExpanded, onDismissRequest = { switchExpanded = false }) {
                                         hostComputers.forEach { source ->
-                                            val selected = source.hostId == hostDirectory?.source?.hostId
+                                            val selected = source.hostId == displayedHost
                                             DropdownMenuItem(
                                                 text = { Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                                 leadingIcon = { Icon(if (selected) NolaIcons.Check else NolaIcons.Host, null, Modifier.size(16.dp)) },
@@ -437,18 +441,23 @@ internal fun ConversationListScreen(
                     }
                     val activeDir = hostDirectory
                     if (activeDir != null) {
+                        if (visibleHostRows.isEmpty() && hostError == null && !hostLoading) {
+                            item(key = "section.host.empty") {
+                                Text(stringResource(if (query.isEmpty()) R.string.handoff_no_chats else R.string.handoff_empty),
+                                    Modifier.padding(horizontal = nolaPageGutter(), vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                         items(visibleHostRows, key = { "host:" + it.id }, contentType = { "host_conversation_row" }) { row ->
                             HostConversationListRow(
                                 row = row,
                                 computerName = activeDir.displayName,
-                                acquiring = acquiringHostConversationId == row.id,
-                                anyAcquiring = acquiringHostConversationId != null || handoffReleasing,
+                                releasing = handoffReleasing,
                                 showDivider = row.id != visibleHostRows.lastOrNull()?.id,
                                 listTime = listTime,
                                 onSelect = { onHostConversationSelected(activeDir, row) },
                             )
                         }
-                        if (activeDir.nextOffset != null && query.isEmpty() && onLoadEarlierHostConversations != null) {
+                        if (activeDir.nextOffset != null && onLoadEarlierHostConversations != null) {
                             item(key = "section.host.earlier", contentType = "host_earlier") {
                                 TextButton(
                                     onClick = onLoadEarlierHostConversations,
@@ -660,8 +669,7 @@ private fun conversationExcerpt(message: String, formulaLabel: String): String =
 private fun HostConversationListRow(
     row: ComputerConversation,
     computerName: String,
-    acquiring: Boolean,
-    anyAcquiring: Boolean,
+    releasing: Boolean,
     showDivider: Boolean,
     listTime: (Long) -> String,
     onSelect: () -> Unit,
@@ -677,7 +685,7 @@ private fun HostConversationListRow(
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                .clickable(enabled = !row.locked && !anyAcquiring, role = Role.Button, onClick = onSelect)
+                .clickable(enabled = !row.locked && !releasing, role = Role.Button, onClick = onSelect)
                 .testTag("chat.conversations.host." + row.id)
                 .padding(horizontal = gutter, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -705,9 +713,7 @@ private fun HostConversationListRow(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            if (acquiring) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else if (row.updatedAt > 0L) {
+            if (row.updatedAt > 0L) {
                 Text(
                     listTime(row.updatedAt),
                     Modifier.align(Alignment.Top),

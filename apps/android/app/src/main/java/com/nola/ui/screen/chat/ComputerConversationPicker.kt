@@ -67,7 +67,7 @@ internal fun ComputerChatsEntry(onClick: () -> Unit, modifier: Modifier = Modifi
     }
 }
 
-private fun Exception.directoryError(): Int {
+internal fun Exception.directoryError(): Int {
     val response = this as? WebHostStatusException
     return when {
         response?.errorCode in setOf("host_identity_mismatch", "source_store_epoch_mismatch") ->
@@ -83,17 +83,18 @@ private fun Exception.directoryError(): Int {
 @Composable
 internal fun ComputerConversationPicker(
     chat: ChatViewModel, dismiss: () -> Unit, connect: () -> Unit, manage: () -> Unit,
-    preferredHost: String? = null, opening: Boolean = false, open: (String) -> Unit,
+    preferredHost: String? = null, opening: Boolean = false,
+    initialSelection: Pair<ComputerDirectory, ComputerConversation>? = null, open: (String) -> Unit,
 ) {
     val actions = chat.continuity
     val scope = rememberCoroutineScope()
     val releasing by actions.releasing.collectAsStateWithLifecycle()
-    var directory by remember { mutableStateOf<ComputerDirectory?>(null) }
+    var directory by remember { mutableStateOf(initialSelection?.first) }
     var computers by remember { mutableStateOf(emptyList<ComputerSource>()) }
     var selectedHost by remember { mutableStateOf(preferredHost) }
     var reading by remember { mutableStateOf<Job?>(null) }
     var query by remember { mutableStateOf("") }
-    var selection by remember { mutableStateOf<ComputerConversation?>(null) }
+    var selection by remember { mutableStateOf(initialSelection?.second) }
     var loading by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var failure by remember { mutableIntStateOf(0) }
@@ -206,7 +207,11 @@ internal fun ComputerConversationPicker(
                     ComputerHandoffConfirmation(
                         page.displayName, selected, format,
                         submitting, releasing, opening,
-                        onCancel = { if (opening) dismiss() else if (!submitting) selection = null },
+                        onCancel = {
+                            if (!submitting) {
+                                if (opening || initialSelection != null) dismiss() else selection = null
+                            }
+                        },
                         onConfirm = { acquire(page, selected) },
                     )
                 }

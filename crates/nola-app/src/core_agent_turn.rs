@@ -593,7 +593,7 @@ fn run_agent_turn_worker(
     let devices = Arc::new(crate::device_bridge::Channel {
         owner: req.conversation_id.clone(), run: Some(req.run_id.clone()),
         pending: crate::shared_conversation_runtime().interactions(), cancel: Arc::clone(&cancel),
-        timeout: Duration::from_secs(req.timeout_secs), peer: None,
+        timeout: Duration::from_secs(req.timeout_secs), peer: None, handoff: None,
         send: Box::new(move |frame| device_tx.send(frame).is_ok()),
     });
     devices.register(&store, &mut reg, req.device_tools, false);

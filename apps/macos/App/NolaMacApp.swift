@@ -19,9 +19,9 @@ enum MacHostURLDraftEdit {
         importedHostOrigin: inout URL?
     ) -> Bool {
         guard newURL != hostURL else { return false }
-        if let origin = importedHostOrigin,
+        if let origin = importedHostOrigin ?? AppleHostConnectionSetup.endpoint(hostURL),
            AppleHostConnectionSetup.endpoint(newURL).map({ AppleHostConnectionSetup.sameOrigin($0, origin) }) != true {
-            // A setup link authorizes this token for its original host only.
+            // A manual entry is also scoped to the address it was entered for.
             hostToken = ""
             importedHostOrigin = nil
             hostExpectedID = ""

@@ -123,6 +123,12 @@ nonisolated enum MacConversationSource: Sendable {
 
 @MainActor @Observable
 final class MacConversationContinuity {
+    struct PromotedHostChat {
+        let hostID: String
+        let endpoint: AppleRemoteHostEndpoint
+        let conversationID: String
+    }
+
     struct Question: Identifiable {
         let id = UUID()
         let owner: String
@@ -138,8 +144,13 @@ final class MacConversationContinuity {
     // the IDs whose cached viewport needs a fresh read on the next selection.
     private var needsReload: Set<String> = []
     private var restoring: Set<String> = []
+    // A tool offer made before a transfer cannot become current again just
+    // because the other device has already returned the conversation.
+    private var transfers: [String: UInt64] = [:]
+    func transferRevision(_ owner: String) -> UInt64 { transfers[canonical(owner)] ?? 0 }
     private(set) var showingExport = false
     var question: Question?
+    var promotedHostChat: PromotedHostChat?
     var copiedOwner: String?
 
     private func canonical(_ id: String) -> String {
@@ -162,6 +173,7 @@ final class MacConversationContinuity {
             let next = Set(rows.filter { $0.active && !$0.owned }.map { canonical($0.conversation_id) })
             guard !Task.isCancelled, model.selectedConversationID == selected else { return }
             if localHolds != next {
+                for key in next.subtracting(localHolds) { transfers[key, default: 0] &+= 1 }
                 needsReload.formUnion(next)
                 localHolds = next
             }
@@ -191,6 +203,7 @@ final class MacConversationContinuity {
     func update(_ value: AppleConversationHandoff, remote: Bool) {
         let id = canonical(value.conversation_id)
         let held = value.active && !value.owned
+        if held && !(remote ? remoteHolds : localHolds).contains(id) { transfers[id, default: 0] &+= 1 }
         if remote {
             if held != remoteHolds.contains(id) {
                 if held { remoteHolds.insert(id) } else { remoteHolds.remove(id) }
@@ -207,7 +220,20 @@ final class MacConversationContinuity {
     func present(_ model: MacWorkspaceModel, owner: String, prompt: String = "",
                  onPromoted: (@MainActor (String) -> Void)? = nil) {
         guard owner == model.selectedConversationID, !locked(owner) else { return }
-        question = .init(owner: owner, source: model.continuitySource(for: owner), prompt: prompt, onPromoted: onPromoted)
+        let source = model.continuitySource(for: owner)
+        question = .init(owner: owner, source: source, prompt: prompt, onPromoted: { [weak self, weak model] id in
+            guard model?.selectedConversationID == owner else { return }
+            switch source {
+            case .local:
+                onPromoted?(id)
+            case .remote(let endpoint, let hostID):
+                // A remote promotion has no local projection. Keep the original
+                // conversation and draft underneath a fresh takeover confirmation.
+                self?.promotedHostChat = .init(hostID: hostID, endpoint: endpoint, conversationID: id)
+            case .handoff, .unavailable:
+                break
+            }
+        })
     }
 
     func copy(_ owner: String) {
@@ -340,9 +366,25 @@ struct MacSideQuestionSheet: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     @State private var controller = AppleSideQuestionController()
+    @State private var createdOnHost: String?
     @FocusState private var focused: Bool
 
     var body: some View {
+        if let createdOnHost {
+            // Keep the current lease and any unsent text. A second lease must
+            // never be acquired as a side effect of promoting a question.
+            let text = AppleContinuityText(locale)
+            VStack(alignment: .leading, spacing: 16) {
+                Label(text("hostTitle"), systemImage: "checkmark.circle.fill").font(.title2.bold())
+                Text(verbatim: createdOnHost).font(.headline).textSelection(.enabled)
+                Button(text("close")) { dismiss() }.keyboardShortcut(.defaultAction)
+            }.padding(24).frame(minWidth: 420, maxWidth: 560, alignment: .leading)
+        } else {
+            editor
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
         let text = AppleContinuityText(locale)
         let problemText = controller.failureKey.map { text($0) }
         VStack(alignment: .leading, spacing: 16) {
@@ -596,11 +638,19 @@ struct MacSideQuestionSheet: View {
 
     private func promoteToConversation() {
         controller.promote(
-            run: { try await item.source.promote(question: $0, answer: $1, owner: item.owner, locale: locale.identifier).conversation_id },
+            run: {
+                let result = try await item.source.promote(question: $0, answer: $1, owner: item.owner, locale: locale.identifier)
+                try Task.checkCancellation()
+                if case .handoff = item.source {
+                    createdOnHost = result.title?.isEmpty == false ? result.title : $0
+                }
+                return result.conversation_id
+            },
             mapError: { _, fallback in fallback },
             onSuccess: { conversationID in
-                dismiss()
+                if case .handoff = item.source { return }
                 item.onPromoted?(conversationID)
+                dismiss()
             }
         )
     }

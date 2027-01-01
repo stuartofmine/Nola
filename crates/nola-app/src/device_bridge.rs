@@ -23,6 +23,7 @@ pub(crate) struct Channel {
     pub cancel: Arc<AtomicBool>,
     pub timeout: Duration,
     pub peer: Option<(String, String)>,
+    pub handoff: Option<nola_modules::handoff::ToolClaim>,
     pub send: Box<dyn Fn(Value) -> bool + Send + Sync>,
 }
 
@@ -117,7 +118,7 @@ impl Channel {
         }
     }
 
-    fn request(&self, ctx: &ToolContext, tool: &Declaration, args: &Value) -> Result<Value, &'static str> {
+    fn request(&self, store: &Store, ctx: &ToolContext, tool: &Declaration, args: &Value) -> Result<Value, &'static str> {
         let cancelled = || self.cancel.load(Ordering::Acquire)
             || ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
         if cancelled() { return Err("cancelled"); }
@@ -140,15 +141,26 @@ impl Channel {
             frame.as_object_mut().unwrap().extend(paired.as_object().unwrap().clone());
         }
         let challenge = (self.peer.is_some() && tool.source.is_some()).then(|| Box::new(frame.clone()));
-        let rx = self.pending.register_device_request(id.clone(), self.owner.clone(), self.run.clone(),
+        let lease = self.handoff.as_ref().filter(|_| DeviceRead::named(name).is_some());
+        let current = || lease.is_none_or(|claim| claim.is_current(store));
+        let rx = self.pending.register_device_request_in_lease(id.clone(), self.owner.clone(), self.run.clone(),
             name.clone(), tool.capability.clone(), args.clone(), self.peer.as_ref().map(|(_, c)| c.clone()),
-            Some(expires), challenge);
-        let result = if !(self.send)(frame) { Err("device_tool_disconnected") } else {
+            Some(expires), challenge, lease.map(|c| c.generation().to_owned()));
+        // Check after registration as the device could have handed back
+        // the chat while the model was deciding which tool to call.
+        let result = if !current() { Err("source_revoked") }
+        else if !(self.send)(frame) { Err("device_tool_disconnected") } else {
             let deadline = Instant::now() + self.timeout;
+            let mut checked = Instant::now();
             loop {
                 if cancelled() { break Err("cancelled"); }
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() { break Err("device_tool_timeout"); }
+                // A lease can also expire or be released by another process.
+                if lease.is_some() && checked.elapsed() >= Duration::from_secs(1) {
+                    if !current() { break Err("source_revoked"); }
+                    checked = Instant::now();
+                }
                 match rx.recv_timeout(left.min(Duration::from_millis(50))) {
                     Ok(reply) => break Ok(reply),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break Err("device_tool_disconnected"),
@@ -158,6 +170,7 @@ impl Channel {
         };
         self.pending.remove_interaction(&self.owner, &id);
         if cancelled() { return Err("cancelled"); }
+        if !current() { return Err("source_revoked"); }
         result
     }
 }
@@ -171,7 +184,9 @@ struct Proxy {
 impl SourceReader for Proxy {
     fn permits(&self, session: &str, cloud: bool, result: Option<(&Value, &Value)>) -> bool {
         let Some(ch) = self.channel.upgrade() else { return false };
-        if ch.cancel.load(Ordering::Acquire) { return false; }
+        if ch.cancel.load(Ordering::Acquire) || ch.handoff.as_ref().is_some_and(|lease| !lease.is_current(&self.store)) {
+            return false;
+        }
         if let Some(s) = &self.declaration.source {
             return s.permits(&self.store, session, cloud, result);
         }
@@ -207,7 +222,7 @@ impl ToolHandler for Proxy {
             }
             std::borrow::Cow::Borrowed(&args)
         };
-        let reply = match ch.request(ctx, tool, &dispatch_args) {
+        let reply = match ch.request(&self.store, ctx, tool, &dispatch_args) {
             Ok(value) => value,
             Err(code) => return failed(code),
         };

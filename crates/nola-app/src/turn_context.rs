@@ -435,6 +435,7 @@ pub(crate) fn run_external_agent_as_engine_turn<F>(
 where
     F: FnMut(AgentEvent),
 {
+    let saved = nola_engine::loop_runner::ExternalSessionTurn::begin(store, conv_id, cancel, prompt)?;
     crate::execution_backends::hydrate_external_provider_env_policies(store);
     let chosen_model = crate::execution_backends::turn_model(backend, model);
     let model = chosen_model.as_deref();
@@ -674,6 +675,7 @@ where
         if res.cancelled { "cancelled" } else { "completed" },
     );
 
+    saved.finish(prompt, &res.final_text, &res.usage)?;
     if let Some(m) = res.reported_model {
         reported_model = Some(m);
     }
@@ -692,13 +694,6 @@ where
         let reached_mark = if res.cancelled { None } else { res.reached.as_deref() };
         let _ = store.remember_agent_session(conv_id, backend, sid, synced_seq, synced_seq, reached_mark);
     }
-    crate::execution_backends::persist_external_turn_session_state(
-        store,
-        conv_id,
-        prompt,
-        &res.final_text,
-        &res.usage,
-    );
     if emit_turn_completed {
         on_event(AgentEvent::TurnCompleted {
             session_id: conv_id.to_string(),

@@ -303,13 +303,18 @@ class WebHostApiService @Inject constructor(
 
     internal suspend fun promoteSideQuestion(
         host: WebAgentProvider.Config, id: String, question: String, answer: String, locale: String,
-    ): String =
-        decodePromotedSideConversation(postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/side-question/promote",
+    ): Pair<String, String?> {
+        val response = postV2Json(host.hostBaseUrl, host.token, "chat/conversations/${encodeUrlSegment(id)}/side-question/promote",
             buildJsonObject {
                 put("question", question); put("answer", answer); put("locale", locale)
                 put("expected_host_id", host.expectedHostId)
             },
-            host.pinnedCertificateSha256).requireHost(host))
+            host.pinnedCertificateSha256).requireHost(host)
+        require(response["source_conversation_id"] == JsonPrimitive(id))
+        val promoted = decodePromotedSideConversation(response)
+        require(promoted != id)
+        return promoted to response["title"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+    }
 
     internal suspend fun transcriptPage(host: WebAgentProvider.Config, id: String, offset: Long, revision: Long?, locale: String): TranscriptPage {
         val path = "chat/conversations/${encodeUrlSegment(id)}/transcript?offset=$offset&limit=65536&locale=${encodeUrlSegment(locale)}" +

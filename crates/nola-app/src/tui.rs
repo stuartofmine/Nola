@@ -4107,33 +4107,38 @@ impl TuiApp {
                 }
             }
             "add" => {
-                let toks: Vec<&str> = body.splitn(3, char::is_whitespace).collect();
-                if toks.len() < 3 {
-                    return self.push_usage("/sources");
-                }
-                let (id, name, kind, location, ts) = (new_id(), toks[0].trim(), toks[1].trim(), toks[2].trim(), now_ms());
-                let (connector_id, location_kind) = match kind.to_ascii_lowercase().as_str() {
-                    "dir" | "folder" | "localfolder" | "local_folder" => ("local_folder", "local_path"),
-                    "file" | "localfile" | "local_file" => ("local_file", "local_path"),
-                    _ => ("generic", "http_url"),
-                };
-                let rec = json!({
-                    "id": id, "name": name, "kind": kind, "location": location,
-                    "configuration": {"connector_id": connector_id, "location_kind": location_kind, "location": location, "parameters": {}, "secret_references": []},
-                    "access_policy": "read_only", "default_enabled": true, "lifecycle": "ready", "revision": 1,
-                    "metadata": {}, "usage_count": 0, "created_at_ms": ts, "updated_at_ms": ts, "deleted_at_ms": Value::Null
+                let (name, rest) = split_subcmd(body);
+                let (kind, location) = split_subcmd(rest);
+                if location.is_empty() { return self.push_usage("/sources"); }
+                let input = json!({
+                    "name": name, "kind": kind, "location": location,
+                    "accessPolicy": "conversationOptIn",
                 });
-                match self.suite.upsert_record("data_source", &id, &rec) {
-                    Ok(()) => self.push_system(self.locale.fmt(
-                        ["Added data source {0} ({1} -> {2}). Run `/sources index {0}` to index.", "已添加数据源 {0}（{1} -> {2}）。运行 `/sources index {0}` 建立索引。",
-                         "已新增資料來源 {0}（{1} -> {2}）。執行 `/sources index {0}` 建立索引。", "データソース {0} を追加しました（{1} -> {2}）。`/sources index {0}` でインデックス化できます。",
-                         "데이터 소스 {0} 추가됨 ({1} -> {2}). `/sources index {0}` 로 인덱싱하세요.", "Datenquelle {0} hinzugefügt ({1} -> {2}). `/sources index {0}` zum Indexieren.",
-                         "Fuente de datos {0} añadida ({1} -> {2}). Usa `/sources index {0}` para indexar.", "Source de données {0} ajoutée ({1} -> {2}). Lancez `/sources index {0}`.",
-                         "Добавлен источник данных {0} ({1} -> {2}). Запустите `/sources index {0}`.", "Fonte de dados {0} ({1} -> {2}) adicionada. Execute `/sources index {0}` para indexar.", "تمت إضافة مصدر البيانات {0} ({1} -> {2}). شغّل `/sources index {0}` للفهرسة.", "Origine dati {0} ({1} -> {2}) aggiunta. Esegui `/sources index {0}` per indicizzare.", "डेटा स्रोत {0} ({1} -> {2}) जोड़ा गया। इंडेक्स करने के लिए `/sources index {0}` चलाएँ।", "Sumber data {0} ({1} -> {2}) ditambahkan. Jalankan `/sources index {0}` untuk mengindeks."],
-                        &[("{0}", &id), ("{1}", name), ("{2}", location)],
-                    )),
-                    Err(e) => self.push_err_t("sources add error", "添加数据源失败", e),
+                let (source, probe) = match crate::source_write::save_data_source(
+                    &self.suite, &input, crate::source_write::SourceWrite::Create, self.locale,
+                ) {
+                    Ok(result) => result,
+                    Err(("invalid_argument", _)) => return self.push_usage("/sources"),
+                    Err((_, message)) => return self.push_error(crate::reasons::explain(&message, self.locale)),
+                };
+                let id = source["id"].as_str().unwrap_or_default();
+                if probe["ok"] != true {
+                    let detail = probe["error"].as_str().unwrap_or_default();
+                    return self.push_error(format!("{name} ({id}) · {detail}"));
                 }
+                if let Err((_, message)) = crate::set_conversation_source(
+                    &self.store, &self.suite, &self.session_id, id, true, self.locale,
+                ) {
+                    return self.push_error(format!("{name} ({id}) · {message}"));
+                }
+                self.push_system(self.locale.fmt(
+                    ["Added data source {0} ({1} -> {2}). Run `/sources index {0}` to index.", "已添加数据源 {0}（{1} -> {2}）。运行 `/sources index {0}` 建立索引。",
+                     "已新增資料來源 {0}（{1} -> {2}）。執行 `/sources index {0}` 建立索引。", "データソース {0} を追加しました（{1} -> {2}）。`/sources index {0}` でインデックス化できます。",
+                     "데이터 소스 {0} 추가됨 ({1} -> {2}). `/sources index {0}` 로 인덱싱하세요.", "Datenquelle {0} hinzugefügt ({1} -> {2}). `/sources index {0}` zum Indexieren.",
+                     "Fuente de datos {0} añadida ({1} -> {2}). Usa `/sources index {0}` para indexar.", "Source de données {0} ajoutée ({1} -> {2}). Lancez `/sources index {0}`.",
+                     "Добавлен источник данных {0} ({1} -> {2}). Запустите `/sources index {0}`.", "Fonte de dados {0} ({1} -> {2}) adicionada. Execute `/sources index {0}` para indexar.", "تمت إضافة مصدر البيانات {0} ({1} -> {2}). شغّل `/sources index {0}` للفهرسة.", "Origine dati {0} ({1} -> {2}) aggiunta. Esegui `/sources index {0}` per indicizzare.", "डेटा स्रोत {0} ({1} -> {2}) जोड़ा गया। इंडेक्स करने के लिए `/sources index {0}` चलाएँ।", "Sumber data {0} ({1} -> {2}) ditambahkan. Jalankan `/sources index {0}` untuk mengindeks."],
+                    &[("{0}", id), ("{1}", name), ("{2}", location)],
+                ));
             }
             "index" => {
                 if body.is_empty() { return self.push_usage("/sources"); }

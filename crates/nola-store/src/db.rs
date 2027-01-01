@@ -260,6 +260,10 @@ impl StoreSnapshot<'_> {
         self.0.get_session(id)
     }
 
+    pub fn conversation_deleted(&self, id: &str) -> Result<bool, StoreError> {
+        self.0.conversation_deleted(id)
+    }
+
     /// Resolve ordinary native UUID spellings using a single primary-key query.
     /// Preserve exact, lower, upper precedence for tied timestamps and Bot bindings.
     pub fn session_candidates(&self, id: &str) -> Result<Vec<Session>, StoreError> {
@@ -2431,6 +2435,10 @@ impl Store {
         let raw = serde_json::to_string(value)?;
         let ts = now_ms();
         self.run_write_tx(|tx| {
+            // A deleted chat with no checkpoint must not be recreated by its first late write.
+            if let Some(id) = key.strip_prefix("session_state:") {
+                if (StoreTx { tx }).conversation_deleted(id)? { return Ok(false); }
+            }
             // Use SQLite json_extract directly to avoid reading and deserializing multi-MB
             // conversation history JSON on every 2-second streaming checkpoint.
             let existing: Option<Option<i64>> = query_one_opt(

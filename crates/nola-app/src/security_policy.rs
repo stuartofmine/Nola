@@ -819,27 +819,33 @@ pub fn patch_security_policy(
                 tx.set_kv("agent_settings", &settings)?;
             }
 
+            // A stale source in the same settings form invalidates the entire
+            // change. Never write back a record read before the writer lock.
+            for (id, &privacy) in &data_source_privacy_patch {
+                let mut source = tx.get_module_record::<Value>("data_source", id)?
+                    .filter(|row| row.is_object() && row["deleted_at_ms"].is_null())
+                    .ok_or_else(|| nola_store::StoreError::Conflict(id.clone()))?;
+                if nola_modules::source_access::source_privacy(&source) == privacy {
+                    continue;
+                }
+                let revision = source["revision"].as_u64().unwrap_or(1).max(1);
+                if revision >= i64::MAX as u64 {
+                    return Err(nola_store::StoreError::Conflict(id.clone()));
+                }
+                source["privacy"] = json!(privacy);
+                source["updated_at_ms"] = json!(now_ms());
+                source["revision"] = json!(revision + 1);
+                tx.put_module_record("data_source", id, &source)?;
+            }
             Ok(())
         })
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .map_err(|e| match e {
+            nola_store::StoreError::Conflict(id) => ("conflict", id),
+            _ => ("storage_error", e.to_string()),
+        })?;
 
     if let Some(mode) = final_pii_mode {
         set_pii_redaction_mode_override(mode.to_llm_override());
-    }
-
-    // Update per-data-source privacy fields outside the KV tx using module record helpers.
-    for (ds_id, privacy) in data_source_privacy_patch {
-        if let Ok(Some(mut rec)) = store.get_module_record::<Value>("data_source", &ds_id) {
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("privacy".into(), json!(privacy));
-                obj.insert("updated_at_ms".into(), json!(now_ms()));
-                let next_rev = obj.i64_any(&["revision"]).unwrap_or(1).max(1) + 1;
-                obj.insert("revision".into(), json!(next_rev));
-            }
-            store
-                .put_module_record("data_source", &ds_id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-        }
     }
 
     let cfg = load_active_config(store);

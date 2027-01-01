@@ -246,7 +246,7 @@ impl TuiLocale {
         ])
     }
 
-    pub(super) fn continuity_error(self, (code, detail): crate::continuity::Error) -> String {
+    pub(crate) fn continuity_error(self, (code, detail): crate::continuity::Error) -> String {
         if !detail.is_empty() && code != detail {
             return detail;
         }

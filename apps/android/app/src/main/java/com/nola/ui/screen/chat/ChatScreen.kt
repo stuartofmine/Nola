@@ -387,19 +387,20 @@ internal fun ChatScreen(
     var inlineHostSelectedId by remember { mutableStateOf<String?>(null) }
     var inlineHostDirectory by remember { mutableStateOf<ComputerDirectory?>(null) }
     var inlineHostLoading by remember { mutableStateOf(false) }
-    var inlineHostError by remember { mutableStateOf<String?>(null) }
-    var inlineHostActionError by remember { mutableStateOf<String?>(null) }
+    var inlineHostError by remember { mutableStateOf<Int?>(null) }
+    var inlineSelection by remember { mutableStateOf<Pair<ComputerDirectory, com.nola.data.remote.api.ComputerConversation>?>(null) }
+    var earlierHostPage by remember { mutableStateOf<ComputerDirectory?>(null) }
     var inlineHostRefreshTick by remember { mutableIntStateOf(0) }
     var lastConsumedHostRefreshTick by remember { mutableIntStateOf(0) }
-    var acquiringHostRowId by remember { mutableStateOf<String?>(null) }
-    val hostUnavailableText = stringResource(R.string.handoff_unavailable)
     LaunchedEffect(showConversations, dualPane, canHandoff, computerPairing, inlineHostSelectedId, inlineHostRefreshTick) {
+        val earlier = earlierHostPage
+        earlierHostPage = null
         if ((!showConversations && !dualPane) || !canHandoff) {
             if (!canHandoff) {
                 inlineHostComputers = emptyList()
                 inlineHostDirectory = null
                 inlineHostError = null
-                inlineHostActionError = null
+                inlineHostSelectedId = null
             }
             return@LaunchedEffect
         }
@@ -413,18 +414,35 @@ internal fun ChatScreen(
         inlineHostError = null
         try {
             val computers = continuity.computers()
+            ensureActive()
             inlineHostComputers = computers
-            val target = inlineHostSelectedId?.let { id -> computers.firstOrNull { it.hostId == id } }
-                ?: computers.firstOrNull()
-            if (target == null) {
+            val target = if (inlineHostSelectedId == null) computers.firstOrNull()
+                else computers.firstOrNull { it.hostId == inlineHostSelectedId }
+            if (target == null && inlineHostSelectedId != null) {
                 inlineHostDirectory = null
-            } else {
-                inlineHostDirectory = continuity.directory(target, retry = manualRetry)
+                inlineHostSelectedId = null
+                return@LaunchedEffect
             }
+            val previous = inlineHostDirectory
+            val sameComputer = target != null && previous?.source?.let { source ->
+                source.profileId == target.profileId && source.hostId == target.hostId &&
+                    source.address == target.address && source.pin == target.pin
+            } == true
+            if (!sameComputer) inlineHostDirectory = null
+            val next = when {
+                target == null -> null
+                sameComputer && earlier != null && earlier === previous ->
+                    continuity.directory(earlier.source, earlierThan = earlier)
+                else -> continuity.directory(target, retry = manualRetry)
+            }
+            ensureActive()
+            inlineHostDirectory = next
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            inlineHostError = hostUnavailableText
+        } catch (error: Exception) {
+            ensureActive()
+            inlineHostError = error.directoryError()
+            if (inlineHostError == R.string.handoff_source_changed) inlineHostDirectory = null
         } finally {
             inlineHostLoading = false
         }
@@ -460,6 +478,7 @@ internal fun ChatScreen(
     }
     fun chooseComputerConversation() {
         dismissNavigationKeyboard()
+        inlineSelection = null
         preferredComputer = null
         if (canHandoff) showComputerConversations = true else connectForHandoff = true
     }
@@ -491,14 +510,16 @@ internal fun ChatScreen(
                 if (viewModel.uiState.value.conversationId == owner) returnToDirectory()
             }
             openingComputerChat = null
+            inlineSelection = null
             showComputerConversations = false
         }
         ComputerConversationPicker(
             viewModel, dismiss = ::dismissComputerPicker,
-            connect = { showComputerConversations = false; connectForHandoff = true },
-            manage = { showComputerConversations = false; onOpenHost() },
+            connect = { dismissComputerPicker(); connectForHandoff = true },
+            manage = { dismissComputerPicker(); onOpenHost() },
             preferredHost = preferredComputer,
             opening = openingComputerChat != null,
+            initialSelection = inlineSelection,
         ) { owner ->
             // The bookmark is committed. Enter the detail behind the sheet so
             // the normal lock observer can verify the lease and load history.
@@ -880,7 +901,14 @@ internal fun ChatScreen(
             return true
         }
         if (command == ComposerCommand.btw) {
-            if (owner.conversationId != state.conversationId || editorValue.composition != null) return true
+            if (owner.conversationId != state.conversationId || editorValue.composition != null ||
+                owner.taskChildOwner != null || owner.expertContextOwner != null || hasQueueExtras() ||
+                !presentationReady || handoff?.blocked != false || (showConversations && !dualPane)) return true
+            // Reopen an in-flight question without consuming the next one.
+            if (continuity.side.value?.let { it.pending || it.promoting } == true) {
+                conversationTools.ask("")
+                return true
+            }
             commandError = null
             commandDismissed = original
             applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
@@ -1466,6 +1494,7 @@ internal fun ChatScreen(
             LaunchedEffect(owner) {
                 androidx.compose.runtime.withFrameNanos { }
                 openingComputerChat = null
+                inlineSelection = null
                 showComputerConversations = false
             }
         }
@@ -1510,7 +1539,7 @@ internal fun ChatScreen(
             listState = conversationListState,
             previews = conversationPreviews,
             computerNames = computerPairing?.namesByHost.orEmpty(),
-            draftFor = { composerDrafts.forConversation(it).text.value },
+            draftFor = { composerDrafts.forConversation(it).previewText },
             experts = conversationExperts,
             activity = conversationActivity,
             onLoadPreview = viewModel::loadConversationPreview,
@@ -1519,53 +1548,32 @@ internal fun ChatScreen(
             hostDirectory = inlineHostDirectory,
             hostComputers = inlineHostComputers,
             hostLoading = inlineHostLoading,
-            hostError = inlineHostActionError ?: inlineHostError,
-            acquiringHostConversationId = acquiringHostRowId,
+            hostError = inlineHostError?.let { stringResource(it) },
+            selectedHostId = inlineHostSelectedId,
             onSelectHostComputer = { hostId ->
+                if (inlineHostDirectory?.source?.hostId != hostId) inlineHostDirectory = null
                 inlineHostSelectedId = hostId
-                inlineHostDirectory = null
-                inlineHostActionError = null
+                earlierHostPage = null
+                inlineHostRefreshTick += 1
             },
             onRefreshHostDirectory = {
-                inlineHostActionError = null
+                earlierHostPage = null
                 inlineHostRefreshTick += 1
             },
             onLoadEarlierHostConversations = inlineHostDirectory?.takeIf { it.nextOffset != null }?.let { dir ->
                 {
-                    if (!inlineHostLoading) {
-                        scope.launch {
-                            inlineHostLoading = true
-                            try {
-                                inlineHostDirectory = continuity.directory(dir.source, earlierThan = dir)
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                inlineHostError = hostUnavailableText
-                            } finally {
-                                inlineHostLoading = false
-                            }
-                        }
+                    if (!inlineHostLoading && inlineHostDirectory === dir) {
+                        earlierHostPage = dir
+                        inlineHostRefreshTick += 1
                     }
                 }
             },
             onHostConversationSelected = { dir, row ->
-                if (acquiringHostRowId == null && !releasing) {
+                if (!showComputerConversations && !releasing && dir === inlineHostDirectory && !row.locked) {
                     dismissNavigationKeyboard()
-                    inlineHostActionError = null
-                    acquiringHostRowId = row.id
-                    scope.launch {
-                        try {
-                            viewModel.acquireComputerConversation(dir, row)
-                            setShowConversations(false)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            inlineHostActionError = hostUnavailableText
-                            inlineHostRefreshTick += 1
-                        } finally {
-                            acquiringHostRowId = null
-                        }
-                    }
+                    preferredComputer = dir.source.hostId
+                    inlineSelection = dir to row
+                    showComputerConversations = true
                 }
             },
         )
@@ -2437,10 +2445,14 @@ internal fun ChatScreen(
                 queueInterrupts = !queueTarget.isNullOrEmpty(),
                 queueBusy = queueBusy || pendingCommand,
                 queueTextOnlyHint = queueTextOnlyHint,
+                onSideQuestion = if (!composerDraft.sideQuestion || hasQueueExtras() || !draftWritable ||
+                    disconnected || pendingCommand || queueBusy || state.permissionBlocksSubmission) null else {
+                    { if (composerDraft.sideQuestion) executeCommand() }
+                },
                 onQueueMessage = if (state.conversationId == null || state.permissionBlocksSubmission || !draftWritable || hasQueueExtras()) null else { ->
                     val original = inputText
                     val revision = composerDrafts.editRevision(state.conversationId)
-                    if (original.isNotBlank() && canMutateDraft() && !hasQueueExtras()) queueAction { id ->
+                    if (original.isNotBlank() && !composerDraft.sideQuestion && canMutateDraft() && !hasQueueExtras()) queueAction { id ->
                         val result = viewModel.enqueueQueuedMessage(id, original.trim())
                         if (result != null && viewModel.uiState.value.conversationId == id && canClearQueuedText(original, revision)) {
                             applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
@@ -2700,6 +2712,8 @@ internal fun ChatScreen(
                             "permission_saving=${state.permissionSaving} permission_failed=${state.permissionSaveFailed} importing=$isImportingAttachments")
                     if (state.processingState.isGenerating) {
                         viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
+                    } else if (composerDraft.sideQuestion) {
+                        if (!disconnected && !queueBusy && !state.permissionBlocksSubmission) executeCommand()
                     } else if (attachments.isEmpty() && mentionOnly(inputText, inlineMentions)) {
                         attachmentMessage = context.getString(R.string.expert_mention_needs_text)
                     } else if (state.currentModel == null) {
@@ -3775,6 +3789,7 @@ internal fun ChatComposerBar(
     queueInterrupts: Boolean = false,
     queueBusy: Boolean = false,
     queueTextOnlyHint: Boolean = false,
+    onSideQuestion: (() -> Unit)? = null,
     onQueueMessage: (() -> Unit)? = null,
     onSteerQueuedNow: ((QueuedMessageItem) -> Unit)? = null,
     onRemoveQueued: ((QueuedMessageItem) -> Unit)? = null,
@@ -3795,8 +3810,10 @@ internal fun ChatComposerBar(
         animationSpec = tween(NolaMotion.controlState, easing = NolaMotion.disclosureEasing), label = "chat-composer-border",
     )
     val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
-    val hasValidSlashCommand = ComposerCommand.parse(inputText) != null
+    val parsedCommand = ComposerCommand.parse(inputText)
+    val hasValidSlashCommand = parsedCommand != null
     val canKeyboardSend = !isGenerating && draftWritable && !queueTextOnlyHint &&
+        (parsedCommand?.first != ComposerCommand.btw || onSideQuestion != null) &&
         (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend))
     Column(
         modifier = modifier.testTag("chat.composer").semantics { chatComposerGenerationActive = isGenerating }
@@ -3875,7 +3892,9 @@ internal fun ChatComposerBar(
                             onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
                         } else if (noMods && onMentionKey(event.key)) true
                         else if ((event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed && !event.isAltPressed && event.nativeKeyEvent.repeatCount == 0) {
-                            if (isGenerating && !hasValidSlashCommand && onQueueMessage != null && inputText.trim().isNotEmpty()) {
+                            if (isGenerating && onSideQuestion != null) {
+                                haptics.send(); onSideQuestion(); true
+                            } else if (isGenerating && !hasValidSlashCommand && onQueueMessage != null && inputText.trim().isNotEmpty()) {
                                 haptics.send(); onQueueMessage(); true
                             } else if (canKeyboardSend) {
                                 haptics.send(); onSendOrStop(); true
@@ -3942,8 +3961,9 @@ internal fun ChatComposerBar(
                 permissionControl?.invoke()
                 Spacer(Modifier.weight(1f))
                 val hasQueueableDraft = isGenerating && !hasValidSlashCommand && onQueueMessage != null && inputText.trim().isNotEmpty()
+                val askSeparately = if (isGenerating) onSideQuestion else null
                 AnimatedVisibility(
-                    visible = hasQueueableDraft,
+                    visible = hasQueueableDraft || askSeparately != null,
                     enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + scaleIn(initialScale = 0.85f),
                     exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + scaleOut(targetScale = 0.85f),
                 ) {
@@ -3951,12 +3971,12 @@ internal fun ChatComposerBar(
                         enabled = !queueBusy,
                         background = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
-                        onClick = { haptics.send(); onQueueMessage?.invoke() },
+                        onClick = { haptics.send(); (askSeparately ?: onQueueMessage)?.invoke() },
                     ) {
-                        Box(Modifier.testTag("chat.composer.queue")) {
+                        Box(Modifier.testTag(if (askSeparately != null) "chat.composer.btw" else "chat.composer.queue")) {
                             Icon(
                                 painterResource(R.drawable.nola_arrow),
-                                contentDescription = stringResource(R.string.chat_queue_send),
+                                contentDescription = stringResource(if (askSeparately != null) R.string.chat_btw_ask else R.string.chat_queue_send),
                                 modifier = Modifier.size(19.dp),
                             )
                         }

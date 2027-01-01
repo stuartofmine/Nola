@@ -79,20 +79,19 @@
     const hasEdits = $derived(workspaceDirty || !!newPrefix.trim() || !!newRootDir.trim());
     const beforeUnload = workspaceBeforeUnload(() => hasEdits || saving);
 
-    // A patch returns the entire Core snapshot. Apply it to clean fields and
-    // the section that was saved, without resetting a draft in another tab.
-    function applySnapshot(next: SecurityPolicySnapshot, patch?: SecurityPolicyPatch) {
-        const updateWorkspace = !patch || patch.default_workspace_dir !== undefined || !workspaceDirty;
+    // Live permissions remain current even when another tab has a local edit.
+    function applySnapshot(next: SecurityPolicySnapshot, mode: 'refresh' | 'reload' | 'workspaceSaved') {
+        const updateWorkspace = mode !== 'refresh' || !workspaceDirty;
         policy = next;
         if (updateWorkspace) defaultWorkspaceDraft = savedWorkspace(next);
-        if (!patch) newRootDir = newPrefix = '';
+        if (mode === 'reload') newRootDir = newPrefix = '';
     }
 
     // A refresh nobody asked for keeps the message about the user's last action.
     let readFailed = false;
     async function load(quiet: unknown = false) {
         if (busy || disposed) return;
-        if (hasEdits && !await confirmation.ask({
+        if (quiet !== true && hasEdits && !await confirmation.ask({
             title: t($locale, 'capability.discardTitle'),
             description: t($locale, 'capability.discardBody'),
             confirmLabel: t($locale, 'securityPolicy.reload'),
@@ -106,7 +105,7 @@
         readFailed = false;
         try {
             const next = await fetchSecurityPolicy({ signal }, api);
-            if (!disposed && !signal.aborted && (quiet !== true || !hasEdits)) applySnapshot(next);
+            if (!disposed && !signal.aborted) applySnapshot(next, quiet === true ? 'refresh' : 'reload');
         } catch (cause) {
             if (!disposed && !signal.aborted) {
                 readFailed = true;
@@ -117,7 +116,7 @@
         }
     }
 
-    onCoreChange(['permissions', 'settings'], () => load(true), () => busy || hasEdits);
+    onCoreChange(['permissions', 'settings'], () => load(true), () => busy);
 
     function policyError(cause: unknown, fallbackKey: string) {
         const fallback = t($locale, fallbackKey);
@@ -157,7 +156,7 @@
             // rules instead of locally predicting which grants still exist.
             const next = updated ?? await fetchSecurityPolicy({}, api);
             if (!disposed) {
-                applySnapshot(next, patch);
+                applySnapshot(next, patch.default_workspace_dir !== undefined ? 'workspaceSaved' : 'refresh');
                 pushToast(t($locale, successKey), 'success', 2200, 'security-policy');
             }
             return true;

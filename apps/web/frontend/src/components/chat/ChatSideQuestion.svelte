@@ -16,7 +16,10 @@
     let dialog: HTMLDialogElement;
     let input = $state<HTMLTextAreaElement>();
     let text = $state(untrack(() => question));
-    let answer = $state(''), problem = $state(''), busy = $state(false), promoting = $state(false), copied = $state(false);
+    let exchange = $state<{ question: string; answer: string } | null>(null);
+    const answer = $derived(exchange?.answer ?? '');
+    let problem = $state(''), busy = $state(false), promoting = $state(false), copied = $state(false);
+    const canPromote = $derived(!busy && !promoting && exchange?.question === text.trim());
     let compositionEnd = 0;
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
@@ -35,8 +38,8 @@
     }
 
     async function promote() {
-        const prompt = text.trim(), replyText = answer.trim();
-        if (!prompt || !replyText || busy || promoting || controller.signal.aborted) return;
+        if (!canPromote || !exchange || controller.signal.aborted) return;
+        const { question: prompt, answer: replyText } = exchange;
         const transport = relayTransportRevision();
         promoting = true;
         problem = '';
@@ -64,6 +67,7 @@
         if (!prompt || busy || promoting || controller.signal.aborted) return;
         const transport = relayTransportRevision();
         busy = true;
+        exchange = null;
         copied = false;
         problem = '';
         try {
@@ -73,7 +77,7 @@
             if (controller.signal.aborted || transport !== relayTransportRevision()) return;
             if (reply.conversation_id !== id || typeof reply.answer !== 'string' || !reply.answer.trim()) {
                 problem = t($locale, 'chatConversations.invalidResponse');
-            } else answer = reply.answer;
+            } else exchange = { question: prompt, answer: reply.answer.trim() };
         } catch (cause) {
             if (controller.signal.aborted) return;
             problem = conversationActionError(cause, t($locale, 'chatConversations.sideError'));
@@ -175,7 +179,7 @@
     <footer class="sq-footer">
         <span class="sq-privacy-note">{t($locale, answer ? 'chatConversations.sideNotSaved' : 'chatConversations.sidePromoteHint')}</span>
         {#if answer && !busy && onpromote}
-            <button type="button" class="primary sq-promote-btn" data-testid="side-question-promote" disabled={promoting} transition:fade={{ duration: 160 }} onclick={() => void promote()}>
+            <button type="button" class="primary sq-promote-btn" data-testid="side-question-promote" disabled={!canPromote} transition:fade={{ duration: 160 }} onclick={() => void promote()}>
                 <PrototypeIcon name="external" size={14} />
                 <span>{t($locale, promoting ? 'chatConversations.promoting' : 'chatConversations.promoteToConversation')}</span>
             </button>

@@ -86,6 +86,15 @@ internal class ChatPermissionSession {
         hostRequests.removeAll { it.deviceBridge && it.id !in deviceToolRequests }
     }
 
+    /** Handing back a chat ends its phone data offer, even if its Host run continues. */
+    fun dropSourceRequests() {
+        val revoked = deviceToolRequests.filterValues {
+            it.capability == com.nola.core.AndroidConversationDataTools.CAPABILITY
+        }.keys
+        deviceToolRequests.keys.removeAll(revoked)
+        hostRequests.removeAll { it.deviceBridge && it.id in revoked }
+    }
+
     fun clear() {
         hostRequests.clear()
         deviceToolRequests.clear()

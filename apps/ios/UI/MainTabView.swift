@@ -387,7 +387,7 @@ struct ChatNavigationView: View {
     private func destinationView(_ destination: Destination, onBack: (() -> Void)?) -> some View {
         switch destination {
         case .handoff(let target):
-            ChatView(handoffTarget: target, autoAcquire: true, onBack: onBack)
+            ChatView(handoffTarget: target, onBack: onBack)
                 .id(destination)
         case .compose, .conversation:
             ChatView(openingRequest: openingRequest,

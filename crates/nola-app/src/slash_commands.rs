@@ -276,14 +276,15 @@ pub(crate) fn review_prompt(loc: TuiLocale, scope: ReviewScope<'_>, focus: &str)
 }
 
 /// `base main`, `commit 1a2b3c` and any text after them, or only the text.
-fn typed_review_prompt(loc: TuiLocale, arg: &str) -> String {
+fn typed_review_prompt(loc: TuiLocale, arg: &str) -> Option<String> {
     let (word, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
     let (name, focus) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
-    match word {
-        "base" if !name.is_empty() => review_prompt(loc, ReviewScope::Base(name), focus.trim()),
-        "commit" if !name.is_empty() => review_prompt(loc, ReviewScope::Commit(name), focus.trim()),
+    Some(match word {
+        "base" | "commit" if name.is_empty() => return None,
+        "base" => review_prompt(loc, ReviewScope::Base(name), focus.trim()),
+        "commit" => review_prompt(loc, ReviewScope::Commit(name), focus.trim()),
         _ => review_prompt(loc, ReviewScope::Uncommitted, arg),
-    }
+    })
 }
 
 pub(crate) fn checked_effort(input: &str) -> Option<Option<String>> {
@@ -465,7 +466,14 @@ pub(crate) fn execute_in(
 
         "/review" | "/init" => {
             if workspace().is_err() { return Ok(no_workspace()); }
-            Ok(ok_prompt(cmd, if cmd == "/init" { loc.pick(copy::INIT).to_owned() } else { typed_review_prompt(loc, &arg) }, false))
+            let prompt = if cmd == "/init" {
+                loc.pick(copy::INIT).to_owned()
+            } else if let Some(prompt) = typed_review_prompt(loc, &arg) {
+                prompt
+            } else {
+                return Ok(usage());
+            };
+            Ok(ok_prompt(cmd, prompt, false))
         }
 
         "/fork" => {

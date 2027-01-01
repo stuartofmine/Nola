@@ -198,6 +198,7 @@ impl Offer {
             match platform.source(tool) {
                 Some(id) => Ids::from([id.to_owned()]),
                 None => store.list_module_records::<Value>("data_source").ok()?.iter()
+                    .filter(|r| r["deleted_at_ms"].is_null())
                     .filter_map(|r| r["id"].as_str().filter(|id| custom_id(id)).map(String::from)).collect(),
             }
         } else {

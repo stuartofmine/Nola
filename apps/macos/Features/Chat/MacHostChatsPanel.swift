@@ -16,10 +16,12 @@ private final class MacHostChatDirectoryModel {
     var selection: AppleHostConversation?
     private var binding = UUID()
     private var request = UUID()
+    private var promotion: MacConversationContinuity.PromotedHostChat?
 
-    init(store: MacRemoteHostConfigurationStore, initialHostID: String?) {
+    init(store: MacRemoteHostConfigurationStore, initialHostID: String?, promotion: MacConversationContinuity.PromotedHostChat?) {
         self.store = store
         selectedID = initialHostID
+        self.promotion = promotion
     }
 
     var current: MacSavedRemoteHost? { choices.first { $0.id == selectedID } }
@@ -44,8 +46,14 @@ private final class MacHostChatDirectoryModel {
         guard binding == generation, !Task.isCancelled else { return }
         let previous = current
         choices = saved
-        let id = selectedID ?? saved.first(where: { $0.id == active })?.id ?? saved.first?.id
+        let id: String?
+        if let promotion {
+            id = saved.first { $0.hostID == promotion.hostID && $0.baseURLString == promotion.endpoint.baseURL.absoluteString }?.id
+        } else {
+            id = selectedID ?? saved.first(where: { $0.id == active })?.id ?? saved.first?.id
+        }
         guard let id, let target = saved.first(where: { $0.id == id }) else {
+            promotion = nil
             if invalidateSelection() { return }
             reset()
             selectedID = nil
@@ -99,6 +107,13 @@ private final class MacHostChatDirectoryModel {
             loading = false
             return
         }
+        if let promotion, promotion.hostID != identity || promotion.endpoint.baseURL != config.baseURL
+            || promotion.endpoint.token != config.token {
+            self.promotion = nil
+            problem = "hostChanged"
+            loading = false
+            return
+        }
         let ep = AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token,
                                          clientName: "nola-macos", useMobilePrefix: true)
         do {
@@ -126,6 +141,13 @@ private final class MacHostChatDirectoryModel {
             guard request == attempt, !Task.isCancelled else { return }
             directory = result
             problem = nil
+            if let promotion {
+                self.promotion = nil
+                // Only an authenticated directory row can lead to confirmation.
+                // Do not manufacture a row or silently acquire a lease.
+                selection = result.rows.first { AppleRemoteHostAPI.sameOwner($0.id, promotion.conversationID) }
+                if selection == nil { problem = "loadFailed" }
+            }
         } catch {
             guard request == attempt, !Task.isCancelled else { return }
             let code = AppleContinuityError.failure(error, fallback: "loadFailed")
@@ -141,8 +163,9 @@ struct MacHostChatsPanel: View {
     @State private var model: MacHostChatDirectoryModel
     private let onConnect: () -> Void
 
-    init(store: MacRemoteHostConfigurationStore = .shared, initialHostID: String? = nil, onConnect: @escaping () -> Void) {
-        _model = State(initialValue: MacHostChatDirectoryModel(store: store, initialHostID: initialHostID))
+    init(store: MacRemoteHostConfigurationStore = .shared, initialHostID: String? = nil,
+         promotion: MacConversationContinuity.PromotedHostChat? = nil, onConnect: @escaping () -> Void) {
+        _model = State(initialValue: MacHostChatDirectoryModel(store: store, initialHostID: initialHostID, promotion: promotion))
         self.onConnect = onConnect
     }
 

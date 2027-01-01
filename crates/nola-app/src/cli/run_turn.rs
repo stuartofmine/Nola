@@ -527,7 +527,7 @@ pub(super) fn execute_agent_turn(
             let devices = Arc::new(crate::device_bridge::Channel {
                 owner: effective_session_id.clone(), run: ov.submission_id.clone(),
                 pending: crate::shared_conversation_runtime().interactions(), cancel: Arc::clone(&cancel),
-                timeout: Duration::from_secs(120), peer: None,
+                timeout: Duration::from_secs(120), peer: None, handoff: None,
                 send: Box::new(move |frame| {
                     let _guard = stdout.lock().unwrap();
                     emit_compact_json_line(&frame);

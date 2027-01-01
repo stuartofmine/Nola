@@ -165,7 +165,7 @@ enum InteractionResponder {
     UserQuestion { tx: mpsc::Sender<Option<String>> },
     // A live paired challenge belongs to the responder. It must never be
     // serialized into runtime snapshots, transcripts or the durable journal.
-    DeviceTool { tx: mpsc::Sender<Value>, challenge: Option<Box<Value>> },
+    DeviceTool { tx: mpsc::Sender<Value>, challenge: Option<Box<Value>>, lease: Option<String> },
 }
 
 struct PendingInteractionRecord {
@@ -446,13 +446,34 @@ impl InteractionHub {
         tool_name: String, capability: String, arguments: Value, client_id: Option<String>,
         expires_at_ms: Option<i64>, challenge: Option<Box<Value>>,
     ) -> mpsc::Receiver<Value> {
+        self.register_device_request_in_lease(request_id, conversation_id, run_id, tool_name,
+            capability, arguments, client_id, expires_at_ms, challenge, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_device_request_in_lease(
+        &self, request_id: String, conversation_id: String, run_id: Option<String>,
+        tool_name: String, capability: String, arguments: Value, client_id: Option<String>,
+        expires_at_ms: Option<i64>, challenge: Option<Box<Value>>, lease: Option<String>,
+    ) -> mpsc::Receiver<Value> {
         self.register_channel(conversation_id.clone(), |now, tx| {
             let view = PendingInteractionView::DeviceTool {
                 request_id, conversation_id, run_id, tool_name, capability, arguments, client_id,
                 created_at_ms: now, expires_at_ms: Self::default_expiry(now, expires_at_ms),
             };
-            (view, InteractionResponder::DeviceTool { tx, challenge })
+            (view, InteractionResponder::DeviceTool { tx, challenge, lease })
         })
+    }
+
+    /// Dropping only this grant's senders wakes all waiting readers. Keep
+    /// the FIFO order of independent approvals, questions and device actions.
+    pub fn withdraw_device_sources(&self, conversation: &str, generation: &str) {
+        self.with_pruned(|st, _| {
+            let Some(queue) = st.queues.get_mut(conversation) else { return };
+            queue.retain(|r| !matches!(&r.responder,
+                InteractionResponder::DeviceTool { lease: Some(tag), .. } if tag == generation));
+            if queue.is_empty() { st.queues.remove(conversation); }
+        });
     }
 
     /// Re-deliver the original live challenge only to its admitted run and

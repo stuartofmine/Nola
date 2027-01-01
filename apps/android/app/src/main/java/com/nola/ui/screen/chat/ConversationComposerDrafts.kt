@@ -59,6 +59,19 @@ internal class ConversationComposerDraft(
     }
     val hasComposerContent get() = text.value.isNotEmpty() || attachments.value.isNotEmpty()
 
+    // Side questions stay in the current editor. Neither the native draft nor
+    // its control-state mirror gets the command, including during a debounce.
+    val sideQuestion get() = ComposerCommand.parse(text.value)?.first == ComposerCommand.btw
+    val previewText get() = if (sideQuestion) "" else text.value
+    fun persistedSnapshot(owner: String): ConversationDraftRepository.Snapshot {
+        val privateQuestion = sideQuestion
+        return ConversationDraftRepository.Snapshot(
+            if (privateQuestion) "" else text.value, attachments.value,
+            mentions = if (privateQuestion) emptyList() else mentions,
+            configuration = configuration.value.takeIf { owner.startsWith("draft:") },
+        )
+    }
+
     fun restoreRetryTextIfEmpty(previousText: String?) {
         if (hasComposerContent || previousText.isNullOrEmpty()) return
         caret = previousText.length
@@ -314,8 +327,7 @@ internal class ConversationComposerDrafts(
                 // A read must finish before edits can acquire the observed
                 // CAS revision. Never save an empty loading placeholder.
                 if (draft.loading.value) return@ConversationComposerDraft
-                val snapshot = ConversationDraftRepository.Snapshot(draft.text.value, draft.attachments.value,
-                    mentions = draft.mentions, configuration = draft.configuration.value.takeIf { owner.startsWith("draft:") })
+                val snapshot = draft.persistedSnapshot(owner)
                 if (saveDebounceMs <= 0L) {
                     debounceJobs.remove(owner)?.cancel()
                     dirtySnapshots.remove(owner)
@@ -346,15 +358,13 @@ internal class ConversationComposerDrafts(
             if (owner in retired || drafts[owner] !== draft) return
             // Inputs entered while IO was pending win over the restored text.
             // They remain local until this read establishes the CAS revision.
-            val text = draft.text
             val attachments = draft.attachments as PersistedDraftState<List<AndroidChatAttachment>>
             val configuration = draft.configuration as PersistedDraftState<ConversationDraftRepository.Configuration?>
             draft.restoreText(saved?.text.orEmpty(), saved?.mentions.orEmpty())
             attachments.restoreIfUnedited(saved?.attachments.orEmpty())
             configuration.restoreIfUnedited(saved?.configuration)
             if (draft.textEdited || attachments.edited || configuration.edited) observedRevision = repository.conditionalSave(owner,
-                ConversationDraftRepository.Snapshot(text.value, attachments.value,
-                    mentions = draft.mentions, configuration = configuration.value.takeIf { owner.startsWith("draft:") }))
+                draft.persistedSnapshot(owner))
             loadedRevisions[owner] = observedRevision
             if ((saved?.missingAttachments ?: 0) > 0) draft.notice.value = missingAttachmentsNotice()
             draft.persistenceError.value = saved?.mirrorError
@@ -418,7 +428,7 @@ internal class ConversationComposerDrafts(
         // hosts may still preserve picker ownership across recreation.
         val Saver = mapSaver(
             save = { store: ConversationComposerDrafts ->
-                store.drafts.mapValues { (_, draft) -> draft.text.value }
+                store.drafts.mapValues { (_, draft) -> draft.previewText }
                     .toMutableMap().also { saved ->
                         saved["pendingOwner"] = store.pending.value
                         store.pickerOwner?.let { saved["pickerOwner"] = it }

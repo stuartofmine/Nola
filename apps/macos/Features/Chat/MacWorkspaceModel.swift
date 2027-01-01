@@ -490,6 +490,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         didSet {
             guard selectedConversationID != oldValue else { return }
             temporarySideInput = nil
+            isModelSettingsPresented = false
             continuity.question = nil
             isTranscriptSearchVisible = false
             goalControlError = nil
@@ -1092,7 +1093,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         // observation rechecks receipt/recovery authority without redispatch.
     }
 
-    private(set) var localSubmissionFailure: MacLocalSubmissionFailure?
+    private var submissionFailures: [String: MacLocalSubmissionFailure] = [:]
+    var localSubmissionFailure: MacLocalSubmissionFailure? {
+        selectedConversationID.flatMap { submissionFailures[$0] }
+    }
     private var activeGenerationID: UInt64 { runCoordinator.generationID }
     private var cancellationRequestedGenerationID: UInt64? { runCoordinator.cancellationRequestedGenerationID }
     @ObservationIgnored private var pendingRemoteAssistantMessageID: UUID?
@@ -2000,9 +2004,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     func compactSelectedConversation() async -> Bool {
         guard let cid = selectedConversationID, !isSelectedConversationVisiblyRunning else { return false }
         do {
-            let res = try await Task.detached(priority: .userInitiated) {
-                try MacApplicationPort.shared.executeSlashCommand(conversationID: cid, input: "/compact")
-            }.value
+            let res = try await composerQueue().executeCommand("/compact", conversationID: cid)
+            guard selectedConversationID == cid else { return false }
             if res.ok {
                 _ = refreshCanonicalContextUsage(conversationID: cid)
                 return true
@@ -2197,7 +2200,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     var deviceSourceHost: MacSavedRemoteHost? {
-        guard executionHost == .remote, let id = selectedConversationID,
+        guard executionHost == .remote, !selectedHandoffLocked, let id = selectedConversationID,
               let target = try? composerSourceTarget(id) else { return nil }
         return MacRemoteHostConfigurationStore.shared.deviceSourceHost(target)
     }
@@ -2253,6 +2256,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard !id.isEmpty else { return }
         reloadPersistentData()
         ensureConversationPresent(id: id)
+        guard conversations.contains(where: { $0.id == id }) else {
+            conversationOperationError = String(localized: "Conversation storage is unavailable.")
+            return
+        }
         selectedConversationID = id
         Task { @MainActor in
             await loadSelectedConversationIfNeeded()
@@ -3832,6 +3839,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     private func commitConversationDeletion(_ conversation: MacConversation) {
         if followedRun?.conversationID == conversation.id { stopFollowing() }
         parkedRemoteRecoveries[conversation.id] = nil
+        submissionFailures[conversation.id] = nil
         editedBrowserSnapshotIDs.remove(conversation.id)
         remoteTaskObservationCoordinator.cancel(conversationID: conversation.id)
         inspectorDisplayCache[conversation.id] = nil
@@ -4349,12 +4357,12 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard !isRunning, (!text.isEmpty || !(submitsComposerAttachments ? attachments : editedAttachments).isEmpty),
               (!submitsComposerAttachments || (!hasExtractingAttachments && !hasFailedAttachments)),
               let selectedConversationID else { return }
-        if localSubmissionFailure?.conversationID == selectedConversationID { localSubmissionFailure = nil }
+        submissionFailures[selectedConversationID] = nil
         let submissionID = editedTurn?.run_id ?? preassignedSubmissionID ?? UUID().uuidString
         let recordPreDispatchFailure: (String, String, String) -> Void = { [self] code, title, detail in
             activityConversationID = selectedConversationID
             updateActivity(title: title, detail: detail, state: .failed)
-            localSubmissionFailure = MacLocalSubmissionFailure(conversationID: selectedConversationID, submissionID: submissionID, code: code, message: detail)
+            submissionFailures[selectedConversationID] = MacLocalSubmissionFailure(conversationID: selectedConversationID, submissionID: submissionID, code: code, message: detail)
         }
         let runExecutionBackend = executionBackend.id
         let runExecutionHost = executionHost
@@ -4469,7 +4477,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 mainExpertSelectionComponent = .init(kind: "main_expert_selection", id: "nola.main-expert-selection",
                     content: try JSONDecoder().decode(MacCoreJSONValue.self, from: JSONEncoder().encode(selected)), source: nil)
             } catch {
-                localSubmissionFailure = .init(conversationID: selectedConversationID, submissionID: submissionID, code: "invalid_expert_selection", message: error.localizedDescription)
+                submissionFailures[selectedConversationID] = .init(conversationID: selectedConversationID, submissionID: submissionID, code: "invalid_expert_selection", message: error.localizedDescription)
                 return
             }
         } else { mainExpertSelectionComponent = nil }
@@ -4520,7 +4528,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         } else if pendingRemoteConversationID == selectedConversationID { clearActivePendingPermissionSlot() }
         pendingPermissionQueue.removeAll { $0.conversationID == selectedConversationID }
         remoteRunRecovery = nil; remoteRecoveryError = nil
-        localSubmissionFailure = nil
         if let runRemoteTarget { remoteConversationTargets[selectedConversationID] = runRemoteTarget }
         let submissionTicket = runCoordinator.beginPreparation(identity: .init(conversationID: selectedConversationID,
             runID: submissionID, assistantMessageID: assistantMessageID), submissionID: submissionID)
@@ -4568,11 +4575,14 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
         // Core cannot know the models of another computer and counts them as cloud models.
+        let transfer = continuity.transferRevision(selectedConversationID)
         let sourceTools = MacDeviceDataSources(
             conversationID: selectedConversationID, model: runRemoteTarget == nil ? runSelectedModel?.id : "connectedHost:",
             application: modelApplication, platform: platformDataService, web: runRetrievalEnabled ? webSourceStore : nil,
             target: runRemoteTarget, isCurrent: { [weak self] in
                 guard let self, self.activeGenerationID == generationID,
+                      self.continuity.transferRevision(selectedConversationID) == transfer,
+                      !self.continuity.locked(selectedConversationID),
                       self.runCoordinator.cancellationRequestedGenerationID != generationID,
                       !self.runCoordinator.isFinalized(generationID: generationID) else { return false }
                 return runRemoteTarget == nil || (self.selectedConversationID == selectedConversationID &&
@@ -4648,7 +4658,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         startProjectionObservation(conversationID: conversationID, selectionRevision: conversationLoadRevision)
     }
 
-    func dismissLocalSubmissionFailure() { localSubmissionFailure = nil }
+    func dismissLocalSubmissionFailure(_ failure: MacLocalSubmissionFailure) {
+        guard submissionFailures[failure.conversationID] == failure else { return }
+        submissionFailures[failure.conversationID] = nil
+    }
 
     func draftRevision(for owner: String) -> UInt64 { draftEditRevisions[owner] ?? 0 }
 
@@ -5771,7 +5784,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 || submissionTicket.phase == .rejectedBeforeAdmission {
                 abandonPreparedSubmission(snapshot, generationID: generationID)
                 if case let MacLocalAgentRuntimeError.submissionRejected(code, message) = error {
-                    localSubmissionFailure = MacLocalSubmissionFailure(conversationID: conversationID,
+                    submissionFailures[conversationID] = MacLocalSubmissionFailure(conversationID: conversationID,
                         submissionID: snapshot.submissionID, code: code, message: message)
                 }
                 if !(error is CancellationError) {
@@ -5913,7 +5926,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             } else {
                 .retry
             }
-            localSubmissionFailure = MacLocalSubmissionFailure(
+            submissionFailures[conversationID] = MacLocalSubmissionFailure(
                 conversationID: conversationID,
                 submissionID: submissionID,
                 code: inferredAction == .compactAndRetry ? "context_overflow" : "run_failed",
@@ -6000,24 +6013,21 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     func recheckRemoteRun() { if canRecheckRemoteRun { startRemoteRunObservation() } }
 
-    func cancelPendingRemoteSubmission() async {
-        guard let pending = remotePendingSubmission, pending.identity.conversation_id == selectedConversationID else {
-            remotePendingSubmission = nil
-            remoteObservationBlocksSubmission = false
-            return
-        }
-        guard let target = remoteConversationTargets[pending.identity.conversation_id] else {
-            if let abandoned = try? modelApplication.abandonPreparedRemoteSubmission(pending.identity) {
-                retireUnadmittedSubmission(abandoned)
-            } else {
-                remotePendingSubmission = nil
-                remoteObservationBlocksSubmission = false
-            }
-            remoteRecoveryError = nil
-            return
+    func cancelPendingRemoteSubmission(_ identity: MacRemoteSubmissionIdentity) async {
+        // The banner can disappear before its Task starts or while the Host
+        // replies. Never redirect that click to the next conversation or turn.
+        let owner = identity.conversation_id
+        guard owner == selectedConversationID, remotePendingSubmission?.identity == identity else { return }
+        let selection = conversationLoadRevision
+        func stillPending() -> Bool {
+            selection == conversationLoadRevision && selectedConversationID == owner
+                && remotePendingSubmission?.identity == identity
         }
         do {
-            let result = try await remoteHost.refreshSubmission(conversationID: pending.identity.conversation_id, target: target, cancel: true, expectedIdentity: pending.identity)
+            guard let target = remoteConversationTargets[owner] else { throw MacRemoteHostError.notConfigured }
+            let result = try await remoteHost.refreshSubmission(conversationID: owner, target: target,
+                cancel: true, expectedIdentity: identity)
+            guard stillPending() else { return }
             if let result, result.phase == .cancelled || result.phase == .rejected {
                 retireUnadmittedSubmission(result)
                 remoteRecoveryError = nil
@@ -6031,8 +6041,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             }
             startRemoteRunObservation()
         } catch {
-            if (try? canonicalRepository?.activeCanonicalRunID(conversationID: pending.identity.conversation_id)) == nil,
-               let abandoned = try? modelApplication.abandonPreparedRemoteSubmission(pending.identity) {
+            guard stillPending() else { return }
+            if (try? canonicalRepository?.activeCanonicalRunID(conversationID: owner)) == nil,
+               let abandoned = try? modelApplication.abandonPreparedRemoteSubmission(identity) {
                 retireUnadmittedSubmission(abandoned)
                 remoteRecoveryError = nil
             } else { remoteRecoveryError = error.localizedDescription }
@@ -6049,8 +6060,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             activeConversationID = nil; activeAssistantMessageID = nil; activeRunExecutionLocation = nil
             isRunning = false; remoteRunRecovery = nil; preparingSubmission = nil
         }
-        remotePendingSubmission = nil
-        remoteObservationBlocksSubmission = false
+        if remotePendingSubmission?.identity == intent.identity { remotePendingSubmission = nil }
+        if remoteObservationOwnerID == intent.identity.conversation_id && remotePendingSubmission == nil {
+            remoteObservationBlocksSubmission = false
+        }
     }
 
     private func stopRemoteRunObservation() {
@@ -6885,7 +6898,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     ? String(localized: "Response failed", table: "Chat") : message
                 markRenderedMessageTerminal(conversationID: conversationID, messageID: assistantMessageID,
                     status: .failed, failureDetail: detail, createIfMissing: true)
-                localSubmissionFailure = MacLocalSubmissionFailure(conversationID: conversationID,
+                submissionFailures[conversationID] = MacLocalSubmissionFailure(conversationID: conversationID,
                     submissionID: runCoordinator.identity?.runID ?? UUID().uuidString, code: "run_failed", message: detail)
                 updateActivity(title: String(localized: "Response failed", table: "Chat"), detail: detail, state: .failed)
                 confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: .failed)

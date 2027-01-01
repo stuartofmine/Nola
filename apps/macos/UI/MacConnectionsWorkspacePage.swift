@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import AppKit
 import AuthenticationServices
+import Combine
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
@@ -491,14 +492,38 @@ final class MacHostConnectionController {
         verificationTask?.cancel()
         verificationTask = nil
         verificationRevision &+= 1
+        isLoadingModels = false
+        remoteModelCatalog = nil
         let hasValues = !hostURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !hostToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         connectionState = hasValues ? .unverified : .notConfigured
     }
 
     func reloadRoster() {
-        savedHosts = configurationStore.listSavedHosts()
-        activeSavedHostID = configurationStore.activeHostID()
+        let roster = configurationStore.hostRoster()
+        guard savedHosts != roster.hosts || activeSavedHostID != roster.active?.id else { return }
+        savedHosts = roster.hosts
+        activeSavedHostID = roster.active?.id
+        hostProbeResults = hostProbeResults.filter { id, _ in
+            id != activeSavedHostID && savedHosts.contains { $0.id == id }
+        }
+    }
+
+    func refreshRosterIfChanged() {
+        let previous = savedHosts.first { $0.id == activeSavedHostID }
+        reloadRoster()
+        let current = savedHosts.first { $0.id == activeSavedHostID }
+        guard previous?.id != current?.id || previous?.baseURLString != current?.baseURLString
+                || previous?.hostID != current?.hostID else { return }
+        // Keep an unsent draft pinned to its own address when another window
+        // selects a different computer. Do not borrow that computer's token.
+        if isAddingNewHost || !hostToken.isEmpty || connectionState == .unverified {
+            savedHostURL = nil
+            hasSavedHostToken = false
+            markEdited()
+        } else {
+            startVerifySaved()
+        }
     }
 
     func beginAddingHost() {
@@ -552,43 +577,34 @@ final class MacHostConnectionController {
         isAddingNewHost = false
         newHostDisplayName = ""
         reloadRoster()
-        remoteModelCatalog = nil
-        activeWorkspaceRoot = host.lastWorkspaceRoot
-        activeWorkspaceIsScratch = false
-        activeSharedRootDirs = []
         startVerifySaved(retry: true)
     }
 
     func removeSavedHost(_ host: MacSavedRemoteHost) {
-        verificationRevision &+= 1
         let wasActive = host.id == activeSavedHostID
         guard configurationStore.removeHost(id: host.id) else {
             connectionState = .failed(String(localized: "error.storage.save_failed"))
             return
         }
         reloadRoster()
-        if wasActive {
-            if activeSavedHostID != nil {
-                startVerifySaved()
-            } else {
-                hostURL = ""
-                hostToken = ""
-                savedHostURL = nil
-                hasSavedHostToken = false
-                hostExpectedID = ""
-                importedHostOrigin = nil
-                remoteModelCatalog = nil
-                activeWorkspaceRoot = nil
-                activeSharedRootDirs = []
-                connectionState = .notConfigured
-            }
-        }
+        // Deleting an unrelated row must not strand a verification in .checking.
+        if wasActive { startVerifySaved() }
     }
 
     func startVerifySaved(retry: Bool = false) {
-        verificationTask?.cancel()
+        hostToken = ""
+        importedHostOrigin = nil
+        hostExpectedID = ""
+        hostURL = ""
+        hasSavedHostToken = false
+        savedHostURL = nil
+        activeWorkspaceRoot = nil
+        activeWorkspaceIsScratch = false
+        activeSharedRootDirs = []
+        markEdited()
+        connectionState = .checking
         verificationTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.verifySaved(retry: retry)
         }
     }
@@ -596,7 +612,7 @@ final class MacHostConnectionController {
     func startSaveAndVerify(managedServer: MacManagedNolaServer, locale: Locale) {
         verificationTask?.cancel()
         verificationTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.saveAndVerify(managedServer: managedServer, locale: locale)
         }
     }
@@ -606,26 +622,24 @@ final class MacHostConnectionController {
         let rev = verificationRevision
         let store = configurationStore
         let loaded = await Task.detached(priority: .userInitiated) {
-            (
-                display: store.displayValues(),
-                hosts: store.listSavedHosts(),
-                activeID: store.activeHostID()
-            )
+            store.hostRoster(includeCredential: true)
         }.value
         guard !Task.isCancelled, rev == verificationRevision else { return }
         savedHosts = loaded.hosts
-        activeSavedHostID = loaded.activeID
-        hostURL = loaded.display.url
-        savedHostURL = loaded.display.url.isEmpty ? nil : URL(string: loaded.display.url)
-        hasSavedHostToken = !loaded.display.token.isEmpty
-        hostExpectedID = loaded.display.hostID
+        activeSavedHostID = loaded.active?.id
+        hostToken = ""
+        importedHostOrigin = nil
+        hostURL = loaded.active?.baseURLString ?? ""
+        savedHostURL = loaded.active.flatMap { URL(string: $0.baseURLString) }
+        hasSavedHostToken = !loaded.token.isEmpty
+        hostExpectedID = loaded.active?.hostID ?? ""
         guard let url = savedHostURL, hasSavedHostToken else {
             remoteModelCatalog = nil
             connectionState = .notConfigured
             return
         }
         connectionState = .checking
-        let config = MacRemoteHostConfiguration(baseURL: url, token: loaded.display.token, expectedHostID: loaded.display.hostID)
+        let config = MacRemoteHostConfiguration(baseURL: url, token: loaded.token, expectedHostID: loaded.active?.hostID)
         do {
             let report = try await hostService.testConnection(configuration: config, retry: retry)
             guard !Task.isCancelled, rev == verificationRevision else { return }
@@ -644,7 +658,7 @@ final class MacHostConnectionController {
             }
             connectionState = .connected(report)
             probeInactiveHosts()
-            await loadModels(config: MacRemoteHostConfiguration(baseURL: url, token: loaded.display.token, expectedHostID: report.hostID), rev: rev)
+            await loadModels(config: MacRemoteHostConfiguration(baseURL: url, token: loaded.token, expectedHostID: report.hostID), rev: rev)
         } catch {
             guard !Task.isCancelled, rev == verificationRevision else { return }
             connectionState = .failed(macRemoteHostUserFacingError(error))
@@ -719,12 +733,17 @@ final class MacHostConnectionController {
         let ids = savedHosts.filter { $0.id != activeSavedHostID }.map(\.id)
         guard !ids.isEmpty else { return }
         let service = hostService
+        let rev = verificationRevision
         Task {
             await withTaskGroup(of: MacSavedHostProbeResult.self) { group in
                 for id in ids { group.addTask { await service.probeSavedHost(id: id) } }
-                for await res in group { hostProbeResults[res.hostID] = res }
+                for await res in group {
+                    guard rev == verificationRevision else { group.cancelAll(); return }
+                    if res.hostID != activeSavedHostID, savedHosts.contains(where: { $0.id == res.hostID }) {
+                        hostProbeResults[res.hostID] = res
+                    }
+                }
             }
-            reloadRoster()
         }
     }
 
@@ -932,6 +951,14 @@ struct MacConnectionsWorkspacePage: View {
             }
         }
         .onDisappear { lanHostBrowser.stop(); sharing?.cancelAccountLink() }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange).receive(on: DispatchQueue.main)) { _ in
+            if hostController.verificationRevision != 0 { hostController.refreshRosterIfChanged() }
+        }
+        .onChange(of: hostController.importedHostOrigin) { _, origin in
+            guard origin == nil else { return }
+            inlinePairingHostID = nil
+            inlinePairingToken = ""
+        }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("nola.mac.accountUrlCallback"))) { note in
             guard let url = note.userInfo?["url"] as? URL, let sharing else { return }
             guard serverInfo == sharing.info else { return }
@@ -2764,6 +2791,8 @@ struct MacConnectionsWorkspacePage: View {
                     } else {
                         ForEach(filteredHosts) { discovered in
                             let isInlinePairing = inlinePairingHostID == discovered.id
+                                && hostController.importedHostOrigin == discovered.origin
+                                && hostController.hostExpectedID == (discovered.hostId ?? "")
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 12) {
                                     Image(systemName: "desktopcomputer").font(.system(size: 16)).foregroundStyle(MacDesignColor.brand)
@@ -2802,7 +2831,11 @@ struct MacConnectionsWorkspacePage: View {
                                         .background(cleanInputBackground)
                                         .disabled(hostController.isChecking)
                                         Button(macHostLocalized("mac.settings.host.save_verify", "Save & Verify")) {
+                                            guard hostController.importedHostOrigin == discovered.origin,
+                                                  hostController.hostURL == discovered.origin.absoluteString,
+                                                  hostController.hostExpectedID == (discovered.hostId ?? "") else { return }
                                             hostController.hostToken = inlinePairingToken
+                                            inlinePairingToken = ""
                                             hostController.markEdited()
                                             hostController.startSaveAndVerify(managedServer: managedServer, locale: locale)
                                         }
@@ -2813,6 +2846,7 @@ struct MacConnectionsWorkspacePage: View {
                                             withAnimation(.easeOut(duration: 0.14)) {
                                                 inlinePairingHostID = nil
                                                 inlinePairingToken = ""
+                                                hostController.cancelAddingHost()
                                             }
                                         }
                                         .buttonStyle(MacActionButtonStyle())

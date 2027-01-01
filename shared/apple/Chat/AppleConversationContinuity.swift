@@ -406,7 +406,8 @@ nonisolated struct AppleTranscriptPage: Decodable, Sendable {
 @Observable
 final class AppleSideQuestionController {
     var prompt = ""
-    var answer = ""
+    private var exchange: (question: String, answer: String)?
+    var answer: String { exchange?.answer ?? "" }
     var failureKey: String?
     var asking = false
     var promoting = false
@@ -419,8 +420,7 @@ final class AppleSideQuestionController {
     }
 
     var canPromote: Bool {
-        !asking && !promoting
-            && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canSubmit && exchange?.question == prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -451,7 +451,7 @@ final class AppleSideQuestionController {
         guard !asking, !promoting, !value.isEmpty else { return }
         onBeforeSubmit()
         asking = true
-        answer = ""
+        exchange = nil
         copied = false
         failureKey = nil
         task = Task { [weak self] in
@@ -462,7 +462,7 @@ final class AppleSideQuestionController {
             do {
                 let result = try await ask(value)
                 guard !Task.isCancelled, let self else { return }
-                self.answer = result
+                self.exchange = (value, result)
                 onAnswered?()
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -476,9 +476,7 @@ final class AppleSideQuestionController {
         mapError: @escaping (Error, String) -> String,
         onSuccess: @escaping (String) -> Void
     ) {
-        let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !asking, !promoting, !q.isEmpty, !a.isEmpty else { return }
+        guard canPromote, let exchange else { return }
         promoting = true
         failureKey = nil
         task = Task { [weak self] in
@@ -487,7 +485,7 @@ final class AppleSideQuestionController {
                 self?.task = nil
             }
             do {
-                let conversationID = try await run(q, a)
+                let conversationID = try await run(exchange.question, exchange.answer.trimmingCharacters(in: .whitespacesAndNewlines))
                 guard !Task.isCancelled, let self else { return }
                 _ = self
                 onSuccess(conversationID)

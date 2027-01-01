@@ -652,7 +652,13 @@ pub(crate) fn try_hydrated_conversation_snapshot(
     snapshot.queued_messages = queued;
     snapshot.handoff = Some(handoff);
     snapshot.background_tasks = tasks;
-    if let Some(locale) = locale { crate::approval_words::describe_waiting(&mut snapshot.pending_interactions, locale); }
+    if let Some(locale) = locale {
+        crate::approval_words::describe_waiting(&mut snapshot.pending_interactions, locale);
+        if let Some(error) = &mut snapshot.last_error_detail {
+            error.user_message = crate::reasons::worker_failure(&error.user_message, locale);
+            snapshot.last_error = Some(error.user_message.clone());
+        }
+    }
     Ok(snapshot)
 }
 

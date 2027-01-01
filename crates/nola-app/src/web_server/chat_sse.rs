@@ -231,6 +231,9 @@ fn prepare_chat_turn(
     }
     // Every refusal below gives the slot back before the client hears of it.
     let mut cancel_guard = TurnSlotGuard::new(Arc::clone(&runtime), conversation_id.clone(), Arc::clone(&cancel));
+    // Keep this grant's identity across the worker and tool threads.
+    let handoff = nola_modules::handoff::ToolClaim::capture(&store, &conversation_id)
+        .map_err(|(code, _)| (super::code_http_status(code), json!({"error":code})))?;
     // Ownership can change while waiting for cancellation of a preceding turn.
     match crate::continuity::TurnPermit::reserve(&store, &conversation_id) {
         Ok(permit) => cancel_guard.permit = Some(permit),
@@ -581,7 +584,7 @@ fn prepare_chat_turn(
     let devices = Arc::new(crate::device_bridge::Channel {
         owner: conversation_id.clone(), run: Some(runtime_run_id.clone()),
         pending: runtime.interactions(), cancel: Arc::clone(&cancel), timeout: Duration::from_secs(120),
-        peer: Some((host_id.clone(), client_id_for_device_tools)),
+        peer: Some((host_id.clone(), client_id_for_device_tools)), handoff: handoff.clone(),
         send: Box::new(move |frame| device_tx.try_send(encode_sse_frame(&frame, device_token.as_deref())).is_ok()
             || (can_recover && frame["capability"] == crate::device_sources::CAPABILITY)),
     });
@@ -731,6 +734,8 @@ fn prepare_chat_turn(
     );
 
     let agent_questions = Arc::clone(&user_input_cb);
+    let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone())
+        .with_handoff(handoff));
 
     std::thread::spawn(move || {
         let turn_guard = cancel_guard;
@@ -788,7 +793,6 @@ fn prepare_chat_turn(
             }
         };
 
-        let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
         let mut registry = suite.tool_registry();
         let active_toolsets = crate::runtime_state::load_conversation_control_state(&store, &conv_id_c).active_toolset_ids;
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
-use nola_store::{DocChunkRecord, SourceDocument, Store};
+use nola_store::{DocChunkRecord, SourceDocument, Store, StoreError, StoreTx};
 use nola_tools::web::{decode_web_text, extract_html_text, fetch_public, FetchedPage};
 use nola_tools::{parse_document, SourceReader, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
@@ -25,6 +25,25 @@ pub const SOURCE_READ_DENIED: &str = "Could not read the source. Check access pe
 
 pub const KIND_DATA_SOURCE: &str = "data_source";
 pub const KIND_DATA_SOURCE_USAGE: &str = "data_source_usage";
+
+/// Retire the ID referenced by grants, Bots and automation definitions.
+/// Keep no path, name, connector configuration, credentials or indexed text.
+pub fn delete_source_record(tx: &StoreTx<'_>, id: &str, record: &Value) -> Result<(), StoreError> {
+    let mut retired = json!({
+        "id": id, "deleted_at_ms": now_ms(),
+        "revision": record["revision"].as_u64().unwrap_or(1),
+    });
+    // Built-in and packaged connectors have stable identities across reinstalls.
+    if let Some(plugin) = record["plugin_id"].as_str() {
+        retired["plugin_id"] = json!(plugin);
+    } else if record["kind"] == "platform" && id.starts_with("platform:") {
+        retired["kind"] = json!("platform");
+    }
+    crate::source_access::forget_source(tx, id)?;
+    tx.put_module_record(KIND_DATA_SOURCE, id, &retired)?;
+    tx.delete_source_chunks(id)?;
+    Ok(())
+}
 
 const MAX_HTTP_PROBE_BYTES: u64 = 64 * 1024;
 const MAX_HTTP_INDEX_BYTES: u64 = 24 * 1024 * 1024;
@@ -111,6 +130,13 @@ pub fn is_sensitive_local_path(path: &Path) -> bool {
 }
 
 pub fn data_source_vault_key(source_id: &str) -> String { format!("data_source_secret:{source_id}") }
+
+pub fn forget_source_secret(store: &Store, id: &str) -> Result<(), StoreError> {
+    if let Some(vault) = crate::scheduler::open_store_vault(store) {
+        vault.delete_secret(&data_source_vault_key(id))?;
+    }
+    Ok(())
+}
 
 fn load_data_source_secret_from_store(store: &Store, source_id: &str) -> Option<String> {
     crate::scheduler::open_store_vault(store)?
@@ -1187,7 +1213,7 @@ impl ToolHandler for DataSourceManageTool {
         }
         match action {
             "create" => {
-                let rec = DataSourceRecord {
+                let mut rec = DataSourceRecord {
                     id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
                     name: a.str_or("name", "DataSource").to_string(),
                     kind: a.str_or("kind", "directory").to_string(),
@@ -1195,39 +1221,30 @@ impl ToolHandler for DataSourceManageTool {
                     metadata: args.get("metadata").cloned().unwrap_or_else(|| json!({})),
                     usage_count: 0, updated_at_ms: now_ms(),
                 };
-                if is_local_source_kind(&rec.kind) && !rec.location.trim().is_empty() {
-                    let loc_path = Path::new(rec.location.trim());
-                    if is_sensitive_local_path(loc_path) {
-                        return err_tool("sensitive_path_denied", format!("refused to register sensitive local path: {}", rec.location));
+                if is_local_source_kind(&rec.kind) {
+                    if rec.location.trim().is_empty() { return err_tool("missing_param", "missing 'location'"); }
+                    let candidate = ctx.workspace_root.join(rec.location.trim());
+                    if is_sensitive_local_path(&candidate) {
+                        return err_tool("sensitive_path_denied", "Cannot register a sensitive local path.");
                     }
-                    let ws_canon = canonicalize_best_effort(&self.suite.workspace_root);
-                    let target_canon = if loc_path.is_absolute() {
-                        canonicalize_best_effort(loc_path)
-                    } else {
-                        canonicalize_best_effort(&self.suite.workspace_root.join(loc_path))
+                    let (Ok(ws), Ok(target)) = (ctx.workspace_root.canonicalize(), candidate.canonicalize()) else {
+                        return err_tool("invalid_source_location", "Cannot resolve the local path.");
                     };
-                    if let (Some(ws), Some(target)) = (ws_canon, target_canon) {
-                        if !target.starts_with(&ws) {
-                            return err_tool(
-                                "workspace_boundary_denied",
-                                format!("refused to register local path outside workspace root: {}", rec.location),
-                            );
-                        }
-                    } else {
-                        return err_tool("invalid_source_location", format!("cannot resolve local path: {}", rec.location));
+                    if !target.starts_with(&ws) {
+                        return err_tool("workspace_boundary_denied", "Cannot register a path outside the workspace.");
                     }
+                    let directory = matches!(connector_kind(&rec.kind), "localFolder" | "git");
+                    if !candidate.symlink_metadata().is_ok_and(|meta| if directory { meta.is_dir() } else { meta.is_file() }) {
+                        return err_tool("invalid_source_location", "Check the source type and local path.");
+                    }
+                    // Indexing can happen in another process with a different working directory.
+                    rec.location = target.to_string_lossy().into_owned();
                 }
-                match self.suite.store.insert_module_record(KIND_DATA_SOURCE, &rec.id, &rec) {
-                    Ok(false) => err_tool("conflict", "Source ID already exists"),
-                    Ok(true) => {
-                        if !ctx.session_id.trim().is_empty() {
-                            let _ = crate::source_access::set_conversation_override_for_model(
-                                &self.suite.store, &ctx.session_id, &rec.id, &json!("enabled"), ctx.model_discloses_externally(),
-                            );
-                        }
-                        ok_json(json!({"id":rec.id,"name":rec.name,"kind":rec.kind}), "Registered data source")
-                    }
-                    Err(e) => err_tool("ds_error", e.to_string()),
+                match crate::source_access::register_for_turn(
+                    &self.suite, &ctx.session_id, &rec, ctx.model_discloses_externally(),
+                ) {
+                    Ok(()) => ok_json(json!({"id":rec.id,"name":rec.name,"kind":rec.kind}), "Registered data source"),
+                    Err((code, reason)) => err_tool(code, reason),
                 }
             }
             "list" => {
@@ -1302,13 +1319,25 @@ impl ToolHandler for DataSourceManageTool {
             "delete" => {
                 let id = match a.req_str("id") { Ok(v) => v, Err(e) => return e };
                 match self.suite.store.with_write_tx(|tx| {
-                    let Some(mut record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, id)? else { return Ok(false) };
-                    record["deleted_at_ms"] = json!(now_ms());
-                    tx.put_module_record(KIND_DATA_SOURCE, id, &record)?;
-                    tx.delete_source_chunks(id)?;
-                    Ok(true)
+                    if let Err(error) = crate::source_access::authorize_change(
+                        tx, &ctx.session_id, self.suite.turn_claim.as_ref(),
+                    )? {
+                        return Ok(Err(error));
+                    }
+                    let Some(record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, id)? else { return Ok(Ok(false)) };
+                    if !record["deleted_at_ms"].is_null() { return Ok(Ok(false)); }
+                    delete_source_record(tx, id, &record)?;
+                    Ok(Ok(true))
                 }) {
-                    Ok(deleted) => ok_json(json!({"id": id, "deleted": deleted}), format!("Deleted data source '{id}'")),
+                    Ok(Err((code, reason))) => err_tool(code, reason),
+                    Ok(Ok(deleted)) => {
+                        if deleted {
+                            if let Err(e) = forget_source_secret(&self.suite.store, id) {
+                                return err_tool("ds_error", e.to_string());
+                            }
+                        }
+                        ok_json(json!({"id": id, "deleted": deleted}), format!("Deleted data source '{id}'"))
+                    }
                     Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }

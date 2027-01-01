@@ -63,12 +63,14 @@ pub enum AgentError {
     Cancelled,
 }
 
+pub const UNREADABLE_CHAT: &str = "Nola couldn't load the saved context for this chat. Start a new chat to continue.";
+
 impl AgentError {
     pub fn user_friendly_message(&self) -> String {
         match self {
             AgentError::Llm(e) => e.user_friendly_message(),
             AgentError::Store(e) => format!("Storage error: {e}"),
-            AgentError::CorruptedSessionState { reason, .. } => format!("The saved state of this conversation is unreadable: {reason}"),
+            AgentError::CorruptedSessionState { .. } => UNREADABLE_CHAT.into(),
             AgentError::ConcurrentSessionConflict { .. } =>
                 "This conversation was changed from another window at the same time. Reload it and try again.".into(),
             AgentError::SchemaValidation(msg) => format!("Output schema validation failed: {msg}"),
@@ -318,8 +320,12 @@ pub struct AgentRunResult {
 
 fn default_token_calibration() -> f64 { 1.0 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedSessionState {
+    // Keep additive v2 fields from another writer across replies and compaction.
+    // They are opaque storage, never model input or authority.
+    #[serde(flatten)]
+    extensions: serde_json::Map<String, Value>,
     #[serde(default)]
     accounting: SessionAccounting,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,20 +358,135 @@ impl PersistedSessionState {
     }
 }
 
-fn deserialize_persisted_session_state(raw: Value) -> Result<(PersistedSessionState, bool), serde_json::Error> {
-    match serde_json::from_value::<PersistedSessionState>(raw.clone()) {
-        Ok(state) => Ok((state, false)),
-        Err(orig_err) => {
-            let Some(mut obj) = raw.as_object().cloned() else { return Err(orig_err); };
-            if !obj.contains_key("usage") || (obj.contains_key("history") && obj.contains_key("policy") && obj.contains_key("activated_tools")) {
-                return Err(orig_err);
-            }
-            obj.entry("history").or_insert_with(|| json!([]));
-            if !obj.contains_key("policy") { obj.insert("policy".into(), serde_json::to_value(EffectivePolicy::default())?); }
-            obj.entry("activated_tools").or_insert_with(|| json!([]));
-            serde_json::from_value::<PersistedSessionState>(Value::Object(obj)).map(|s| (s, true)).map_err(|_| orig_err)
-        }
+/// A side exchange has no tool activations, credentials or grant history.
+/// The first normal turn applies its own freshly resolved policy.
+pub fn promoted_exchange_state(question: &str, answer: &str) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(PersistedSessionState {
+        history: vec![
+            HistoryMessage::User { content: question.to_owned(), media: Vec::new() },
+            HistoryMessage::Assistant {
+                content: answer.to_owned(), reasoning: None, tool_calls: Vec::new(), continuation: None,
+            },
+        ],
+        token_calibration: default_token_calibration(),
+        ..Default::default()
+    })
+}
+
+// Early v2 promotions saved only the two messages. Require both the marker
+// and the exact shape written by that producer. A normal damaged session
+// must still fail closed. Reading this seed never rewrites the database.
+fn is_promoted_seed(store: &Store, session_id: &str, raw: &Value) -> bool {
+    if !raw.as_object().is_some_and(|obj| obj.len() == 1) { return false; }
+    let Some([user, assistant]) = raw["history"].as_array().map(Vec::as_slice) else { return false };
+    let (Some(question), Some(answer)) = (user["content"].as_str(), assistant["content"].as_str()) else { return false };
+    !question.is_empty() && !answer.is_empty()
+        && *user == json!({"role":"user","content":question,"media":[]})
+        && *assistant == json!({"role":"assistant","content":answer,"reasoning":null,"tool_calls":[]})
+        && matches!(store.get_kv(&format!("conv_meta:{session_id}")), Ok(Some(meta))
+            if meta["promoted_from_side_question"] == true && meta["promoted_from_conversation_id"].is_string())
+}
+
+fn normalize_session_state(
+    store: &Store, session_id: &str, mut raw: Value,
+) -> Result<(Value, bool), serde_json::Error> {
+    let Some(obj) = raw.as_object() else {
+        return Err(serde::de::Error::custom("expected a saved session object"));
+    };
+    let incomplete = !["history", "policy", "activated_tools"].iter().all(|key| obj.contains_key(*key));
+    let recovered = incomplete && (obj.contains_key("usage") || is_promoted_seed(store, session_id, &raw));
+    if recovered {
+        if !obj.contains_key("history") { raw["history"] = json!([]); }
+        if raw.get("policy").is_none() { raw["policy"] = serde_json::to_value(EffectivePolicy::default())?; }
+        if raw.get("activated_tools").is_none() { raw["activated_tools"] = json!([]); }
     }
+    // This checkpoint owner belongs to the previous turn. Only the new
+    // persister may set it for interrupted-history recovery.
+    if let Some(object) = raw.as_object_mut() { object.remove("run_id"); }
+    Ok((raw, recovered))
+}
+
+fn deserialize_persisted_session_state(
+    store: &Store, session_id: &str, raw: Value,
+) -> Result<(PersistedSessionState, bool), serde_json::Error> {
+    let (raw, recovered) = normalize_session_state(store, session_id, raw)?;
+    serde_json::from_value(raw).map(|state| (state, recovered))
+}
+
+fn unreadable_session(session_id: &str, error: serde_json::Error) -> AgentError {
+    AgentError::CorruptedSessionState {
+        session_id: session_id.into(),
+        reason: format!("stored state at 'session_state:{session_id}' failed to deserialize ({error}); refusing to reset or overwrite existing session data"),
+    }
+}
+
+fn lock_turn(store: &Store, id: &str, cancel: &AtomicBool) -> Result<nola_store::SessionTurnLock, AgentError> {
+    nola_store::SessionTurnLock::acquire(store, id, Some(cancel)).map_err(|error| match error {
+        StoreError::LockBusy(_) if cancel.load(Ordering::Acquire) => AgentError::Cancelled,
+        error => AgentError::Store(error),
+    })
+}
+
+/// Hold the same per-conversation lock as a normal turn. Validate before sending
+/// anything to the external process and preserve fields owned by other writers.
+pub struct ExternalSessionTurn<'a> {
+    _lock: nola_store::SessionTurnLock,
+    store: &'a Store,
+    id: &'a str,
+    state: Value,
+    usage: TokenUsage,
+    revision: u64,
+}
+
+impl<'a> ExternalSessionTurn<'a> {
+    pub fn begin(store: &'a Store, id: &'a str, cancel: &AtomicBool, prompt: &str) -> Result<Self, AgentError> {
+        let lock = lock_turn(store, id, cancel)?;
+        let (mut state, recovered) = match store.get_kv(&format!("session_state:{id}"))? {
+            Some(value) => normalize_session_state(store, id, value).map_err(|e| unreadable_session(id, e))?,
+            None => (json!({"history": [], "policy": EffectivePolicy::default(), "activated_tools": []}), false),
+        };
+        let saved = PersistedSessionState::deserialize(&state).map_err(|e| unreadable_session(id, e))?;
+        if recovered && saved.history.is_empty() {
+            state["history"] = serde_json::to_value(hydrate_history_from_events(store, id, prompt))
+                .map_err(StoreError::Json)?;
+        }
+        Ok(Self { _lock: lock, store, id, state, usage: saved.usage, revision: saved.revision })
+    }
+
+    pub fn finish(mut self, prompt: &str, answer: &str, usage: &TokenUsage) -> Result<(), AgentError> {
+        if prompt.trim().is_empty() && answer.trim().is_empty() && usage == &TokenUsage::default() {
+            return Ok(());
+        }
+        let history = self.state.get_mut("history").and_then(Value::as_array_mut)
+            .ok_or_else(|| AgentError::CorruptedSessionState {
+                session_id: self.id.into(), reason: "Invalid session history".into(),
+            })?;
+        if !prompt.trim().is_empty() {
+            history.push(serde_json::to_value(HistoryMessage::User {
+                content: prompt.into(), media: Vec::new(),
+            }).map_err(StoreError::Json)?);
+        }
+        if !answer.trim().is_empty() {
+            history.push(serde_json::to_value(HistoryMessage::Assistant {
+                content: answer.into(), reasoning: None, tool_calls: Vec::new(), continuation: None,
+            }).map_err(StoreError::Json)?);
+        }
+        self.usage.accumulate(usage);
+        self.state["usage"] = serde_json::to_value(self.usage).map_err(StoreError::Json)?;
+        self.state["revision"] = json!(self.revision.saturating_add(1));
+        save_session_revision(self.store, self.id, &format!("session_state:{}", self.id), &self.state, self.revision)
+    }
+}
+
+fn save_session_revision(store: &Store, id: &str, key: &str, state: &Value, revision: u64) -> Result<(), AgentError> {
+    if !store.set_kv_cas_json_revision(key, state, Some(revision))? {
+        if store.conversation_deleted(id)? { return Err(AgentError::Cancelled); }
+        return Err(AgentError::ConcurrentSessionConflict {
+            session_id: id.into(),
+            reason: format!("stored state at '{key}' advanced past expected revision {revision}"),
+        });
+    }
+    Ok(())
 }
 
 fn hydrate_history_from_events(store: &Store, session_id: &str, current_user_prompt: &str) -> Vec<HistoryMessage> {
@@ -394,6 +515,8 @@ fn hydrate_history_from_events(store: &Store, session_id: &str, current_user_pro
 
 #[derive(Serialize)]
 struct PersistedSessionStateRef<'a> {
+    #[serde(flatten)]
+    extensions: &'a serde_json::Map<String, Value>,
     #[serde(skip_serializing_if = "<[SavedDocument]>::is_empty")]
     attachment_documents: &'a [SavedDocument],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -626,6 +749,7 @@ pub struct SessionAccounting { pub reported: u64, pub unreported: u64, pub last:
 pub struct PromptMeasurement { pub model: String, pub input: Option<u64>, pub components: nola_types::RequestTokens }
 
 struct SessionStatePersister {
+    extensions: serde_json::Map<String, Value>,
     accounting: SessionAccounting,
     documents: Vec<SavedDocument>,
     run_id: Option<String>,
@@ -664,19 +788,15 @@ impl SessionStatePersister {
         let next_revision = self.revision.saturating_add(1);
         SavedDocument::reconcile(&mut self.documents, history);
         let val = serde_json::to_value(PersistedSessionStateRef {
+            extensions: &self.extensions,
             attachment_documents: &self.documents, run_id: self.run_id.as_deref(), history, policy,
             activated_tools, usage, accounting: &self.accounting, revision: next_revision,
             token_calibration: token_calibration.clamp(1.0, 2.5),
             effective_context_window: learned.map(|w| w.tokens),
             effective_context_model: learned.map(|_| model),
             effective_context_configured: learned.map(|w| w.configured),
-        }).unwrap_or(json!({}));
-        if !store.set_kv_cas_json_revision(&self.key, &val, Some(self.revision))? {
-            return Err(AgentError::ConcurrentSessionConflict {
-                session_id: self.session_id.clone(),
-                reason: format!("stored state at '{}' advanced past expected revision {}", self.key, self.revision),
-            });
-        }
+        }).map_err(StoreError::Json)?;
+        save_session_revision(store, &self.session_id, &self.key, &val, self.revision)?;
         self.revision = next_revision;
         Ok(())
     }
@@ -709,7 +829,7 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
         "after_messages": count, "tokens_before": tokens, "tokens_after": tokens, "summary": "", "checkpoint_revision": rev,
     }));
     let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else { return unchanged(0, 0, 0); };
-    let (mut state, _) = deserialize_persisted_session_state(raw_state.clone())
+    let (mut state, _) = deserialize_persisted_session_state(store, session_id, raw_state.clone())
         .map_err(|e| format!("invalid persisted session state for '{session_id}': {e}"))?;
     let before_messages = state.history.len();
     let budget = session_budget(store.get_auto_compact_percent(), route, &raw_state);
@@ -899,13 +1019,7 @@ impl AgentEngine {
             run_ctx.network_allowed && cfg.policy.network_allowed && cfg.host_capabilities.network_allowed;
 
         let _session_lock = if cfg.resume {
-            match nola_store::SessionTurnLock::acquire(&self.store, &session_id, Some(&cfg.cancel)) {
-                Ok(lock) => Some(lock),
-                Err(StoreError::LockBusy(_)) if cfg.cancel.load(Ordering::Acquire) => {
-                    return Err(AgentError::Cancelled);
-                }
-                Err(err) => return Err(AgentError::Store(err)),
-            }
+            Some(lock_turn(&self.store, &session_id, &cfg.cancel)?)
         } else {
             None
         };
@@ -920,9 +1034,10 @@ impl AgentEngine {
         let configured_context_window = configured_window(&cfg.route);
         let mut learned_context_window: Option<usize> = None;
         let mut documents = Vec::new();
+        let mut extensions = serde_json::Map::new();
         let mut history: Vec<HistoryMessage> = if cfg.resume {
             if let Some(val) = self.store.get_kv(&state_key)? {
-                match deserialize_persisted_session_state(val) {
+                match deserialize_persisted_session_state(&self.store, &session_id, val) {
                     Ok((saved, recovered_legacy)) => {
                         let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &registry);
@@ -932,13 +1047,11 @@ impl AgentEngine {
                         accounting.last = None;
                         state_revision = saved.revision;
                         if saved.token_calibration.is_finite() { token_calibration = saved.token_calibration.clamp(1.0, 2.5); }
+                        extensions = saved.extensions;
                         documents = saved.attachment_documents;
                         if recovered_legacy && saved.history.is_empty() { hydrate_history_from_events(&self.store, &session_id, user_prompt) } else { saved.history }
                     }
-                    Err(err) => return Err(AgentError::CorruptedSessionState {
-                        session_id: session_id.clone(),
-                        reason: format!("stored state at '{state_key}' failed to deserialize ({err}); refusing to reset or overwrite existing session data"),
-                    }),
+                    Err(err) => return Err(unreadable_session(&session_id, err)),
                 }
             } else { Vec::new() }
         } else {
@@ -1097,7 +1210,7 @@ impl AgentEngine {
             None => Some(format!("nola:{sid_hash}")),
         };
         let mut persister = SessionStatePersister {
-            accounting, documents, run_id: run_id.map(str::to_owned),
+            extensions, accounting, documents, run_id: run_id.map(str::to_owned),
             session_id: session_id.clone(), key: state_key, revision: state_revision,
         };
         macro_rules! save_state {

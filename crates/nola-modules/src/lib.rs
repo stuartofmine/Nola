@@ -24,6 +24,7 @@ pub mod intelligent_ui;
 #[cfg(target_os = "ios")]
 pub mod ios_workspace;
 pub mod source_access;
+pub mod handoff;
 pub mod goal_worker;
 pub mod goals_sops;
 pub mod im_gateway;
@@ -116,6 +117,7 @@ pub struct ModulesSuite {
     pub store: Store,
     pub workspace_root: PathBuf,
     pub user_home: Option<PathBuf>,
+    turn_claim: Option<handoff::ToolClaim>,
 }
 
 impl ModulesSuite {
@@ -124,7 +126,14 @@ impl ModulesSuite {
             store,
             workspace_root,
             user_home,
+            turn_claim: None,
         }
+    }
+
+    /// Bind tools to the originating request before scheduling a Host turn.
+    pub fn with_handoff(mut self, claim: Option<handoff::ToolClaim>) -> Self {
+        self.turn_claim = claim;
+        self
     }
 
     /// Generic typed CRUD helper shared across all business modules (eliminates 10x boilerplate!).

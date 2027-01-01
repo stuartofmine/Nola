@@ -3628,7 +3628,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let total = filtered.len();
             let start = offset.min(total);
             let end = (start + limit).min(total);
-            let page = filtered[start..end].to_vec();
+            let mut page = filtered[start..end].to_vec();
+            if let Some(lang) = args.str_non_empty(&["locale"]) {
+                let locale = crate::continuity::locale(Some(lang));
+                for row in &mut page { crate::reasons::describe_failure(row, locale); }
+            }
             Ok(json!({"conversation_id": conv_id, "messages": page, "total": total, "has_more": end < total, "latest_seq": latest_seq}))
         },
         "local_run_context_usage" => {

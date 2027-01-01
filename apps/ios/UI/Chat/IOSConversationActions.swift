@@ -9,6 +9,11 @@ import UniformTypeIdentifiers
         let initial: String
         let onPromote: ((String) -> Void)?
         let answered: (() -> Void)?
+
+        var offersPromotion: Bool {
+            if case .host = source { return true }
+            return onPromote != nil
+        }
     }
     private(set) var source: IOSConversationSource?
     private(set) var locked = false
@@ -173,6 +178,7 @@ struct IOSConversationActionPresentation: ViewModifier {
 }
 
 private struct IOSSideQuestion: View {
+    @State private var createdOnHost = false
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
@@ -194,15 +200,41 @@ private struct IOSSideQuestion: View {
             mapError: { IOSConversationActions.failure($0, fallback: $1) },
             onSuccess: { conversationID in
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                dismiss()
-                side.onPromote?(conversationID)
+                switch side.source {
+                case .local:
+                    dismiss()
+                    side.onPromote?(conversationID)
+                case .host:
+                    // Keep the lease and the original draft. The new chat belongs
+                    // to the computer, even when its ID parses as a local UUID.
+                    focused = false
+                    createdOnHost = true
+                }
             }
         )
     }
 
     var body: some View {
         let copy = AppleContinuityText(locale)
-        NavigationStack {
+        if createdOnHost {
+            VStack(alignment: .leading, spacing: 16) {
+                Label(copy("hostTitle"), systemImage: "checkmark.circle.fill")
+                    .font(.title2.bold())
+                    .accessibilityIdentifier("chat.side.created")
+                Text(verbatim: controller.prompt).font(.headline).lineLimit(4)
+                Button(copy("close")) { dismiss() }
+                    .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 18))
+                    .accessibilityIdentifier("chat.side.close")
+            }
+            .padding(20)
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
+        let copy = AppleContinuityText(locale)
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(verbatim: copy("sideHint")).font(.subheadline)
@@ -213,7 +245,7 @@ private struct IOSSideQuestion: View {
                         .disabled(controller.asking || controller.promoting)
                         .accessibilityIdentifier("chat.side.question")
                     HStack {
-                        if controller.answer.isEmpty && !controller.asking {
+                        if side.offersPromotion && controller.answer.isEmpty && !controller.asking {
                             Label(copy("sidePromoteHint"), systemImage: "arrow.up.right.square")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -246,7 +278,7 @@ private struct IOSSideQuestion: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 controller.copied = true
                             } label: {
-                                Label(controller.copied ? copy("copied") : copy("copyAnswer"), systemImage: controller.copied ? "checkmark" : "doc.on.doc")
+                                Label(controller.copied ? copy("copiedAnswer") : copy("copyAnswer"), systemImage: controller.copied ? "checkmark" : "doc.on.doc")
                                     .frame(minHeight: 44)
                             }
                             .buttonStyle(NolaSecondaryButtonStyle())
@@ -256,7 +288,7 @@ private struct IOSSideQuestion: View {
                                 controller.copied = false
                             }
 
-                            if side.onPromote != nil {
+                            if side.offersPromotion {
                                 Button(action: promote) {
                                     HStack(spacing: 6) {
                                         if controller.promoting {
@@ -264,7 +296,7 @@ private struct IOSSideQuestion: View {
                                         } else {
                                             Image(systemName: "arrow.up.right.square")
                                         }
-                                        Text(verbatim: controller.promoting ? copy("sidePromoting") : copy("sidePromote"))
+                                        Text(verbatim: controller.promoting ? copy("promoting") : copy("promoteToConversation"))
                                     }
                                     .frame(minHeight: 44)
                                 }

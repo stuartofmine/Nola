@@ -152,6 +152,7 @@ internal fun rememberConversationTools(
     val scope = rememberCoroutineScope()
     var expanded by remember(owner) { mutableStateOf(false) }
     val result by actions.side.collectAsStateWithLifecycle()
+    val visibleOwner by rememberUpdatedState(owner.takeIf { visible })
     var saving by remember { mutableStateOf(false) }
     var exportOwner by rememberSaveable { mutableStateOf<String?>(null) }
     fun notify(res: Int) = Toast.makeText(context, res, Toast.LENGTH_SHORT).show()
@@ -178,8 +179,10 @@ internal fun rememberConversationTools(
             submit = { actions.ask(owner, it, locale) },
             promote = { q, a ->
                 actions.promote(owner, q, a, locale) { promotedId ->
-                    expanded = false
-                    onOpenConversation(promotedId)
+                    if (expanded && visibleOwner == owner) {
+                        expanded = false
+                        onOpenConversation(promotedId)
+                    }
                 }
             },
             close = { expanded = false },

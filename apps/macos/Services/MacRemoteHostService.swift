@@ -794,10 +794,14 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         }
     }
 
-    func displayValues() -> (url: String, token: String, hostID: String) {
+    // A switch in a second window must not pair one row's credentials with
+    // another row's identity. Only verification needs a Keychain read.
+    func hostRoster(includeCredential: Bool = false) -> (hosts: [MacSavedRemoteHost], active: MacSavedRemoteHost?, token: String) {
         configurationLock.withLock {
-            guard let host = activeSavedHostLocked() else { return ("", "", "") }
-            return (host.baseURLString, loadTokenForHostLocked(host) ?? "", host.hostID ?? "")
+            let hosts = decodeSavedHostsLocked()
+            let id = userDefaults.string(forKey: activeHostIDKey)
+            let active = hosts.first { $0.id == id }
+            return (hosts, active, includeCredential ? active.flatMap(loadTokenForHostLocked) ?? "" : "")
         }
     }
 

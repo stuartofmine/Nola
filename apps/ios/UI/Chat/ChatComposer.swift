@@ -36,8 +36,7 @@ enum ChatComposerAccessibility {
 
 final class ChatPasteAwareTextView: UITextView {
     var pastedText: ((String) -> Void)?
-    var onPasteFiles: (([URL]) -> Void)?
-    var onPasteFailure: ((Error) -> Void)?
+    var onBeginAttachFiles: (() -> (Result<[URL], Error>) -> Void)?
     var existingAttachmentNames: [String] = []
     var mentionsVisible = false
     var mentionCommand: (String) -> Bool = { _ in false }
@@ -73,18 +72,25 @@ final class ChatPasteAwareTextView: UITextView {
     }
 
     private func writePastedFile(_ producer: @Sendable @escaping () -> URL?) {
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let url = producer()
-            await MainActor.run { [weak self] in
-                if let url { self?.onPasteFiles?([url]) } else { self?.onPasteFailure?(CocoaError(.fileWriteUnknown)) }
-            }
+        // Reserve the current draft's import before yielding to the file writer.
+        guard let finish = onBeginAttachFiles?() else { return }
+        Task { @MainActor in
+            let url = await Task.detached(priority: .userInitiated, operation: producer).value
+            if let url { finish(.success([url])) } else { finish(.failure(CocoaError(.fileWriteUnknown))) }
         }
     }
 
     override func paste(_ sender: Any?) {
+        // A handed-off chat accepts text only. Let UIKit insert the full
+        // selection instead of staging a file with no attachment recipient.
+        guard let onBeginAttachFiles else {
+            super.paste(sender)
+            pastedText?(text)
+            return
+        }
         let pasteboard = UIPasteboard.general
         if let urls = pasteboard.urls, !urls.isEmpty, urls.allSatisfy(\.isFileURL) {
-            onPasteFiles?(urls)
+            onBeginAttachFiles()(.success(urls))
             return
         }
         if let image = pasteboard.image {
@@ -95,7 +101,7 @@ final class ChatPasteAwareTextView: UITextView {
             }
             return
         }
-        if let text = pasteboard.string, AppleLongPastePolicy.shouldConvertToFile(text), onPasteFiles != nil {
+        if let text = pasteboard.string, AppleLongPastePolicy.shouldConvertToFile(text) {
             let filename = AppleLongPastePolicy.nextFilename(existingNames: existingAttachmentNames)
             writePastedFile {
                 let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -147,8 +153,9 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
     let focus: Binding<Bool>
-    let onPasteFiles: ([URL]) -> Void
-    let onPasteFailure: (Error) -> Void
+    var onPasteFiles: (([URL]) -> Void)? = nil
+    var onPasteFailure: ((Error) -> Void)? = nil
+    var onBeginAttachFiles: (() -> (Result<[URL], Error>) -> Void)? = nil
     var existingAttachmentNames: [String] = []
     var minimumHeight: CGFloat = 0
     var mentionsVisible = false
@@ -220,8 +227,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
                 view.typingAttributes[.foregroundColor] = inkColor
             }
         }
-        view.onPasteFiles = onPasteFiles
-        view.onPasteFailure = onPasteFailure
+        view.onBeginAttachFiles = onBeginAttachFiles
         view.existingAttachmentNames = existingAttachmentNames
         if view.isEditable != isEditable && !view.isFirstResponder { view.isEditable = isEditable }
         let requestedFocus = isEditable && focus.wrappedValue
@@ -610,8 +616,7 @@ struct ChatComposer<AccessControl: View>: View {
             }
             ChatPasteAwareEditor(
                 text: $inputText, isEditable: isEditable, focus: focus,
-                onPasteFiles: { onBeginAttachFiles?()(.success($0)) },
-                onPasteFailure: { onBeginAttachFiles?()(.failure($0)) },
+                onBeginAttachFiles: onBeginAttachFiles,
                 existingAttachmentNames: attachments.map(\.name),
                 mentionsVisible: mentionsVisible, mentionCommand: mentionCommand, mentionEditor: mentionEditor,
                 onMarkedTextChange: { if hasMarkedText != $0 { hasMarkedText = $0 } },

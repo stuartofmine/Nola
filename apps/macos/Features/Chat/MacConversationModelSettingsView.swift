@@ -154,7 +154,8 @@ struct MacConversationModelSettingsView: View {
     }
 
     private func saveSettings() {
-        guard !isSaving, invalidNumericFields.isEmpty else { return }
+        guard !isSaving, invalidNumericFields.isEmpty, let owner = model.selectedConversationID else { return }
+        let key = model.conversationModelKey
         let resolved = draft.applying(to: inheritedParameters)
         let isLocalModel = model.selectedModelOption?.isLocal == true
         let contextRange = isLocalModel
@@ -174,7 +175,10 @@ struct MacConversationModelSettingsView: View {
         isSaving = true
         Task { @MainActor in
             defer { isSaving = false }
-            if let error = await evaluateReasoningValidationError(validationInput) {
+            let error = await evaluateReasoningValidationError(validationInput)
+            guard model.isModelSettingsPresented, model.selectedConversationID == owner,
+                  model.conversationModelKey == key, reasoningValidationInput == validationInput else { return }
+            if let error {
                 reasoningValidationError = error
                 validationError = error
                 return
@@ -205,7 +209,7 @@ struct MacConversationModelSettingsView: View {
             Text(String(localized: "Changes apply only to this conversation and model. Unset values inherit model defaults."))
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
-              Form {
+              VStack(alignment: .leading, spacing: 12) {
                 if model.executionHost != .remote {
                     MacSelectionDropdownBar(
                         title: String(localized: "API protocol"),
@@ -288,8 +292,8 @@ struct MacConversationModelSettingsView: View {
                         .font(.caption).foregroundStyle(MacDesignColor.danger)
                 }
               }
-              .scrollContentBackground(.hidden)
-            }.frame(maxHeight: 500)
+              .padding(.horizontal, 4)
+            }.frame(minHeight: 300, idealHeight: 390, maxHeight: 500)
             if let validationError { Text(validationError).foregroundStyle(MacDesignColor.danger).font(.caption) }
             HStack {
                 Button(String(localized: "Use model defaults")) {
@@ -311,7 +315,9 @@ struct MacConversationModelSettingsView: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!invalidNumericFields.isEmpty || isSaving)
             }
-        }.padding(24).frame(minWidth: 440, idealWidth: 520, maxWidth: 680)
+        }.padding(24).frame(width: 540)
+            .presentationSizing(.fitted)
+            .disabled(isSaving)
             .background(MacDesignColor.canvas)
             .task(id: reasoningValidationInput) {
                 await refreshReasoningValidation(reasoningValidationInput)
@@ -342,6 +348,7 @@ struct MacConversationModelSettingsView: View {
                 invalidNumericFields.remove(title)
             })) { Text(LocalizedStringKey(title)) }
             .toggleStyle(.macSwitch)
+            Spacer(minLength: 8)
             TextField(LocalizedStringKey(title), text: Binding(get: {
                 numericText[title] ?? (model.executionHost == .remote && value.wrappedValue == nil
                     ? String(localized: "Use model defaults") : String(value.wrappedValue ?? fallback))
@@ -354,6 +361,7 @@ struct MacConversationModelSettingsView: View {
                     invalidNumericFields.insert(title)
                 }
             }))
+                .labelsHidden()
                 .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .frame(width: 110).disabled(value.wrappedValue == nil)
                 .help("\(range.lowerBound)–\(range.upperBound)")
@@ -373,6 +381,7 @@ struct MacConversationModelSettingsView: View {
                 invalidNumericFields.remove(title)
             })) { Text(LocalizedStringKey(title)) }
             .toggleStyle(.macSwitch)
+            Spacer(minLength: 8)
             TextField(LocalizedStringKey(title), text: Binding(get: {
                 numericText[title] ?? (model.executionHost == .remote && value.wrappedValue == nil
                     ? String(localized: "Use model defaults") : String(value.wrappedValue ?? fallback))
@@ -385,6 +394,7 @@ struct MacConversationModelSettingsView: View {
                     invalidNumericFields.insert(title)
                 }
             }))
+                .labelsHidden()
                 .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .frame(width: 110).disabled(value.wrappedValue == nil)
                 .help("\(range.lowerBound)–\(range.upperBound)")

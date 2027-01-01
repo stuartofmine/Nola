@@ -625,7 +625,7 @@ pub fn conversation_message_window(store: &Store, id: &str, before: Option<i64>,
     })
 }
 
-pub(crate) fn conversation_preview(store: &Store, id: &str) -> Value {
+pub(crate) fn conversation_preview(store: &Store, id: &str, locale: Option<crate::tui::i18n::TuiLocale>) -> Value {
     // Start at a user boundary so tool/assistant merging uses exactly the same
     // projection as the transcript. Fall back for long runs or empty captions.
     let after = store.latest_event_sequence(id).unwrap_or(0).saturating_sub(16).max(0);
@@ -633,18 +633,26 @@ pub(crate) fn conversation_preview(store: &Store, id: &str) -> Value {
         if let Ok(EventPage::Events(events)) = store.events_after(id, after, i64::MAX as usize) {
             if let Some(index) = events.iter().rposition(|e| matches!(e.kind.as_str(), "user_message" | "chat_user" | "messaging_inbound")) {
                 let (rows, _) = project_events(store, id, &events[index..], false, false);
-                if let Some(row) = preview_row(rows) { return json!({"conversationId": id, "messages": [row]}); }
+                if let Some(row) = preview_row(rows, locale) { return json!({"conversationId": id, "messages": [row]}); }
             }
         }
     }
     let (rows, _) = reconstruct_v2_messages_inner(store, id, false, false);
-    let messages = preview_row(rows).into_iter().collect::<Vec<_>>();
+    let messages = preview_row(rows, locale).into_iter().collect::<Vec<_>>();
     json!({"conversationId": id, "messages": messages})
 }
 
-fn preview_row(rows: Vec<Value>) -> Option<Value> {
-    // A reply that failed before its first word is known by its reason.
-    rows.into_iter().rev().filter(|m| m["role"] != "system").find_map(|m| {
+fn preview_row(rows: Vec<Value>, locale: Option<crate::tui::i18n::TuiLocale>) -> Option<Value> {
+    rows.into_iter().rev().filter(|m| m["role"] != "system").find_map(|mut m| {
+        if let Some(locale) = locale {
+            crate::reasons::describe_failure(&mut m, locale);
+        } else if m["status"] == "failed" && m["role"] == "assistant"
+            && (m["content"] == m["error"] || m.str_non_empty(&["content"]).is_none())
+        {
+            // The shared directory cache has no reader locale. Preview the
+            // question when there is no answer, never a cached diagnostic.
+            return None;
+        }
         let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"]))?;
         Some(json!({"id": m["id"], "role": m["role"], "content": text.trim().chars().take(640).collect::<String>()}))
     })
@@ -682,7 +690,7 @@ fn cached_conversation_preview(store: &Store, id: &str, preloaded_stamp: Option<
 
 /// The one-line plain text every conversation list shows for its latest message.
 pub(crate) fn conversation_preview_text(store: &Store, id: &str) -> Option<String> {
-    let prev = conversation_preview(store, id);
+    let prev = conversation_preview(store, id, None);
     prev["messages"].as_array().and_then(|arr| arr.last()).and_then(|m| m.str_non_empty(&["content"]))
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty())
 }

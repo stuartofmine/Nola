@@ -286,7 +286,11 @@ impl Bundle {
                         if old["location"] == s["location"] && old["lifecycle"] == "ready" {
                             continue;
                         }
-                        source["revision"] = json!(old["revision"].as_u64().unwrap_or(1) + 1);
+                        let revision = old["revision"].as_u64().unwrap_or(1);
+                        if revision >= i64::MAX as u64 {
+                            return Err(StoreError::Conflict("revision_conflict".into()));
+                        }
+                        source["revision"] = json!(revision + 1);
                     }
                     tx.put_module_record("data_source", sid, &source)?;
                 }
@@ -447,8 +451,7 @@ fn transition(tx: &StoreTx<'_>, id: &str, enabled: bool, discard: bool) -> Resul
                     continue;
                 }
                 if discard {
-                    tx.delete_source_chunks(sid)?;
-                    tx.delete_module_record("data_source", sid)?;
+                    crate::data_sources::delete_source_record(tx, sid, &s)?;
                 } else if enabled && s["plugin_paused"] == true
                     || !enabled && s["deleted_at_ms"].is_null()
                 {

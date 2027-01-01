@@ -183,20 +183,25 @@ pub(crate) fn mutate_source(
     let expected = pick_val(&[payload, input], &["expected_revision"]).or_else(|| args.get("__envelope_expected_revision"))
         .filter(|v| !v.is_null()).map(|v| v.as_u64().ok_or(("invalid_argument", "expected_revision".into()))).transpose()?;
     let result = store.with_write_tx(|tx| {
-        let existing = tx.get_module_record::<Value>("data_source", &id)?.filter(|v| v["deleted_at_ms"].is_null());
+        let existing = tx.get_module_record::<Value>("data_source", &id)?;
+        // A paused plug-in still owns its ID. Deleted connectors have
+        // outstanding references in chats and in saved automation definitions.
+        let previous = existing.as_ref().and_then(|row| row["revision"].as_u64()).unwrap_or(0);
         let mut rec = match (create, existing) {
-            (true, Some(_)) => return Ok(Err(("conflict", format!("data source '{id}' already exists")))),
-            (false, None) => return Ok(Err(("not_found", format!("data source '{id}' not found")))),
+            (true, Some(old)) if op == "create_draft" && id.starts_with("platform:")
+                && !old["deleted_at_ms"].is_null() && old["kind"] == "platform" && record["kind"] == "platform" => json!({}),
+            (true, Some(_)) => return Ok(Err(("conflict", id.clone()))),
             (true, None) => json!({}),
-            (false, Some(row)) => canonicalize_data_source_record(row, Some(&id)),
+            (false, Some(row)) if row["deleted_at_ms"].is_null() => canonicalize_data_source_record(row, Some(&id)),
+            (false, _) => return Ok(Err(("not_found", id.clone()))),
         };
         let revision = rec["revision"].as_u64().unwrap_or(0);
         if let Some(wanted) = expected.filter(|v| *v != revision) { return Ok(Err(revision_conflict(&format!("data_source:{id}"), wanted, revision))); }
         if op == "delete" {
-            tx.delete_module_record("data_source", &id)?;
-            tx.delete_source_chunks(&id)?;
+            nola_modules::data_sources::delete_source_record(tx, &id, &rec)?;
             return Ok(Ok(json!(true)));
         }
+        let revision = revision.max(previous);
         if revision >= i64::MAX as u64 { return Ok(Err(("revision_conflict", "revision".into()))); }
         let before = (rec["kind"].clone(), rec["configuration"].clone());
         let ts = match change_source(&mut rec, op, payload, input, record) { Ok(ts) => ts, Err(e) => return Ok(Err(e)) };
@@ -214,9 +219,7 @@ pub(crate) fn mutate_source(
         Ok(Ok(rec))
     }).storage_err()??;
     if op == "delete" {
-        if let Ok(vault) = nola_store::Vault::open(crate::config::resolve_vault_path_for_store(store)) {
-            let _ = vault.delete_secret(&nola_modules::data_sources::data_source_vault_key(&id));
-        }
+        nola_modules::data_sources::forget_source_secret(store, &id).storage_err()?;
     }
     Ok(result)
 }
@@ -660,7 +663,11 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
                 nola_modules::source_access::set_conversation_override_for_model(store, conv_id, ds_id, &val, cloud)
                     .map_err(|(code, message)| {
                         let locale = crate::continuity::locale(pick_str_non_empty(&[input, payload, args], &["locale"]));
-                        (code, crate::reasons::explain(&message, locale))
+                        let detail = match code {
+                            "conversation_locked" | "handoff_expired" => locale.continuity_error((code, message)),
+                            _ => crate::reasons::explain(&message, locale),
+                        };
+                        (code, detail)
                     })?;
                 Ok(json!(true))
             }

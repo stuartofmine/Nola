@@ -150,6 +150,43 @@ const INVALID_SOURCE_SELECTION: [&str; 14] = [
 ];
 
 /// Reasons as Core writes them, with the words around one inserted name, path or number.
+const UNREADABLE_CHAT: [&str; 14] = [
+    nola_engine::loop_runner::UNREADABLE_CHAT,
+    "Nola 无法加载这段会话的上下文。请新建会话继续。",
+    "Nola 無法載入這段對話的上下文。請開啟新對話繼續。",
+    "このチャットに保存されたコンテキストを読み込めません。新しいチャットで続けてください。",
+    "저장된 대화 맥락을 불러올 수 없습니다. 새 대화에서 계속하세요.",
+    "Nola konnte den gespeicherten Kontext dieses Chats nicht laden. Starte einen neuen Chat, um fortzufahren.",
+    "Nola no pudo cargar el contexto guardado de este chat. Abre un chat nuevo para continuar.",
+    "Nola n’a pas pu charger le contexte enregistré de cette discussion. Ouvrez une nouvelle discussion pour continuer.",
+    "Не удалось загрузить сохранённый контекст чата. Чтобы продолжить, начните новый чат.",
+    "O Nola não conseguiu carregar o contexto salvo desta conversa. Inicie outra conversa para continuar.",
+    "تعذّر على Nola تحميل السياق المحفوظ لهذه المحادثة. ابدأ محادثة جديدة للمتابعة.",
+    "Nola non ha potuto caricare il contesto salvato di questa chat. Apri una nuova chat per continuare.",
+    "Nola इस चैट का सहेजा गया संदर्भ लोड नहीं कर सका। जारी रखने के लिए नई चैट शुरू करें।",
+    "Nola tidak dapat memuat konteks yang tersimpan untuk obrolan ini. Mulai obrolan baru untuk melanjutkan.",
+];
+
+// Earlier v2 failures embedded the storage diagnostic in the displayed reason.
+// Recognize only error fields. Keep the original events and partial replies intact.
+const STORED_CONTEXT_ERRORS: [&str; 14] = [
+        "The saved state of this conversation is unreadable: {}", "这个对话保存的状态无法读取：{}", "這個對話儲存的狀態無法讀取：{}", "この会話の保存状態を読み取れません：{}", "이 대화의 저장된 상태를 읽을 수 없습니다: {}",
+        "Der gespeicherte Stand dieser Unterhaltung ist nicht lesbar: {}", "No se puede leer el estado guardado de esta conversación: {}", "L’état enregistré de cette conversation est illisible : {}", "Не удалось прочитать сохранённое состояние беседы: {}", "O estado salvo desta conversa está ilegível: {}", "الحالة المحفوظة لهذه المحادثة غير قابلة للقراءة: {}", "Lo stato salvato di questa conversazione non è leggibile: {}", "इस बातचीत की सहेजी गई स्थिति पढ़ी नहीं जा सकती: {}", "Status tersimpan dari percakapan ini tidak dapat dibaca: {}",
+    ];
+
+pub(crate) fn describe_failure(row: &mut serde_json::Value, locale: TuiLocale) {
+    if row["status"] != "failed" || row["role"] != "assistant" { return; }
+    let Some(error) = row["error"].as_str().filter(|s| !s.is_empty()) else { return };
+    let message = if STORED_CONTEXT_ERRORS.iter().any(|pattern| values_in(pattern, error).is_some()) {
+        locale.pick(UNREADABLE_CHAT).to_owned()
+    } else {
+        worker_failure(error, locale)
+    };
+    if error == message { return; }
+    if row["content"] == error { row["content"] = message.clone().into(); }
+    row["error"] = message.into();
+}
+
 const REASONS: &[(&str, [&str; 14])] = &[
     ("Expected sourceId and enabled", INVALID_SOURCE_SELECTION),
     ("Invalid conversation source bindings", INVALID_SOURCE_SELECTION),
@@ -601,10 +638,7 @@ const REASONS: &[(&str, [&str; 14])] = &[
         "Nola could not read or save its data: {}", "Nola 无法读取或保存数据：{}", "Nola 無法讀取或儲存資料：{}", "Nola がデータを読み書きできませんでした：{}", "Nola가 데이터를 읽거나 저장할 수 없습니다: {}",
         "Nola konnte Daten nicht lesen oder speichern: {}", "Nola no pudo leer o guardar sus datos: {}", "Nola n’a pas pu lire ou enregistrer ses données : {}", "Nola не удалось прочитать или сохранить данные: {}", "O Nola não conseguiu ler ou salvar seus dados: {}", "تعذّر على Nola قراءة بياناته أو حفظها: {}", "Nola non è riuscito a leggere o salvare i propri dati: {}", "Nola अपना डेटा पढ़ या सहेज नहीं सका: {}", "Nola tidak dapat membaca atau menyimpan datanya: {}",
     ]),
-    ("The saved state of this conversation is unreadable: {}", [
-        "The saved state of this conversation is unreadable: {}", "这个对话保存的状态无法读取：{}", "這個對話儲存的狀態無法讀取：{}", "この会話の保存状態を読み取れません：{}", "이 대화의 저장된 상태를 읽을 수 없습니다: {}",
-        "Der gespeicherte Stand dieser Unterhaltung ist nicht lesbar: {}", "No se puede leer el estado guardado de esta conversación: {}", "L’état enregistré de cette conversation est illisible : {}", "Не удалось прочитать сохранённое состояние беседы: {}", "O estado salvo desta conversa está ilegível: {}", "الحالة المحفوظة لهذه المحادثة غير قابلة للقراءة: {}", "Lo stato salvato di questa conversazione non è leggibile: {}", "इस बातचीत की सहेजी गई स्थिति पढ़ी नहीं जा सकती: {}", "Status tersimpan dari percakapan ini tidak dapat dibaca: {}",
-    ]),
+    (nola_engine::loop_runner::UNREADABLE_CHAT, UNREADABLE_CHAT),
     ("This conversation was changed from another window at the same time. Reload it and try again.", [
         "This conversation was changed from another window at the same time. Reload it and try again.", "这个对话同时在另一个窗口中被修改，请刷新后重试。", "這個對話同時在另一個視窗中被修改，請重新整理後重試。",
         "この会話は同時に別のウィンドウで変更されました。再読み込みして再試行してください。", "이 대화가 동시에 다른 창에서 변경되었습니다. 새로 고친 후 다시 시도하세요.",

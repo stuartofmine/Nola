@@ -288,6 +288,7 @@ struct MacChatWorkspaceView: View {
     private struct HostChatsRequest: Identifiable {
         let id = UUID()
         let savedHostID: String?
+        var promotion: MacConversationContinuity.PromotedHostChat?
     }
     @State private var hostChatsRequest: HostChatsRequest?
     @State private var verifyTabSession: AppleVerifySession?
@@ -902,7 +903,11 @@ struct MacChatWorkspaceView: View {
                 model.continuity.question = nil
                 model.isTranscriptSearchVisible = false
             }
-            .sheet(item: Binding(get: { model.continuity.question }, set: { model.continuity.question = $0 })) {
+            .sheet(item: Binding(get: { model.continuity.question }, set: { model.continuity.question = $0 }), onDismiss: {
+                guard let promotion = model.continuity.promotedHostChat else { return }
+                model.continuity.promotedHostChat = nil
+                hostChatsRequest = HostChatsRequest(savedHostID: nil, promotion: promotion)
+            }) {
                 MacSideQuestionSheet(item: $0)
             }
     }
@@ -1034,7 +1039,7 @@ struct MacChatWorkspaceView: View {
                 }
             ))
         .sheet(item: $hostChatsRequest) { request in
-            MacHostChatsPanel(store: hostConfigurationStore, initialHostID: request.savedHostID) {
+            MacHostChatsPanel(store: hostConfigurationStore, initialHostID: request.savedHostID, promotion: request.promotion) {
                 openConnectionsPeerTab(section: .remoteHost)
             }
         }

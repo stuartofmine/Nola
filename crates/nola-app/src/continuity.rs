@@ -7,7 +7,8 @@ use crate::{json_args::JsonValueExt, runtime_state, tui::i18n::TuiLocale};
 use nola_store::{Store, StoreError};
 use nola_types::{now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
-use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
+pub(crate) use nola_modules::handoff::{host_scope, request_scope};
+use nola_modules::handoff::{current_claim, key, owner, validate_record};
 
 mod directory;
 pub(crate) use directory::handoff_directory;
@@ -44,64 +45,6 @@ fn session(store: &Store, id: &str) -> Result<Session, Error> {
         .ok_or_else(|| failure("conversation_not_found"))
 }
 
-// Passed separately from command arguments. Neither a prompt nor tool JSON can
-// supply this credential. The synchronous request guard restores the prior
-// context before a pooled thread can serve a different caller.
-thread_local! {
-    static CLAIM: RefCell<Option<String>> = const { RefCell::new(None) };
-    static HOST: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The host goes on with work that a device was allowed to leave to it. A
-/// device that takes the conversation over meanwhile does not stop that work.
-pub(crate) struct HostScope(PhantomData<Rc<()>>);
-
-pub(crate) fn host_scope() -> HostScope {
-    HOST.set(true);
-    HostScope(PhantomData)
-}
-
-impl Drop for HostScope {
-    fn drop(&mut self) {
-        HOST.set(false);
-    }
-}
-
-pub(crate) struct RequestScope(Option<String>, PhantomData<Rc<()>>);
-
-impl Drop for RequestScope {
-    fn drop(&mut self) {
-        CLAIM.with(|value| value.replace(self.0.take()));
-    }
-}
-
-pub(crate) fn request_scope(key: Option<&str>) -> RequestScope {
-    let claim = key.map(|raw| {
-        if (32..=96).contains(&raw.len())
-            && raw
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            sha256_hex(raw.as_bytes())
-        } else {
-            String::new()
-        }
-    });
-    RequestScope(CLAIM.with(|slot| slot.replace(claim)), PhantomData)
-}
-
-fn key(id: &str) -> String {
-    format!("{PREFIX}{id}")
-}
-
-fn owner(record: &Value) -> bool {
-    CLAIM.with(|slot| {
-        slot.borrow()
-            .as_deref()
-            .is_some_and(|v| !v.is_empty() && record["owner"].as_str() == Some(v))
-    })
-}
-
 fn view(id: &str, record: &Value, now: i64) -> Value {
     let end = deadline(record, now);
     json!({"conversation_id":id,"active":end > 0,"owned":end > 0 && owner(record),
@@ -120,22 +63,6 @@ pub(crate) fn status(store: &Store, id: &str) -> Result<Value, Error> {
     store
         .with_read_snapshot(|snapshot| status_in_snapshot(snapshot, id))
         .map_err(storage)
-}
-
-pub(crate) fn validate_record(record: Option<&Value>) -> Result<(), Error> {
-    if HOST.get() {
-        return Ok(());
-    }
-    let record = record.unwrap_or(&Value::Null);
-    if deadline(record, now_ms()) > 0 {
-        if !owner(record) {
-            return Err(failure("conversation_locked"));
-        }
-    } else if CLAIM.with(|slot| slot.borrow().is_some()) {
-        // A delayed packet must not turn back into an unleased mutation.
-        return Err(failure("handoff_expired"));
-    }
-    Ok(())
 }
 
 pub(crate) fn authorize(store: &Store, id: &str) -> Result<(), Error> {
@@ -188,9 +115,7 @@ pub(crate) fn map_storage(error: StoreError) -> Error {
 }
 
 fn transition(store: &Store, id: &str, action: &str) -> Result<Value, Error> {
-    let claim = CLAIM
-        .with(|slot| slot.borrow().clone())
-        .filter(|v| !v.is_empty())
+    let claim = current_claim()
         .ok_or_else(|| failure("invalid_handoff_key"))?;
     if !matches!(action, "acquire" | "renew" | "release") {
         return Err(failure("invalid_argument"));
@@ -202,6 +127,7 @@ fn transition(store: &Store, id: &str, action: &str) -> Result<Value, Error> {
     } else {
         None
     };
+    let mut released = None;
     let result = store
         .with_write_tx(|tx| {
             let Some(row) = runtime_state::session_in_snapshot(&tx.snapshot(), id)? else {
@@ -219,17 +145,30 @@ fn transition(store: &Store, id: &str, action: &str) -> Result<Value, Error> {
                 return Ok(Err(failure("conversation_locked")));
             }
             if action == "release" {
+                if owner(&prior) {
+                    released = Some((id.clone(), prior["generation"].as_str().unwrap_or_default().to_owned()));
+                }
                 tx.delete_kv(&k)?;
                 return Ok(Ok(view(id, &Value::Null, now)));
             }
             if action == "renew" && !active {
                 return Ok(Err(failure("handoff_expired")));
             }
-            let record = json!({"owner":claim,"expires_at_ms":now.saturating_add(LEASE_MS)});
+            // Renewals and idempotent acquires keep the current generation,
+            // including an older active lease which predates this field.
+            let mut record = json!({"owner":claim,"expires_at_ms":now.saturating_add(LEASE_MS)});
+            if !active {
+                record["generation"] = json!(nola_types::new_id());
+            } else if let Some(generation) = prior.get("generation") {
+                record["generation"] = generation.clone();
+            }
             tx.set_kv(&k, &record)?;
             Ok(Ok(view(id, &record, now)))
         })
         .map_err(storage)??;
+    if let Some((id, generation)) = released {
+        crate::shared_conversation_runtime().interactions().withdraw_device_sources(&id, &generation);
+    }
     crate::web_api::invalidate_read_caches(store.instance_id());
     Ok(result)
 }
