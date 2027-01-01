@@ -1899,7 +1899,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission mode: Workspace Auto", m, t);
+    pty.wait_for("Permission mode  Workspace Auto", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("not a Git repository", m, t);
@@ -1919,7 +1919,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission mode: Allow all", m, t);
+    pty.wait_for("Permission mode  Allow all", m, t);
 
     // 5. `/thinking high` & `/thinking none`
     let m = pty.send_command("/thinking high");
@@ -1985,7 +1985,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     let m = pty.send_raw(b"\x03");
     pty.wait_for("Ask anything…", m, t);
     let m = pty.send_command("/config");
-    pty.wait_for("Database: ", m, t);
+    pty.wait_for("Database         ", m, t);
 
     for args in [&["init", "-q"][..], &["add", "tracked.txt"]] {
         let status = Command::new("git")
@@ -2136,6 +2136,34 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
         let _ = again.send_command("/quit");
         assert!(again.wait_exit(t).0.success());
     }
+
+    // Bots stand in the same list. One answers in a chat and a folder of its own, and leaving it leads back here.
+    for (id, name, shown) in [("helper", "研究助理", true), ("hidden", "不出现的助理", false)] {
+        let bot = serde_json::from_value(json!({"id": id, "name": name, "description": "查资料", "workspace_path": "", "show_in_composer": shown})).unwrap();
+        nola_modules::bots::upsert_bot_from_snapshot(&nola_store::Store::open(&env.db_path).unwrap(), &env.home.join(".nola/bots"), bot, None).unwrap();
+    }
+    let mut bots = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
+    bots.wait_screen_contains("输入消息…", t);
+    bots.send_command("/model");
+    bots.wait_screen_contains("Bot · 新会话 · 查资料", t);
+    bots.wait_screen_missing("不出现的助理", t);
+    bots.send_raw("研究".as_bytes());
+    bots.wait_screen_contains("(1/1)", t);
+    bots.vt.assert_all_boxes_closed_and_aligned();
+    bots.send_raw(b"\r");
+    bots.wait_screen_contains("Bot · 研究助理 · 新会话", t);
+    bots.wait_screen_missing("scripts · main", t);
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "我是研究助理。".into() });
+    bots.send_command("你是谁");
+    bots.wait_screen_contains("我是研究助理。", t);
+    bots.send_command("/model");
+    bots.wait_screen_contains("● 研究助理", t);
+    bots.send_raw("不使用".as_bytes());
+    bots.wait_screen_contains("(1/1)", t);
+    bots.send_raw(b"\r");
+    bots.wait_screen_contains("scripts · main", t);
+    bots.send_command("/quit");
+    assert!(bots.wait_exit(t).0.success());
 
     // A split terminal must still accept input underneath the model picker.
     let mut split = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 32, 12);

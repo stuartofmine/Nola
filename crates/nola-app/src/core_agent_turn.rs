@@ -3,6 +3,7 @@
 
 use crate::daemon::{automation_run, live_journal::LiveJournalPublisher};
 use crate::json_args::JsonValueExt;
+use crate::reply_writer::{ReplyWriter, Written};
 use crate::turn_attachments::{parse_media_array, TurnAttachments};
 
 use std::collections::BTreeMap;
@@ -54,16 +55,6 @@ impl CoreAgentTurnPump {
         workspace_root: PathBuf,
         req_json: &Value,
     ) -> Result<Self, String> {
-        Self::start_with_mcp(store, suite, workspace_root, req_json, None)
-    }
-
-    pub(crate) fn start_with_mcp(
-        store: Store,
-        suite: Arc<ModulesSuite>,
-        workspace_root: PathBuf,
-        req_json: &Value,
-        mcp: Option<Arc<nola_mcp::McpManager>>,
-    ) -> Result<Self, String> {
         crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let parsed = parse_turn_request(&store, req_json)?;
@@ -85,7 +76,7 @@ impl CoreAgentTurnPump {
             .name(worker_name)
             .spawn(move || {
                 run_agent_turn_worker(
-                    store, suite, workspace_root, parsed, mcp, worker_cancel,
+                    store, suite, workspace_root, parsed, worker_cancel,
                     worker_pending, next_req, worker_prefix, ev_tx,
                 );
             })
@@ -498,7 +489,6 @@ fn run_agent_turn_worker(
     suite: Arc<ModulesSuite>,
     workspace_root: PathBuf,
     req: ParsedTurnRequest,
-    mcp: Option<Arc<nola_mcp::McpManager>>,
     cancel: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>>,
     next_req: Arc<AtomicU64>,
@@ -549,11 +539,10 @@ fn run_agent_turn_worker(
     // Resolve workspace-local skills and plugin servers in the same directory as the turn.
     let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
     let mut reg = suite.tool_registry();
-    let discovered_mcp_tools = if let Some(manager) = mcp.filter(|_| req.network_allowed && !crate::execution_backends::is_external_backend(req.execution_backend.as_deref())) {
+    let discovered_mcp_tools = if req.network_allowed && !crate::execution_backends::is_external_backend(req.execution_backend.as_deref()) {
         let mobile = req.mobile_safe_builtins || cfg!(any(target_os = "android", target_os = "ios"));
-        crate::tool_catalog::register_mcp(&suite, &mut reg, &manager, Some(&cancel), &req.conversation_id, mobile)
+        crate::tool_catalog::register_mcp(&suite, &mut reg, Some(&cancel), &req.conversation_id, mobile)
     } else { Vec::new() };
-    let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
     crate::register_media_generation_tools(&mut reg, Arc::new(store.clone()), None);
 
@@ -799,6 +788,7 @@ fn run_agent_turn_worker(
     let mut control_state = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     control_state.plan_mode = effective_plan_mode;
     let automation_occurrence = req.automation_lease.as_ref().and_then(|lease| lease["occurrence_id"].as_str()).map(str::to_owned);
+    let mut clicked = None;
     if req.persist_user_message {
         let created_at_ms = now_ms();
         let mut event = json!({
@@ -814,6 +804,10 @@ fn run_agent_turn_worker(
             }
             crate::daemon::host_run::record_admitted(tx, &req.conversation_id, &req.run_id,
                 &req.assistant_message_id, created_at_ms, &req.user_message_id, &req.prompt)?;
+            // A click in an interface waits as a command that has the id of its run. It leaves the queue with its message.
+            if req.user_message_id == format!("ui:{}:user", req.run_id) {
+                clicked = Some(nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{}", req.conversation_id), &req.run_id, None)?);
+            }
             originals.save(tx, &req.conversation_id)?;
             let user = crate::daemon::host_run::append_question(tx, nola_types::Session {
                 id: req.conversation_id.clone(), title: String::new(), workspace_root: workspace_root.display().to_string(),
@@ -888,104 +882,33 @@ fn run_agent_turn_worker(
     ));
 
     let input = TurnAttachments::prepare(req.media, &req.attachments, Some(&req.route), true);
-    let (effective_prompt, user_media) = input.finish(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
+    let (effective_prompt, user_media) = input.finish(clicked.as_deref().unwrap_or(&req.prompt), reg.get("read_file").map(|_| &mut ctx));
     let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
-    let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
-        authority_id: ui_authority_id, conversation_id: req.conversation_id.clone(),
-        participant_id: "assistant".into(), context_id: "conversation".into(),
-        originating_run_id: req.run_id.clone(), message_id: req.assistant_message_id.clone(), part_id: String::new(),
-    };
-    let ui_surface_prefix = format!(
-        "ui_{}",
-        req.run_id.trim_start_matches("run-").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()
-    );
-    let mut ui_compiler = req.supports_a2ui.then(|| {
-        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone())
-    });
-    let mut visible_text_acc = String::new();
-    let mut committed_visible_text_len: usize = 0;
-
-    let emit_streaming_ui_output = |out: nola_modules::intelligent_ui::StreamingUiOutput,
-                                    visible_text_acc: &mut String,
-                                    journal: &mut Option<LiveJournalPublisher>| {
-        if !out.visible_text_delta.is_empty() {
-            visible_text_acc.push_str(&out.visible_text_delta);
-            let filtered = AgentEvent::TextDelta { delta: out.visible_text_delta };
-            runtime.apply_event(&req.conversation_id, &filtered);
-            if let Some(j) = journal.as_mut() {
-                for frame in j.on_agent_event(&store, &filtered) {
-                    let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
-                }
-            }
-            let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref, req.locale.code()));
-        }
-        for update in out.updates {
-            let result = if update.is_delete {
-                nola_modules::a2ui::delete_ui_surface(&store, &req.conversation_id, &update.surface_id)
-            } else {
-                nola_modules::a2ui::render_ui_surface_for_owner(&store, ui_owner.clone(), &update.spec)
-            };
-            if let Ok(Some(snapshot)) = result {
-                if let Ok(val) = serde_json::to_value(&snapshot) {
-                    runtime.record_ui_surface(&req.conversation_id, val.clone());
-                    if let Some(j) = journal.as_mut() {
-                        for frame in j.publish_ui_surface(&store, &snapshot) {
-                            let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
-                        }
-                    }
-                    let _ = ev_tx.send(json!({"kind": "ui_surface", "snapshot": val}));
-                }
-            }
-        }
+    let mut writer = ReplyWriter::new(&store, &runtime, &req.conversation_id, &run_id_ref, &req.assistant_message_id, req.supports_a2ui);
+    let show = |written: Written, journal: &mut Option<LiveJournalPublisher>| {
+        let (frames, event) = match written {
+            Written::Words(words) => (
+                journal.as_mut().map(|j| j.on_agent_event(&store, words)), normalize_agent_event(words, &run_id_ref, req.locale.code()),
+            ),
+            Written::Interface(snapshot, saved) => (
+                journal.as_mut().map(|j| j.publish_ui_surface(&store, snapshot)), json!({"kind": "ui_surface", "snapshot": saved}),
+            ),
+        };
+        for frame in frames.into_iter().flatten() { let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame})); }
+        let _ = ev_tx.send(event);
     };
 
     let result = engine.run_identified(
         &ctx, &effective_prompt, user_media, run_cfg, Some(&run_id_ref),
-        |mut agent_ev| {
+        |agent_ev| {
             if let Some(lease) = &execution { lease.observe(&agent_ev); }
             if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {
                 cancel.store(true, Ordering::Release);
                 return;
             }
-            if let Some(compiler) = ui_compiler.as_mut() {
-                match &agent_ev {
-                    AgentEvent::StreamReset => {
-                        *compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-                        visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
-                    }
-                    AgentEvent::TextDelta { delta } => {
-                        emit_streaming_ui_output(compiler.push_delta(delta), &mut visible_text_acc, &mut journal);
-                        return;
-                    }
-                    AgentEvent::ToolStarted { .. } => {
-                        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
-                        committed_visible_text_len = visible_text_acc.len();
-                    }
-                    AgentEvent::TurnCompleted { final_text, .. } => {
-                        if visible_text_acc.is_empty() && compiler.surface_count() == 0
-                            && compiler.active_surface_id().is_none() && !final_text.is_empty()
-                        {
-                            emit_streaming_ui_output(compiler.push_delta(final_text), &mut visible_text_acc, &mut journal);
-                        }
-                        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
-                    }
-                    _ => {}
-                }
-                if let AgentEvent::TurnCompleted { final_text, .. } = &mut agent_ev {
-                    if compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
-                        final_text.clone_from(&visible_text_acc);
-                    }
-                }
-            } else {
-                match &agent_ev {
-                    AgentEvent::TextDelta { delta } => visible_text_acc.push_str(delta),
-                    AgentEvent::StreamReset => visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len())),
-                    AgentEvent::ToolStarted { .. } => committed_visible_text_len = visible_text_acc.len(),
-                    _ => {}
-                }
-            }
+            let Some(agent_ev) = writer.take(agent_ev, &mut |written| show(written, &mut journal)) else { return };
             runtime.apply_event(&req.conversation_id, &agent_ev);
             if let Some(j) = journal.as_mut() {
                 for frame in j.on_agent_event(&store, &agent_ev) {
@@ -1001,9 +924,7 @@ fn run_agent_turn_worker(
             Err(nola_engine::AgentError::Store(nola_store::StoreError::Other(error))),
         _ => result,
     };
-    if let Some(compiler) = ui_compiler.as_mut() {
-        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
-    }
+    writer.finish(&mut |written| show(written, &mut journal));
     planning_state.clear_session(&req.conversation_id);
 
     let _commit = crate::runtime_state::conversation_commit_guard();
@@ -1017,16 +938,8 @@ fn run_agent_turn_worker(
         emit_cancelled();
         return;
     }
-    let compiled_inline_ui = ui_compiler.as_ref().is_some_and(|c| c.surface_count() > 0);
     let artifact = match &result {
-        Ok(res) => {
-            let clean = if req.supports_a2ui && (compiled_inline_ui || !visible_text_acc.is_empty()) {
-                visible_text_acc.as_str()
-            } else {
-                res.final_text.as_str()
-            };
-            runtime.finish_turn_ok(&req.conversation_id, clean, res.usage.clone(), res.cancelled)
-        }
+        Ok(res) => runtime.finish_turn_ok(&req.conversation_id, writer.text(&res.final_text), res.usage.clone(), res.cancelled),
         Err(err) => runtime.finish_turn_error_canonical(&req.conversation_id, crate::reasons::told(err, req.locale)),
     };
     let Some(artifact) = artifact else { emit_cancelled(); return };

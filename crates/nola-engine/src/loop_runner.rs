@@ -113,6 +113,8 @@ pub trait ModelCaller: Send + Sync {
         Ok(route)
     }
     fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { true }
+    /// Runs before every request. A task can take longer than a sign-in token is valid.
+    fn renew_credentials(&self, _store: &Store, _route: &mut ModelRouteConfig) {}
     fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError>;
     fn call_cancellable(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, call_params: &CallParams, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
         if call_params.cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) { return Err(LlmError::Cancelled); }
@@ -128,6 +130,7 @@ pub struct HttpModelCaller {
     client: LlmClient,
     verified_local: Option<fn(&ModelRouteConfig) -> bool>,
     fallbacks: Option<FallbackResolver>,
+    renew: Option<fn(&Store, &mut ModelRouteConfig)>,
     generation: GenerationParams,
     on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
 }
@@ -135,10 +138,11 @@ pub struct HttpModelCaller {
 impl HttpModelCaller {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> { Ok(Self::from_client(LlmClient::new(timeout_secs)?)) }
     pub fn from_client(client: LlmClient) -> Self {
-        Self { client, verified_local: None, expert_resolver: None, fallbacks: None, generation: GenerationParams::default(), on_retry: None }
+        Self { client, verified_local: None, expert_resolver: None, fallbacks: None, renew: None, generation: GenerationParams::default(), on_retry: None }
     }
     pub fn with_expert_route_resolver(mut self, resolver: ExpertRouteResolver) -> Self { self.expert_resolver = Some(resolver); self }
     pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self { self.verified_local = Some(verify); self }
+    pub fn with_credentials(mut self, renew: fn(&Store, &mut ModelRouteConfig)) -> Self { self.renew = Some(renew); self }
     pub fn with_fallbacks(mut self, fallbacks: Option<FallbackResolver>) -> Self { self.fallbacks = fallbacks; self }
     fn fallback_routes(&self, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> { self.fallbacks.as_ref().map(|r| r(route)).unwrap_or_default() }
     pub fn with_generation(mut self, generation: GenerationParams) -> Self { self.generation = generation; self }
@@ -157,6 +161,9 @@ impl ModelCaller for HttpModelCaller {
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         let Some(local) = self.verified_local else { return true };
         !(local(route) && self.fallback_routes(route).iter().all(local))
+    }
+    fn renew_credentials(&self, store: &Store, route: &mut ModelRouteConfig) {
+        if let Some(renew) = self.renew { renew(store, route); }
     }
     fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
         let params = CallParams { generation: self.generation.clone(), fallbacks: self.fallback_routes(route), on_retry: self.on_retry.clone(), ..Default::default() };
@@ -1403,8 +1410,12 @@ impl AgentEngine {
                 let (mut last_checkpoint, mut last_checkpoint_bytes, mut checkpoint_error) = (None::<std::time::Instant>, 0usize, None);
                 let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
                 let (sr_cb, phys) = (Arc::clone(&stream_reset_flag), Arc::clone(&restrict));
+                let (caller, credentials) = (Arc::clone(&self.caller), self.store.clone());
                 let call_params = CallParams {
-                    before_send: Some(Arc::new(move |route, r| phys(route, r).map_err(|e| LlmError::Wire(e.to_string())))),
+                    before_send: Some(Arc::new(move |route, r| {
+                        caller.renew_credentials(&credentials, route);
+                        phys(route, r).map_err(|e| LlmError::Wire(e.to_string()))
+                    })),
                     generation: GenerationParams::default(), fallbacks: Vec::new(),
                     cancel: Some(Arc::clone(&attempt_cancel)),
                     on_stream_reset: Some(Arc::new(move || sr_cb.store(true, Ordering::SeqCst))),
@@ -1637,7 +1648,8 @@ impl AgentEngine {
                     });
                 }
                 save_state!();
-                if reached_limit { break; }
+                // What is there is kept, but nobody may take it for the whole answer.
+                if reached_limit { stop_reason = Some("output_limit".into()); break; }
                 continue;
             }
             consecutive_output_limits = 0;

@@ -23,6 +23,13 @@ use crate::oauth::McpOAuthManager;
 use crate::McpError;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// A tool may search, build or browse for minutes. The person can stop it at any time.
+const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// The newest version whose messages this client understands. A server answers with the one it will use.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+/// A server behind plain HTTP cannot announce new tools between requests, so its list is read again after this time.
+const HTTP_LIST_AGE: Duration = Duration::from_secs(60);
+const STDERR_TAIL_BYTES: usize = 2048;
 const SSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SSE_READ_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_MCP_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -198,21 +205,32 @@ enum TransportBackend {
     ServerSentEvents(SseState),
 }
 
-struct StdioState {
-    child: Arc<Mutex<(Child, bool)>>,
-    stdin: Mutex<Option<ChildStdin>>,
-    pending: PendingMap,
-    closed: Arc<AtomicBool>,
+type SharedStdin = Arc<Mutex<Option<ChildStdin>>>;
+
+fn write_line(stdin: &SharedStdin, payload: &Value) -> Result<(), McpError> {
+    let mut g = stdin.lock().unwrap();
+    let stdin = g.as_mut().ok_or_else(|| McpError::Transport("mcp stdio closed".into()))?;
+    writeln!(stdin, "{}", serde_json::to_string(payload)?)?;
+    stdin.flush()?;
+    Ok(())
 }
 
-impl StdioState {
-    fn write_payload(&self, payload: &Value) -> Result<(), McpError> {
-        let mut g = self.stdin.lock().unwrap();
-        let stdin = g.as_mut().ok_or_else(|| McpError::Transport("mcp stdio closed".into()))?;
-        writeln!(stdin, "{}", serde_json::to_string(payload)?)?;
-        stdin.flush()?;
-        Ok(())
+/// Reads to the end, so that a server which logs a lot never blocks, and keeps the last part.
+fn keep_tail(mut from: impl Read, tail: &Mutex<Vec<u8>>) {
+    let mut chunk = [0u8; 1024];
+    while let Ok(n @ 1..) = from.read(&mut chunk) {
+        let mut tail = tail.lock().unwrap();
+        tail.extend_from_slice(&chunk[..n]);
+        let extra = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        tail.drain(..extra);
     }
+}
+
+struct StdioState {
+    child: Arc<Mutex<(Child, bool)>>,
+    stdin: SharedStdin,
+    pending: PendingMap,
+    closed: Arc<AtomicBool>,
 }
 
 impl Drop for StdioState {
@@ -322,16 +340,18 @@ struct HttpState {
     headers: BTreeMap<String, String>,
     oauth: Option<Arc<McpOAuthManager>>,
     session_id: Arc<Mutex<Option<String>>>,
+    /// The version that the server chose. It belongs on every request after the first one.
+    version: Mutex<Option<String>>,
 }
 
 impl HttpState {
     fn request_headers(&self) -> Result<HeaderMap, McpError> {
         let bearer = resolve_bearer(&self.oauth, &self.server_id, &self.url)?;
         let sid = self.session_id.lock().unwrap().clone();
-        Ok(build_headers(
-            &[("content-type", "application/json"), ("accept", "application/json, text/event-stream")],
-            &self.headers, bearer.as_deref(), sid.as_deref(),
-        ))
+        let version = self.version.lock().unwrap().clone();
+        let mut fixed = vec![("content-type", "application/json"), ("accept", "application/json, text/event-stream")];
+        if let Some(version) = version.as_deref() { fixed.push(("mcp-protocol-version", version)); }
+        Ok(build_headers(&fixed, &self.headers, bearer.as_deref(), sid.as_deref()))
     }
 }
 
@@ -354,6 +374,66 @@ struct SseState {
     pending: PendingMap,
     closed: Arc<AtomicBool>,
     shutdown_handle: Option<Arc<SseShutdownHandle>>,
+}
+
+/// The reading side of the older transport: one long GET, answers as events.
+struct SseEvents {
+    pending: PendingMap,
+    post_url: Arc<Mutex<String>>,
+    closed: Arc<AtomicBool>,
+    flags: Arc<ListChangedFlags>,
+    progress: ProgressMap,
+    base_url: String,
+    client: Client,
+    headers: HeaderMap,
+    /// Told once: where to post, or why there is no connection.
+    ready: Option<mpsc::Sender<Result<(), McpError>>>,
+}
+
+impl SseEvents {
+    fn read(&mut self, reader: &mut impl BufRead) {
+        let closed = Arc::clone(&self.closed);
+        let mut refused = None;
+        let end = consume_sse_stream(reader, Some(&closed), false, |event, data| {
+            if closed.load(Ordering::SeqCst) { return ControlFlow::Break(()); }
+            if event == "endpoint" && !data.is_empty() {
+                match resolve_same_origin_sse_endpoint(&self.base_url, data) {
+                    Ok(resolved) => {
+                        *self.post_url.lock().unwrap() = resolved;
+                        if let Some(tx) = self.ready.take() { let _ = tx.send(Ok(())); }
+                    }
+                    Err(message) => { refused = Some(message); return ControlFlow::Break(()); }
+                }
+            } else if let Ok(val) = serde_json::from_str::<Value>(data) {
+                dispatch_rpc_frame(&self.pending, &self.flags, &self.progress, val, &|reply| {
+                    let target = self.post_url.lock().unwrap().clone();
+                    let _ = self.client.post(&target).headers(self.headers.clone()).timeout(SSE_HANDSHAKE_TIMEOUT).json(&reply).send();
+                });
+            }
+            ControlFlow::Continue(())
+        });
+        let reason = refused.or_else(|| end.err().map(|limit| format!("mcp sse {limit}"))).unwrap_or_else(|| "mcp sse stream closed".into());
+        self.end(McpError::Transport(reason));
+    }
+
+    fn end(&mut self, error: McpError) {
+        self.closed.store(true, Ordering::SeqCst);
+        fail_all_pending(&self.pending, &error.to_string());
+        if let Some(tx) = self.ready.take() { let _ = tx.send(Err(error)); }
+    }
+}
+
+/// The innermost cause says it in one sentence; the layers above only repeat the address.
+fn unreachable_server(error: &reqwest::Error) -> McpError {
+    if error.is_timeout() { return McpError::Transport("the server did not answer in time".into()); }
+    let mut cause: &dyn std::error::Error = error;
+    while let Some(next) = cause.source() { cause = next; }
+    McpError::Transport(cause.to_string())
+}
+
+fn sse_open_error(status: u16, own_headers: &BTreeMap<String, String>) -> McpError {
+    let message = format!("mcp sse GET returned HTTP {status}");
+    if status == 401 { sign_in_error(own_headers, message) } else { McpError::Transport(message) }
 }
 
 impl SseState {
@@ -379,7 +459,10 @@ pub struct McpConnection {
     backend: TransportBackend,
     flags: Arc<ListChangedFlags>,
     progress_handlers: ProgressMap,
-    server_capabilities: Mutex<Value>,
+    call_timeout: Duration,
+    /// What the server said about itself when the connection opened.
+    server: Mutex<Value>,
+    tools_read: Mutex<Instant>,
     tools_cache: Mutex<Option<Vec<Value>>>,
     resources_cache: Mutex<Option<Vec<McpResource>>>,
     resource_templates_cache: Mutex<Option<Vec<McpResourceTemplate>>>,
@@ -388,6 +471,16 @@ pub struct McpConnection {
 
 impl McpConnection {
     pub fn open(cfg: &McpServerConfig, oauth: Option<Arc<McpOAuthManager>>) -> Result<Self, McpError> {
+        let used = (cfg.transport == McpTransport::ServerSentEvents)
+            .then(|| resolve_bearer(&oauth, &cfg.id, cfg.url.as_deref().unwrap_or_default())).transpose()?.flatten()
+            .and_then(|token| HeaderValue::from_str(&format!("Bearer {token}")).ok());
+        match Self::open_once(cfg, oauth.clone()) {
+            Err(McpError::SignInNeeded(_)) if renew_bearer(&oauth, &cfg.id, cfg.url.as_deref().unwrap_or_default(), used.as_ref())? => Self::open_once(cfg, oauth),
+            opened => opened,
+        }
+    }
+
+    fn open_once(cfg: &McpServerConfig, oauth: Option<Arc<McpOAuthManager>>) -> Result<Self, McpError> {
         let flags = Arc::new(ListChangedFlags::new_dirty());
         let progress_handlers: ProgressMap = Arc::new(Mutex::new(BTreeMap::new()));
 
@@ -401,20 +494,25 @@ impl McpConnection {
                 for key in SAFE_STDIO_ENV_ALLOWLIST {
                     if let Some(val) = std::env::var_os(key) { cmd.env(key, val); }
                 }
-                cmd.args(&cfg.args).envs(&cfg.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+                cmd.args(&cfg.args).envs(&cfg.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 // Apply augmented PATH after cfg.env so a user-supplied PATH entry does not clobber resolved tool paths.
                 if let Some(path_val) = augmented_path { cmd.env("PATH", path_val); }
                 nola_tools::process_util::configure_process_group(&mut cmd);
                 let mut child = cmd.spawn()?;
                 let stdin = child.stdin.take().ok_or_else(|| McpError::Transport("failed to open child stdin".into()))?;
                 let stdout = child.stdout.take().ok_or_else(|| McpError::Transport("failed to open child stdout".into()))?;
+                let (stdin, said) = (Arc::new(Mutex::new(Some(stdin))), Arc::new(Mutex::new(Vec::new())));
+                let log = child.stderr.take().map(|stderr| {
+                    let said = Arc::clone(&said);
+                    thread::spawn(move || keep_tail(stderr, &said))
+                });
 
                 let pending: PendingMap = Arc::new(Mutex::new(BTreeMap::new()));
                 let closed = Arc::new(AtomicBool::new(false));
                 let child_shared = Arc::new(Mutex::new((child, false)));
-                let (p_bg, c_bg, f_bg, pr_bg, ch_bg) = (
+                let (p_bg, c_bg, f_bg, pr_bg, ch_bg, in_bg) = (
                     Arc::clone(&pending), Arc::clone(&closed), Arc::clone(&flags),
-                    Arc::clone(&progress_handlers), Arc::clone(&child_shared),
+                    Arc::clone(&progress_handlers), Arc::clone(&child_shared), Arc::clone(&stdin),
                 );
                 thread::spawn(move || {
                     let (mut reader, mut raw_line, mut reason) = (BufReader::new(stdout), Vec::new(), "mcp stdio closed");
@@ -426,7 +524,7 @@ impl McpConnection {
                             BoundedLine::Line => {
                                 let line = String::from_utf8_lossy(&raw_line);
                                 if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                                    dispatch_rpc_frame(&p_bg, &f_bg, &pr_bg, val);
+                                    dispatch_rpc_frame(&p_bg, &f_bg, &pr_bg, val, &|reply| { let _ = write_line(&in_bg, &reply); });
                                 }
                                 raw_line.clear();
                             }
@@ -440,11 +538,15 @@ impl McpConnection {
                             *reaped = true;
                         }
                     }
-                    fail_all_pending(&p_bg, reason);
+                    // What the program said last is the only hint why it ended: a missing key, an unknown package.
+                    let waited = Instant::now();
+                    while log.as_ref().is_some_and(|log| !log.is_finished()) && waited.elapsed() < Duration::from_millis(300) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    let said = String::from_utf8_lossy(&said.lock().unwrap()).trim().to_owned();
+                    fail_all_pending(&p_bg, &if said.is_empty() { reason.to_owned() } else { format!("{reason}: {said}") });
                 });
-                TransportBackend::Stdio(StdioState {
-                    child: child_shared, stdin: Mutex::new(Some(stdin)), pending, closed,
-                })
+                TransportBackend::Stdio(StdioState { child: child_shared, stdin, pending, closed })
             }
             McpTransport::StreamableHttp => {
                 let url = trim_non_empty(cfg.url.as_deref())
@@ -453,7 +555,7 @@ impl McpConnection {
                 let client = build_mcp_http_client(&url, Some(RPC_TIMEOUT), None)?;
                 TransportBackend::StreamableHttp(HttpState {
                     client, server_id: cfg.id.clone(), url, headers: cfg.headers.clone(),
-                    oauth, session_id: Arc::new(Mutex::new(None)),
+                    oauth, session_id: Arc::new(Mutex::new(None)), version: Mutex::new(None),
                 })
             }
             McpTransport::ServerSentEvents => {
@@ -465,111 +567,38 @@ impl McpConnection {
                     Arc::new(Mutex::new(BTreeMap::new())), Arc::new(Mutex::new(url.clone())), Arc::new(AtomicBool::new(false)),
                 );
                 let bearer = resolve_bearer(&oauth, &cfg.id, &url)?;
-                let hmap = build_headers(&[("accept", "text/event-stream")], &cfg.headers, bearer.as_deref(), None);
-                let (ep_tx, ep_rx) = mpsc::channel::<Result<String, String>>();
-                let (p_bg, post_bg, c_bg, f_bg, pr_bg, base_url) = (
-                    Arc::clone(&pending), Arc::clone(&post_url), Arc::clone(&closed),
-                    Arc::clone(&flags), Arc::clone(&progress_handlers), url.clone(),
-                );
-                let shutdown_handle: Option<Arc<SseShutdownHandle>> =
-                    if parsed_url.scheme().eq_ignore_ascii_case("http") {
-                        let (mut sse_reader, handle) = open_plain_http_sse(&url, &hmap)?;
-                        thread::spawn(move || {
-                            let mut ep_tx = Some(ep_tx);
-                            let mut close_reason = String::from("mcp sse stream closed");
-                            if let Err(limit_msg) = consume_sse_stream(&mut sse_reader, Some(&c_bg), false, |ev, d| {
-                                if c_bg.load(Ordering::SeqCst) { return ControlFlow::Break(()); }
-                                if ev == "endpoint" && !d.is_empty() {
-                                    match resolve_same_origin_sse_endpoint(&base_url, d) {
-                                        Ok(resolved) => {
-                                            *post_bg.lock().unwrap() = resolved.clone();
-                                            if let Some(tx) = ep_tx.take() { let _ = tx.send(Ok(resolved)); }
-                                        }
-                                        Err(err_msg) => {
-                                            if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(err_msg)); }
-                                            return ControlFlow::Break(());
-                                        }
-                                    }
-                                } else if let Ok(val) = serde_json::from_str::<Value>(d) {
-                                    dispatch_rpc_frame(&p_bg, &f_bg, &pr_bg, val);
-                                }
-                                ControlFlow::Continue(())
-                            }) {
-                                close_reason = format!("mcp sse {limit_msg}");
-                                if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(close_reason.clone())); }
-                            }
-                            drop(sse_reader);
-                            if let Some(tx) = ep_tx.take() { let _ = tx.send(Err("sse stream closed before endpoint event".into())); }
-                            c_bg.store(true, Ordering::SeqCst);
-                            fail_all_pending(&p_bg, &close_reason);
-                        });
-                        Some(handle)
-                    } else {
-                        // Run the HTTPS SSE GET + header wait inside the background thread so
-                        // `ep_rx.recv_timeout(SSE_HANDSHAKE_TIMEOUT)` strictly bounds stalled TLS/header handshakes.
-                        let mut sse_builder = Client::builder()
-                            .redirect(reqwest::redirect::Policy::none())
-                            .connect_timeout(Duration::from_secs(10))
-                            .tcp_keepalive(Some(Duration::from_secs(15)));
-                        if crate::common::is_loopback_url(&url) {
-                            sse_builder = sse_builder.no_proxy();
-                        }
-                        let sse_client = sse_builder.build().map_err(|e| McpError::Transport(e.to_string()))?;
-                        let url_bg = url.clone();
-                        thread::spawn(move || {
-                            let mut ep_tx = Some(ep_tx);
-                            let mut close_reason = String::from("mcp sse stream closed");
-                            match sse_client.get(&url_bg).headers(hmap).send() {
-                                Ok(resp) if !resp.status().is_success() => {
-                                    close_reason = format!("mcp sse GET returned HTTP {}", resp.status());
-                                    if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(close_reason.clone())); }
-                                }
-                                Err(e) => {
-                                    close_reason = e.to_string();
-                                    if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(close_reason.clone())); }
-                                }
-                                Ok(resp) => {
-                                    let mut sse_reader = BufReader::new(resp);
-                                    if let Err(limit_msg) = consume_sse_stream(&mut sse_reader, Some(&c_bg), false, |ev, d| {
-                                        if c_bg.load(Ordering::SeqCst) { return ControlFlow::Break(()); }
-                                        if ev == "endpoint" && !d.is_empty() {
-                                            match resolve_same_origin_sse_endpoint(&base_url, d) {
-                                                Ok(resolved) => {
-                                                    *post_bg.lock().unwrap() = resolved.clone();
-                                                    if let Some(tx) = ep_tx.take() { let _ = tx.send(Ok(resolved)); }
-                                                }
-                                                Err(err_msg) => {
-                                                    if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(err_msg)); }
-                                                    return ControlFlow::Break(());
-                                                }
-                                            }
-                                        } else if let Ok(val) = serde_json::from_str::<Value>(d) {
-                                            dispatch_rpc_frame(&p_bg, &f_bg, &pr_bg, val);
-                                        }
-                                        ControlFlow::Continue(())
-                                    }) {
-                                        close_reason = format!("mcp sse {limit_msg}");
-                                        if let Some(tx) = ep_tx.take() { let _ = tx.send(Err(close_reason.clone())); }
-                                    }
-                                }
-                            }
-                            if let Some(tx) = ep_tx.take() { let _ = tx.send(Err("sse stream closed before endpoint event".into())); }
-                            c_bg.store(true, Ordering::SeqCst);
-                            fail_all_pending(&p_bg, &close_reason);
-                        });
-                        None
-                    };
-
-                let handshake_err = match ep_rx.recv_timeout(SSE_HANDSHAKE_TIMEOUT) {
-                    Ok(Ok(_)) => None,
-                    Ok(Err(e)) => Some(e),
-                    Err(_) => Some("timed out waiting for MCP SSE endpoint event".into()),
+                let accept = build_headers(&[("accept", "text/event-stream")], &cfg.headers, bearer.as_deref(), None);
+                let (ready, opened) = mpsc::channel();
+                let mut events = SseEvents {
+                    pending: Arc::clone(&pending), post_url: Arc::clone(&post_url), closed: Arc::clone(&closed),
+                    flags: Arc::clone(&flags), progress: Arc::clone(&progress_handlers), base_url: url.clone(), client: client.clone(),
+                    headers: build_headers(&[("content-type", "application/json")], &cfg.headers, bearer.as_deref(), None), ready: Some(ready),
                 };
-                if let Some(err_msg) = handshake_err {
+                let shutdown_handle = if parsed_url.scheme().eq_ignore_ascii_case("http") {
+                    let (mut reader, handle) = open_plain_http_sse(&url, &accept, &cfg.headers)?;
+                    thread::spawn(move || events.read(&mut reader));
+                    Some(handle)
+                } else {
+                    // The GET and the wait for its headers run in the thread, so that
+                    // `SSE_HANDSHAKE_TIMEOUT` also bounds a TLS handshake that hangs.
+                    let mut stream = Client::builder().redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(10)).tcp_keepalive(Some(Duration::from_secs(15)));
+                    if is_loopback_url(&url) { stream = stream.no_proxy(); }
+                    let stream = stream.build().map_err(|e| McpError::Transport(e.to_string()))?;
+                    let (address, own_headers) = (url.clone(), cfg.headers.clone());
+                    thread::spawn(move || match stream.get(&address).headers(accept).send() {
+                        Ok(resp) if resp.status().is_success() => events.read(&mut BufReader::new(resp)),
+                        Ok(resp) => events.end(sse_open_error(resp.status().as_u16(), &own_headers)),
+                        Err(e) => events.end(unreachable_server(&e)),
+                    });
+                    None
+                };
+                let handshake = opened.recv_timeout(SSE_HANDSHAKE_TIMEOUT)
+                    .unwrap_or_else(|_| Err(McpError::Transport("timed out waiting for MCP SSE endpoint event".into())));
+                if let Err(err) = handshake {
                     closed.store(true, Ordering::SeqCst);
                     if let Some(h) = &shutdown_handle { h.shutdown(); }
-                    fail_all_pending(&pending, &err_msg);
-                    return Err(McpError::Transport(err_msg));
+                    return Err(err);
                 }
                 TransportBackend::ServerSentEvents(SseState {
                     client, server_id: cfg.id.clone(), server_url: url, post_url,
@@ -580,7 +609,8 @@ impl McpConnection {
 
         Ok(Self {
             next_id: AtomicU64::new(1), backend, flags, progress_handlers,
-            server_capabilities: Mutex::new(Value::Null),
+            call_timeout: cfg.timeout_ms.filter(|ms| *ms > 0).map_or(CALL_TIMEOUT, Duration::from_millis),
+            server: Mutex::new(Value::Null), tools_read: Mutex::new(Instant::now()),
             tools_cache: Mutex::new(None), resources_cache: Mutex::new(None),
             resource_templates_cache: Mutex::new(None), prompts_cache: Mutex::new(None),
         })
@@ -595,8 +625,10 @@ impl McpConnection {
     }
 
     fn supports_capability(&self, key: &str) -> bool {
-        self.server_capabilities.lock().unwrap().get(key).is_some_and(|v| !v.is_null())
+        self.server.lock().unwrap()["capabilities"].get(key).is_some_and(|v| !v.is_null())
     }
+
+    pub fn protocol_version(&self) -> Option<String> { non_empty_str(&self.server.lock().unwrap(), "protocolVersion") }
 
     pub fn supports_resources(&self) -> bool { self.supports_capability("resources") }
     pub fn supports_prompts(&self) -> bool { self.supports_capability("prompts") }
@@ -605,10 +637,13 @@ impl McpConnection {
 
     fn initialize_inner(&self, allow_404_retry: bool) -> Result<Value, McpError> {
         let res = self.request_inner("initialize", json!({
-            "protocolVersion": "2024-11-05", "capabilities": {},
+            "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": {"name": "nola-v2", "version": env!("CARGO_PKG_VERSION")}
         }), allow_404_retry, None, None)?;
-        if let Some(caps) = res.get("capabilities") { *self.server_capabilities.lock().unwrap() = caps.clone(); }
+        if let TransportBackend::StreamableHttp(http) = &self.backend {
+            *http.version.lock().unwrap() = non_empty_str(&res, "protocolVersion");
+        }
+        *self.server.lock().unwrap() = res.clone();
         let _ = self.notify("notifications/initialized", json!({}));
         Ok(res)
     }
@@ -650,7 +685,13 @@ impl McpConnection {
     }
 
     pub fn list_tools(&self) -> Result<Vec<Value>, McpError> {
-        self.cached_list(&self.flags.tools_dirty, &self.tools_cache, "tools/list", "tools", false, Some)
+        let aged = matches!(self.backend, TransportBackend::StreamableHttp(_)) && !self.flags.tools_dirty.load(Ordering::SeqCst)
+            && self.tools_read.lock().unwrap().elapsed() >= HTTP_LIST_AGE;
+        if aged { self.flags.tools_dirty.store(true, Ordering::SeqCst); }
+        let fresh = !self.flags.tools_dirty.load(Ordering::SeqCst);
+        let list = self.cached_list(&self.flags.tools_dirty, &self.tools_cache, "tools/list", "tools", false, Some);
+        if !fresh && list.is_ok() { *self.tools_read.lock().unwrap() = Instant::now(); }
+        list
     }
 
     pub fn list_resources(&self) -> Result<Vec<McpResource>, McpError> {
@@ -693,7 +734,7 @@ impl McpConnection {
     pub fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
         let payload = json!({"jsonrpc": "2.0", "method": method, "params": params});
         match &self.backend {
-            TransportBackend::Stdio(s) => s.write_payload(&payload),
+            TransportBackend::Stdio(s) => write_line(&s.stdin, &payload),
             TransportBackend::StreamableHttp(http) => {
                 let _ = http.client.post(&http.url).headers(http.request_headers()?).json(&payload).send();
                 Ok(())
@@ -724,12 +765,9 @@ impl McpConnection {
         };
         match &self.backend {
             TransportBackend::Stdio(s) => {
-                if let Ok(mut guard) = s.stdin.try_lock() {
-                    if let (Some(stdin), Ok(line)) = (guard.as_mut(), serde_json::to_string(&payload)) {
-                        let _ = writeln!(stdin, "{line}");
-                        let _ = stdin.flush();
-                    }
-                }
+                // Another writer may hold a full pipe. A cancellation never waits for it.
+                let free = s.stdin.try_lock().is_ok();
+                if free { let _ = write_line(&s.stdin, &payload); }
             }
             TransportBackend::StreamableHttp(http) => {
                 spawn_post(http.client.clone(), http.request_headers().ok().map(|h| (http.url.clone(), h)), payload);
@@ -747,6 +785,7 @@ impl McpConnection {
         if cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
             return Err(McpError::Cancelled("mcp request cancelled before send".into()));
         }
+        let limit = if method == "tools/call" { self.call_timeout } else { RPC_TIMEOUT };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let _progress_guard = on_progress.as_ref().map(|cb| {
             let token = format!("nola-progress-{id}");
@@ -766,8 +805,8 @@ impl McpConnection {
                     }
                     pending.insert(id, tx);
                 }
-                if let Err(e) = s.write_payload(&payload) { s.pending.lock().unwrap().remove(&id); return Err(e); }
-                self.wait_for_pending_reply(&s.pending, id, rx, cancel.as_deref(), "stdio")
+                if let Err(e) = write_line(&s.stdin, &payload) { s.pending.lock().unwrap().remove(&id); return Err(e); }
+                self.wait_for_pending_reply(&s.pending, id, rx, cancel.as_deref(), "stdio", limit)
             }
             TransportBackend::StreamableHttp(http) => {
                 let hmap = http.request_headers()?;
@@ -775,11 +814,12 @@ impl McpConnection {
                     http.client.clone(), http.url.clone(), Arc::clone(&http.session_id),
                     Arc::clone(&self.flags), Arc::clone(&self.progress_handlers),
                 );
-                let execute_http = move || send_streamable_http_request(&client, &url, hmap, &payload, id, &sid, &flags, &prog);
+                let used = hmap.get("authorization").cloned();
+                let execute_http = move || send_streamable_http_request(&client, &url, hmap, &payload, id, limit, &sid, &flags, &prog);
                 let outcome = if let Some(cancel_flag) = cancel.as_deref() {
                     let (tx, rx) = mpsc::channel();
                     thread::spawn(move || { let _ = tx.send(execute_http()); });
-                    self.wait_with_cancel(rx, id, Some(cancel_flag), "http", "mcp http worker disconnected", || {})??
+                    self.wait_with_cancel(rx, id, Some(cancel_flag), "http", "mcp http worker disconnected", limit, || {})??
                 } else {
                     execute_http()?
                 };
@@ -793,6 +833,13 @@ impl McpConnection {
                         }
                         Err(McpError::Transport("mcp http status 404 Not Found".into()))
                     }
+                    HttpRpcOutcome::Unauthorized(detail) => {
+                        // The server did no work, so the same request may go out again with a new token.
+                        if allow_404_retry && renew_bearer(&http.oauth, &http.server_id, &http.url, used.as_ref())? {
+                            return self.request_inner(method, params, method != "initialize", cancel, on_progress);
+                        }
+                        Err(sign_in_error(&http.headers, format!("mcp http status 401 Unauthorized: {detail}")))
+                    }
                 }
             }
             TransportBackend::ServerSentEvents(sse) => {
@@ -804,33 +851,39 @@ impl McpConnection {
                     if sse.closed.load(Ordering::SeqCst) { return Err(McpError::Transport("mcp sse stream already closed".into())); }
                     pending.insert(id, tx);
                 }
+                let used = hmap.get("authorization").cloned();
                 match sse.client.post(&target).headers(hmap).json(&payload).send() {
                     Ok(resp) if !resp.status().is_success() => {
                         sse.pending.lock().unwrap().remove(&id);
-                        return Err(McpError::Transport(format!("mcp sse POST returned HTTP {}", resp.status())));
+                        let message = format!("mcp sse POST returned HTTP {}", resp.status());
+                        if resp.status().as_u16() != 401 { return Err(McpError::Transport(message)); }
+                        if allow_404_retry && renew_bearer(&sse.oauth, &sse.server_id, &sse.server_url, used.as_ref())? {
+                            return self.request_inner(method, params, false, cancel, on_progress);
+                        }
+                        return Err(sign_in_error(&sse.headers, message));
                     }
-                    Err(e) => { sse.pending.lock().unwrap().remove(&id); return Err(McpError::Transport(e.to_string())); }
+                    Err(e) => { sse.pending.lock().unwrap().remove(&id); return Err(unreachable_server(&e)); }
                     Ok(_) => {}
                 }
-                self.wait_for_pending_reply(&sse.pending, id, rx, cancel.as_deref(), "sse")
+                self.wait_for_pending_reply(&sse.pending, id, rx, cancel.as_deref(), "sse", limit)
             }
         }
     }
 
     fn wait_for_pending_reply(
         &self, pending: &PendingMap, id: u64, rx: mpsc::Receiver<Result<Value, McpError>>,
-        cancel: Option<&AtomicBool>, label: &str,
+        cancel: Option<&AtomicBool>, label: &str, limit: Duration,
     ) -> Result<Value, McpError> {
-        self.wait_with_cancel(rx, id, cancel, label, &format!("mcp {label} stream closed"), || {
+        self.wait_with_cancel(rx, id, cancel, label, &format!("mcp {label} stream closed"), limit, || {
             pending.lock().unwrap().remove(&id);
         })?
     }
 
     fn wait_with_cancel<T>(
         &self, rx: mpsc::Receiver<T>, id: u64, cancel: Option<&AtomicBool>,
-        label: &str, disconnect_msg: &str, on_abort: impl FnOnce(),
+        label: &str, disconnect_msg: &str, limit: Duration, on_abort: impl FnOnce(),
     ) -> Result<T, McpError> {
-        let deadline = Instant::now() + RPC_TIMEOUT;
+        let deadline = Instant::now() + limit;
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
                 on_abort();
@@ -840,7 +893,8 @@ impl McpConnection {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 on_abort();
-                return Err(McpError::Transport(format!("mcp {label} request {id} timed out after {}s", RPC_TIMEOUT.as_secs())));
+                self.send_cancelled(id);
+                return Err(McpError::Transport(format!("mcp {label} request {id} timed out after {}s", limit.as_secs())));
             }
             let step = if cancel.is_some() { remaining.min(CANCEL_POLL_INTERVAL) } else { remaining };
             match rx.recv_timeout(step) {
@@ -912,18 +966,19 @@ fn consume_sse_stream<R: BufRead>(
     Ok(())
 }
 
-enum HttpRpcOutcome { Reply(Result<Value, McpError>), SessionExpired }
+enum HttpRpcOutcome { Reply(Result<Value, McpError>), SessionExpired, Unauthorized(String) }
 
 #[allow(clippy::too_many_arguments)]
 fn send_streamable_http_request(
-    client: &Client, url: &str, hmap: HeaderMap, payload: &Value, id: u64,
+    client: &Client, url: &str, hmap: HeaderMap, payload: &Value, id: u64, limit: Duration,
     session_id: &Arc<Mutex<Option<String>>>, flags: &ListChangedFlags, progress_handlers: &ProgressMap,
 ) -> Result<HttpRpcOutcome, McpError> {
-    let resp = client.post(url).headers(hmap).json(payload).send().map_err(|e| McpError::Transport(e.to_string()))?;
+    let resp = client.post(url).headers(hmap.clone()).timeout(limit).json(payload).send().map_err(|e| unreachable_server(&e))?;
     let status = resp.status();
     if status.as_u16() == 404 { return Ok(HttpRpcOutcome::SessionExpired); }
     if !status.is_success() {
         let snippet = read_error_snippet(resp, MAX_MCP_FRAME_BYTES as u64, 300);
+        if status.as_u16() == 401 { return Ok(HttpRpcOutcome::Unauthorized(snippet)); }
         return Err(McpError::Transport(format!("mcp http status {status}: {snippet}")));
     }
     if let Some(new_sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
@@ -936,6 +991,9 @@ fn send_streamable_http_request(
         consume_sse_stream(&mut reader, None, true, |_ev, data| {
             if let Ok(val) = serde_json::from_str::<Value>(data) {
                 dispatch_inline_notifications(&val, flags, progress_handlers);
+                if let Some(reply) = reply_to_server(&val) {
+                    let _ = client.post(url).headers(hmap.clone()).timeout(SSE_HANDSHAKE_TIMEOUT).json(&reply).send();
+                }
                 if let Some(res) = match_rpc_reply(&val, id) {
                     matched = Some(res);
                     return ControlFlow::Break(());
@@ -1100,7 +1158,7 @@ fn read_sse_header_line<R: BufRead>(
 }
 
 fn open_plain_http_sse(
-    raw_url: &str, headers: &HeaderMap,
+    raw_url: &str, headers: &HeaderMap, own_headers: &BTreeMap<String, String>,
 ) -> Result<(Box<dyn BufRead + Send>, Arc<SseShutdownHandle>), McpError> {
     let parsed = url::Url::parse(raw_url).map_err(|e| McpError::Transport(e.to_string()))?;
     let host = parsed.host_str().ok_or_else(|| McpError::Transport("sse url missing host".into()))?;
@@ -1142,7 +1200,7 @@ fn open_plain_http_sse(
     })?;
     if !(200..300).contains(&status_code) {
         shutdown_handle.shutdown();
-        return Err(McpError::Transport(format!("mcp sse GET returned HTTP {status_code}")));
+        return Err(sse_open_error(status_code, own_headers));
     }
 
     let (mut is_chunked, mut hdr_line) = (false, String::new());
@@ -1167,6 +1225,20 @@ fn open_plain_http_sse(
         Box::new(reader)
     };
     Ok((body_reader, shutdown_handle))
+}
+
+/// `true` when the sign-in could be renewed after the server refused `used`.
+fn renew_bearer(oauth: &Option<Arc<McpOAuthManager>>, server_id: &str, server_url: &str, used: Option<&HeaderValue>) -> Result<bool, McpError> {
+    let refused = used.and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer "));
+    match (oauth, refused) {
+        (Some(mgr), Some(refused)) => mgr.renew_refused(server_id, refused, is_loopback_url(server_url)),
+        _ => Ok(false),
+    }
+}
+
+/// A key that the person typed into the headers is not replaced by a sign-in.
+fn sign_in_error(headers: &BTreeMap<String, String>, message: String) -> McpError {
+    if headers.keys().any(|name| name.eq_ignore_ascii_case("authorization")) { McpError::Transport(message) } else { McpError::SignInNeeded(message) }
 }
 
 fn resolve_bearer(oauth: &Option<Arc<McpOAuthManager>>, server_id: &str, server_url: &str) -> Result<Option<String>, McpError> {
@@ -1238,15 +1310,22 @@ fn handle_server_notification(val: &Value, flags: &ListChangedFlags, progress_ha
     }
 }
 
-pub(crate) fn dispatch_rpc_frame(
-    pending: &PendingMap, flags: &ListChangedFlags, progress_handlers: &ProgressMap, val: Value,
+/// A server may ask as well. `ping` keeps the connection alive; this client offers nothing else.
+fn reply_to_server(val: &Value) -> Option<Value> {
+    let (id, method) = (val.get("id").filter(|id| !id.is_null())?, val.get("method")?.as_str()?);
+    Some(if method == "ping" { json!({"jsonrpc": "2.0", "id": id, "result": {}}) }
+        else { json!({"jsonrpc": "2.0", "id": id, "error": {"code": JSONRPC_METHOD_NOT_FOUND, "message": "method not supported by this client"}}) })
+}
+
+fn dispatch_rpc_frame(
+    pending: &PendingMap, flags: &ListChangedFlags, progress_handlers: &ProgressMap, val: Value, send: &dyn Fn(Value),
 ) {
     if let Value::Array(items) = val {
-        for item in items { dispatch_rpc_frame(pending, flags, progress_handlers, item); }
+        for item in items { dispatch_rpc_frame(pending, flags, progress_handlers, item, send); }
         return;
     }
     if val.get("method").is_some() {
-        if val.get("id").is_none() { handle_server_notification(&val, flags, progress_handlers); }
+        if let Some(reply) = reply_to_server(&val) { send(reply); } else { handle_server_notification(&val, flags, progress_handlers); }
         return;
     }
     if let Some(id) = val.get("id").and_then(Value::as_u64) {

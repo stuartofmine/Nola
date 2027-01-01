@@ -232,7 +232,8 @@
         "bot_upsert",
         "bot_delete",
         "bot_doc_write",
-        "bot_conversation_create"
+        "bot_conversation_create",
+        "conversation_choose_bot"
     ],
     "nested_observations": {
         "agent_room": [

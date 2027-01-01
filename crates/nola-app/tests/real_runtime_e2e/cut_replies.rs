@@ -64,6 +64,11 @@ const STOPPED: Case = Case { name: "stopped in the second part", answers: &[
     ("```python\ndef f():\n    return 1", CUT), ("```python\n    return 1 + 2\n", SLOW),
 ], kept: "```python\ndef f():\n    return 1 + 2\n" };
 
+/// Cut every time it is asked to go on.
+const ENDLESS: Case = Case { name: "never at its end", answers: &[
+    ("one, ", CUT), ("two, ", CUT), ("three, ", CUT), ("four, ", CUT), ("five, ", CUT),
+], kept: "one, two, three, four, five, " };
+
 #[test]
 fn real_replies_cut_by_the_output_limit_stay_one_reply() {
     let temp = tempfile::tempdir().unwrap();
@@ -87,7 +92,7 @@ fn real_replies_cut_by_the_output_limit_stay_one_reply() {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let body = String::from_utf8(body).unwrap();
-            let Some(case) = CASES.iter().chain([&STOPPED]).find(|case| body.contains(case.name)) else { return };
+            let Some(case) = CASES.iter().chain([&STOPPED, &ENDLESS]).find(|case| body.contains(case.name)) else { return };
             let turn = { let mut asked = asked.lock().unwrap(); let n = asked.entry(case.name).or_insert(0); *n += 1; *n - 1 };
             let (text, end) = case.answers.get(turn).copied().unwrap_or(("ASKED TOO OFTEN", DONE));
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
@@ -104,7 +109,7 @@ fn real_replies_cut_by_the_output_limit_stay_one_reply() {
     let post = |path: &str, body: Value| http.post(format!("{base}{path}")).header("Origin", &base).timeout(Duration::from_secs(60)).json(&body).send().unwrap();
     assert!(post("/api/models/config", json!({"connection_id": "m", "endpoint": models, "protocol": "chat_completions", "model": "scripted", "api_key": "x"})).status().is_success());
     let mut wrong = Vec::new();
-    for case in CASES.iter().chain([&STOPPED]) {
+    for case in CASES.iter().chain([&STOPPED, &ENDLESS]) {
         let made: Value = post("/api/chat/conversations", json!({"title": "cut", "workspace_root": repo})).json().unwrap();
         let id = made["id"].as_str().or_else(|| made["conversation"]["id"].as_str()).unwrap().to_owned();
         let reply = post(&format!("/api/chat/conversations/{id}/messages"), json!({"content": case.name, "expert_dispatch": "main_agent"}));
@@ -122,7 +127,11 @@ fn real_replies_cut_by_the_output_limit_stay_one_reply() {
             }
         }
         let rows: Value = http.get(format!("{base}/api/chat/conversations/{id}/messages")).send().unwrap().json().unwrap();
-        let kept = rows["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+        let reply = rows["messages"].as_array().unwrap().last().unwrap();
+        let kept = reply["content"].as_str().unwrap().to_owned();
+        // A reply that is still cut in the end says so, and no other does.
+        let end = if case.name == ENDLESS.name { json!("output_limit") } else { Value::Null };
+        if reply["stop_reason"] != end { wrong.push(format!("{}: {reply:#}", case.name)); }
         let times = counts.lock().unwrap()[case.name];
         if seen != case.kept || kept != case.kept.trim_end() && kept != case.kept || times != case.answers.len() {
             wrong.push(format!("{}\n  asked {times} of {}\n  right {:?}\n  seen  {seen:?}\n  kept  {kept:?}", case.name, case.answers.len(), case.kept));

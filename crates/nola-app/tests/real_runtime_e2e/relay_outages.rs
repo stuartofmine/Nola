@@ -35,6 +35,17 @@ fn cable(relay: &str) -> (String, Arc<AtomicUsize>) {
     (address, cuts)
 }
 
+/// Another program on this computer, which stands for a phone. Returns where it answers.
+pub(super) fn phone_program(home: &std::path::Path, invitation: &str) -> (ChildGuard, Value) {
+    let mut child = ChildGuard(Command::new(env!("CARGO_BIN_EXE_nola")).args(["relay", "connect", "--stdin", "--json"])
+        .env("HOME", home.join("phone")).env("NOLA_DB_PATH", home.join("phone.db")).env("NOLA_VAULT_PATH", home.join("phone.json"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    child.0.stdin.take().unwrap().write_all(invitation.as_bytes()).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    (child, serde_json::from_str(&line).unwrap_or_else(|e| panic!("the phone did not connect: {e}: {line:?}")))
+}
+
 #[test]
 fn a_dead_relay_connection_is_noticed_and_no_request_is_lost_e2e() {
     let temp = tempfile::tempdir().unwrap();
@@ -51,14 +62,8 @@ fn a_dead_relay_connection_is_noticed_and_no_request_is_lost_e2e() {
     let invitation = post("/api/relay/pairings", json!({"role": "mobile"}))["pairing_url"].as_str().unwrap().to_owned();
     let relays = nola_app::relay::crypto::base64url_encode(phone.as_bytes());
     let invitation = format!("{}&relays={relays}\n", invitation.split("&relays=").next().unwrap());
-    let mut child = ChildGuard(Command::new(env!("CARGO_BIN_EXE_nola")).args(["relay", "connect", "--stdin", "--json"])
-        .env("HOME", home.join("phone")).env("NOLA_DB_PATH", home.join("phone.db")).env("NOLA_VAULT_PATH", home.join("phone.json"))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
     std::thread::sleep(Duration::from_secs(1));
-    child.0.stdin.take().unwrap().write_all(invitation.as_bytes()).unwrap();
-    let mut line = String::new();
-    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let tunnel: Value = serde_json::from_str(&line).unwrap();
+    let (_phone, tunnel) = phone_program(&home, &invitation);
     let ask = |post: Option<&str>| {
         let url = format!("{}/api/chat/conversations", tunnel["local_origin"].as_str().unwrap());
         let request = match post { Some(title) => http.post(url).json(&json!({"title": title})), None => http.get(url) };
@@ -83,4 +88,73 @@ fn a_dead_relay_connection_is_noticed_and_no_request_is_lost_e2e() {
     std::thread::sleep(Duration::from_secs(2));
     let rows: Value = http.get(format!("{base}/api/chat/conversations")).send().unwrap().json().unwrap();
     assert_eq!(rows["conversations"].as_array().unwrap().iter().filter(|c| c["title"] == "SENT_DURING_THE_OUTAGE").count(), 1);
+}
+
+/// Relay access that is set up in a terminal counts for the host that already runs.
+#[test]
+fn a_running_host_follows_the_terminal_e2e() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("ws")).unwrap();
+    let (_host, http, base) = isolated_conversation_web(&home, &home.join("host.db"), &home.join("ws"));
+    let (relay, _relay_stop) = spawn_local_nats_ws_broker();
+    let terminal = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_nola")).args(["relay"]).args(args).arg("--json").stdin(Stdio::null())
+            .env("HOME", &home).env("NOLA_DB_PATH", home.join("host.db")).env("NOLA_VAULT_PATH", home.join("vault.json")).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
+    };
+    terminal(&["enable", "--relays", &relay]);
+    let invitation = terminal(&["pair"])["pairing_url"].as_str().unwrap().to_owned() + "\n";
+    std::thread::sleep(Duration::from_secs(3));
+    let (_phone, tunnel) = phone_program(&home, &invitation);
+    let ask = || http.get(format!("{}/api/chat/conversations", tunnel["local_origin"].as_str().unwrap()))
+        .bearer_auth(tunnel["local_access_token"].as_str().unwrap()).timeout(Duration::from_secs(20)).send().unwrap().status().as_u16();
+    assert_eq!(ask(), 200);
+
+    let status = || -> Value { http.get(format!("{base}/api/relay/status")).send().unwrap().json().unwrap() };
+    assert_eq!(status()["relay_health"][0]["connected"], true, "{}", status());
+    terminal(&["disable"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(status()["relay_health"], json!([]));
+}
+
+/// The official account is linked from a terminal. The test is the browser that comes back.
+#[test]
+fn a_terminal_links_the_official_account_e2e() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join("ws")).unwrap();
+    let (_host, http, base) = isolated_conversation_web(&home, &home.join("host.db"), &home.join("ws"));
+    let terminal = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nola"));
+        command.args(["relay", "account"]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .env("HOME", &home).env("NOLA_DB_PATH", home.join("host.db")).env("NOLA_VAULT_PATH", home.join("vault.json")).env("NOLA_LOCALE", "en");
+        command
+    };
+    let account = || -> Value { http.get(format!("{base}/api/relay/status")).send().unwrap().json::<Value>().unwrap()["account"].clone() };
+    // Starts the command, visits the address it waits on, and returns the page, the exit code and the output.
+    let visit = |query: &dyn Fn(&str) -> String| -> (String, bool, String) {
+        let mut waiting = ChildGuard(terminal(&["--json"]).spawn().unwrap());
+        let mut said = BufReader::new(waiting.0.stderr.take().unwrap()).lines().map_while(Result::ok);
+        let portal = said.find_map(|line| url::Url::parse(line.trim()).ok().filter(|url| url.scheme() == "https")).expect("the sign-in address");
+        assert_eq!(portal.host_str(), Some("account.nola.top"));
+        let back = portal.query_pairs().find(|(key, _)| key == "ret").unwrap().1.into_owned();
+        let proof = portal.fragment().unwrap().strip_prefix("tab=").unwrap();
+        let page = http.get(format!("{back}{}", query(proof.split('.').nth(2).unwrap()))).send().unwrap().text().unwrap();
+        let mut out = String::new();
+        waiting.0.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        (page, waiting.0.wait().unwrap().success(), out)
+    };
+    let (page, ok, out) = visit(&|nonce| format!("?account_linked=1&account_nonce={nonce}&account_label=ann%40example.com"));
+    assert!(ok && page.contains("\"ok\":true"), "{out}\n{page}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["account_label"], "ann@example.com");
+    assert_eq!(account()["account_label"], "ann@example.com");
+    // An answer to a request that nobody made changes nothing, and neither does a refusal.
+    for query in ["?account_linked=1&account_nonce=made-up&account_label=mallory", ""] {
+        let (page, ok, _) = visit(&|_| query.to_owned());
+        assert!(!ok && page.contains("\"ok\":false"), "{query}: {page}");
+        assert_eq!(account()["account_label"], "ann@example.com", "{query}");
+    }
+    assert!(terminal(&["--forget"]).output().unwrap().status.success());
+    assert_eq!(account()["linked"], false);
 }

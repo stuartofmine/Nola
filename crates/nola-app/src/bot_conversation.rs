@@ -57,6 +57,149 @@ fn bound_bot(store: &Store, canonical: &str) -> Option<BotRecord> {
     Some(bot)
 }
 
+/// What a conversation itself keeps of its Bot. Clients see the live record; this is for when the Bot is gone.
+fn binding(bot: &BotRecord) -> (Value, Value) {
+    let shown = json!({"botId": bot.id, "botName": bot.name, "botAvatarColor": bot.avatar_color, "botAvatarImage": bot.avatar_image});
+    let mut meta = shown.clone();
+    for (key, value) in [("title", json!(bot.name)), ("titleSource", json!("bot_default")), ("bot_id", json!(bot.id)), ("workspaceRoot", json!(bot.workspace_path))] {
+        meta[key] = value;
+    }
+    let mut settings = shown;
+    for (keys, value) in [
+        (&["executionBackend"][..], &bot.execution_backend), (&["botModelOverride"], &bot.model_override),
+        (&["botReasoningEffort", "reasoningEffort"], &bot.reasoning_effort),
+        (&["botPermissionProfile", "permissionModeRawValue", "permissionProfile"], &bot.permission_profile),
+    ] {
+        for key in keys { if let Some(value) = value { settings[*key] = json!(value); } }
+    }
+    (meta, settings)
+}
+
+type Outcome = Result<Value, (&'static str, String)>;
+
+/// The Bot with a workspace that can be written to, if this client may use it.
+fn ready_bot(store: &Store, suite: &nola_modules::ModulesSuite, args: &Value, id: &str) -> Result<BotRecord, (&'static str, String)> {
+    let mobile = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
+    let (mut bot, root) = crate::daemon::requested_bot(store, suite, id, mobile)?;
+    if !bot.enabled { return Err(("forbidden", "bot_paused".into())); }
+    bots::ensure_writable_bot_workspace(store, &root, &mut bot).map_err(|e| ("io_error", e))?;
+    Ok(bot)
+}
+
+/// The Bot may change between reading it and writing the conversation.
+fn same_bot(tx: &nola_store::StoreTx<'_>, bot: &BotRecord) -> Result<bool, StoreError> {
+    Ok(tx.get_module_record::<BotRecord>(bots::KIND_BOT, &bot.id)?.as_ref() == Some(bot))
+}
+
+fn bot_changed() -> (&'static str, String) { ("revision_conflict", "bot_settings_changed".into()) }
+
+pub(crate) fn create(store: &Store, suite: &nola_modules::ModulesSuite, args: &Value) -> Outcome {
+    let bot_id = args.str_non_empty(&["bot_id", "botId", "id"]).ok_or(("invalid_argument", "missing bot_id".to_owned()))?;
+    let bot = ready_bot(store, suite, args, bot_id)?;
+    let id = args.str_non_empty(&["conversation_id", "conversationId"]).map_or_else(nola_types::new_id, str::to_owned);
+    let title = args.str_non_empty(&["title"]).unwrap_or(&bot.name).to_owned();
+    let now = nola_types::now_ms();
+    let session = nola_types::Session {
+        id: id.clone(), title: title.clone(), workspace_root: bot.workspace_path.clone(),
+        model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
+    };
+    let (mut meta, settings) = binding(&bot);
+    meta["title"] = json!(title);
+    meta["revision"] = json!(1);
+    meta["configurationRevision"] = json!(1);
+    // A repeated mobile tap must not rebind an existing conversation.
+    let created = store.with_write_tx(|tx| {
+        if crate::runtime_state::session_in_snapshot(&tx.snapshot(), &id)?.is_some() || tx.conversation_deleted(&id)? { return Ok(Some(false)); }
+        if !same_bot(tx, &bot)? { return Ok(None); }
+        tx.upsert_session(&session)?;
+        tx.set_kv(&session_meta_key(&id), &meta)?;
+        tx.set_kv(&format!("conv_settings:{id}"), &settings)?;
+        Ok(Some(true))
+    }).storage_err()?.ok_or_else(bot_changed)?;
+    if !created { return Err(("conflict", "Conversation id is already in use or retired".into())); }
+    Ok(json!({
+        "conversation_id": id, "conversationId": id, "title": title, "bot": bot,
+        "workspace_root": bot.workspace_path, "workspaceRoot": bot.workspace_path,
+    }))
+}
+
+/// A person picked a Bot, or a model instead of the Bot, beside the message field. A conversation
+/// without messages simply changes. A Bot has its own memory and folder, so one that already has
+/// messages stays as it is, and the Bot answers in a new conversation that takes over the draft.
+pub(crate) fn choose(store: &Store, suite: &nola_modules::ModulesSuite, args: &Value) -> Outcome {
+    let bot = args.str_non_empty(&["bot_id", "botId"]).map(|id| ready_bot(store, suite, args, id)).transpose()?;
+    let current = args.str_non_empty(&["conversation_id", "conversationId"]).map(|id| resolve_canonical_session_id(store, id))
+        .filter(|id| matches!(store.get_session(id), Ok(Some(_)) | Err(_)));
+    let empty = match &current {
+        Some(id) => store.latest_event_sequence(id).storage_err()? == 0 && crate::shared_conversation_runtime().active_run_id(id).is_none(),
+        None => false,
+    };
+    let answer = |id: &str, created: bool| json!({"ok": true, "conversation_id": id, "conversationId": id, "created": created, "bot_id": bot.as_ref().map(|b| &b.id)});
+    let (Some(id), true) = (&current, empty) else {
+        let Some(bot) = &bot else {
+            // Without messages there is nothing to leave; with messages the Bot stays and only its model changes.
+            return Err(match current { Some(_) => ("conflict", "conversation_has_messages".into()), None => ("conversation_not_found", "Conversation not found".into()) });
+        };
+        let made = create(store, suite, &json!({"bot_id": bot.id, "mobile_client": args["mobile_client"]}))?;
+        let id = made.str_or(&["conversation_id"], "").to_owned();
+        if let Some(old) = current.filter(|_| args["move_draft"] == true) { move_draft(store, &old, &id)?; }
+        return Ok(answer(&id, true));
+    };
+    if store.with_kv_snapshot(|get| binding_id(get, id)).storage_err()? == bot.as_ref().map(|b| b.id.clone()) { return Ok(answer(id, false)); }
+    let workspace = bot.as_ref().map_or_else(|| crate::web_api::host_effective_default_workspace(store, suite).display().to_string(), |b| b.workspace_path.clone());
+    // What was chosen for the earlier partner does not hold for the next one.
+    let reset = json!({"model_override": null, "reasoning_effort": null, "execution_backend": null});
+    crate::runtime_state::patch_control_with_commit(store, &crate::shared_conversation_runtime(), id, &reset, None, |tx| {
+        if tx.latest_event_sequence(id)? != 0 { return Err(StoreError::Conflict("conversation_has_messages".into())); }
+        if let Some(bot) = &bot { if !same_bot(tx, bot)? { return Err(StoreError::Conflict("bot_settings_changed".into())); } }
+        let Some(mut session) = tx.get_session(id)? else { return Err(StoreError::Conflict("conversation changed".into())) };
+        session.workspace_root = workspace.clone();
+        session.updated_at_ms = nola_types::now_ms();
+        let (mut shown, chosen) = bot.as_ref().map_or((json!({}), json!({})), binding);
+        let (meta_key, settings_key) = (session_meta_key(id), format!("conv_settings:{id}"));
+        let mut meta = tx.get_kv(&meta_key)?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+        // A name that the person gave the conversation stays.
+        if nola_engine::conversation_title::manual_title(&Value::Null, &meta) {
+            for key in ["title", "titleSource"] { shown[key] = meta[key].clone(); }
+        } else { session.title = bot.as_ref().map(|b| b.name.clone()).unwrap_or_default(); }
+        tx.upsert_session(&session)?;
+        rebind(&mut meta, shown, &["title", "titleSource", "workspaceRoot"]);
+        meta["revision"] = json!(meta["revision"].as_i64().unwrap_or(1) + 1);
+        let saved = tx.get_kv(&settings_key)?;
+        let text = saved.as_ref().and_then(Value::as_str).map(|raw| serde_json::from_str::<Value>(raw).unwrap_or_default());
+        let encoded = text.is_some();
+        let mut settings = text.or(saved).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        rebind(&mut settings, chosen, &["executionBackend", "reasoningEffort", "permissionProfile", "permissionModeRawValue", "modelSelectionID"]);
+        tx.set_kv(&meta_key, &meta)?;
+        tx.set_kv(&settings_key, &if encoded { json!(settings.to_string()) } else { settings })?;
+        tx.delete_kv(&snapshot_key(id)).map(drop)
+    })?;
+    Ok(answer(id, false))
+}
+
+/// Replace everything about the earlier Bot, and the values that came with it.
+fn rebind(row: &mut Value, next: Value, with: &[&str]) {
+    let Some(fields) = row.as_object_mut() else { return };
+    fields.retain(|key, _| !with.contains(&key.as_str()) && !["botId", "bot_id", "botName", "bot_name", "botAvatar", "bot_avatar",
+        "botModel", "bot_model", "botReasoning", "bot_reasoning", "botPermission", "bot_permission", "botEnabled"].iter().any(|old| key.starts_with(old)));
+    if let Value::Object(next) = next { fields.extend(next); }
+}
+
+fn move_draft(store: &Store, from: &str, to: &str) -> Result<(), (&'static str, String)> {
+    const FIELDS: [&str; 3] = ["draft_text", "draft_attachments", "draft_experts"];
+    let key = crate::runtime_state::session_draft_key;
+    store.with_write_tx(|tx| {
+        let Some(mut old) = tx.get_kv(&key(from))?.filter(Value::is_object) else { return Ok(()) };
+        let mut next = tx.get_kv(&key(to))?.filter(Value::is_object).unwrap_or_else(|| json!({}));
+        for field in FIELDS {
+            if let Some(value) = old.as_object_mut().and_then(|old| old.remove(field)) { next[field] = value; }
+        }
+        for row in [&mut old, &mut next] { row["updated_at_ms"] = json!(nola_types::now_ms()); }
+        tx.set_kv(&key(from), &old)?;
+        tx.set_kv(&key(to), &next)
+    }).storage_err()
+}
+
 /// Keep the existing directory and preview limits. Bound each batch because
 /// older metadata rows may include a full inline avatar.
 pub(crate) fn recent_sessions(

@@ -180,13 +180,11 @@ pub(super) fn handle_mcp_serve_cmd(
     for name in withheld { registry.unregister(&name); }
     // 5. User-configured third-party & plugin MCP servers (bounded 3s concurrent discovery, self-loop guarded)
     let _mcp_manager_guard = if turn_policy.network_allowed {
-        let vault = crate::config::open_vault_for_store(&suite.store).ok();
-        let mgr = Arc::new(nola_mcp::McpManager::new(vault));
+        let mgr = crate::mcp_control::manager(&suite.store);
         let startup_cancel = AtomicBool::new(false);
         let _ = crate::tool_catalog::register_mcp(
             suite,
             &mut registry,
-            &mgr,
             Some(&startup_cancel),
             effective_conv_id.unwrap_or("external_mcp_bridge"),
             false,

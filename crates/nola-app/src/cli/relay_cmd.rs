@@ -20,27 +20,47 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
 
     match sub {
-        // Account enrollment proves possession of the host's existing key.
-        // No pairing ticket, device secret or account token is exported.
+        // Links the official account. The person agrees in a browser, which then comes back to this computer.
         "account" => {
-            use crate::relay::crypto::{base64url_decode, base64url_encode};
-            let mut positional = rest.iter().filter(|v| v.as_str() != "--json");
-            let challenge = positional.next().ok_or("relay_account_challenge_required")?;
-            if positional.next().is_some()
-                || challenge.len() != 43
-                || !base64url_decode(challenge).is_ok_and(|bytes| bytes.len() == 32)
-            {
-                return Err("relay_account_invalid_challenge".into());
+            use crate::relay::{account_link_proof, clear_account_link, complete_account_link};
+            use nola_mcp::loopback::{Loopback, Visit};
+            let account = || cmd_relay_status(store, None).map(|status| status["account"].clone()).map_err(|(_, m)| m);
+            match rest.iter().map(String::as_str).find(|arg| *arg != "--json") {
+                Some("--forget") => {
+                    clear_account_link(store).map_err(|(_, m)| m)?;
+                    if super::output::for_programs() { println!("{}", account()?); } else { println!("{}", say("This computer no longer uses an official account.")); }
+                    return Ok(0);
+                }
+                Some(other) => return Err(format!("unexpected argument '{other}'. Run 'nola help relay' for usage.")),
+                None => {}
             }
-            let identity = crate::relay::load_or_create_desktop_identity(store)?;
-            let room = identity.room_id.as_str();
-            let message = format!("nola-account-bind-v1\naccount.nola.top\n{room}\n{challenge}");
-            let signature = identity.sign_keypair()?.sign(message.as_bytes());
-            let proof = format!("{room}.{challenge}.{}", base64url_encode(signature.as_ref()));
-            if json_mode || rest.iter().any(|v| v == "--json") {
-                println!("{}", json!({"room_id": room, "proof": proof}));
-            } else {
-                println!("{proof}");
+            let browser = Loopback::open(&[0]).map_err(|e| e.to_string())?;
+            let link = account_link_proof(store, Some("tab"), Some(&format!("http://127.0.0.1:{}/", browser.port())))?;
+            eprintln!("{}\n  {}", translate("Open this address to sign in:"), text(&link["authorize_url"], ""));
+            let (stop, pasted) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::Mutex::new(None)));
+            if std::io::stdin().is_terminal() {
+                eprintln!("{}", translate("If the browser is on another computer, paste the address where it ends here:"));
+                let (stop, pasted) = (Arc::clone(&stop), Arc::clone(&pasted));
+                std::thread::spawn(move || for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    if line.trim().is_empty() { continue; }
+                    *pasted.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+                    return stop.store(true, Ordering::SeqCst);
+                });
+            }
+            let finish = |address: &str| complete_account_link(store, &json!({"callback": address})).map_err(|(_, m)| m);
+            let came = browser.wait(Duration::from_secs(900), &stop, |address| {
+                if address.path() != "/" { return Visit::Other(404); }
+                let done = finish(address.as_str());
+                let page = crate::signin_page::answer(200, done == Ok(true), None);
+                Visit::Done(done, page)
+            });
+            let typed = pasted.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match came.or_else(|| typed.map(|address| finish(&address))) {
+                Some(Ok(true)) if super::output::for_programs() => println!("{}", account()?),
+                Some(Ok(true)) => println!("{}", say_with("Linked to {account}.", &[("{account}", account()?["account_label"].as_str().unwrap_or(say("Official account")))])),
+                Some(Ok(false)) => return Err("the account was not linked".into()),
+                Some(Err(why)) => return Err(why),
+                None => return Err("nobody came back from the browser".into()),
             }
             Ok(0)
         }

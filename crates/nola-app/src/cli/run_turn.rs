@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::json_args::JsonValueExt;
+use crate::reply_writer::{ReplyWriter, Written};
 use crate::runtime_state::normalize_reasoning_effort;
 use crate::turn_context::ChatAgent;
 
@@ -436,10 +437,10 @@ pub(super) fn execute_agent_turn(
     };
     enrich_route_from_overrides_and_catalog(store, &cfg, opts, overrides.as_ref(), &mut route);
 
-    let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
-        .map(|id| nola_modules::a2ui::queued_ui_action_text(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
+    let clicked = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
+        .map(|id| nola_modules::a2ui::queued_ui_action(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
         .transpose()?;
-    let prompt = queued_text.as_deref().unwrap_or(prompt);
+    let prompt = clicked.as_ref().map_or(prompt, |(text, _)| text);
 
     let explicit_profile = overrides.as_ref().and_then(|o| o.permission_profile).or_else(|| resolve_explicit_cli_profile(opts));
     let network_allowed = if opts.network_policy.is_some() {
@@ -612,7 +613,7 @@ pub(super) fn execute_agent_turn(
 
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
-        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, &effective_session_id);
+        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, &effective_session_id);
         crate::execution_backends::ensure_external_expert_runner_registered();
         let mut sb = SubagentManager::new(store.clone(), Arc::clone(&caller));
         if let Some(ref rec) = atif_recorder { sb = sb.with_atif_recorder(Arc::clone(rec)); }
@@ -816,7 +817,7 @@ pub(super) fn execute_agent_turn(
     }
     if res.cancelled { return Ok(130); }
     if let Some(reason) = res.stop_reason.as_deref() {
-        eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
+        eprintln!("{}", crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None).reply_ending(reason));
         return Ok(1);
     }
     Ok(0)
@@ -948,6 +949,7 @@ fn run_canonical_mac_host_turn(
     let originals = crate::conversation_resources::QuestionAttachments::native(
         conv_id, &mut question, &ov.attachments, &[],
     );
+    let mut clicked = None;
     store.with_write_tx(|tx| {
         if let Some(owner) = tx.get_kv(&owner_key)?.filter(|o| !o.is_null()) {
             let prev = owner["run_id"].as_str().unwrap_or_default();
@@ -958,7 +960,7 @@ fn run_canonical_mac_host_turn(
         }
         if let Some(command) = &ov.queued_user_command_id {
             if command != &run_id { return Err(nola_store::StoreError::Other("queued action identity mismatch".into())); }
-            nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
+            clicked = Some(nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt))?);
         }
         if let Some(lease) = ov.automation_execution_lease.as_ref().filter(|_| automation_occ_id.is_some()) {
             crate::daemon::automation_run::bind(tx, lease, &crate::daemon::automation_run::ScheduledTurn {
@@ -1011,20 +1013,8 @@ fn run_canonical_mac_host_turn(
         seq
     };
 
-    let (mut compactions, mut tool_count, mut recorded_surfaces) = (Vec::new(), 0usize, Vec::<Value>::new());
-    let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
-        authority_id: crate::web_api::ensure_source_store_epoch(store), conversation_id: conv_id.to_string(),
-        participant_id: "assistant".into(), context_id: "conversation".into(),
-        originating_run_id: run_id.clone(), message_id: assistant_msg_id.clone(), part_id: String::new(),
-    };
-    let ui_surface_prefix = format!(
-        "ui_{}",
-        run_id.trim_start_matches("run-").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()
-    );
-    let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-    let (mut visible_text_acc, mut committed_visible_text_len) = (String::new(), 0usize);
-
-    let (effective_prompt, user_media) = input.finish(prompt, attachment_reads.then_some(ctx));
+    let (mut compactions, mut tool_count) = (Vec::new(), 0usize);
+    let (effective_prompt, user_media) = input.finish(clicked.as_deref().unwrap_or(prompt), attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
         json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
@@ -1038,67 +1028,21 @@ fn run_canonical_mac_host_turn(
     let host_runtime = crate::shared_conversation_runtime();
     host_runtime.begin_turn(conv_id, run_id.clone(), run_cfg.route.model.clone(), Arc::clone(&cancel));
 
-    let emit_streaming_ui_output = |out: nola_modules::intelligent_ui::StreamingUiOutput,
-                                    visible_text_acc: &mut String,
-                                    journal_pub: &mut crate::daemon::live_journal::LiveJournalPublisher,
-                                    recorded_surfaces: &mut Vec<Value>| {
-        if !out.visible_text_delta.is_empty() {
-            visible_text_acc.push_str(&out.visible_text_delta);
-            let filtered = AgentEvent::TextDelta { delta: out.visible_text_delta.clone() };
-            host_runtime.apply_event(conv_id, &filtered);
-            for j in journal_pub.on_agent_event(store, &filtered) { emit_line(&j); }
-            emit_line(&json!({"type": "text_delta", "delta": out.visible_text_delta, "session_id": conv_id}));
+    let mut writer = ReplyWriter::new(store, &host_runtime, conv_id, &run_id, &assistant_msg_id, true);
+    let show = |written: Written, journal: &mut crate::daemon::live_journal::LiveJournalPublisher| match written {
+        Written::Words(words) => {
+            for j in journal.on_agent_event(store, words) { emit_line(&j); }
+            if let AgentEvent::TextDelta { delta } = words { emit_line(&json!({"type": "text_delta", "delta": delta, "session_id": conv_id})); }
         }
-        for update in out.updates {
-            let result = if update.is_delete {
-                nola_modules::a2ui::delete_ui_surface(store, conv_id, &update.surface_id)
-            } else {
-                nola_modules::a2ui::render_ui_surface_for_owner(store, ui_owner.clone(), &update.spec)
-            };
-            if let Ok(Some(snap)) = result {
-                if let Ok(val) = serde_json::to_value(&snap) {
-                    host_runtime.record_ui_surface(conv_id, val.clone());
-                    for j in journal_pub.publish_ui_surface(store, &snap) { emit_line(&j); }
-                    let sid = snap.identity.surface_id.as_str();
-                    if let Some(ex) = recorded_surfaces.iter_mut().find(|s| s.pointer("/identity/surface_id").and_then(Value::as_str) == Some(sid)) {
-                        *ex = val.clone();
-                    } else {
-                        recorded_surfaces.push(val.clone());
-                    }
-                    emit_line(&json!({"type": "ui_surface", "session_id": conv_id, "snapshot": val}));
-                }
-            }
+        Written::Interface(snapshot, saved) => {
+            for j in journal.publish_ui_surface(store, snapshot) { emit_line(&j); }
+            emit_line(&json!({"type": "ui_surface", "session_id": conv_id, "snapshot": saved}));
         }
     };
 
-    let on_event = |mut ev: AgentEvent| {
+    let on_event = |ev: AgentEvent| {
         if let Some(lease) = &execution { lease.observe(&ev); }
-        match &ev {
-            AgentEvent::StreamReset => {
-                ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
-                visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
-            }
-            AgentEvent::TextDelta { delta } => {
-                emit_streaming_ui_output(ui_compiler.push_delta(delta), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                return;
-            }
-            AgentEvent::ToolStarted { .. } => {
-                emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                committed_visible_text_len = visible_text_acc.len();
-            }
-            AgentEvent::TurnCompleted { final_text, .. } => {
-                if visible_text_acc.is_empty() && ui_compiler.surface_count() == 0
-                    && ui_compiler.active_surface_id().is_none() && !final_text.is_empty()
-                {
-                    emit_streaming_ui_output(ui_compiler.push_delta(final_text), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-                }
-                emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-            }
-            _ => {}
-        }
-        if let AgentEvent::TurnCompleted { final_text, .. } = &mut ev {
-            if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { final_text.clone_from(&visible_text_acc); }
-        }
+        let Some(ev) = writer.take(ev, &mut |written| show(written, &mut journal_pub)) else { return };
         host_runtime.apply_event(conv_id, &ev);
         for j in journal_pub.on_agent_event(store, &ev) { emit_line(&j); }
         match ev {
@@ -1172,17 +1116,16 @@ fn run_canonical_mac_host_turn(
             v
         }).collect();
         for (index, notice) in compactions { tools.insert(index.min(tools.len()), notice); }
-        (turn.text, turn.reasoning, tools)
+        (turn.text, turn.reasoning, tools, turn.ui_surfaces)
     };
 
     match run_res {
         Ok(res) => {
-            emit_streaming_ui_output(ui_compiler.finish(), &mut visible_text_acc, &mut journal_pub, &mut recorded_surfaces);
-            let eff_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() { visible_text_acc.as_str() } else { res.final_text.as_str() };
-            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, eff_text, res.usage.clone(), res.cancelled) else { return Ok(1) };
+            writer.finish(&mut |written| show(written, &mut journal_pub));
+            let Some(artifact) = host_runtime.finish_turn_ok(conv_id, writer.text(&res.final_text), res.usage.clone(), res.cancelled) else { return Ok(1) };
             let was_cancelled = artifact.cancelled;
             let reply_progress = artifact.reply_progress;
-            let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
+            let (final_text, acc_reasoning, recorded_tools, recorded_surfaces) = transcript(artifact);
             let status = nola_engine::runtime::turn_completion_status(
                 was_cancelled, res.stop_reason.as_deref(), &final_text, !recorded_surfaces.is_empty(),
             );
@@ -1218,7 +1161,7 @@ fn run_canonical_mac_host_turn(
             if incomplete {
                 let reason = res.stop_reason.as_deref().unwrap_or("incomplete");
                 terminal_event["code"] = json!(reason);
-                terminal_event["reason"] = json!(crate::tui::incomplete_turn_notice(reason, effective_lang));
+                terminal_event["reason"] = json!(crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang, None).reply_ending(reason));
             }
             emit_line(&terminal_event);
             if let Some(ref out_path) = opts.output_file { write_turn_output_file(out_path, &final_text)?; }
@@ -1235,7 +1178,7 @@ fn run_canonical_mac_host_turn(
             };
             let Some(artifact) = artifact else { return Ok(1) };
             let was_cancelled = artifact.cancelled;
-            let (acc_text, acc_reasoning, recorded_tools) = transcript(artifact);
+            let (acc_text, acc_reasoning, recorded_tools, recorded_surfaces) = transcript(artifact);
             let status = if was_cancelled { "cancelled" } else { "failed" };
             let finished_err = journal_pub.finish_parts(store, status, &acc_text, &acc_reasoning, false);
             if !acc_text.is_empty() || !acc_reasoning.is_empty() || !recorded_tools.is_empty() || !recorded_surfaces.is_empty() {

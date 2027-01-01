@@ -365,13 +365,21 @@ pub(super) fn dispatch_peek_agent_command(
     if session_id.is_empty() {
         return Ok(Value::Null);
     }
-    let queue = store
-        .get_kv(&format!("agent_cmd_queue:{session_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    Ok(queue.into_iter().next().unwrap_or(Value::Null))
+    store.with_read_snapshot(|db| {
+        let mut queue = db.get_kv(&format!("agent_cmd_queue:{session_id}"))?.unwrap_or_default();
+        drop_sent_commands(db, queue.as_array_mut().unwrap_or(&mut vec![]))?;
+        Ok(queue.get_mut(0).map(Value::take).unwrap_or_default())
+    }).storage_err()
+}
+
+/// Phones used to leave a command here after they had sent it. It must not be sent again.
+fn drop_sent_commands(db: &nola_store::db::StoreSnapshot<'_>, queue: &mut Vec<Value>) -> Result<bool, nola_store::StoreError> {
+    let before = queue.len();
+    while let Some(id) = queue.first().and_then(|head| head["command_id"].as_str()) {
+        if !db.has_admitted_run(id)? { break; }
+        queue.remove(0);
+    }
+    Ok(queue.len() != before)
 }
 
 pub(super) fn dispatch_claim_next_agent_command(
@@ -388,7 +396,9 @@ pub(super) fn dispatch_claim_next_agent_command(
     let key = format!("agent_cmd_queue:{session_id}");
     store.with_write_tx(|tx| {
         let mut queue: Vec<Value> = serde_json::from_value(tx.get_kv(&key)?.unwrap_or_else(|| json!([])))?;
+        let dropped = drop_sent_commands(&tx.snapshot(), &mut queue)?;
         let Some(head) = queue.first_mut() else {
+            if dropped { tx.delete_kv(&key)?; }
             return Ok(Value::Null);
         };
         let existing_owner = head.str_any(&["lease_owner"]);

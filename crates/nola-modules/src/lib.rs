@@ -13,6 +13,7 @@
 //! - LocalModels / Acquisition & Plugins
 
 pub mod a2ui;
+pub mod a2ui_text;
 pub mod automations_messaging;
 pub mod bots;
 pub mod code_memory;
@@ -91,7 +92,7 @@ pub use rooms_peers::{
 };
 pub use scheduler::{
     automation_stats_summary,
-    SchedulerRouteResolver, AutomationScheduler,
+    AutomationScheduler,
 };
 pub use skills::{
     extract_manifest_supporting_files, install_github_skill, prepare_github_skill_package,
@@ -103,10 +104,12 @@ pub use updater::{
     UpdateCheckResult, UpdateManifest,
 };
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{atomic::AtomicBool, Arc, OnceLock};
 
+use nola_engine::ModelCaller;
 use nola_store::{Store, StoreError};
+use nola_types::{FrozenSystemBlock, ModelRouteConfig};
 use nola_tools::ToolRegistry;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -118,6 +121,25 @@ pub struct ModulesSuite {
     pub workspace_root: PathBuf,
     pub user_home: Option<PathBuf>,
     turn_claim: Option<handoff::ToolClaim>,
+}
+
+/// What the application gives to work that nobody watches, as it does to a chat. It lives above this crate.
+pub struct FromApp {
+    /// Adds the tools of the MCP servers that are on, for the session with this ID.
+    pub server_tools: fn(&ModulesSuite, &mut ToolRegistry, &AtomicBool, &str),
+    pub own_tools: fn(&Store, &mut ToolRegistry),
+    /// What every chat in this folder is told.
+    pub instructions: fn(&Store, &Path) -> Vec<FrozenSystemBlock>,
+    /// The default model. Its caller renews a sign-in when needed.
+    pub model: fn(&Store) -> Option<(Arc<dyn ModelCaller>, ModelRouteConfig)>,
+}
+static FROM_APP: OnceLock<FromApp> = OnceLock::new();
+
+/// The application calls this once.
+pub fn bring_from_app(parts: FromApp) { let _ = FROM_APP.set(parts); }
+
+pub(crate) fn default_model(store: &Store) -> Option<(Arc<dyn ModelCaller>, ModelRouteConfig)> {
+    FROM_APP.get().and_then(|app| (app.model)(store))
 }
 
 impl ModulesSuite {
@@ -165,6 +187,37 @@ impl ModulesSuite {
         let mut registry = ToolRegistry::with_builtin_tools();
         self.register_tools(&mut registry);
         registry
+    }
+
+    /// The tools of work that nobody watches. The servers' tools come apart, as they depend on its rules.
+    pub(crate) fn unattended_tools(self: &Arc<Self>) -> ToolRegistry {
+        let mut registry = self.tool_registry();
+        if let Some(app) = FROM_APP.get() { (app.own_tools)(&self.store, &mut registry); }
+        registry
+    }
+
+    pub(crate) fn instructions(&self, workspace: &Path) -> Vec<FrozenSystemBlock> {
+        FROM_APP.get().map(|app| (app.instructions)(&self.store, workspace)).unwrap_or_default()
+    }
+
+    /// Gives work that nobody attends the tools of MCP servers that its rules allow without a question.
+    /// The Bot of `session` may narrow the servers.
+    pub fn add_server_tools(&self, registry: &mut ToolRegistry, policy: &nola_engine::EffectivePolicy, session: &str, cancel: &AtomicBool) {
+        let Some(app) = FROM_APP.get() else { return };
+        // The same rules as at the moment of a call.
+        let mut policy = policy.clone();
+        policy.apply_durable_grants(&self.store, session, &self.workspace_root);
+        policy.apply_stored_user_rules(&self.store);
+        let may_run = |spec: &nola_types::ToolSpec| policy.evaluate(spec, &serde_json::json!({}), &self.workspace_root).action == nola_types::PermissionAction::Allow;
+        // Nobody waits for servers whose tools could not run anyway.
+        let any = tool_helpers::deferred_spec("mcp_any_tool", "", serde_json::Value::Null, nola_types::CapabilityDomain::Mcp, false);
+        let named = policy.rules.iter().any(|rule| rule.action == nola_types::PermissionAction::Allow && rule.tool_pattern.starts_with("mcp_"));
+        if !named && !may_run(&any) { return; }
+        (app.server_tools)(self, registry, cancel, session);
+        let refused: Vec<String> = registry.all_specs().into_iter()
+            .filter(|spec| registry.get(&spec.schema.name).is_some_and(|tool| tool.mcp_identity().is_some()) && !may_run(spec))
+            .map(|spec| spec.schema.name).collect();
+        for name in refused { registry.unregister(&name); }
     }
 
     /// Register all business-module tools as `ToolTier::Deferred` on `ToolRegistry`

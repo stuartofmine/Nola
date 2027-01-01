@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use nola_llm::PrivacyRedactor;
 use nola_mcp::{McpError, McpManager};
 use nola_modules::{effective_mcp_servers, ModulesSuite};
-use nola_store::{Store, Vault, PROTOCOL_VERSION};
+use nola_store::{Store, PROTOCOL_VERSION};
 
 use nola_types::{
     sha256_hex, estimate_text_tokens, new_id, now_ms,
@@ -227,7 +227,10 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
         let runtime_home = db_path.parent().map(|p| p.join("Runtime/Home")).filter(|p| p.is_dir())
             .or_else(|| std::env::var_os("NOLA_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()));
         let suite = ModulesSuite::new(store.clone(), ws, runtime_home);
-        let mcp = Arc::new(McpManager::new(Vault::open(vault_path).ok().map(Arc::new)));
+        crate::execution_backends::ensure_external_expert_runner_registered();
+        let mcp = crate::mcp_control::manager(&store);
+        // A phone looks at a server when somebody uses or checks it. It does not stay awake for it.
+        if !cfg!(any(target_os = "android", target_os = "ios")) { crate::mcp_control::follow_store(&store, &suite); }
         if let Ok(mut slot) = active_app_store_slot().lock() { *slot = Some(store.clone()); }
         Ok(Box::into_raw(Box::new(NolaCoreApplication { inner: Arc::new(AppInner { store, suite, mcp }) })))
     };
@@ -877,10 +880,8 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
         let load_servers = || effective_mcp_servers(store, &app_ref.inner.suite.workspace_root)
             .unwrap_or_default().into_iter().filter(|s| limits.allows_mcp(&s.id)).collect::<Vec<_>>();
 
-        let execution_servers = || load_servers().into_iter().filter_map(|mut server| {
-            nola_modules::local_models_plugins::bundle::resolve_server(store, &mut server, || crate::config::open_vault_for_store(store)).ok()?;
-            Some(server)
-        });
+        let execution_servers = || crate::mcp_control::servers_to_run(store, &app_ref.inner.suite.workspace_root)
+            .into_iter().filter(|s| limits.allows_mcp(&s.id));
 
         match op {
             "list" | "list_servers" => ffi_ok(json!({"servers": load_servers()})),
@@ -888,7 +889,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                 let target_id = req.str_non_empty(&["server_id", "id"]);
                 let candidates: Vec<_> = match target_id {
                     Some(sid) => execution_servers().filter(|s| s.id == sid).collect(),
-                    None => execution_servers().filter(|s| s.enabled).collect(),
+                    None => execution_servers().collect(),
                 };
                 if let Some(sid) = target_id.filter(|_| candidates.is_empty()) {
                     return ffi_err("not_found", format!("MCP server '{sid}' not found"));
@@ -932,7 +933,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                 let allowed_server_ids: Option<BTreeSet<String>> = req.arr_any(&["allowed_server_ids"])
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect());
                 let enabled_servers: Vec<_> = execution_servers()
-                    .filter(|s| s.enabled && allowed_server_ids.as_ref().is_none_or(|ids| ids.contains(&s.id)))
+                    .filter(|s| allowed_server_ids.as_ref().is_none_or(|ids| ids.contains(&s.id)))
                     .collect();
 
                 let (mut tools, mut capabilities, mut permission_rules, mut server_summaries) =
@@ -1384,9 +1385,8 @@ pub unsafe extern "C" fn nola_core_agent_turn_start(
             let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid agent turn JSON request".to_string())?;
             let inner_app = &(&*app).inner;
             Ok(NolaCoreAgentTurn {
-                inner: crate::core_agent_turn::CoreAgentTurnPump::start_with_mcp(
+                inner: crate::core_agent_turn::CoreAgentTurnPump::start(
                     inner_app.store.clone(), Arc::new(inner_app.suite.clone()), inner_app.suite.workspace_root.clone(), &req,
-                    Some(Arc::clone(&inner_app.mcp)),
                 )?,
             })
         })

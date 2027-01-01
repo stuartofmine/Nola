@@ -11,8 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HttpModelCaller,
-    ModelCaller,
+    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
 use nola_store::Store;
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext};
@@ -260,7 +259,7 @@ impl GoalWorker {
             .ok_or_else(|| format!("goal '{goal_id}' is not ready to run"))?;
         let run_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
 
-        let mut registry = suite.tool_registry();
+        let mut registry = suite.unattended_tools();
         let execution = GoalExecution::watch(suite.store.clone(), goal.clone(), constraints, cancel, Arc::clone(&run_cancel))?;
         let session = goal.worker_session_id();
         if let Some((owner, _)) = suite.store.with_read_snapshot(|view| view.goal_binding(&goal.id)).map_err(|e| e.to_string())? {
@@ -270,6 +269,7 @@ impl GoalWorker {
             let selected = nola_engine::toolsets::conversation_toolset_ids(&draft, &meta);
             crate::custom_tools::apply_active_toolsets(&suite.store, &mut registry, &selected);
         }
+        if policy.network_allowed { suite.add_server_tools(&mut registry, &policy, &session, &run_cancel); }
         execution.register(&mut registry);
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
 
@@ -285,11 +285,13 @@ impl GoalWorker {
             suite.user_home.as_deref(),
             policy.workspace_trusted,
         );
+        let mut frozen_system_blocks = suite.instructions(goal_ws);
+        frozen_system_blocks.push(execution.instructions());
         let run_cfg = AgentRunConfig {
             session_id: Some(session),
             resume: true,
             route,
-            frozen_system_blocks: vec![execution.instructions()],
+            frozen_system_blocks,
             host_capabilities: HostCapabilities {
                 interactive_user_input: false,
                 network_allowed: policy.network_allowed,
@@ -507,15 +509,7 @@ impl Drop for GoalExecution {
 
 /// Spawn a durable autonomous background worker thread that polls due/resumable goals,
 /// acquires leases, executes turns, and exits promptly when `shutdown` is signaled.
-pub fn spawn_background_goal_worker<F>(
-    store: Store,
-    route_provider: F,
-    workspace_root: PathBuf,
-    shutdown: Arc<AtomicBool>,
-) -> JoinHandle<()>
-where
-    F: Fn() -> Option<ModelRouteConfig> + Send + 'static,
-{
+pub fn spawn_background_goal_worker(store: Store, workspace_root: PathBuf, shutdown: Arc<AtomicBool>) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name("nola-goal-worker".into())
         .spawn(move || {
@@ -524,24 +518,11 @@ where
             while !shutdown.load(Ordering::Relaxed) {
                 let runnable = GoalWorker::find_runnable_goals(&store, now_ms());
                 if !runnable.is_empty() {
-                    if let Some(route) = route_provider() {
-                        if let Ok(client) = HttpModelCaller::new(120) {
-                            let caller: Arc<dyn ModelCaller> = Arc::new(client);
-                            for goal in runnable {
-                                if shutdown.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let policy = crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref());
-                                let _ = GoalWorker::execute_goal_ext(
-                                    &suite,
-                                    Arc::clone(&caller),
-                                    route.clone(),
-                                    policy,
-                                    &goal.id,
-                                    24,
-                                    Arc::clone(&shutdown),
-                                );
-                            }
+                    if let Some((caller, route)) = crate::default_model(&store) {
+                        for goal in runnable {
+                            if shutdown.load(Ordering::Relaxed) { break; }
+                            let policy = crate::tool_policy::unattended(&store, &suite.workspace_root, suite.user_home.as_deref());
+                            let _ = GoalWorker::execute_goal_ext(&suite, Arc::clone(&caller), route.clone(), policy, &goal.id, 24, Arc::clone(&shutdown));
                         }
                     }
                 }

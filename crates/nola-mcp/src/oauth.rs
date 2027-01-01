@@ -3,33 +3,31 @@
 //! registration, interactive loopback authorization-code flow, and single-flight
 //! token refresh wired directly to `nola-store::Vault`.
 
-use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nola_store::Vault;
-use nola_types::now_ms;
+use nola_types::{now_ms, McpServerConfig};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::common::{
-    is_loopback_url, non_empty_str, parse_http_request_line, read_bounded_json, read_error_snippet,
-    read_http_header_block, trim_non_empty, write_http_response, KeyedLocks,
-};
+use crate::common::{is_loopback_url, non_empty_str, read_bounded_json, read_error_snippet, trim_non_empty, KeyedLocks};
+use crate::loopback::{Loopback, Visit};
 use crate::McpError;
 
 /// Default maximum time to wait for the user's browser to hit the loopback OAuth callback.
-pub const DEFAULT_OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(180);
+/// The person may have to create an account there first.
+pub const DEFAULT_OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_OAUTH_RESPONSE_BYTES: u64 = 256 * 1024;
-const MAX_OAUTH_CALLBACK_HEADER_BYTES: usize = 16 * 1024;
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const TOKEN_REFRESH: &str = "token refresh";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PkceChallenge {
@@ -53,32 +51,13 @@ pub struct OAuthTokenSet {
     pub resource: Option<String>,
 }
 
-/// Discovered OAuth 2.1 authorization server metadata (RFC 9728 + RFC 8414).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OAuthMetadata {
-    pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    #[serde(default)]
-    pub registration_endpoint: Option<String>,
-    #[serde(default)]
-    pub scopes_supported: Vec<String>,
-    #[serde(default)]
-    pub code_challenge_methods_supported: Vec<String>,
-    #[serde(default)]
-    pub resource: Option<String>,
-}
-
-/// RFC 7591 Dynamic Client Registration response payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DynamicClientRegistration {
-    pub client_id: String,
-    #[serde(default)]
-    pub client_secret: Option<String>,
-    #[serde(default)]
-    pub client_id_issued_at: Option<i64>,
-    #[serde(default)]
-    pub client_secret_expires_at: Option<i64>,
+/// Where and how to sign in to one server.
+struct OAuthMetadata {
+    authorization_endpoint: String,
+    token_endpoint: String,
+    registration_endpoint: Option<String>,
+    scopes_supported: Vec<String>,
+    resource: Option<String>,
 }
 
 fn is_disallowed_oauth_ip(ip: IpAddr, allow_loopback: bool) -> bool {
@@ -222,7 +201,7 @@ fn validate_oauth_url(
 /// forbids embedded credentials, fragments, control characters, whitespace, and shell-injection
 /// characters (`"`, `'`, `` ` ``, `$`, `|`, `;`, `<`, `>`, `\`, `^`, `!`), defending against
 /// browser-launcher command injection (e.g. Windows/WSL shell-expanded OAuth URLs).
-pub fn validate_browser_launch_url(raw_url: &str) -> Result<Url, McpError> {
+fn validate_browser_launch_url(raw_url: &str) -> Result<Url, McpError> {
     parse_validated_url(raw_url, "browser launch url", true, true)
 }
 
@@ -252,9 +231,9 @@ fn send_oauth_json_request(req: RequestBuilder, op: &str) -> Result<Value, McpEr
     if !resp.status().is_success() {
         let status = resp.status();
         let snippet = read_error_snippet(resp, MAX_OAUTH_RESPONSE_BYTES, 240);
-        return Err(McpError::OAuth(format!(
-            "{op} returned HTTP {status}: {snippet}"
-        )));
+        let message = format!("{op} returned HTTP {status}: {snippet}");
+        // A refused renewal is final. Any other failure may pass.
+        return Err(if op == TOKEN_REFRESH && matches!(status.as_u16(), 400 | 401) { McpError::SignInNeeded(message) } else { McpError::OAuth(message) });
     }
     read_bounded_json(resp, MAX_OAUTH_RESPONSE_BYTES, "oauth", McpError::OAuth)
 }
@@ -334,15 +313,35 @@ fn string_list(val: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// Discover OAuth 2.1 metadata for an MCP server by probing
-/// `/.well-known/oauth-protected-resource` (RFC 9728) and
-/// `/.well-known/oauth-authorization-server` (RFC 8414) with SSRF validation.
-pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpError> {
+/// The value of one parameter of a `WWW-Authenticate: Bearer` header.
+fn challenge_value(header: &str, name: &str) -> Option<String> {
+    let at = header.match_indices(name).map(|(at, _)| at).find(|at| {
+        let before = header[..*at].chars().next_back();
+        before.is_none_or(|c| c == ' ' || c == ',') && header[at + name.len()..].trim_start().starts_with('=')
+    })?;
+    let rest = header[at + name.len()..].trim_start().strip_prefix('=')?.trim_start();
+    let value = rest.strip_prefix('"').map_or_else(|| rest.split([',', ' ']).next(), |quoted| quoted.split('"').next());
+    trim_non_empty(value).map(ToString::to_string)
+}
+
+/// What a refused request says about the sign-in: the address of the metadata and the scope.
+fn read_challenge(server_url: &str, allow_loopback: bool) -> (Option<String>, Option<String>) {
+    let Ok((client, url)) = build_pinned_oauth_client(server_url, allow_loopback) else { return (None, None) };
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let Ok(resp) = client.post(url).header("accept", "application/json, text/event-stream").json(&hello).send() else { return (None, None) };
+    let header = resp.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(", ");
+    (challenge_value(&header, "resource_metadata"), challenge_value(&header, "scope"))
+}
+
+/// Finds where and how to sign in to an MCP server: RFC 9728 for the server, then
+/// RFC 8414 or OpenID Connect for its sign-in service. Every address is checked first.
+fn discover(server_url: &str) -> Result<(OAuthMetadata, Option<String>), McpError> {
     let allow_loopback = is_loopback_url(server_url);
     let (parsed_server, _, _) = validate_oauth_url(server_url, allow_loopback)?;
 
-    // Step 1: RFC 9728 Protected Resource Metadata (optional if server only exposes RFC 8414)
-    let prm_candidates = well_known_candidates(&parsed_server, "oauth-protected-resource")?;
+    let (hint, challenge_scope) = read_challenge(server_url, allow_loopback);
+    let mut prm_candidates = well_known_candidates(&parsed_server, "oauth-protected-resource")?;
+    if let Some(hint) = hint.filter(|hint| validate_oauth_url(hint, allow_loopback).is_ok()) { prm_candidates.insert(0, hint); }
     let prm = fetch_well_known_json(&prm_candidates, allow_loopback, true)?;
 
     let prm_scopes = prm
@@ -379,12 +378,12 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
     };
 
     // Step 2: RFC 8414 Authorization Server Metadata
-    let as_candidates = well_known_candidates(&auth_server_url, "oauth-authorization-server")?;
-    let as_meta = fetch_well_known_json(&as_candidates, allow_loopback, false)?.ok_or_else(|| {
-        McpError::OAuth(format!(
-            "authorization server metadata not found at /.well-known/oauth-authorization-server for '{auth_server_url}'"
-        ))
-    })?;
+    let mut as_candidates = well_known_candidates(&auth_server_url, "oauth-authorization-server")?;
+    as_candidates.extend(well_known_candidates(&auth_server_url, "openid-configuration")?);
+    let own_path = auth_server_url.path().trim_end_matches('/');
+    if !own_path.is_empty() { as_candidates.push(format!("{}{own_path}/.well-known/openid-configuration", origin_of(&auth_server_url)?)); }
+    let as_meta = fetch_well_known_json(&as_candidates, allow_loopback, false)?
+        .ok_or_else(|| McpError::OAuth(format!("'{auth_server_url}' does not say how to sign in")))?;
 
     let authorization_endpoint = non_empty_str(&as_meta, "authorization_endpoint")
         .ok_or_else(|| McpError::OAuth("oauth metadata missing authorization_endpoint".into()))?;
@@ -400,21 +399,11 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
     }
 
     let expected_issuer = auth_server_url.as_str().trim_end_matches('/');
-    let issuer = match non_empty_str(&as_meta, "issuer") {
-        Some(iss) => {
-            if iss.trim_end_matches('/') != expected_issuer {
-                return Err(McpError::OAuth(format!(
-                    "RFC 8414 issuer '{iss}' does not match authorization server '{expected_issuer}'"
-                )));
-            }
-            iss
-        }
-        None => expected_issuer.to_string(),
-    };
-    let mut scopes_supported = string_list(&as_meta, "scopes_supported");
-    if scopes_supported.is_empty() {
-        scopes_supported = prm_scopes;
+    if let Some(iss) = non_empty_str(&as_meta, "issuer").filter(|iss| iss.trim_end_matches('/') != expected_issuer) {
+        return Err(McpError::OAuth(format!("issuer '{iss}' does not match authorization server '{expected_issuer}'")));
     }
+    // The list of the sign-in service covers everything it guards. Only a server without its own list falls back to it.
+    let scopes_supported = if prm.is_some() { prm_scopes } else { string_list(&as_meta, "scopes_supported") };
     let code_challenge_methods_supported = string_list(&as_meta, "code_challenge_methods_supported");
     if !code_challenge_methods_supported.is_empty()
         && !code_challenge_methods_supported.iter().any(|m| m == "S256")
@@ -424,49 +413,27 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
         ));
     }
 
-    Ok(OAuthMetadata {
-        issuer,
+    Ok((OAuthMetadata {
         authorization_endpoint,
         token_endpoint,
         registration_endpoint,
         scopes_supported,
-        code_challenge_methods_supported,
         resource: prm_resource,
-    })
+    }, challenge_scope))
 }
 
-/// Perform RFC 7591 Dynamic Client Registration (DCR) at `registration_endpoint`.
-pub fn register_dynamic_client(
-    registration_endpoint: &str,
-    redirect_uri: &str,
-    client_name: &str,
-    allow_loopback: bool,
-) -> Result<DynamicClientRegistration, McpError> {
-    let (client, parsed) = build_pinned_oauth_client(registration_endpoint, allow_loopback)?;
-    let body = json!({
-        "client_name": client_name,
+/// RFC 7591: introduces this computer to the sign-in service. Returns the client id and its secret, if it has one.
+fn register_dynamic_client(endpoint: &str, redirect_uri: &str, allow_loopback: bool) -> Result<(String, Option<String>), McpError> {
+    let (client, parsed) = build_pinned_oauth_client(endpoint, allow_loopback)?;
+    let answer = send_oauth_json_request(client.post(parsed).json(&json!({
+        "client_name": "Nola",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none"
-    });
-    let json_val = send_oauth_json_request(
-        client
-            .post(parsed)
-            .header("content-type", "application/json")
-            .json(&body),
-        "dynamic client registration",
-    )?;
-    let client_id = non_empty_str(&json_val, "client_id")
-        .ok_or_else(|| McpError::OAuth("DCR response missing non-empty client_id".into()))?;
-    Ok(DynamicClientRegistration {
-        client_id,
-        client_secret: non_empty_str(&json_val, "client_secret"),
-        client_id_issued_at: json_val.get("client_id_issued_at").and_then(Value::as_i64),
-        client_secret_expires_at: json_val
-            .get("client_secret_expires_at")
-            .and_then(Value::as_i64),
-    })
+    })), "dynamic client registration")?;
+    let id = non_empty_str(&answer, "client_id").ok_or_else(|| McpError::OAuth("DCR response missing non-empty client_id".into()))?;
+    Ok((id, non_empty_str(&answer, "client_secret")))
 }
 
 fn request_token_set<'a>(
@@ -513,7 +480,7 @@ fn request_token_set<'a>(
 
 /// Exchange an OAuth 2.1 authorization code + PKCE `code_verifier` for tokens.
 #[allow(clippy::too_many_arguments)]
-pub fn exchange_authorization_code(
+fn exchange_authorization_code(
     token_endpoint: &str,
     client_id: &str,
     client_secret: Option<&str>,
@@ -556,186 +523,70 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0 && a.len() == b.len()
 }
 
-fn send_http_html(stream: &mut TcpStream, status_line: &str, body: &str) {
-    write_http_response(stream, status_line, "text/html; charset=utf-8", body);
+/// One sign-in to one server, in a browser on this computer.
+pub struct SignIn<'a> {
+    pub server: &'a McpServerConfig,
+    pub vault: Arc<Vault>,
+    /// Set by whoever no longer waits for the browser.
+    pub stop: &'a AtomicBool,
+    /// The whole HTTP answer that the browser shows at the end.
+    pub page: &'a dyn Fn(bool) -> String,
 }
 
-/// Interactive OAuth 2.1 flow with explicit optional `client_id`, `scopes`, and callback `timeout`.
-pub fn run_interactive_oauth_flow_with_options<F>(
-    server_id: &str,
-    server_url: &str,
-    vault: Arc<Vault>,
-    client_id: Option<&str>,
-    scopes: &[String],
-    timeout: Duration,
-    on_auth_url: F,
-) -> Result<OAuthTokenSet, McpError>
-where
-    F: FnOnce(&str),
-{
+/// Runs until the person agreed, refused or stopped. `open` gets the address for the browser.
+pub fn sign_in(request: SignIn, open: impl FnOnce(&str)) -> Result<(), McpError> {
+    let SignIn { server, vault, stop, page } = request;
+    let server_url = trim_non_empty(server.url.as_deref()).ok_or_else(|| McpError::OAuth("this server has no web address".into()))?;
     let allow_loopback = is_loopback_url(server_url);
-    let metadata = discover_oauth_metadata(server_url)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let (metadata, challenge_scope) = discover(server_url)?;
+    let browser = Loopback::open(&[0])?;
+    let redirect_uri = format!("http://127.0.0.1:{}/callback", browser.port());
 
-    let (resolved_client_id, client_secret) = match trim_non_empty(client_id) {
+    let (client_id, client_secret) = match trim_non_empty(server.oauth_client_id.as_deref()) {
         Some(cid) => (cid.to_string(), None),
         None => {
             let reg_ep = metadata.registration_endpoint.as_deref().ok_or_else(|| {
-                McpError::OAuth(
-                    "OAuth server has no registration_endpoint and no client_id was supplied"
-                        .into(),
-                )
+                McpError::OAuth("OAuth server has no registration_endpoint and no client_id was supplied".into())
             })?;
-            let reg = register_dynamic_client(reg_ep, &redirect_uri, "Nola", allow_loopback)?;
-            (reg.client_id, reg.client_secret)
+            register_dynamic_client(reg_ep, &redirect_uri, allow_loopback)?
         }
     };
 
     let pkce = McpOAuthManager::generate_pkce()?;
     let expected_state = generate_random_b64url()?;
-
+    let scope = if server.oauth_scopes.is_empty() { challenge_scope.unwrap_or_else(|| metadata.scopes_supported.join(" ")) } else { server.oauth_scopes.join(" ") };
     let mut auth_url = Url::parse(&metadata.authorization_endpoint)
         .map_err(|e| McpError::OAuth(format!("invalid authorization_endpoint: {e}")))?;
     {
         let mut qp = auth_url.query_pairs_mut();
-        qp.append_pair("response_type", "code");
-        qp.append_pair("client_id", &resolved_client_id);
-        qp.append_pair("redirect_uri", &redirect_uri);
-        qp.append_pair("code_challenge", &pkce.challenge);
-        qp.append_pair("code_challenge_method", &pkce.method);
-        qp.append_pair("state", &expected_state);
-        let effective_scopes = if !scopes.is_empty() {
-            scopes
-        } else {
-            &metadata.scopes_supported
-        };
-        if !effective_scopes.is_empty() {
-            qp.append_pair("scope", &effective_scopes.join(" "));
-        }
-        if let Some(res) = metadata.resource.as_deref() {
-            qp.append_pair("resource", res);
-        }
+        qp.append_pair("response_type", "code")
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("code_challenge", &pkce.challenge)
+            .append_pair("code_challenge_method", &pkce.method)
+            .append_pair("state", &expected_state);
+        if !scope.is_empty() { qp.append_pair("scope", &scope); }
+        if let Some(res) = metadata.resource.as_deref() { qp.append_pair("resource", res); }
     }
+    open(validate_browser_launch_url(auth_url.as_str())?.as_str());
 
-    let validated_auth_url = validate_browser_launch_url(auth_url.as_str())?;
-    on_auth_url(validated_auth_url.as_str());
-
-    listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + timeout;
-    let code = loop {
-        if Instant::now() >= deadline {
-            return Err(McpError::OAuth(
-                "timed out waiting for OAuth loopback callback".into(),
-            ));
-        }
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let (buf, _) = match read_http_header_block(&mut stream, MAX_OAUTH_CALLBACK_HEADER_BYTES) {
-                    Ok(res) => res,
-                    Err(()) => {
-                        send_http_html(
-                            &mut stream,
-                            "431 Request Header Fields Too Large",
-                            "Request headers too large",
-                        );
-                        continue;
-                    }
-                };
-                if buf.is_empty() {
-                    continue;
-                }
-                let req_text = String::from_utf8_lossy(&buf);
-                let (method, target) = parse_http_request_line(&req_text);
-                if !method.eq_ignore_ascii_case("GET") {
-                    send_http_html(&mut stream, "405 Method Not Allowed", "Method Not Allowed");
-                    continue;
-                }
-                let callback_url = match Url::parse(&format!("http://127.0.0.1{target}")) {
-                    Ok(u) => u,
-                    Err(_) => {
-                        send_http_html(&mut stream, "400 Bad Request", "Invalid callback URL");
-                        continue;
-                    }
-                };
-                if callback_url.path() != "/callback" {
-                    send_http_html(&mut stream, "404 Not Found", "Not Found");
-                    continue;
-                }
-                let params: BTreeMap<String, String> = callback_url
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-
-                let returned_state = params.get("state").map(String::as_str).unwrap_or("");
-                if !constant_time_eq(returned_state.as_bytes(), expected_state.as_bytes()) {
-                    send_http_html(
-                        &mut stream,
-                        "400 Bad Request",
-                        "<html><body><h1>Invalid OAuth state</h1></body></html>",
-                    );
-                    continue;
-                }
-
-                if let Some(oauth_err) = params.get("error") {
-                    let desc = params
-                        .get("error_description")
-                        .map(String::as_str)
-                        .unwrap_or("authorization denied");
-                    send_http_html(
-                        &mut stream,
-                        "400 Bad Request",
-                        "<html><body><h1>Authorization failed</h1></body></html>",
-                    );
-                    return Err(McpError::OAuth(format!(
-                        "OAuth provider returned error '{oauth_err}': {desc}"
-                    )));
-                }
-
-                let Some(auth_code) = trim_non_empty(params.get("code").map(String::as_str))
-                    .map(ToString::to_string)
-                else {
-                    send_http_html(
-                        &mut stream,
-                        "400 Bad Request",
-                        "<html><body><h1>Missing authorization code</h1></body></html>",
-                    );
-                    return Err(McpError::OAuth(
-                        "OAuth callback missing authorization code".into(),
-                    ));
-                };
-
-                send_http_html(
-                    &mut stream,
-                    "200 OK",
-                    "<html><body><h1>Nola MCP authorization complete</h1><p>You may close this tab.</p></body></html>",
-                );
-                break auth_code;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(McpError::Io(e)),
-        }
-    };
-
-    let tokens = exchange_authorization_code(
-        &metadata.token_endpoint,
-        &resolved_client_id,
-        client_secret.as_deref(),
-        &code,
-        &pkce.verifier,
-        &redirect_uri,
-        metadata.resource.as_deref(),
-        allow_loopback,
-    )?;
-    let oauth_mgr = McpOAuthManager::new(vault);
-    oauth_mgr.store_tokens(server_id, &tokens)?;
-    Ok(tokens)
+    // The page tells the truth: it waits until the code was exchanged and the tokens were saved.
+    browser.wait(DEFAULT_OAUTH_CALLBACK_TIMEOUT, stop, |address| {
+        if address.path() != "/callback" { return Visit::Other(404); }
+        let value = |key: &str| address.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value.into_owned());
+        if !constant_time_eq(value("state").unwrap_or_default().as_bytes(), expected_state.as_bytes()) { return Visit::Other(400); }
+        let done = match (value("error"), value("code").filter(|code| !code.trim().is_empty())) {
+            (Some(error), _) => Err(McpError::OAuth(format!("{error}: {}", value("error_description").as_deref().unwrap_or("authorization denied")))),
+            (None, None) => Err(McpError::OAuth("OAuth callback missing authorization code".into())),
+            (None, Some(code)) => exchange_authorization_code(
+                &metadata.token_endpoint, &client_id, client_secret.as_deref(), &code, &pkce.verifier,
+                &redirect_uri, metadata.resource.as_deref(), allow_loopback,
+            ).and_then(|tokens| McpOAuthManager::new(Arc::clone(&vault)).store_tokens(&server.id, &tokens)),
+        };
+        let answer = page(done.is_ok());
+        Visit::Done(done, answer)
+    }).unwrap_or_else(|| Err(if stop.load(Ordering::SeqCst) { McpError::Cancelled("sign-in stopped".into()) }
+        else { McpError::OAuth("timed out waiting for the browser".into()) }))
 }
 
 fn shared_oauth_refresh_locks() -> &'static KeyedLocks {
@@ -785,13 +636,13 @@ impl McpOAuthManager {
             .map_err(|e| McpError::OAuth(e.to_string()))
     }
 
-    pub fn store_tokens(&self, server_id: &str, tokens: &OAuthTokenSet) -> Result<(), McpError> {
+    fn store_tokens(&self, server_id: &str, tokens: &OAuthTokenSet) -> Result<(), McpError> {
         let server_lock = self.lock_for(server_id);
         let _guard = server_lock.lock().unwrap();
         self.store_tokens_unlocked(server_id, tokens)
     }
 
-    pub fn load_tokens(&self, server_id: &str) -> Result<Option<OAuthTokenSet>, McpError> {
+    fn load_tokens(&self, server_id: &str) -> Result<Option<OAuthTokenSet>, McpError> {
         let raw = self
             .vault
             .get_secret(&Self::vault_key(server_id))
@@ -827,33 +678,56 @@ impl McpOAuthManager {
             return Ok(Some(latest.access_token));
         }
 
-        let Some(refresh_token) = latest.refresh_token.as_deref().filter(|s| !s.is_empty()) else {
-            let already_expired = latest
-                .expires_at_ms
-                .map(|exp| now_ms() >= exp)
-                .unwrap_or(false);
-            if already_expired {
-                return Err(McpError::OAuth(
-                    "access token expired and no refresh_token available".into(),
-                ));
+        if latest.refresh_token.as_deref().is_none_or(str::is_empty) {
+            if latest.expires_at_ms.is_some_and(|exp| now_ms() >= exp) {
+                return Err(McpError::SignInNeeded("the sign-in has expired".into()));
             }
             return Ok(Some(latest.access_token));
-        };
-        let allow_loopback = allow_loopback_override.unwrap_or(latest.allow_loopback);
-        let refreshed = request_token_set(
+        }
+        self.refresh_unlocked(server_id, latest, allow_loopback_override).map(Some)
+    }
+
+    /// The server refused `refused` although it looked valid: it was revoked, or its lifetime was never told.
+    /// `true` when another token is ready, also one that a parallel request just fetched.
+    pub(crate) fn renew_refused(&self, server_id: &str, refused: &str, allow_loopback: bool) -> Result<bool, McpError> {
+        let server_lock = self.lock_for(server_id);
+        let _guard = server_lock.lock().unwrap();
+        let Some(latest) = self.load_tokens(server_id)? else { return Ok(false) };
+        if latest.access_token != refused { return Ok(true); }
+        if latest.refresh_token.as_deref().is_none_or(str::is_empty) { return Ok(false); }
+        self.refresh_unlocked(server_id, latest, Some(allow_loopback)).map(|_| true)
+    }
+
+    fn refresh_unlocked(&self, server_id: &str, latest: OAuthTokenSet, allow_loopback: Option<bool>) -> Result<String, McpError> {
+        let refreshed = match request_token_set(
             &latest.token_endpoint,
             &latest.client_id,
             latest.client_secret.as_deref(),
-            vec![
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token),
-            ],
+            vec![("grant_type", "refresh_token"), ("refresh_token", latest.refresh_token.as_deref().unwrap_or_default())],
             latest.refresh_token.clone(),
             latest.resource.as_deref(),
-            allow_loopback,
-            "token refresh",
-        )?;
+            allow_loopback.unwrap_or(latest.allow_loopback),
+            TOKEN_REFRESH,
+        ) {
+            Ok(tokens) => tokens,
+            // Another program of this computer used the same renewal a moment ago and saved the result.
+            Err(error) => return match self.load_tokens(server_id)? {
+                Some(other) if other.access_token != latest.access_token => Ok(other.access_token),
+                _ => Err(error),
+            },
+        };
         self.store_tokens_unlocked(server_id, &refreshed)?;
-        Ok(Some(refreshed.access_token))
+        Ok(refreshed.access_token)
+    }
+
+    pub fn signed_in(&self, server_id: &str) -> bool { self.load_tokens(server_id).is_ok_and(|tokens| tokens.is_some()) }
+
+    /// Forgets the sign-in. `false` when there was none.
+    pub fn sign_out(&self, server_id: &str) -> Result<bool, McpError> {
+        let server_lock = self.lock_for(server_id);
+        let _guard = server_lock.lock().unwrap();
+        let known = self.signed_in(server_id);
+        self.vault.delete_secret(&Self::vault_key(server_id)).map_err(|e| McpError::OAuth(e.to_string()))?;
+        Ok(known)
     }
 }

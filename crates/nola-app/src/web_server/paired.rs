@@ -527,7 +527,7 @@ impl PairedTurnJournal {
                 if command != run || identity["user_message_id"] != format!("ui:{run}:user") {
                     return Err(nola_store::StoreError::Other("queued action identity mismatch".into()));
                 }
-                nola_modules::a2ui::consume_ui_action(tx, &super::paired_ui_queue_key(conv, &client), command, Some(user_text), None)?;
+                nola_modules::a2ui::consume_ui_action(tx, &super::paired_ui_queue_key(conv, &client), command, Some(user_text))?;
             }
             let assistant = &identity["assistant_message_id"];
             let journal = json!({"source_store_epoch": epoch, "conversation_id": conv, "run_id": run, "assistant_message_id": assistant});

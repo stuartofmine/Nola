@@ -1,0 +1,114 @@
+{
+  "zh-Hans": {
+    "replyEnd.max_steps": "已达到步数上限，任务尚未完成。",
+    "replyEnd.output_limit": "达到模型的输出上限，回复还没写完。发送“继续”可接着写。",
+    "replyEnd.empty_reply": "模型返回了空回复。请重试，或换一个模型。",
+    "replyEnd.interrupted": "Nola 在回复完成前关闭了。",
+    "replyEnd.no_progress": "工具重复调用后仍无进展，任务已停止。",
+    "replyEnd.other": "任务提前停止。"
+  },
+  "en": {
+    "replyEnd.max_steps": "Step limit reached before completion.",
+    "replyEnd.output_limit": "The model’s output limit cut this reply short. Send “continue” to get the rest.",
+    "replyEnd.empty_reply": "The model returned an empty reply. Try again or choose another model.",
+    "replyEnd.interrupted": "Nola closed before this reply was finished.",
+    "replyEnd.no_progress": "Repeated tool calls made no progress. The task stopped.",
+    "replyEnd.other": "The task stopped before completion."
+  },
+  "de": {
+    "replyEnd.max_steps": "Das Schrittlimit wurde vor Abschluss erreicht.",
+    "replyEnd.output_limit": "Das Ausgabelimit des Modells hat diese Antwort abgeschnitten. Sende „weiter“, um den Rest zu erhalten.",
+    "replyEnd.empty_reply": "Das Modell hat eine leere Antwort geliefert. Versuche es erneut oder wähle ein anderes Modell.",
+    "replyEnd.interrupted": "Nola wurde beendet, bevor diese Antwort fertig war.",
+    "replyEnd.no_progress": "Wiederholte Werkzeugaufrufe brachten keinen Fortschritt. Die Aufgabe wurde gestoppt.",
+    "replyEnd.other": "Die Aufgabe endete vorzeitig."
+  },
+  "es": {
+    "replyEnd.max_steps": "Se alcanzó el límite de pasos antes de terminar.",
+    "replyEnd.output_limit": "El límite de salida del modelo cortó esta respuesta. Envía «continúa» para recibir el resto.",
+    "replyEnd.empty_reply": "El modelo devolvió una respuesta vacía. Vuelve a intentarlo o elige otro modelo.",
+    "replyEnd.interrupted": "Nola se cerró antes de terminar esta respuesta.",
+    "replyEnd.no_progress": "Las llamadas repetidas a herramientas no dieron resultado. La tarea se detuvo.",
+    "replyEnd.other": "La tarea se detuvo antes de terminar."
+  },
+  "fr": {
+    "replyEnd.max_steps": "La limite d’étapes a été atteinte avant la fin.",
+    "replyEnd.output_limit": "La limite de sortie du modèle a coupé cette réponse. Envoyez « continue » pour obtenir la suite.",
+    "replyEnd.empty_reply": "Le modèle a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle.",
+    "replyEnd.interrupted": "Nola s’est fermé avant la fin de cette réponse.",
+    "replyEnd.no_progress": "Les appels répétés aux outils n’ont permis aucun progrès. La tâche a été arrêtée.",
+    "replyEnd.other": "La tâche s’est arrêtée avant la fin."
+  },
+  "ja": {
+    "replyEnd.max_steps": "ステップ数の上限に達したため、タスクは未完了です。",
+    "replyEnd.output_limit": "モデルの出力上限に達し、返答が途中で終わりました。「続けて」と送ると続きを書きます。",
+    "replyEnd.empty_reply": "モデルの返答が空でした。再試行するか、別のモデルを選んでください。",
+    "replyEnd.interrupted": "返答が終わる前に Nola が終了しました。",
+    "replyEnd.no_progress": "ツールを繰り返し呼び出しても進展がなく、タスクを停止しました。",
+    "replyEnd.other": "完了前にタスクが停止しました。"
+  },
+  "ru": {
+    "replyEnd.max_steps": "Достигнут предел шагов. Задача не завершена.",
+    "replyEnd.output_limit": "Ответ обрезан: достигнут предел вывода модели. Отправьте «продолжай», чтобы получить остальное.",
+    "replyEnd.empty_reply": "Модель вернула пустой ответ. Повторите попытку или выберите другую модель.",
+    "replyEnd.interrupted": "Nola закрылась до завершения этого ответа.",
+    "replyEnd.no_progress": "Повторные вызовы инструментов не дали результата. Задача остановлена.",
+    "replyEnd.other": "Задача остановлена до завершения."
+  },
+  "zh-Hant": {
+    "replyEnd.max_steps": "已達步數上限，任務尚未完成。",
+    "replyEnd.output_limit": "已達模型的輸出上限，回覆還沒寫完。傳送「繼續」可接著寫。",
+    "replyEnd.empty_reply": "模型傳回了空回覆。請重試，或換一個模型。",
+    "replyEnd.interrupted": "Nola 在回覆完成前關閉了。",
+    "replyEnd.no_progress": "工具重複呼叫後仍無進展，任務已停止。",
+    "replyEnd.other": "任務提前停止。"
+  },
+  "ko": {
+    "replyEnd.max_steps": "단계 한도에 도달해 작업이 완료되지 않았습니다.",
+    "replyEnd.output_limit": "모델의 출력 한도에 도달해 답변이 끝나지 않았습니다. ‘계속’이라고 보내면 이어서 작성합니다.",
+    "replyEnd.empty_reply": "모델이 빈 응답을 반환했습니다. 다시 시도하거나 다른 모델을 선택하세요.",
+    "replyEnd.interrupted": "답변이 끝나기 전에 Nola가 종료되었습니다.",
+    "replyEnd.no_progress": "도구 호출을 반복해도 진전이 없어 작업을 중단했습니다.",
+    "replyEnd.other": "완료 전에 작업이 중단되었습니다."
+  },
+  "pt-BR": {
+    "replyEnd.max_steps": "Limite de etapas atingido antes da conclusão.",
+    "replyEnd.output_limit": "O limite de saída do modelo cortou esta resposta. Envie “continue” para receber o restante.",
+    "replyEnd.empty_reply": "O modelo retornou uma resposta vazia. Tente novamente ou escolha outro modelo.",
+    "replyEnd.interrupted": "O Nola foi fechado antes que esta resposta fosse concluída.",
+    "replyEnd.no_progress": "Chamadas repetidas de ferramenta não tiveram progresso. A tarefa foi interrompida.",
+    "replyEnd.other": "A tarefa foi interrompida antes da conclusão."
+  },
+  "ar": {
+    "replyEnd.max_steps": "تم بلوغ حد الخطوات قبل الاكتمال.",
+    "replyEnd.output_limit": "قطع حدُّ إخراج النموذج هذا الرد. أرسل «تابع» للحصول على البقية.",
+    "replyEnd.empty_reply": "أرجع النموذج ردًا فارغًا. حاول مرة أخرى أو اختر نموذجًا آخر.",
+    "replyEnd.interrupted": "أُغلق Nola قبل اكتمال هذا الرد.",
+    "replyEnd.no_progress": "لم تُحرز استدعاءات الأداة المتكررة أي تقدم. توقفت المهمة.",
+    "replyEnd.other": "توقفت المهمة قبل اكتمالها."
+  },
+  "it": {
+    "replyEnd.max_steps": "Limite di passaggi raggiunto prima del completamento.",
+    "replyEnd.output_limit": "Il limite di output del modello ha interrotto questa risposta. Invia “continua” per ricevere il resto.",
+    "replyEnd.empty_reply": "Il modello ha restituito una risposta vuota. Riprova o scegli un altro modello.",
+    "replyEnd.interrupted": "Nola è stato chiuso prima che questa risposta fosse completata.",
+    "replyEnd.no_progress": "Le chiamate ripetute allo strumento non hanno prodotto progressi. Attività interrotta.",
+    "replyEnd.other": "L'attività si è interrotta prima del completamento."
+  },
+  "hi": {
+    "replyEnd.max_steps": "पूरा होने से पहले चरण सीमा पूरी हो गई।",
+    "replyEnd.output_limit": "मॉडल की आउटपुट सीमा के कारण यह उत्तर अधूरा रह गया। बाकी पाने के लिए “जारी रखो” भेजें।",
+    "replyEnd.empty_reply": "मॉडल ने खाली उत्तर लौटाया। फिर से प्रयास करें या कोई अन्य मॉडल चुनें।",
+    "replyEnd.interrupted": "यह उत्तर पूरा होने से पहले Nola बंद हो गया।",
+    "replyEnd.no_progress": "बार-बार टूल कॉल से कोई प्रगति नहीं हुई। कार्य रोक दिया गया।",
+    "replyEnd.other": "कार्य पूरा होने से पहले रुक गया।"
+  },
+  "id": {
+    "replyEnd.max_steps": "Batas langkah tercapai sebelum selesai.",
+    "replyEnd.output_limit": "Batas keluaran model memotong balasan ini. Kirim “lanjutkan” untuk mendapatkan sisanya.",
+    "replyEnd.empty_reply": "Model mengembalikan balasan kosong. Coba lagi atau pilih model lain.",
+    "replyEnd.interrupted": "Nola ditutup sebelum balasan ini selesai.",
+    "replyEnd.no_progress": "Pemanggilan alat berulang tidak membuahkan hasil. Tugas dihentikan.",
+    "replyEnd.other": "Tugas berhenti sebelum selesai."
+  }
+}

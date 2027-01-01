@@ -92,6 +92,21 @@ pub(crate) fn wait(
     }
 }
 
+const FOLLOW_STORE_GAP: Duration = Duration::from_secs(1);
+
+/// Calls `act` when records of `topic` changed, also from a terminal or another program of this computer.
+/// Nothing that changes after this call is missed.
+pub(crate) fn on_change(name: &str, store: &Store, topic: ChangeTopic, closing: impl Fn() -> bool + Send + 'static, mut act: impl FnMut() + Send + 'static) {
+    let store = store.clone();
+    let mut cursor = store.changes_since(None).ok().map(|set| set.cursor);
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || while !closing() {
+        std::thread::sleep(FOLLOW_STORE_GAP);
+        let Ok(set) = store.changes_since(cursor.as_deref()) else { continue };
+        cursor = Some(set.cursor);
+        if (set.reset || set.topics.contains(&topic)) && !closing() { act(); }
+    });
+}
+
 /// A reply that is followed from another screen moves about as often as the eye can tell.
 const FOLLOW_GAP: Duration = Duration::from_millis(80);
 const FOLLOW_TICK: Duration = Duration::from_millis(20);

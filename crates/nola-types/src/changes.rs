@@ -96,7 +96,7 @@ impl ChangeTopic {
             | "model_disabled_models" | "model_gateway_access" | "model_catalog_refreshed" | "endpoint_cred_rev"
             | "local_model_download" | "local_model_downloads_v2" | "local_model_download_meta" | "model_runtime" => &[Models],
             "agent_directory_revision" | "room_revision" | "room_participants" => &[Agents],
-            "skill_settings_revision" | "skill_disabled" | "mcp_deleted" | "mcp_oauth"
+            "skill_settings_revision" | "skill_disabled" | "mcp_deleted" | "mcp_status" | "mcp_oauth"
             | "plugin_sidebar_prefs" => &[Capabilities],
             "im_channel_config" | "im_pairing_codes" | "im_thread_binding" | "messaging_channel_worker" => &[Channels],
             "permission_rules" | "security_policy_v1" => &[Permissions],

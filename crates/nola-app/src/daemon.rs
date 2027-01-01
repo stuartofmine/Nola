@@ -17,14 +17,12 @@ use crate::json_args::{
 };
 use chrono::Utc;
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos};
-use nola_llm::LlmClient;
 use nola_modules::a2ui::{
     catalog_digest, commit_ui_submission, list_conversation_surfaces, preview_ui_surface,
     read_ui_surface_changes, read_ui_surface_revision, UiDraftPreviewInput, UiInteraction,
     UiSurfaceIdentity, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
-use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
 use nola_modules::{effective_mcp_servers, ModulesSuite};
 #[cfg(unix)]
 use nola_store::{default_socket_path, ServiceLock};
@@ -157,19 +155,15 @@ static WRITE_MUTEX: Mutex<()> = Mutex::new(());
 
 /// A Mac-managed host shares its database with the application scheduler.
 /// Independent CLI, daemon and Web hosts retain their own scheduler.
-pub(crate) fn start_host_scheduler(suite: &Arc<ModulesSuite>, store: &Store, timeout_seconds: u64) -> Option<Arc<AtomicBool>> {
+pub(crate) fn start_host_scheduler(suite: &Arc<ModulesSuite>, store: &Store) -> Option<Arc<AtomicBool>> {
     crate::orchestrator::recover_interrupted_runs(store);
     if cfg!(target_os = "macos") && std::env::var("NOLA_MAC_SCHEDULER_OWNER").as_deref() == Ok("application")
     { return None; }
-    Some(spawn_host_scheduler(Arc::clone(suite), LlmClient::new(timeout_seconds).ok().map(Arc::new), scheduler_route_resolver(store.clone())))
+    Some(nola_modules::scheduler::spawn_host_scheduler(Arc::clone(suite)))
 }
 
 /// Route resolver for the background scheduler: reloads the active config and resolves the
 /// model route on every job run so model/config changes apply without restarting the daemon.
-pub(crate) fn scheduler_route_resolver(store: Store) -> SchedulerRouteResolver {
-    Arc::new(move || { let cfg = crate::config::load_active_config(&store); crate::config::resolve_model_route(&cfg).ok() })
-}
-
 /// Clear the durable active run marker.
 pub fn clear_active_run(store: &Store, conv_id: &str) {
     if conv_id.trim().is_empty() { return; }
@@ -470,7 +464,7 @@ pub fn run_daemon(store: Store, suite: Arc<ModulesSuite>, db_path: &Path, args: 
         let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&shutdown));
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown));
 
-        let scheduler_stop = start_host_scheduler(&suite, &store, 120);
+        let scheduler_stop = start_host_scheduler(&suite, &store);
 
         let parent_watcher = parent_pid.map(|ppid| {
             let sock_cleanup = socket_path.clone();
@@ -1209,7 +1203,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "bots_list" => {
             let mobile_only = args.bool_any(&["mobile_only", "mobileOnly", "mobile_client", "mobileClient"]).unwrap_or(false);
             let tag = args.str_non_empty(&["tag"]);
-            let bots = nola_modules::bots::try_list_bots_filtered(store, mobile_only, tag).storage_err()?;
+            let mut bots = nola_modules::bots::try_list_bots_filtered(store, mobile_only, tag).storage_err()?;
+            if args["in_composer"] == true { bots.retain(|bot| bot.in_composer()); }
             let bots = crate::model_control::routing::bot_views(store, &bots, args["web_client"] == true);
             Ok(json!({ "bots": bots }))
         },
@@ -1312,6 +1307,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let mobile_accessible = args
                 .bool_any(&["mobile_accessible", "mobileAccessible"])
                 .unwrap_or_else(|| existing.as_ref().map(|b| b.mobile_accessible).unwrap_or(false));
+            let show_in_composer = args.bool_any(&["show_in_composer", "showInComposer"])
+                .unwrap_or_else(|| existing.as_ref().is_none_or(|b| b.show_in_composer));
             let tags = if let Some(arr) = args.get("tags").and_then(|v| v.as_array()) {
                 arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
             } else {
@@ -1347,6 +1344,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 permission_profile,
                 enabled,
                 mobile_accessible,
+                show_in_composer,
                 tags,
                 created_at_ms: existing.as_ref().map(|b| b.created_at_ms).unwrap_or(0),
                 updated_at_ms: 0,
@@ -1412,93 +1410,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "workspace_path": bot.workspace_path,
             }))
         },
-        "bot_conversation_create" => {
-            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
-            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
-            let (mut bot, bots_root) = requested_bot(store, suite, bot_id, mobile_client)?;
-            if !bot.enabled {
-                return Err(("forbidden", "bot_paused".into()));
-            }
-            nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
-                .map_err(|e| ("io_error", e))?;
-            let conv_id = args
-                .str_non_empty(&["conversation_id", "conversationId"])
-                .map(str::to_string)
-                .unwrap_or_else(nola_types::new_id);
-            let now = nola_types::now_ms();
-            let title = args
-                .str_non_empty(&["title"])
-                .map(str::to_string)
-                .unwrap_or_else(|| bot.name.clone());
-            let session = nola_types::Session {
-                id: conv_id.clone(),
-                title: title.clone(),
-                workspace_root: bot.workspace_path.clone(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
-            let meta = json!({
-                "title": title,
-                "titleSource": "bot_default",
-                "botId": bot.id,
-                "bot_id": bot.id,
-                "botName": bot.name,
-                "botAvatarColor": bot.avatar_color,
-                "botAvatarImage": bot.avatar_image,
-                "workspaceRoot": bot.workspace_path,
-                "revision": 1,
-                "configurationRevision": 1,
-            });
-            let mut settings = json!({
-                "botId": bot.id,
-                "botName": bot.name,
-                "botAvatarColor": bot.avatar_color,
-                "botAvatarImage": bot.avatar_image,
-            });
-            if let Some(ref backend) = bot.execution_backend {
-                settings["executionBackend"] = json!(backend);
-            }
-            if let Some(ref model) = bot.model_override {
-                settings["botModelOverride"] = json!(model);
-            }
-            if let Some(ref effort) = bot.reasoning_effort {
-                settings["botReasoningEffort"] = json!(effort);
-                settings["reasoningEffort"] = json!(effort);
-            }
-            if let Some(ref perm) = bot.permission_profile {
-                settings["botPermissionProfile"] = json!(perm);
-                settings["permissionModeRawValue"] = json!(perm);
-                settings["permissionProfile"] = json!(perm);
-            }
-            // A repeated mobile tap must not rebind an existing conversation.
-            let created = store.with_write_tx(|tx| {
-                if crate::runtime_state::session_in_snapshot(&tx.snapshot(), &conv_id)?.is_some()
-                    || tx.conversation_deleted(&conv_id)?
-                {
-                    return Ok(Some(false));
-                }
-                if tx.get_module_record::<nola_modules::bots::BotRecord>(
-                    nola_modules::bots::KIND_BOT, bot_id,
-                )?.as_ref() != Some(&bot) {
-                    return Ok(None);
-                }
-                tx.upsert_session(&session)?;
-                tx.set_kv(&crate::web_api::session_meta_key(&conv_id), &meta)?;
-                tx.set_kv(&format!("conv_settings:{conv_id}"), &settings)?;
-                Ok(Some(true))
-            }).storage_err()?.ok_or_else(|| ("revision_conflict", "bot_settings_changed".into()))?;
-            if !created { return Err(("conflict", "Conversation id is already in use or retired".into())); }
-            Ok(json!({
-                "conversation_id": conv_id,
-                "conversationId": conv_id,
-                "title": title,
-                "bot": bot,
-                "workspace_root": bot.workspace_path,
-                "workspaceRoot": bot.workspace_path,
-            }))
-        },
+        "bot_conversation_create" => crate::bot_conversation::create(store, suite, args),
+        "conversation_choose_bot" => crate::bot_conversation::choose(store, suite, args),
         "chatgpt_plan_status" | "chatgpt_plan_action" => {
             let (action, body) = if cmd_type == "chatgpt_plan_status" {
                 ("status", json!({}))
@@ -4315,7 +4228,7 @@ fn plugin_connection(spec: &nola_modules::local_models_plugins::PluginModelProvi
     }
 }
 
-fn requested_bot(
+pub(crate) fn requested_bot(
     store: &Store,
     suite: &ModulesSuite,
     bot_id: &str,

@@ -36,21 +36,17 @@ use crossterm::QueueableCommand;
 use nola_engine::{
     compact_session_now, is_plan_mode, load_session_todos,
     load_session_usage, register_planning_tools, register_subagent_tools,
-    AgentEngine, AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy,
+    AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy,
     ForceToolSet, HttpModelCaller, ModelCaller, PlanningState, SubagentManager,
     SubagentTaskSnapshot, TaskStatus, TodoItem, ToolCallRecord, ToolCallStatus,
 };
 use nola_llm::{CallParams, LlmClient, LlmError, PrivacyRedactor};
-use nola_mcp::{
-    run_interactive_oauth_flow_with_options, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-};
 use nola_modules::command_lists;
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_modules::{
-    effective_mcp_servers,
-    built_in_role_templates, index_data_source, ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
+    bots::BotRecord, built_in_role_templates, index_data_source, ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
 };
-use nola_store::{Store, Vault};
+use nola_store::Store;
 use nola_tools::{
     binary_docs, SandboxMode, ToolContext, ToolRegistry,
 };
@@ -65,7 +61,7 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::config::{
-    default_vault_path, load_active_config,
+    load_active_config,
     fallback_resolver, AppliedConfig,
 };
 
@@ -116,6 +112,7 @@ impl ModelCaller for TuiModelCaller {
     }
 
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool { self.inner.discloses_externally(route) }
+    fn renew_credentials(&self, store: &Store, route: &mut ModelRouteConfig) { self.inner.renew_credentials(store, route) }
 
     fn call(
         &self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool,
@@ -964,7 +961,13 @@ fn render_rounded_box(
         let pad = inner_w.saturating_sub(str_display_width(&clipped));
         out.push(format!("{border_sgr}│\x1b[0m {clipped}{} {border_sgr}│\x1b[0m", " ".repeat(pad)));
     }
-    out.push(render_box_border(border_sgr, '╰', '╯', footer_hint, "\x1b[2m", total_w));
+    // A narrow box shows fewer hints, never half of one.
+    let hint = footer_hint.map(|hint| {
+        let mut hint = hint;
+        while str_display_width(hint) > total_w.saturating_sub(6) { match hint.rsplit_once(" · ") { Some((kept, _)) => hint = kept, None => break } }
+        hint
+    });
+    out.push(render_box_border(border_sgr, '╰', '╯', hint, "\x1b[2m", total_w));
     out
 }
 
@@ -1221,6 +1224,8 @@ enum WorkerMsg {
     },
     TurnFinished { result: Result<AgentRunResult, String>, tools: Vec<ToolCallRecord> },
     Notice { is_error: bool, text: String },
+    /// What the message that starts now can use, for the lists of tools.
+    ToolsReady(Arc<ToolRegistry>),
     ShellFinished { command: String, output: String, ok: bool },
     AssistantEntry { title: String, body: String },
     SubagentUpdate(SubagentTaskSnapshot),
@@ -1278,7 +1283,8 @@ struct PickerState {
 
 impl PickerState {
     fn new(kind: PickerKind, title: String, items: Vec<PickerItem>) -> Self {
-        let selected = items.iter().position(|it| it.is_current).unwrap_or(0);
+        // In a chat with a Bot, both the Bot and its model are current. The list opens at the model.
+        let selected = items.iter().rposition(|it| it.is_current).unwrap_or(0);
         Self {
             kind,
             title,
@@ -1502,6 +1508,8 @@ struct TuiApp {
     store: Store,
     suite: Arc<ModulesSuite>,
     workspace: PathBuf,
+    /// Where the person worked before a Bot. A Bot has a folder of its own, and a new chat must not start there.
+    before_bot: Option<PathBuf>,
     git_root: Option<PathBuf>,
     git_branch: Option<String>,
     db_path: PathBuf,
@@ -1517,7 +1525,7 @@ struct TuiApp {
     raw_caller: Arc<dyn ModelCaller>,
     llm_client: Option<LlmClient>,
     registry: Arc<ToolRegistry>,
-    engine: Arc<AgentEngine>,
+    _mcp: Arc<nola_mcp::McpManager>,
     subagents: Arc<SubagentManager>,
     ctx: ToolContext,
     permission_profile: PermissionProfile,
@@ -1567,7 +1575,6 @@ struct TuiApp {
     auto_follow: bool,
     last_max_scroll: usize,
     last_viewport_height: usize,
-    cached_experts_count: usize,
     cached_bg_jobs_count: usize,
     dispatched: dispatch::Dispatched,
     last_frame_rows: Vec<String>,
@@ -2227,20 +2234,9 @@ impl TuiApp {
         let target = session_workspace(sess, self.locale)?;
         // History remains readable without a route. Never carry over the previous account.
         if !keep_model { self.load_session_route(Some(sess)); }
-        if target != self.ctx.workspace_root {
-            self.ctx.pty.close_all();
-            self.workspace = target.clone();
-            self.suite = Arc::new(ModulesSuite::new(self.store.clone(), target.clone(), self.suite.user_home.clone()));
-            self.registry = workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning, &self.session_id);
-            self.engine = Arc::new(crate::turn_context::conversation_engine(self.store.clone(), self.registry.clone(), self.caller.clone()));
-            (self.git_root, self.git_branch) = (detect_git_root(&target), detect_git_branch(&target));
-            let prev_interactive = self.ctx.interactive_user_input;
-            self.ctx = ToolContext::new(target);
-            self.ctx.interactive_user_input = prev_interactive;
-            self.ctx.network_allowed = self.network_allowed;
-            self.ctx.permission_profile = self.permission_profile;
-            self.ctx.sandbox_mode = SandboxMode::from_env();
-        }
+        if crate::bot_conversation::conversation_bot_record(&self.store, &sess.id).is_none() { self.before_bot = None; }
+        else if self.before_bot.is_none() { self.before_bot = Some(self.workspace.clone()); }
+        self.enter_workspace(target);
         self.switch_session_draft(&sess.id);
         self.clear_session_modals();
         self.clear_transcript();
@@ -2269,12 +2265,31 @@ impl TuiApp {
         self.reload_base_policy(self.permission_profile, is_plan_mode(&self.store, &self.session_id));
         self.refresh_cached_runtime_state();
         let short_id: String = self.session_id.chars().take(8).collect();
-        self.push_system(format!("{} {} ({})", self.locale.t("Resumed session", "已恢复会话"), short_id, sess.title));
+        let fresh = self.store.latest_event_sequence(&sess.id).is_ok_and(|last| last == 0);
+        self.push_system(match crate::bot_conversation::conversation_bot_record(&self.store, &sess.id).filter(|_| fresh) {
+            Some(bot) => format!("Bot · {} · {}", bot.name, self.locale.choice_word("newChat")),
+            None => format!("{} {} ({})", self.locale.t("Resumed session", "已恢复会话"), short_id, sess.title),
+        });
         self.load_session_preview(&sess.id);
         if self.live_route.is_none() && self.agent.is_none() {
             self.push_system(format!("/model · {}", self.model_unavailable_notice()));
         }
         Ok(())
+    }
+
+    fn enter_workspace(&mut self, target: PathBuf) {
+        if target == self.ctx.workspace_root { return; }
+        self.ctx.pty.close_all();
+        self.workspace = target.clone();
+        self.suite = Arc::new(ModulesSuite::new(self.store.clone(), target.clone(), self.suite.user_home.clone()));
+        self.registry = workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning, &self.session_id, None);
+        (self.git_root, self.git_branch) = (detect_git_root(&target), detect_git_branch(&target));
+        let prev_interactive = self.ctx.interactive_user_input;
+        self.ctx = ToolContext::new(target);
+        self.ctx.interactive_user_input = prev_interactive;
+        self.ctx.network_allowed = self.network_allowed;
+        self.ctx.permission_profile = self.permission_profile;
+        self.ctx.sandbox_mode = SandboxMode::from_env();
     }
 
     fn load_session_route(&mut self, session: Option<&Session>) {
@@ -2670,8 +2685,17 @@ impl TuiApp {
         let expert = self.active_expert.as_ref().map(|e| (e.id.clone(), e.name.clone()));
         let questions = self.planning.user_input_callback_for_session(&rt_conv_id).filter(|_| self.ctx.interactive_user_input);
 
+        // Every message gets the servers that are on now, also one that was added or signed in to meanwhile.
+        let engine = {
+            let (suite, db_path, subagents, planning) = (Arc::clone(&self.suite), self.db_path.clone(), Arc::clone(&self.subagents), Arc::clone(&self.planning));
+            let (caller, cancel, session, tx) = (self.caller.clone(), Arc::clone(&self.cancel), self.session_id.clone(), self.worker_tx.clone());
+            move || {
+                let registry = workspace_registry(&suite, &db_path, &subagents, &planning, &session, Some(&cancel));
+                let _ = tx.send(WorkerMsg::ToolsReady(Arc::clone(&registry)));
+                crate::turn_context::conversation_engine(suite.store.clone(), registry, caller)
+            }
+        };
         if self.interactive {
-            let engine = Arc::clone(&self.engine);
             let (pin_new_model, locale) = (self.pin_new_model, self.locale);
             let tx = self.worker_tx.clone();
             let (store, workspace) = (self.store.clone(), self.workspace.clone());
@@ -2688,7 +2712,7 @@ impl TuiApp {
                             &store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &workspace, run_cfg, questions, expert, false, on_event,
                         )
                     } else {
-                        engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, on_event)
+                        engine().run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, on_event)
                     };
                     finalize_runtime_turn(&rt, &rt_conv_id, res, locale)
                 }));
@@ -2752,7 +2776,7 @@ impl TuiApp {
                     &self.store, &rt_conv_id, agent, &final_prompt, &raw_prompt, &self.workspace, run_cfg, questions, expert, false, on_line_ev,
                 )
             } else {
-                self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, on_line_ev)
+                engine().run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, on_line_ev)
             };
             drop((printer, rows));
             let (result, tools) = finalize_runtime_turn(&rt, &rt_conv_id, res, self.locale);
@@ -2823,7 +2847,7 @@ impl TuiApp {
                     self.push_system(self.locale.t("Turn cancelled.", "当前轮次已中断。"));
                 }
                 if let Some(reason) = res.stop_reason.as_deref().filter(|_| !res.cancelled) {
-                    self.push_system(incomplete_turn_notice(reason, Some(self.locale.code())));
+                    self.push_system(self.locale.reply_ending(reason));
                 }
                 if !self.interactive && shown_live {
                     println!();
@@ -2981,6 +3005,7 @@ impl TuiApp {
                 }
                 WorkerMsg::TurnFinished { result, tools } => self.finish_turn(result, tools),
                 WorkerMsg::ShellFinished { command, output, ok } => self.finish_user_shell(command, output, ok),
+                WorkerMsg::ToolsReady(registry) => self.registry = registry,
                 WorkerMsg::Notice { is_error, text } => if is_error { self.push_error(text) } else { self.push_system(text) },
                 WorkerMsg::AssistantEntry { title, body } => self.push_entry(TranscriptKind::Assistant, title, body),
                 WorkerMsg::SubagentUpdate(snap) => self.upsert_subagent_snapshot(snap),
@@ -3153,6 +3178,7 @@ impl TuiApp {
                 }
             }
             "/new" => {
+                if let Some(folder) = self.before_bot.take() { self.enter_workspace(folder); }
                 self.load_session_route(None);
                 self.agent = None;
                 self.pin_new_model = false;
@@ -3237,23 +3263,25 @@ impl TuiApp {
 
     fn collect_model_picker_items(&mut self) -> Vec<PickerItem> {
         self.refresh_route_config();
-        let (mut items, mut seen) = (Vec::new(), BTreeSet::new());
+        let (mut items, mut seen) = (self.bot_picker_items(), BTreeSet::new());
+        let bots = items.len();
         let (chosen, chosen_model) = self.agent.as_ref().map(|agent| (agent.id.as_str(), agent.model.as_deref())).unzip();
         let chosen_model = chosen_model.flatten();
         let current = self.live_route.as_ref().filter(|_| chosen.is_none());
         for conn in &self.cfg.llm.connections {
             for m in &conn.models {
+                if crate::model_catalog::only_makes_media(&m.id, &conn.model_capabilities(&m.id, Some(m), false)) { continue; }
                 if seen.insert((conn.id.clone(), m.id.clone())) {
-                    let value = format!("{}:{}", conn.id, m.id);
-                    let detail = m.context_window.map_or_else(|| conn.endpoint.clone(), |ctx| format!("{} · ctx={}k", conn.endpoint, ctx / 1000));
-                    items.push(PickerItem::new(value.clone(), value, detail, current.is_some_and(|route| conn.id == route.connection_id && m.id == route.model)));
+                    let name = self.cfg.connection_extras.get(&conn.id).and_then(|extras| extras.name.as_deref()).filter(|name| !name.trim().is_empty()).unwrap_or(&conn.id);
+                    let detail = m.context_window.map_or_else(|| name.to_owned(), |ctx| format!("{name} · {}k", ctx / 1000));
+                    items.push(PickerItem::new(format!("{}:{}", conn.id, m.id), m.id.clone(), detail, current.is_some_and(|route| conn.id == route.connection_id && m.id == route.model)));
                 }
             }
         }
         if let Some(route) = current {
             if !route.model.is_empty() && seen.insert((route.connection_id.clone(), route.model.clone())) {
                 let value = if route.connection_id.is_empty() { route.model.clone() } else { format!("{}:{}", route.connection_id, route.model) };
-                items.insert(0, PickerItem::new(value.clone(), value, format!("{} · ctx={}k", route.endpoint, route.context_window / 1000), true));
+                items.insert(bots, PickerItem::new(value, route.model.clone(), format!("{} · {}k", route.connection_id, route.context_window / 1000), true));
             }
         }
         crate::execution_backends::hydrate_external_provider_env_policies(&self.store);
@@ -3280,6 +3308,40 @@ impl TuiApp {
             }
         }
         items
+    }
+
+    /// Bots stand before the models, as beside the message field of every other client.
+    fn bot_picker_items(&self) -> Vec<PickerItem> {
+        let current = (!self.first_turn).then(|| crate::bot_conversation::conversation_bot_record(&self.store, &self.session_id)).flatten();
+        let listed = nola_modules::bots::try_list_bots_filtered(&self.store, false, None).unwrap_or_default();
+        let new_chat = self.locale.choice_word("newChat");
+        let mut items: Vec<PickerItem> = listed.into_iter().filter(BotRecord::in_composer).map(|bot| {
+            let is_current = current.as_ref().is_some_and(|current| current.id == bot.id);
+            let about = bot.description.replace('\n', " ");
+            let detail = ["Bot", if is_current { "" } else { new_chat }, &truncate_to_width(about.trim(), 40)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+            PickerItem::new(format!("bot:{}", bot.id), bot.name, detail, is_current)
+        }).collect();
+        if current.is_some() { items.push(PickerItem::new("bot:", self.locale.choice_word("withoutBot"), new_chat, false)); }
+        items
+    }
+
+    /// A Bot answers in a conversation of its own, and the unsent message goes along.
+    fn choose_bot(&mut self, id: &str) {
+        if self.running { return self.push_error(crate::slash_commands::busy_text(self.locale)); }
+        if id.is_empty() { return self.execute_slash_command("/new", ""); }
+        if !self.first_turn && crate::bot_conversation::conversation_bot_record(&self.store, &self.session_id).is_some_and(|bot| bot.id == id) { return; }
+        let args = json!({"bot_id": id, "conversation_id": (!self.first_turn).then_some(&self.session_id)});
+        let opened = crate::bot_conversation::choose(&self.store, &self.suite, &args)
+            .and_then(|chat| self.store.get_session(chat.str_or(&["conversation_id"], "")).map_err(|e| ("storage_error", e.to_string())));
+        let session = match opened {
+            Ok(Some(session)) => session,
+            Ok(None) => return self.route_error("conversation not found"),
+            Err(error) => return self.route_error(self.locale.continuity_error(error)),
+        };
+        let draft = std::mem::take(&mut self.composer.buffer);
+        self.composer.clear();
+        self.resume_session(&session);
+        if self.composer.buffer.is_empty() && !draft.starts_with('/') { self.composer.insert_str(&draft); }
     }
 
     fn choose_agent(&mut self, agent: Option<ChatAgent>) {
@@ -3314,6 +3376,7 @@ impl TuiApp {
 
         let mut arg_parts = trimmed_arg.split_whitespace();
         let arg = arg_parts.next().unwrap_or(trimmed_arg);
+        if let Some(bot) = arg.strip_prefix("bot:") { return self.choose_bot(bot); }
         if let Some(ext_spec) = arg.strip_prefix("ext:").or_else(|| {
             crate::execution_backends::is_external_backend(Some(arg)).then_some(arg)
         }) {
@@ -4175,37 +4238,13 @@ impl TuiApp {
         match sub {
             "" | "list" => self.cmd_shared("/mcp", ""),
             "tools" => {
-                let prefix = if body.is_empty() { "mcp__".into() } else { format!("mcp__{body}__") };
-                let mut specs = self.registry.all_specs();
-                specs.retain(|s| s.schema.name.starts_with(&prefix));
-                self.push_system(crate::slash_commands::list_style(TERMINAL, self.locale).tools(&specs));
+                match crate::slash_commands::list_style(TERMINAL, self.locale).mcp_tools(&self.store, &self.workspace, body) {
+                    Ok(list) => self.push_system(list),
+                    Err(e) => self.push_error(e.to_string()),
+                }
             }
             "auth" => {
                 if body.is_empty() { return self.push_usage("/mcp"); }
-                let servers = match effective_mcp_servers(&self.store, &self.workspace) {
-                    Ok(s) => s,
-                    Err(e) => return self.push_err_t("mcp auth error", "MCP 授权失败", e),
-                };
-                let Some(srv) = servers.into_iter().find(|s| s.id == body) else {
-                    return self.push_error(self.locale.fmt(
-                        ["MCP server '{0}' not found.", "未找到 MCP 服务 '{0}'。", "找不到 MCP 服務 '{0}'。", "MCP サーバー '{0}' が見つかりません。",
-                         "MCP 서버 '{0}'을(를) 찾을 수 없습니다.", "MCP-Server '{0}' nicht gefunden.", "Servidor MCP '{0}' no encontrado.",
-                         "Serveur MCP '{0}' introuvable.", "Сервер MCP '{0}' не найден.", "Servidor MCP '{0}' não encontrado.", "خادم MCP '{0}' غير موجود.", "Server MCP '{0}' non trovato.", "MCP सर्वर '{0}' नहीं मिला।", "Server MCP '{0}' tidak ditemukan."], &[("{0}", body)],
-                    ));
-                };
-                let Some(url) = srv.url.clone() else {
-                    return self.push_error(self.locale.fmt(
-                        ["MCP server '{0}' has no HTTP/SSE URL for OAuth.", "MCP 服务 '{0}' 未配置用于 OAuth 的 HTTP/SSE 地址。",
-                         "MCP 服務 '{0}' 未設定用於 OAuth 的 HTTP/SSE 位址。", "MCP サーバー '{0}' に OAuth 用の HTTP/SSE URL がありません。",
-                         "MCP 서버 '{0}'에 OAuth용 HTTP/SSE URL이 없습니다.", "MCP-Server '{0}' hat keine HTTP/SSE-URL für OAuth.",
-                         "El servidor MCP '{0}' no tiene URL HTTP/SSE para OAuth.", "Le serveur MCP '{0}' n'a pas d'URL HTTP/SSE pour OAuth.",
-                         "У сервера MCP '{0}' нет HTTP/SSE URL для OAuth.", "O servidor MCP '{0}' não possui uma URL HTTP/SSE para OAuth.", "خادم MCP '{0}' لا يملك عنوان HTTP/SSE URL لـ OAuth.", "Il server MCP '{0}' non ha un URL HTTP/SSE per OAuth.", "MCP सर्वर '{0}' के पास OAuth के लिए कोई HTTP/SSE URL नहीं है।", "Server MCP '{0}' tidak memiliki URL HTTP/SSE untuk OAuth."], &[("{0}", body)],
-                    ));
-                };
-                let vault = match Vault::open(default_vault_path(&self.db_path)) {
-                    Ok(v) => Arc::new(v),
-                    Err(e) => return self.push_err_t("failed to open vault", "打开凭据库失败", e),
-                };
                 let locale = self.locale;
                 let fmt_auth_url = move |sid: &str, auth_url: &str| locale.fmt(
                     ["Open this URL to authorize MCP '{0}':\n{1}", "请打开以下链接以授权 MCP '{0}'：\n{1}", "請開啟以下連結以授權 MCP '{0}'：\n{1}",
@@ -4221,41 +4260,34 @@ impl TuiApp {
                      "MCP OAuth completado para '{0}'; tokens guardados.", "OAuth MCP réussi pour '{0}' ; jetons enregistrés.",
                      "MCP OAuth для '{0}' выполнен; токены сохранены.", "MCP OAuth concluído para '{0}' e tokens salvos no Vault.", "نجح MCP OAuth لـ '{0}' وتم حفظ الرموز في Vault.", "MCP OAuth riuscito per '{0}' e token salvati in Vault.", "'{0}' के लिए MCP OAuth सफल रहा और टोकन Vault में सहेजे गए।", "MCP OAuth berhasil untuk '{0}' dan token disimpan ke Vault."], &[("{0}", sid)],
                 );
+                let fmt_failed = move |sid: &str, why: &str| locale.fmt(
+                    ["MCP OAuth failed for '{0}': {1}", "MCP '{0}' OAuth 授权失败：{1}", "MCP '{0}' OAuth 授權失敗：{1}",
+                     "MCP '{0}' の OAuth 認証に失敗：{1}", "MCP '{0}' OAuth 인증 실패: {1}", "MCP-OAuth für '{0}' fehlgeschlagen: {1}",
+                     "Error de MCP OAuth para '{0}': {1}", "Échec OAuth MCP pour '{0}' : {1}", "Ошибка MCP OAuth для '{0}': {1}", "Falha no MCP OAuth para '{0}': {1}", "فشل MCP OAuth لـ '{0}': {1}", "MCP OAuth non riuscito per '{0}': {1}", "'{0}' के लिए MCP OAuth विफल रहा: {1}", "MCP OAuth gagal untuk '{0}': {1}"],
+                    &[("{0}", sid), ("{1}", why)],
+                );
+                let (store, suite, sid) = (self.store.clone(), Arc::clone(&self.suite), body.to_owned());
+                let sign_in = move |show: &dyn Fn(String)| {
+                    let stop = AtomicBool::new(false);
+                    crate::mcp_control::sign_in(&store, &suite, &sid, &stop, |address| show(fmt_auth_url(&sid, address)))
+                        .map(|()| fmt_ok(&sid)).map_err(|(_, why)| fmt_failed(&sid, &crate::reasons::explain(&why, locale)))
+                };
                 if self.interactive {
-                    let (tx, sid, client_id, scopes) = (self.worker_tx.clone(), srv.id, srv.oauth_client_id, srv.oauth_scopes);
+                    let tx = self.worker_tx.clone();
                     self.push_system(locale.fmt(
                         ["Starting MCP OAuth 2.1 flow for '{0}'...", "正在为 '{0}' 启动 MCP OAuth 2.1 授权流程...", "正在為 '{0}' 啟動 MCP OAuth 2.1 授權流程...",
                          "'{0}' の MCP OAuth 2.1 フローを開始しています...", "'{0}'의 MCP OAuth 2.1 흐름을 시작하는 중...",
                          "Starte MCP-OAuth-2.1-Flow für '{0}'...", "Iniciando flujo MCP OAuth 2.1 para '{0}'...",
-                         "Démarrage du flux MCP OAuth 2.1 pour '{0}'...", "Запуск потока MCP OAuth 2.1 для '{0}'...", "Iniciando fluxo MCP OAuth 2.1 para '{0}'...", "جارٍ بدء مسار MCP OAuth 2.1 لـ '{0}'...", "Avvio del flusso MCP OAuth 2.1 per '{0}'...", "'{0}' के लिए MCP OAuth 2.1 फ़्लो शुरू किया जा रहा है...", "Memulai alur MCP OAuth 2.1 untuk '{0}'..."], &[("{0}", &sid)],
+                         "Démarrage du flux MCP OAuth 2.1 pour '{0}'...", "Запуск потока MCP OAuth 2.1 для '{0}'...", "Iniciando fluxo MCP OAuth 2.1 para '{0}'...", "جارٍ بدء مسار MCP OAuth 2.1 لـ '{0}'...", "Avvio del flusso MCP OAuth 2.1 per '{0}'...", "'{0}' के लिए MCP OAuth 2.1 फ़्लो शुरू किया जा रहा है...", "Memulai alur MCP OAuth 2.1 untuk '{0}'..."], &[("{0}", body)],
                     ));
                     thread::spawn(move || {
-                        let (tx_url, sid_url) = (tx.clone(), sid.clone());
-                        let res = run_interactive_oauth_flow_with_options(
-                            &sid, &url, vault, client_id.as_deref(), &scopes, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-                            move |auth_url| { let _ = tx_url.send(WorkerMsg::Notice { is_error: false, text: fmt_auth_url(&sid_url, auth_url) }); },
-                        );
-                        let notice = match res {
-                            Ok(_) => WorkerMsg::Notice { is_error: false, text: fmt_ok(&sid) },
-                            Err(e) => WorkerMsg::Notice {
-                                is_error: true,
-                                text: locale.fmt(
-                                    ["MCP OAuth failed for '{0}': {1}", "MCP '{0}' OAuth 授权失败：{1}", "MCP '{0}' OAuth 授權失敗：{1}",
-                                     "MCP '{0}' の OAuth 認証に失敗：{1}", "MCP '{0}' OAuth 인증 실패: {1}", "MCP-OAuth für '{0}' fehlgeschlagen: {1}",
-                                     "Error de MCP OAuth para '{0}': {1}", "Échec OAuth MCP pour '{0}' : {1}", "Ошибка MCP OAuth для '{0}': {1}", "Falha no MCP OAuth para '{0}': {1}", "فشل MCP OAuth لـ '{0}': {1}", "MCP OAuth non riuscito per '{0}': {1}", "'{0}' के लिए MCP OAuth विफल रहा: {1}", "MCP OAuth gagal untuk '{0}': {1}"],
-                                    &[("{0}", &sid), ("{1}", &e.to_string())],
-                                ),
-                            },
-                        };
-                        let _ = tx.send(notice);
+                        let result = sign_in(&|text| { let _ = tx.send(WorkerMsg::Notice { is_error: false, text }); });
+                        let _ = tx.send(WorkerMsg::Notice { is_error: result.is_err(), text: result.unwrap_or_else(|why| why) });
                     });
                 } else {
-                    match run_interactive_oauth_flow_with_options(
-                        &srv.id, &url, vault, srv.oauth_client_id.as_deref(), &srv.oauth_scopes, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-                        |auth_url| println!("{}", fmt_auth_url(&srv.id, auth_url)),
-                    ) {
-                        Ok(_) => self.push_system(fmt_ok(&srv.id)),
-                        Err(e) => self.push_err_t("MCP OAuth failed", "MCP OAuth 授权失败", e),
+                    match sign_in(&|text| println!("{text}")) {
+                        Ok(text) => self.push_system(text),
+                        Err(text) => self.push_error(text),
                     }
                 }
             }
@@ -4373,24 +4405,44 @@ impl TuiApp {
     }
 
     fn cmd_status(&mut self) {
-        let route = self.live_route.as_ref();
-        let (undo_d, redo_d) = self.ctx.checkpoints.stack_depths(&self.workspace);
-        let expert = self.active_expert.as_ref().map(|e| format!("@{} ({})", e.name, e.role))
-            .unwrap_or_else(|| self.locale.t("default", "默认主助手").to_string());
-        let usage_line = self.last_usage.as_ref().zip(route)
-            .map(|(u, route)| self.locale.format_context_usage_line(route, u))
-            .unwrap_or_else(|| self.locale.t("Context: n/a", "上下文：暂无数据").to_string());
-        let mut overview = self.locale.format_status_overview(
-            &self.session_id, route, self.permission_profile, self.current_plan_mode(),
-            &expert, self.running, self.active_background_count(), undo_d, redo_d,
-            self.pending_attachments.len(), &usage_line,
-        );
-        let mut add = |label: &str, value: &str| overview.push_str(&format!("\n{label}: {value}"));
-        add(self.locale.pick(["Folder", "目录", "目錄", "フォルダー", "폴더", "Ordner", "Carpeta", "Dossier", "Папка", "Pasta", "مجلد", "Cartella", "फ़ोल्डर", "Folder"]), &self.workspace.display().to_string());
-        if let Some(route) = route {
-            add(self.locale.pick(["Endpoint", "接口地址", "介面位址", "エンドポイント", "엔드포인트", "Endpunkt", "Punto de acceso", "Point d'accès", "Адрес API", "Endpoint", "نقطة النهاية", "Endpoint", "एंडपॉइंट", "Endpoint"]), &route.endpoint);
+        let (locale, route) = (self.locale, self.live_route.as_ref());
+        let mut rows: Vec<(&str, String)> = vec![
+            (locale.pick(["Session", "会话", "工作階段", "セッション", "세션", "Sitzung", "Sesión", "Session", "Сессия", "Sessão", "الجلسة", "Sessione", "सत्र", "Sesi"]), self.session_id.clone()),
+            (locale.pick(["Model", "模型", "模型", "モデル", "모델", "Modell", "Modelo", "Modèle", "Модель", "Modelo", "النموذج", "Modello", "मॉडल", "Model"]),
+                route.map_or_else(|| locale.unavailable_model().to_owned(), |r| format!("{} · {}", r.model, r.connection_id))),
+            (locale.pick(["Thinking", "思考强度", "思考強度", "思考強度", "사고 강도", "Denktiefe", "Razonamiento", "Réflexion", "Мышление", "Raciocínio", "التفكير", "Ragionamento", "सोच", "Berpikir"]),
+                route.map_or("—", |r| locale.effort_label(r.reasoning_effort.as_deref())).to_owned()),
+            (locale.permission_word("mode.label"), locale.permission_label(self.permission_profile).to_owned()),
+        ];
+        // What is at rest is not worth a line.
+        if self.current_plan_mode() {
+            rows.push((locale.pick(["Plan Mode", "计划模式", "計畫模式", "プランモード", "플랜 모드", "Planmodus", "Modo Plan", "Mode Plan", "Режим плана", "Modo Plano", "وضع التخطيط", "Modalità Piano", "प्लान मोड", "Mode Rencana"]), locale.t("ON [PLAN]", "已开启 [计划]").to_owned()));
         }
-        add(self.locale.pick(["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных", "Banco de dados", "قاعدة البيانات", "Database", "डेटाबेस", "Basis data"]), &self.db_path.display().to_string());
+        if let Some(expert) = &self.active_expert {
+            rows.push((locale.pick(["Expert", "当前专家", "目前專家", "エキスパート", "전문가", "Experte", "Experto", "Expert", "Эксперт", "Especialista", "خبير", "Esperto", "विशेषज्ञ", "Pakar"]), format!("@{} ({})", expert.name, expert.role)));
+        }
+        if self.active_background_count() > 0 {
+            rows.push((locale.pick(["Tasks", "后台任务", "背景任務", "バックグラウンド", "백그라운드", "Aufgaben", "Tareas", "Tâches", "Задачи", "Tarefas", "المهام", "Attività", "कार्य", "Tugas"]), format!("{} · /tasks", self.active_background_count())));
+        }
+        let (undo, redo) = self.ctx.checkpoints.stack_depths(&self.workspace);
+        if undo + redo > 0 {
+            rows.push((locale.pick(["Checkpoints", "检查点", "檢查點", "チェックポイント", "체크포인트", "Prüfpunkte", "Puntos de control", "Points de contrôle", "Точки восст.", "Pontos de verificação", "نقاط التحقق", "Checkpoint", "चेकपॉइंट्स", "Titik pemeriksaan"]), format!("/undo {undo} · /redo {redo}")));
+        }
+        if !self.pending_attachments.is_empty() {
+            rows.push((locale.pick(["Attachments", "待发送附件", "待傳送附件", "添付ファイル", "첨부파일", "Anhänge", "Adjuntos", "Pièces jointes", "Вложения", "Anexos", "المرفقات", "Allegati", "अनुलग्नक", "Lampiran"]), self.pending_attachments.len().to_string()));
+        }
+        if let Some((usage, route)) = self.last_usage.as_ref().zip(route) {
+            let line = locale.format_context_usage_line(route, usage);
+            rows.push((locale.context_word(), line.strip_prefix(locale.context_word()).unwrap_or(&line).trim().to_owned()));
+        }
+        rows.push((locale.pick(["Folder", "目录", "目錄", "フォルダー", "폴더", "Ordner", "Carpeta", "Dossier", "Папка", "Pasta", "مجلد", "Cartella", "फ़ोल्डर", "Folder"]), abbreviate_path_with_ellipsis(&self.workspace, usize::MAX)));
+        if let Some(route) = route {
+            rows.push((locale.pick(["Endpoint", "接口地址", "介面位址", "エンドポイント", "엔드포인트", "Endpunkt", "Punto de acceso", "Point d'accès", "Адрес API", "Endpoint", "نقطة النهاية", "Endpoint", "एंडपॉइंट", "Endpoint"]), route.endpoint.clone()));
+        }
+        rows.push((locale.pick(["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных", "Banco de dados", "قاعدة البيانات", "Database", "डेटाबेस", "Basis data"]), abbreviate_path_with_ellipsis(&self.db_path, usize::MAX)));
+        rows.push((locale.pick(["Language", "界面语言", "介面語言", "言語", "언어", "Sprache", "Idioma", "Langue", "Язык", "Idioma", "اللغة", "Lingua", "भाषा", "Bahasa"]), format!("{} ({})", locale.native_name(), locale.code())));
+        let column = rows.iter().map(|(label, _)| str_display_width(label)).max().unwrap_or(0) + 2;
+        let mut overview = rows.iter().map(|(label, value)| format!("{label}{}{value}", " ".repeat(column - str_display_width(label)))).collect::<Vec<_>>().join("\n");
         if let Some(rules) = crate::slash_commands::project_instruction_line(self.locale, &self.workspace, ": ") {
             overview.push('\n');
             overview.push_str(&rules);
@@ -4674,24 +4726,15 @@ impl TuiApp {
     fn render_welcome_lines(&self, width: usize) -> Vec<String> {
         let content_w = width.saturating_sub(6).max(24);
         let branch_txt = self.git_branch.as_deref().map(|b| format!(" · {b}")).unwrap_or_default();
-        let experts_n = self.cached_experts_count;
-        let expert_note = if experts_n > 0 { self.locale.format_experts_badge(experts_n) } else { String::new() };
-        let mut lines = vec![
-            String::new(), String::new(),
-            format!("   \x1b[1mnola\x1b[0m   \x1b[38;5;246m{}{branch_txt}\x1b[0m", abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(14).max(16))),
-            format!("   \x1b[38;5;110m{}\x1b[0m \x1b[38;5;245m· {} · {}:{}{expert_note}\x1b[0m",
-                truncate_with_ellipsis(self.model_label(), content_w.saturating_sub(28).max(16)),
-                self.locale.permission_label(self.permission_profile), self.locale.t("think", "思考"),
-                self.locale.effort_label(self.live_route.as_ref().and_then(|r| r.reasoning_effort.as_deref()))),
-        ];
+        let mut lines = vec![String::new(), format!("\x1b[38;5;250m{}\x1b[38;5;245m{branch_txt}\x1b[0m", abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(14).max(16)))];
         if let Some(root) = self.git_root.as_ref().filter(|r| *r != &self.workspace) {
-            lines.push(format!("   \x1b[38;5;215m{}\x1b[0m \x1b[38;5;245m{}\x1b[0m",
+            lines.push(format!("\x1b[38;5;215m{}\x1b[0m \x1b[38;5;245m{}\x1b[0m",
                 self.locale.t("git root", "仓库根"), abbreviate_path_with_ellipsis(root, content_w.saturating_sub(20).max(16))));
         }
         if self.live_route.is_none() && self.agent.is_none() && self.cfg.llm.connections.is_empty() {
             lines.push(String::new());
             for guide_line in self.locale.first_run_model_setup_guide().lines() {
-                lines.push(format!("   \x1b[38;5;215m│\x1b[0m \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(guide_line, content_w.saturating_sub(4))));
+                lines.push(format!("\x1b[38;5;215m│\x1b[0m \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(guide_line, content_w.saturating_sub(4))));
             }
         }
         lines.push(String::new());
@@ -4724,10 +4767,8 @@ impl TuiApp {
                 out.push(format!("\x1b[38;5;245m  {}\x1b[0m", locale.t("Reasoning", "思考过程")));
                 out.extend(wrap_beside("\x1b[38;5;240m  │ ", "\x1b[38;5;246m", &safe_body, width));
             }
-            TranscriptKind::Reasoning => {
-                let thought = locale.pick(["Thought", "已思考", "已思考", "思考済み", "생각 완료", "Gedacht", "Pensó", "Réfléchi", "Обдумано", "Pensamento", "التفكير", "Pensiero", "विचार", "Pemikiran"]);
-                out.push(truncate_to_width(&format!("\x1b[38;5;245m  ◦ {thought} · {} {}\x1b[0m", safe_body.chars().count(), chars_unit(locale)), width));
-            }
+            // The line with the name of the author says that the model thought.
+            TranscriptKind::Reasoning => {}
             TranscriptKind::RunningTool { started } => {
                 let secs = started.elapsed().as_secs_f32();
                 let detail = if safe_body.is_empty() { format!("{secs:.1}s") } else { format!("{safe_body} · {secs:.1}s") };
@@ -4743,7 +4784,7 @@ impl TuiApp {
                 out.extend(wrap_tool_row(&finished_tool_row(locale, &safe_title, &safe_body, status, cancelled), width));
                 if let Some(args) = arguments.as_ref().filter(|_| verbose_tools) {
                     let safe_args = strip_untrusted_terminal_escapes(args);
-                    out.extend(wrap_beside("    ", "", &format!("{safe_title} {safe_args}"), width));
+                    out.extend(wrap_beside("    ", "\x1b[38;5;245m", &format!("{safe_title} {safe_args}"), width));
                 }
             }
             TranscriptKind::System => {
@@ -4792,7 +4833,8 @@ impl TuiApp {
         let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
         let groups: Vec<_> = self.visible_transcript_groups().collect();
         // A turn names its author once, in front of the first thing it shows.
-        let author = |model: &str, attr: Option<&nola_types::ReplyAttribution>| -> Vec<String> {
+        let thought = locale.pick(["Thought", "已思考", "已思考", "思考済み", "생각 완료", "Gedacht", "Pensó", "Réfléchi", "Обдумано", "Pensamento", "التفكير", "Pensiero", "विचार", "Pemikiran"]);
+        let author = |model: &str, attr: Option<&nola_types::ReplyAttribution>, thinking: usize| -> Vec<String> {
             let safe_m = strip_untrusted_terminal_escapes(model);
             let line = match attr.map(|a| (a.kind, a)) {
                 Some((nola_types::ReplyAttributionKind::ExternalAgent, a)) => {
@@ -4818,15 +4860,17 @@ impl TuiApp {
                 }
                 _ => format!("\x1b[1mnola\x1b[0m  \x1b[38;5;245m{safe_m}\x1b[0m"),
             };
-            vec![truncate_to_width(&line, width)]
+            let note = if thinking == 0 || verbose { String::new() } else { format!(" \x1b[38;5;245m· {thought} {thinking} {} (^T)\x1b[0m", chars_unit(locale)) };
+            vec![truncate_to_width(&(line + &note), width)]
         };
         let route_model = self.model_label().to_owned();
         let live_attr = self.current_reply_attribution(Some(&route_model));
-        let mut named = false;
+        // The first thing that a turn shows stands right below the name.
+        let (mut named, mut shown) = (false, false);
         for (idx, count) in groups {
             let entry = &self.transcript[idx];
             match entry.kind {
-                TranscriptKind::User => { named = false; view.gap(); view.user_starts.push(view.len()); }
+                TranscriptKind::User => { (named, shown) = (false, false); view.gap(); view.user_starts.push(view.len()); }
                 TranscriptKind::System | TranscriptKind::Error => {}
                 _ => {
                     if !named {
@@ -4834,9 +4878,12 @@ impl TuiApp {
                             .find(|e| matches!(e.kind, TranscriptKind::Assistant));
                         let model = asst.map_or(route_model.as_str(), |e| e.title.as_str());
                         let attr = asst.and_then(|e| e.attribution.as_ref()).or(live_attr.as_ref());
-                        view.push(author(model, attr));
+                        let thinking = self.transcript[idx..].iter().take_while(|e| !matches!(e.kind, TranscriptKind::User))
+                            .filter(|e| matches!(e.kind, TranscriptKind::Reasoning)).map(|e| e.body.chars().count()).sum();
+                        view.push(author(model, attr, thinking));
                         named = true;
-                    } else if matches!(entry.kind, TranscriptKind::Assistant) { view.gap(); }
+                    } else if shown && matches!(entry.kind, TranscriptKind::Assistant) { view.gap(); }
+                    shown |= verbose || !matches!(entry.kind, TranscriptKind::Reasoning);
                 }
             }
             if count > 1 {
@@ -4860,17 +4907,17 @@ impl TuiApp {
                 locale.pick(["Thinking...", "思考中...", "思考中...", "思考中...", "생각 중...", "Denkt nach...", "Pensando...", "Réflexion...", "Думает...", "Pensando...", "جارٍ التفكير...", "Sto pensando...", "सोच रहा हूँ...", "Sedang berpikir..."]))]);
         }
         if !self.streaming_reasoning.is_empty() {
-            if !named { view.push(author(&route_model, live_attr.as_ref())); named = true; }
+            if !named { view.push(author(&route_model, live_attr.as_ref(), 0)); named = true; }
+            shown |= verbose;
             let safe_r = strip_untrusted_terminal_escapes(&self.streaming_reasoning);
             if verbose {
                 view.push(wrap_beside("\x1b[38;5;240m  │ ", "\x1b[38;5;246m", &safe_r, width));
             } else {
-                let thinking = locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает", "Raciocínio", "التفكير", "Ragionamento", "सोच रहा है", "Berpikir"]);
-                view.push(vec![truncate_to_width(&format!("\x1b[38;5;245m  ◦ {thinking} · {} {} (^T)\x1b[0m", safe_r.chars().count(), chars_unit(locale)), width)]);
+                view.push(vec![truncate_with_ellipsis(&format!("\x1b[38;5;245m  ◦ {}\x1b[0m", latest_thought(&safe_r)), width)]);
             }
         }
         if self.stream_shown > 0 {
-            if named { view.gap(); } else { view.push(author(&route_model, live_attr.as_ref())); }
+            if !named { view.push(author(&route_model, live_attr.as_ref(), 0)); } else if shown { view.gap(); }
             let shown = strip_untrusted_terminal_escapes(&self.streaming_text[..self.stream_shown]);
             let uses_expert_bar = live_attr.as_ref().is_some_and(|attr| matches!(
                 attr.kind,
@@ -4972,7 +5019,7 @@ impl TuiApp {
         }
 
         self.advance_stream();
-        let all_lines = self.render_transcript(main_pane_cols.saturating_sub(3), fit.status > 0);
+        let all_lines = self.render_transcript(main_pane_cols.saturating_sub(4), fit.status > 0);
         self.user_starts.clone_from(&all_lines.user_starts);
         let max_scroll = all_lines.len().saturating_sub(fit.viewport);
         self.reconcile_scroll_anchor(all_lines.len(), fit.viewport);
@@ -4982,12 +5029,11 @@ impl TuiApp {
 
         let mut frame_rows: Vec<String> = Vec::with_capacity(rows);
         if fit.header >= 1 {
-            let short_sid: String = self.session_id.chars().take(8).collect();
-            let session_badge = self.session_title.as_deref()
-                .map_or_else(|| format!(" · #{short_sid}"), |t| format!(" · #{short_sid} {}", truncate_to_width(&t.replace('\n', " "), 24)));
-            let left_h = format!("  \x1b[1mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;245m{session_badge}{plan_badge}{expert_badge}\x1b[0m");
-            let right_h = if cols >= 80 { format!("\x1b[38;5;246m{} · {}\x1b[0m  ", truncate_to_width(self.agent.as_ref().filter(|agent| agent.model.is_none())
-                .map_or(self.model_label(), |agent| crate::execution_backends::agent_name(&agent.id)), 24), self.locale.permission_label(self.permission_profile)) } else { String::new() };
+            let place = format!("\x1b[38;5;245m{}\x1b[0m  ", truncate_with_ellipsis(&format!("{ws_name}{branch_badge}"), (cols / 2).max(8)));
+            let right_h = if cols >= 40 { place } else { String::new() };
+            let title = self.session_title.as_deref().map_or_else(|| self.locale.choice_word("newChat").to_owned(), |title| title.replace('\n', " "));
+            let left_h = format!("  \x1b[1mnola\x1b[0m  \x1b[38;5;250m{}\x1b[38;5;245m{plan_badge}{expert_badge}\x1b[0m",
+                truncate_with_ellipsis(&title, cols.saturating_sub(str_display_width(&right_h) + str_display_width(plan_badge) + str_display_width(&expert_badge) + 10)));
             let rw = str_display_width(&right_h);
             let cl = truncate_to_width(&left_h, cols.saturating_sub(rw + 1));
             frame_rows.push(format!("{cl}{}{right_h}", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rw))));
@@ -5001,18 +5047,18 @@ impl TuiApp {
         let needs_sb = all_lines.len() > fit.viewport && fit.viewport >= 3;
         let thumb_len = if needs_sb { ((fit.viewport * fit.viewport) / all_lines.len().max(1)).clamp(1, fit.viewport) } else { 0 };
         let thumb_top = if needs_sb && max_scroll > 0 { (max_scroll.saturating_sub(self.scroll_offset) * fit.viewport.saturating_sub(thumb_len)) / max_scroll } else { 0 };
-        let left_budget = main_pane_cols.saturating_sub(if needs_sb { 2 } else { 1 });
+        let left_budget = main_pane_cols.saturating_sub(if needs_sb { 3 } else { 2 });
         for row_idx in 0..fit.viewport {
             let raw_left = all_lines.get(start_idx + row_idx);
             let sb_glyph = if row_idx >= thumb_top && row_idx < thumb_top + thumb_len { "\x1b[38;5;246m┃\x1b[0m" } else { "\x1b[38;5;236m│\x1b[0m" };
             if show_sidebar {
                 let pl = pad_ansi_to_width(raw_left, left_budget);
                 let pr = pad_ansi_to_width(sidebar_lines.get(row_idx).map_or("", String::as_str), sidebar_width);
-                frame_rows.push(format!(" {pl}{}\x1b[38;5;238m│\x1b[0m{pr}\x1b[0m", if needs_sb { sb_glyph } else { "" }));
+                frame_rows.push(format!("  {pl}{}\x1b[38;5;238m│\x1b[0m{pr}\x1b[0m", if needs_sb { sb_glyph } else { "" }));
             } else if needs_sb {
-                frame_rows.push(format!(" {}{sb_glyph}", pad_ansi_to_width(raw_left, left_budget)));
+                frame_rows.push(format!("  {}{sb_glyph}", pad_ansi_to_width(raw_left, left_budget)));
             } else if !raw_left.is_empty() {
-                frame_rows.push(format!(" {}\x1b[0m", truncate_to_width(raw_left, left_budget)));
+                frame_rows.push(format!("  {}\x1b[0m", truncate_to_width(raw_left, left_budget)));
             } else {
                 frame_rows.push(String::new());
             }
@@ -5035,7 +5081,8 @@ impl TuiApp {
                 self.locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает", "Raciocínio", "التفكير", "Ragionamento", "सोच रहा है", "Berpikir"])
             };
             let elapsed = self.turn_started_at.map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32())).unwrap_or_default();
-            let tool_suffix = self.active_tools.last().map(|c| {
+            // The rows above say what runs, unless they are scrolled away.
+            let tool_suffix = self.active_tools.last().filter(|_| self.scroll_offset > 0).map(|c| {
                 let entry = &self.transcript[c.row];
                 let lbl = self.locale.tool_label(&entry.title);
                 if entry.body.is_empty() { format!(" · {lbl}") } else { format!(" · {lbl}: {}", truncate_with_ellipsis(&entry.body, 28)) }
@@ -5052,7 +5099,7 @@ impl TuiApp {
                 let tools = if turn.tools > 0 { format!(" · {}", self.locale.format_tools_count(turn.tools)) } else { String::new() };
                 format!("  {mark}\x1b[0m \x1b[38;5;246m{label} · {:.1}s{tools}\x1b[0m", turn.seconds)
             } else if self.running || is_compacting {
-                format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase}\x1b[0m\x1b[38;5;246m{elapsed}{tool_suffix}{sub_suffix}\x1b[0m")
+                format!("  \x1b[38;5;110m{spinner}\x1b[0m {}\x1b[38;5;246m{elapsed}{tool_suffix}{sub_suffix}\x1b[0m", shimmer(phase, self.spinner_idx, self.locale))
             } else {
                 format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m", self.locale.pick([
                     "agents running", "个后台子任务运行中", "個背景子任務執行中", "件のバックグラウンドタスク実行中",
@@ -5387,7 +5434,7 @@ impl TuiApp {
             picker.items.iter().map(|item| explained(item).len()).max().unwrap_or(0)
         } else { 0 };
         let preview_reserve = if show_session_preview { 3 } else if explain_rows > 0 { explain_rows + 1 } else { 0 };
-        let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3 + preview_reserve).clamp(1, 10));
+        let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3 + preview_reserve).clamp(1, (max_rows / 2).clamp(10, 20)));
         let mut scroll = picker.scroll.min(total.saturating_sub(max_visible.min(total)));
         if total > 0 {
             let sel = picker.selected.min(total - 1);
@@ -5667,7 +5714,7 @@ impl TuiApp {
                     return;
                 }
                 match picker.kind {
-                    PickerKind::Model => { self.cmd_model(&chosen.value); if self.interactive { self.open_thinking_picker(Some(&chosen.label)); } }
+                    PickerKind::Model => { self.cmd_model(&chosen.value); if self.interactive && !chosen.value.starts_with("bot:") { self.open_thinking_picker(Some(&chosen.label)); } }
                     PickerKind::Thinking => self.cmd_thinking(&chosen.value),
                     PickerKind::Permission => self.cmd_permissions(&chosen.value),
                     PickerKind::Expert => self.cmd_experts(&chosen.value),
@@ -5761,7 +5808,6 @@ impl TuiApp {
                         } else if reply.send(c) {
                             match c {
                                 ApprovalChoice::ReturnToInput => self.push_system(self.locale.format_paused_before(&tool_name, &target_key)),
-                                ApprovalChoice::Deny => self.push_system(self.locale.format_denied_tool(&tool_name, &target_key)),
                                 _ => {}
                             }
                         }
@@ -6005,6 +6051,35 @@ impl TuiApp {
     }
 }
 
+/// A light that passes over the words while something runs.
+fn shimmer(text: &str, tick: usize, locale: TuiLocale) -> String {
+    // Joined letters would fall apart between colors.
+    if matches!(locale, TuiLocale::Ar | TuiLocale::Hi) { return format!("\x1b[38;5;250m{text}\x1b[0m"); }
+    let width = str_display_width(text);
+    let light = (tick * 2 % (width + 24)) as isize - 4;
+    let (mut out, mut at, mut last) = (String::new(), 0isize, 0);
+    for c in text.chars() {
+        let color = match (at - light).abs() { 0..=1 => 255, 2..=3 => 252, 4..=5 => 249, _ => 246 };
+        if color != last { out.push_str(&format!("\x1b[38;5;{color}m")); last = color; }
+        out.push(c);
+        at += char_display_width(c) as isize;
+    }
+    out + "\x1b[0m"
+}
+
+/// The last sentence that is complete. It stays readable, where the newest words would flicker.
+fn latest_thought(text: &str) -> &str {
+    let ends = |(at, c): (usize, char)| {
+        let after = at + c.len_utf8();
+        (matches!(c, '。' | '！' | '？' | '\n') || (matches!(c, '.' | '!' | '?') && text[after..].starts_with(char::is_whitespace))).then_some(after)
+    };
+    let text_end = text.trim_end().len();
+    let mut ends = text.char_indices().rev().filter_map(ends).filter(|end| !text[*end..].trim().is_empty() || *end >= text_end);
+    let (last, before) = (ends.next(), ends.next());
+    let sentence = match (last, before) { (Some(last), before) => &text[before.unwrap_or(0)..last], _ => text };
+    sentence.trim()
+}
+
 fn chars_unit(locale: TuiLocale) -> &'static str {
     locale.pick(["chars", "字", "字", "文字", "자", "Zeichen", "car.", "car.", "симв.", "caract.", "أحرف", "car.", "वर्ण", "kar."])
 }
@@ -6018,6 +6093,14 @@ fn finished_tool_body(
     locale: TuiLocale, workspace: &Path, name: &str, target: &str, summary: &str, status: Option<ToolCallStatus>, diff_badge: Option<&str>,
 ) -> String {
     let failed = status == Some(ToolCallStatus::Failed);
+    // The check mark says that it worked. A change is told by the lines it touched, a command by the time it took when that was long.
+    let summary = match (failed, diff_badge, command_took(summary)) {
+        (false, Some(_), _) if !target.is_empty() => "",
+        (false, _, Some(took)) => &if took < 1_000 { String::new() } else { format!("{:.1}s", took as f32 / 1000.0) },
+        _ if summary.starts_with("approval_required: user approval denied") => locale.pick(["Denied", "已拒绝", "已拒絕", "拒否しました", "거부됨", "Abgelehnt", "Denegado", "Refusé", "Отклонено", "Negado", "مرفوض", "Negato", "अस्वीकृत", "Ditolak"]),
+        _ if failed => summary.split_once(": ").filter(|(code, _)| code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).map_or(summary, |(_, text)| text),
+        _ => summary,
+    };
     let mut display = locale.tool_summary(name, summary).into_owned();
     if let Ok(canon) = std::fs::canonicalize(workspace) {
         let canon_prefix = format!("{}{}", canon.display(), std::path::MAIN_SEPARATOR);
@@ -6029,6 +6112,11 @@ fn finished_tool_body(
     let target = if display.contains(target) { "" } else { target };
     let diff = diff_badge.filter(|_| status == Some(ToolCallStatus::Completed)).map(|badge| format!("  {badge}")).unwrap_or_default();
     format_tool_result_body(target, display, failed, &diff)
+}
+
+/// The milliseconds of a command that ended well.
+fn command_took(summary: &str) -> Option<u64> {
+    summary.strip_prefix("Shell exited with status 0 (")?.strip_suffix("ms)")?.parse().ok()
 }
 
 /// Further lines start below the name of the tool.
@@ -6127,12 +6215,13 @@ fn session_workspace(sess: &Session, locale: TuiLocale) -> Result<PathBuf, Strin
     ]), path.display()))
 }
 
+/// With `cancel`, also the tools of MCP servers as they are now. That may take a few seconds.
 fn workspace_registry(
-    suite: &Arc<ModulesSuite>, db_path: &Path, subagents: &Arc<SubagentManager>, planning: &Arc<PlanningState>, _session_id: &str,
+    suite: &Arc<ModulesSuite>, db_path: &Path, subagents: &Arc<SubagentManager>, planning: &Arc<PlanningState>, session_id: &str, cancel: Option<&AtomicBool>,
 ) -> Arc<ToolRegistry> {
     let mut registry = suite.tool_registry();
     crate::macos_productivity::register_macos_productivity_tools(&mut registry, &suite.store, true);
-    let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, _session_id);
+    let discovered_mcp_tools = cancel.map_or_else(Vec::new, |cancel| crate::tool_catalog::register_mcp(suite, &mut registry, Some(cancel), session_id, false));
     subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, &registry, discovered_mcp_tools, Vec::new())));
     crate::orchestrator::tools::register_orchestration_tools(&mut registry, suite.store.clone());
     register_subagent_tools(subagents, &mut registry);
@@ -6341,8 +6430,13 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
             ans
         })));
     }
-    let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning, &session_id);
-    let engine = Arc::new(crate::turn_context::conversation_engine(store.clone(), Arc::clone(&registry), Arc::clone(&caller)));
+    let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning, &session_id, None);
+    // Connections stay open between messages.
+    let mcp = crate::mcp_control::manager(&store);
+    if interactive {
+        crate::mcp_control::follow_store(&store, &suite);
+        for server in crate::mcp_control::servers_to_run(&store, &suite.workspace_root) { drop(mcp.discover(server)); }
+    }
 
     let mut ctx = ToolContext::new(workspace);
     ctx.interactive_user_input = interactive || line_interactive_tty;
@@ -6369,17 +6463,19 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let default_sidebar_visible = initial_subagents.iter().any(|s| s.status == TaskStatus::Running);
     if let Ok(mut sid) = active_turn_session_id.lock() { *sid = session_id.clone(); }
 
-    let initial_experts_count = suite.list_records::<ExpertPeer>("expert_peer").map_or(0, |v| v.len());
+    let before_bot = resumed_session.as_ref().filter(|session| crate::bot_conversation::conversation_bot_record(&store, &session.id).is_some())
+        .and_then(|_| std::env::current_dir().ok());
     let mut app = TuiApp {
+        before_bot,
         store, suite, workspace: workspace.to_path_buf(), git_root, git_branch, db_path: launch.db_path, cfg,
         live_route, agent: None, fallback_routes, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
-        registry, engine, subagents, ctx, permission_profile, base_policy, network_allowed, workspace_trusted,
+        registry, _mcp: mcp, subagents, ctx, permission_profile, base_policy, network_allowed, workspace_trusted,
         session_id: session_id.clone(), session_title: resumed_session.as_ref().map(|s| s.title.clone()).filter(|t| !t.trim().is_empty()),
         active_turn_session_id, first_turn, pin_new_model: model.is_some(), cancel,
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
-        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,
@@ -7269,6 +7365,7 @@ fn reconstruct_session_transcript(
         || tail_events.iter().any(|ev| {
             matches!(ev.kind.as_str(), "chat_assistant" | "assistant_message")
                 && (ev.payload.get("reply_attribution").is_some()
+                    || ev.payload.arr_any(&["uiSurfaces"]).is_some_and(|shown| !shown.is_empty())
                     || (ev.payload.arr_any(&["toolCalls", "tool_calls"]).is_some_and(|tools| !tools.is_empty())
                         && (!has_native_steps || crate::execution_backends::is_external_backend(
                             ev.payload.str_non_empty(&["execution_backend", "executionBackend"])))))
@@ -7339,7 +7436,7 @@ fn reconstruct_session_transcript(
             .find(|ev| matches!(ev.kind.as_str(), "chat_user" | "user_message" | "turn_completed" | "chat_assistant"))
             .and_then(|ev| ev.payload["stop_reason"].as_str())
         {
-            push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into(), None);
+            push_entry(&mut entries, TranscriptKind::System, "", locale.reply_ending(reason).into(), None);
         }
     } else {
         // Reuse the same turn merging, stable call order and cancellation
@@ -7366,7 +7463,8 @@ fn reconstruct_session_transcript(
                     row.str_non_empty(&["execution_backend", "executionBackend"]), Some(model),
                 )))
                 .filter(|by| by.kind != nola_types::ReplyAttributionKind::Nola);
-            for piece in reply_pieces(row.str_or(&["reasoning"], ""), said, calls) {
+            let interfaces = row["uiSurfaces"].as_array().map(Vec::as_slice).unwrap_or_default();
+            for piece in reply_pieces(row.str_or(&["reasoning"], ""), said, calls, interfaces) {
                 let tool = match piece {
                     ReplyPiece::Reasoning(_, words) => {
                         push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(words.trim()), None);
@@ -7374,6 +7472,11 @@ fn reconstruct_session_transcript(
                     }
                     ReplyPiece::Text(_, words) => {
                         push_entry(&mut entries, TranscriptKind::Assistant, model, clip_restore_body(words.trim()), attribution.clone());
+                        continue;
+                    }
+                    ReplyPiece::Interface(shown) => {
+                        let words = serde_json::from_value(shown.clone()).map(|s| nola_modules::a2ui_text::as_markdown(&s)).unwrap_or_default();
+                        if !words.is_empty() { push_entry(&mut entries, TranscriptKind::Assistant, model, clip_restore_body(&words), attribution.clone()); }
                         continue;
                     }
                     ReplyPiece::Tool(call) => call,
@@ -7408,7 +7511,7 @@ fn reconstruct_session_transcript(
             } else if let Some(detail) = error {
                 push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(detail), None);
             } else if let Some(reason) = row.str_non_empty(&["stop_reason"]) {
-                push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into(), None);
+                push_entry(&mut entries, TranscriptKind::System, "", locale.reply_ending(reason).into(), None);
             }
         }
     }
@@ -7496,7 +7599,11 @@ fn summarize_file_change_badge(tool_name: &str, args: &Value) -> Option<String> 
 fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
     let raw = match tool_name {
         "bash" | "shell" | "run_command" | "execute_command" | "pty_exec" => {
-            nola_types::presentation::command_program_preview(args).unwrap_or_default()
+            // The person's own terminal. What ran matters more here than a caption that fits a shared screen.
+            let command = if args["sensitive"] == true { "" } else { args.str_any(&["command", "cmd"]).unwrap_or("").trim() };
+            let mut lines = command.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("set -"));
+            let first = lines.next().unwrap_or("").to_owned();
+            if lines.next().is_some() { format!("{first} …") } else { first }
         }
         "git" => {
             let (action, path) = (args.str_any(&["action"]).unwrap_or(""), args.str_any(&["path", "target"]).unwrap_or(""));
@@ -7518,7 +7625,7 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
         _ => String::new(),
     };
     let single_line = PrivacyRedactor::redact_text(&raw).split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate_to_width(&single_line, 64)
+    truncate_with_ellipsis(&single_line, 64)
 }
 
 fn format_approval_target(tool_name: &str, args: &Value) -> String {
@@ -7603,46 +7710,6 @@ fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionP
 
 pub(crate) fn tool_locale(lang: Option<&str>) -> &'static str {
     TuiLocale::from_env_or_override(lang, None).code()
-}
-
-pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'static str {
-    let locale = TuiLocale::from_env_or_override(lang, None);
-    match reason {
-        "max_steps" => locale.pick([
-            "Step limit reached before completion.", "已达到步数上限，任务尚未完成。", "已達步數上限，任務尚未完成。",
-            "ステップ数の上限に達したため、タスクは未完了です。", "단계 한도에 도달해 작업이 완료되지 않았습니다.",
-            "Das Schrittlimit wurde vor Abschluss erreicht.", "Se alcanzó el límite de pasos antes de terminar.",
-            "La limite d’étapes a été atteinte avant la fin.", "Достигнут предел шагов. Задача не завершена.", "Limite de etapas atingido antes da conclusão.", "تم بلوغ حد الخطوات قبل الاكتمال.", "Limite di passaggi raggiunto prima del completamento.", "पूरा होने से पहले चरण सीमा पूरी हो गई।", "Batas langkah tercapai sebelum selesai.",
-        ]),
-        "empty_reply" => locale.pick([
-            "The model returned an empty reply. Try again or choose another model.", "模型返回了空回复。请重试，或换一个模型。",
-            "模型傳回了空回覆。請重試，或換一個模型。", "モデルの返答が空でした。再試行するか、別のモデルを選んでください。",
-            "모델이 빈 응답을 반환했습니다. 다시 시도하거나 다른 모델을 선택하세요.",
-            "Das Modell hat eine leere Antwort geliefert. Versuche es erneut oder wähle ein anderes Modell.",
-            "El modelo devolvió una respuesta vacía. Vuelve a intentarlo o elige otro modelo.",
-            "Le modèle a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle.",
-            "Модель вернула пустой ответ. Повторите попытку или выберите другую модель.", "O modelo retornou uma resposta vazia. Tente novamente ou escolha outro modelo.", "أرجع النموذج ردًا فارغًا. حاول مرة أخرى أو اختر نموذجًا آخر.", "Il modello ha restituito una risposta vuota. Riprova o scegli un altro modello.", "मॉडल ने खाली उत्तर लौटाया। फिर से प्रयास करें या कोई अन्य मॉडल चुनें।", "Model mengembalikan balasan kosong. Coba lagi atau pilih model lain.",
-        ]),
-        "interrupted" => locale.pick([
-            "Nola closed before this reply was finished.", "Nola 在回复完成前关闭了。", "Nola 在回覆完成前關閉了。",
-            "返答が終わる前に Nola が終了しました。", "답변이 끝나기 전에 Nola가 종료되었습니다.",
-            "Nola wurde beendet, bevor diese Antwort fertig war.", "Nola se cerró antes de terminar esta respuesta.",
-            "Nola s’est fermé avant la fin de cette réponse.", "Nola закрылась до завершения этого ответа.", "O Nola foi fechado antes que esta resposta fosse concluída.", "أُغلق Nola قبل اكتمال هذا الرد.", "Nola è stato chiuso prima che questa risposta fosse completata.", "यह उत्तर पूरा होने से पहले Nola बंद हो गया।", "Nola ditutup sebelum balasan ini selesai.",
-        ]),
-        "no_progress" => locale.pick([
-            "Repeated tool calls made no progress. The task stopped.", "工具重复调用后仍无进展，任务已停止。", "工具重複呼叫後仍無進展，任務已停止。",
-            "ツールを繰り返し呼び出しても進展がなく、タスクを停止しました。", "도구 호출을 반복해도 진전이 없어 작업을 중단했습니다.",
-            "Wiederholte Werkzeugaufrufe brachten keinen Fortschritt. Die Aufgabe wurde gestoppt.",
-            "Las llamadas repetidas a herramientas no dieron resultado. La tarea se detuvo.",
-            "Les appels répétés aux outils n’ont permis aucun progrès. La tâche a été arrêtée.",
-            "Повторные вызовы инструментов не дали результата. Задача остановлена.", "Chamadas repetidas de ferramenta não tiveram progresso. A tarefa foi interrompida.", "لم تُحرز استدعاءات الأداة المتكررة أي تقدم. توقفت المهمة.", "Le chiamate ripetute allo strumento non hanno prodotto progressi. Attività interrotta.", "बार-बार टूल कॉल से कोई प्रगति नहीं हुई। कार्य रोक दिया गया।", "Pemanggilan alat berulang tidak membuahkan hasil. Tugas dihentikan.",
-        ]),
-        _ => locale.pick([
-            "The task stopped before completion.", "任务提前停止。", "任務提前停止。", "完了前にタスクが停止しました。",
-            "완료 전에 작업이 중단되었습니다.", "Die Aufgabe endete vorzeitig.", "La tarea se detuvo antes de terminar.",
-            "La tâche s’est arrêtée avant la fin.", "Задача остановлена до завершения.", "A tarefa foi interrompida antes da conclusão.", "توقفت المهمة قبل اكتمالها.", "L'attività si è interrotta prima del completamento.", "कार्य पूरा होने से पहले रुक गया।", "Tugas berhenti sebelum selesai.",
-        ]),
-    }
 }
 
 pub(crate) fn memory_revision_changed(lang: Option<&str>) -> String {

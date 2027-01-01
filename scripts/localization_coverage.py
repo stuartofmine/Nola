@@ -758,6 +758,22 @@ def audit_permissions(quality: bool) -> list[str]:
     return failures
 
 
+def audit_model_choice(quality: bool) -> list[str]:
+    """The list beside the message field and the model switches read the same in every app."""
+    source = "shared/localization/model-choice.json"
+    known: set[str] = set()
+    failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
+    call = re.compile(r'\b(?:choiceCopy|choiceWords|(?:AppleModelChoiceText|(?:remember)?ModelChoiceStrings)\([^()\n]*\))\(\s*"(\w+)"')
+    for folder, glob in (("apps/macos", "*.swift"), ("apps/ios", "*.swift"),
+                         ("apps/android/app/src/main/java", "*.kt"), ("shared/apple", "*.swift")):
+        for path in (ROOT / folder).rglob(glob):
+            if any(part in {"build", ".build", "DerivedData"} for part in path.parts):
+                continue
+            failures.extend(f"{source}: unregistered native key {name}" for name in call.findall(path.read_text(encoding="utf-8"))
+                            if f"modelChoice.{name}" not in known)
+    return failures
+
+
 def audit_relay_pairing(quality: bool) -> list[str]:
     """Distributed relay pairing labels stay synchronized across all 14 locales."""
     source = "shared/localization/relay-pairing.json"
@@ -999,6 +1015,7 @@ def main() -> int:
         failures.extend(audit_worker_pairing(args.quality))
         failures.extend(audit_relay_pairing(args.quality))
         failures.extend(audit_permissions(args.quality))
+        failures.extend(audit_model_choice(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

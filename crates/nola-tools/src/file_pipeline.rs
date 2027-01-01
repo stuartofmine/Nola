@@ -1538,6 +1538,8 @@ fn find_hunk_position(lines: &[String], expected: &[&str], hint: usize, min_idx:
 }
 
 // --- Codex Structured Patch (`*** Begin Patch` ... `*** End Patch`) ---
+// Derived from OpenAI Codex (https://github.com/openai/codex, codex-rs/apply-patch), Copyright 2025 OpenAI,
+// Apache-2.0. Modified for Nola. See LICENSES/THIRD_PARTY_NOTICES.md.
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub(crate) enum CodexHunk {

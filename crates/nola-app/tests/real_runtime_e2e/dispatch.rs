@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// Runs every `$ …` line of the last instruction as a tool call and logs what it was told.
 const AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, signal, subprocess, sys, time
 if "--version" in sys.argv: print("2.0.0 (Claude Code)"); sys.exit(0)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
 session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "session-" + str(os.getpid())
@@ -19,6 +19,8 @@ say({"type": "system", "subtype": "init", "session_id": session})
 output = ""
 for n, line in enumerate(l[2:] for l in prompt.splitlines() if l.startswith("$ ")):
     if line.startswith("fail "): say({"type": "result", "is_error": True, "result": line[5:]}); sys.exit(1)
+    if line == "linger": say({"type": "result", "result": "answered"}); os.close(1); time.sleep(60)
+    if line == "stubborn": signal.signal(signal.SIGTERM, lambda *_: os.close(1)); line = "sleep 60"
     if line.startswith("drop_once "):
         marker, reason = line[10:].split(" ", 1)
         if not os.path.exists(marker):
@@ -240,6 +242,23 @@ fn real_dispatch_merge_keeps_the_users_work() {
         assert_eq!(host.post(&format!("work/{}/discard", id(&done, title)), json!({})).0, 200);
     }
     host.assert_no_copies();
+}
+
+/// An agent can close its output and stay, after its answer or when it is told to stop.
+#[test]
+fn real_dispatch_ends_an_agent_that_does_not_leave() {
+    let host = Host::start();
+    let (run, _) = host.dispatch(&host.repo, "allow_all", json!([{"id": "stays", "prompt": "$ echo made > made.txt\n$ linger"}]));
+    let started = Instant::now();
+    let done = host.finished(&run);
+    assert_eq!((&item(&done, "stays")["status"], started.elapsed() < Duration::from_secs(25)), (&json!("merged"), true), "{done:#}");
+
+    let (run, _) = host.dispatch(&host.repo, "cautious", json!([{"id": "slow", "prompt": "$ echo part > part.txt\n$ stubborn"}]));
+    let live = host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
+    assert_eq!(host.post(&format!("runs/{run}/cancel"), json!({})).0, 200);
+    let (status, body) = host.post(&format!("work/{}/followup", id(&live, "slow")), json!({"prompt": "$ echo done > done.txt"}));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(item(&host.finished(&run), "slow")["status"], "ready_to_merge");
 }
 
 #[test]

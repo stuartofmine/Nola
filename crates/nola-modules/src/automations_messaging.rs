@@ -997,7 +997,7 @@ fn automation_domain_tool_pattern(domain: &str) -> Option<&'static str> {
         "files" => Some("write_file"),
         "shell" => Some("bash"),
         "network" => Some("web_fetch"),
-        "mcp" => Some("mcp__*"),
+        "mcp" => Some("mcp_*"),
         "browser_desktop" => Some("browser"),
         _ => None,
     }

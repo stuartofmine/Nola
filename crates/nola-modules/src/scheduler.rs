@@ -15,12 +15,11 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike,
 use nola_engine::{
     AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
-use nola_llm::{LlmClient, LlmError};
 use nola_store::{Store, Vault};
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler};
 use nola_types::{
     now_ms, AutomationRecord, FrozenSystemBlock, HostCapabilities, MessagingChannel,
-    ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, StructuredModelRequest,
+    ModelRouteConfig, PermissionProfile,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,9 +30,6 @@ use crate::automations_messaging::{
 use crate::ModulesSuite;
 
 pub const KIND_AUTOMATION_STATS: &str = "automation_stats";
-
-/// Alias so callers using either `ModelRoute` or `ModelRouteConfig` compile cleanly.
-pub type ModelRoute = ModelRouteConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationRunStats {
@@ -273,7 +269,9 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
         id,
         name: a.str_any(&["name", "title"]).unwrap_or("Automation").to_string(),
         schedule,
-        prompt: a.str_any(&["prompt", "userPrompt"]).unwrap_or("").to_string(),
+        prompt: a.str_any_trimmed(&["prompt", "userPrompt"])
+            .or_else(|| ["/executionSpec/spec/prompt", "/execution_spec/spec/prompt"].iter().find_map(|path| raw.pointer(path)?.as_str()))
+            .unwrap_or("").to_string(),
         workspace_root,
         enabled: a.bool("enabled", true),
         last_run_ms: i64_any(&["last_run_ms", "lastRunMs"]),
@@ -401,7 +399,7 @@ pub fn record_automation_run_stats(
 
 /// A run can finish after another client edited or deleted its definition.
 /// Persist the receipt, but never replace the definition with the run's old snapshot.
-pub fn save_automation_result(
+fn save_automation_result(
     tx: &nola_store::StoreTx<'_>,
     id: &str,
     result: &Value,
@@ -486,79 +484,23 @@ pub fn automation_stats_summary(store: &Store) -> (u64, u64, Option<i64>) {
     (success_total, failed_total, next_earliest)
 }
 
-struct LlmClientCaller {
-    client: Arc<LlmClient>,
-}
-
-impl ModelCaller for LlmClientCaller {
-    fn call(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.client.complete(route, req, stream, on_delta)
-    }
-
-    fn call_cancellable(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        call_params: &nola_llm::CallParams,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.client
-            .complete_with_call_params(route, req, call_params, stream, on_delta)
-    }
-}
-
-/// Resolves the model route used for one scheduler tick (re-evaluated on every run so
-/// config/model changes made after startup take effect).
-pub type SchedulerRouteResolver = Arc<dyn Fn() -> Option<ModelRoute> + Send + Sync>;
-
 /// Run one scheduler tick with cooperative cancellation, spawning due automations in
 /// background threads so long-running jobs (>60s) never starve subsequent cron minutes.
-pub fn scheduler_tick_with_cancel(
-    suite: &Arc<ModulesSuite>,
-    llm: &Option<Arc<LlmClient>>,
-    resolver: &SchedulerRouteResolver,
-    cancel: &Arc<AtomicBool>,
-) {
-    if cancel.load(Ordering::Relaxed) {
-        return;
-    }
-    let llm_route: Option<(Arc<dyn ModelCaller>, ModelRouteConfig)> =
-        llm.as_ref().and_then(|client| {
-            resolver().map(|model_route| {
-                let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
-                    client: Arc::clone(client),
-                });
-                (caller, model_route)
-            })
-        });
-    AutomationScheduler::spawn_due_with_optional_llm(
-        suite,
-        llm_route,
-        crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref()),
-        Utc::now(),
-        Arc::clone(cancel),
-    );
+pub fn scheduler_tick_with_cancel(suite: &Arc<ModulesSuite>, cancel: &Arc<AtomicBool>) {
+    let at = Utc::now();
+    if cancel.load(Ordering::Relaxed) || !AutomationScheduler::has_scheduled_work(suite, at) { return; }
+    let policy = crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref());
+    AutomationScheduler::spawn_due_with_optional_llm(suite, crate::default_model(&suite.store), policy, at, Arc::clone(cancel));
 }
 
-pub fn spawn_host_scheduler(
-    suite: Arc<ModulesSuite>,
-    llm: Option<Arc<LlmClient>>,
-    resolver: SchedulerRouteResolver,
-) -> Arc<AtomicBool> {
+pub fn spawn_host_scheduler(suite: Arc<ModulesSuite>) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_worker = Arc::clone(&stop);
     let _ = std::thread::Builder::new()
         .name("nola-automation-scheduler".into())
         .spawn(move || {
             while !stop_worker.load(Ordering::Relaxed) {
-                scheduler_tick_with_cancel(&suite, &llm, &resolver, &stop_worker);
+                scheduler_tick_with_cancel(&suite, &stop_worker);
                 // Sleep 30 seconds in 1-second slices so shutdown is responsive.
                 for _ in 0..30 {
                     if stop_worker.load(Ordering::Relaxed) {
@@ -631,6 +573,9 @@ pub fn authorized(raw: &Value) -> bool {
 #[derive(Clone, Serialize, Deserialize)]
 struct ScheduledOccurrence {
     id: String,
+    /// A person asked for it. It never waits in the queue.
+    #[serde(default)]
+    manual: bool,
     definition: AutomationRecord,
     definition_revision: i64,
     at: DateTime<Utc>,
@@ -667,6 +612,7 @@ fn admit_occurrence(
         raw["revision"] = Value::from(revision);
         let occurrence = ScheduledOccurrence {
             id: format!("{}:{}", rec.id, tick.div_euclid(60_000)),
+            manual: false,
             definition: rec.clone(),
             definition_revision: revision,
             at,
@@ -688,7 +634,7 @@ fn start_occurrence(
     occurrence: &ScheduledOccurrence,
 ) -> Result<bool, nola_store::StoreError> {
     store.with_write_tx(|tx| {
-        if !tx.delete_module_record(PENDING_OCCURRENCE, &occurrence.id)? {
+        if !occurrence.manual && !tx.delete_module_record(PENDING_OCCURRENCE, &occurrence.id)? {
             return Ok(false);
         }
         if tx
@@ -701,13 +647,18 @@ fn start_occurrence(
             return Ok(false);
         }
         let at = occurrence.at.timestamp_millis();
-        let Some(live) = tx.get_module_record::<Value>(KIND_AUTOMATION, &occurrence.definition.id)? else {
+        let Some(mut live) = tx.get_module_record::<Value>(KIND_AUTOMATION, &occurrence.definition.id)? else {
             return Ok(false);
         };
+        if occurrence.manual && live["revision"].is_null() {
+            live["revision"] = Value::from(occurrence.definition_revision);
+            tx.put_module_record(KIND_AUTOMATION, &occurrence.definition.id, &live)?;
+        }
         if !authorized(&live) || live["revision"].as_i64() != Some(occurrence.definition_revision)
-            || live["enabled"] == false {
+            || (!occurrence.manual && live["enabled"] == false) {
             return Ok(false);
         }
+        let trigger = if occurrence.manual { "manual" } else { "scheduled" };
         let session_id = format!("auto_{}", occurrence.id);
         let started_ms = now_ms();
         let ws_root = if occurrence.definition.workspace_root.trim().is_empty() {
@@ -729,7 +680,7 @@ fn start_occurrence(
             &serde_json::json!({
                 "origin": "automation",
                 "automationId": occurrence.definition.id,
-                "trigger": "scheduled",
+                "trigger": trigger,
             }),
         )?;
         let prompt = if live["format"] == "script" { &occurrence.definition.name } else { &occurrence.definition.prompt };
@@ -744,7 +695,7 @@ fn start_occurrence(
             &occurrence.id,
             &serde_json::json!({
                 "id": occurrence.id, "automation_id": occurrence.definition.id,
-                "status": "running", "trigger": "scheduled", "scheduled_for_ms": at,
+                "status": "running", "trigger": trigger, "scheduled_for_ms": at,
                 "created_at_ms": at, "started_at_ms": now_ms(), "updated_at_ms": now_ms(),
                 "occurrence_key": occurrence.id, "definition": occurrence.definition,
                 "definition_revision": occurrence.definition_revision, "attempt": 1,
@@ -818,6 +769,21 @@ fn is_broad_system_root(path: &Path, user_home: Option<&Path>) -> bool {
     false
 }
 
+/// A task works inside the folder of the host, or in the one that was approved together with it.
+fn workspace_allowed(suite: &ModulesSuite, rec: &AutomationRecord) -> bool {
+    let folder = Path::new(&rec.workspace_root);
+    if path_within_workspace(&suite.workspace_root, folder) { return true; }
+    folder.is_absolute()
+        && !is_broad_system_root(folder, suite.user_home.as_deref())
+        && std::fs::canonicalize(folder).is_ok_and(|p| p.is_dir())
+        && suite.store.get_module_record::<Value>(KIND_AUTOMATION, &rec.id).ok().flatten().is_some_and(|raw| {
+            let stored = crate::tool_helpers::Args(&raw)
+                .str_any_trimmed(&["workspaceRoot", "workspace_root", "workspacePath", "workspace_path"]).map(Path::new);
+            authorized(&raw) && stored == Some(folder)
+                && raw["authorizationFingerprint"].as_str().is_some_and(|fp| fp.trim().len() >= 16)
+        })
+}
+
 fn collect_runnable_occurrences(
     suite: &ModulesSuite,
     at: DateTime<Utc>,
@@ -833,35 +799,7 @@ fn collect_runnable_occurrences(
             break;
         }
         let rec = &occurrence.definition;
-        let rec_ws = Path::new(&rec.workspace_root);
-        let within_active = path_within_workspace(&suite.workspace_root, rec_ws);
-        let authorized_external_ws = !within_active
-            && rec_ws.is_absolute()
-            && !is_broad_system_root(rec_ws, suite.user_home.as_deref())
-            && std::fs::canonicalize(rec_ws).is_ok_and(|p| p.is_dir())
-            && suite
-                .store
-                .get_module_record::<Value>(KIND_AUTOMATION, &rec.id)
-                .ok()
-                .flatten()
-                .is_some_and(|raw| {
-                    let stored_ws = raw
-                        .get("workspaceRoot")
-                        .or_else(|| raw.get("workspace_root"))
-                        .or_else(|| raw.get("workspacePath"))
-                        .or_else(|| raw.get("workspace_path"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .unwrap_or("");
-                    authorized(&raw)
-                        && !stored_ws.is_empty()
-                        && Path::new(stored_ws) == rec_ws
-                        && raw
-                            .get("authorizationFingerprint")
-                            .and_then(Value::as_str)
-                            .is_some_and(|fp| fp.trim().len() >= 16)
-                });
-        if !within_active && !authorized_external_ws {
+        if !workspace_allowed(suite, rec) {
             let err = format!(
                 "automation workspace '{}' escapes active workspace root",
                 rec.workspace_root
@@ -958,20 +896,11 @@ impl AutomationScheduler {
                         if !matches!(start_occurrence(&suite.store, &occurrence), Ok(true)) {
                             return;
                         }
-                        let rec = occurrence.definition;
-                        let outcome = execute_automation_turn(
-                            suite,
-                            Some((&caller_c, &route_c)),
-                            &policy_c,
-                            &rec,
-                            occurrence.definition_revision,
-                            occurrence.at,
-                            cancel_c,
-                        );
+                        let outcome = execute_automation_turn(suite, Some((&caller_c, &route_c)), &policy_c, &occurrence, cancel_c);
                         parallel_results_ref
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .push((idx, rec.id, outcome));
+                            .push((idx, occurrence.definition.id, outcome));
                     });
                 }
             });
@@ -1016,21 +945,46 @@ impl AutomationScheduler {
                     return;
                 }
                 let llm_ref = llm_route_c.as_ref().map(|(c, r)| (c, r));
-                let _ = execute_automation_turn(
-                    &suite_c,
-                    llm_ref,
-                    &policy_c,
-                    &occurrence.definition,
-                    occurrence.definition_revision,
-                    occurrence.at,
-                    cancel_c,
-                );
+                let _ = execute_automation_turn(&suite_c, llm_ref, &policy_c, &occurrence, cancel_c);
             }) {
                 handles.push(handle);
             }
         }
         handles
     }
+}
+
+/// What a person may change when they run a task by hand.
+#[derive(Default)]
+pub struct ManualRun<'a> {
+    /// Names this request. The same name again finds the run that it began.
+    pub key: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    pub payload: Option<&'a Value>,
+}
+
+/// Runs a task because a person asked for it, also while it is paused. Everything else is as at its time.
+/// Gives the record of the run, with its `result` once there is one.
+pub fn run_now(suite: &Arc<ModulesSuite>, id: &str, manual: &ManualRun<'_>) -> Result<Value, String> {
+    let error = |e: nola_store::StoreError| e.to_string();
+    let raw = suite.store.get_module_record::<Value>(KIND_AUTOMATION, id).map_err(error)?.ok_or("action_not_found")?;
+    let mut definition = parse_automation_value(&raw, &suite.workspace_root).ok_or("action_not_found")?;
+    if let Some(prompt) = manual.prompt { definition.prompt = prompt.to_owned(); }
+    if let Some(payload) = manual.payload { definition.prompt.push_str(&format!("\n\nTrigger payload:\n{payload}")); }
+    if !workspace_allowed(suite, &definition) { return Err("workspace_boundary_denied".into()); }
+    let occurrence = ScheduledOccurrence {
+        id: format!("{id}:{}", manual.key.map_or_else(nola_types::new_id, str::to_owned)), manual: true,
+        definition, definition_revision: raw["revision"].as_i64().unwrap_or(1), at: Utc::now(), workspace: suite.workspace_root.clone(),
+    };
+    if start_occurrence(&suite.store, &occurrence).map_err(error)? {
+        let model = crate::default_model(&suite.store);
+        let policy = crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref());
+        // How it ended stands in the record.
+        let _ = execute_automation_turn(suite, model.as_ref().map(|(caller, route)| (caller, route)), &policy, &occurrence, Arc::default());
+    }
+    let mut run = suite.store.get_module_record::<Value>("automation_run", &occurrence.id).map_err(error)?.ok_or("revision_conflict")?;
+    run["result"] = suite.store.get_module_record::<Value>("automation_result", &occurrence.id).map_err(error)?.unwrap_or_default();
+    Ok(run)
 }
 
 /// Shared SSOT helper for opening the store's Vault with the canonical `vault.json` default
@@ -1071,7 +1025,7 @@ pub fn automation_script(record: &Value) -> (String, String) {
     (script.to_owned(), cwd.trim().to_owned())
 }
 
-pub fn execute_script(
+fn execute_script(
     record: &Value, root: &Path, workspace: &Path, profile: nola_types::PermissionProfile,
     network: bool, cancel: Arc<AtomicBool>, timeout_secs: u64,
 ) -> Result<String, String> {
@@ -1104,7 +1058,7 @@ pub fn execute_script(
     if res.is_error { Err(text) } else { Ok(text) }
 }
 
-pub fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<String, String> {
+fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<String, String> {
     use std::io::Read;
     if !network { return Err("network access disabled by policy".into()); }
     let (parsed, host, addrs) = nola_tools::web::resolve_and_validate_public_url(url.trim())?;
@@ -1122,9 +1076,8 @@ pub fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<Strin
     if status.is_success() { Ok(message) } else { Err(format!("webhook returned {message}")) }
 }
 
-/// Shared by manual Web runs and the background scheduler. The native
-/// workers pin the same definition in their claim/admission transaction.
-pub fn prepare_turn(
+/// The native workers pin the same definition in their claim/admission transaction.
+fn prepare_turn(
     suite: &ModulesSuite, definition: &Value, workspace: &Path, conversation: &str,
     network: bool, cloud: bool, cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Vec<FrozenSystemBlock>, nola_store::StoreError> {
@@ -1184,143 +1137,130 @@ pub fn turn_blocks(suite: &ModulesSuite, definition: &Value, workspace: &Path) -
 /// More than the longest Skill that comes with Nola, and little enough for a small model.
 const SKILL_TEXT_LIMIT: usize = 24_000;
 
+/// How a run ended. `error` says why it did not reach its goal.
+struct Ending { status: &'static str, text: String, error: Option<String>, needs_approval: bool }
+
+impl Ending {
+    fn done(status: &'static str, text: String) -> Self { Self { status, text, error: None, needs_approval: false } }
+    fn failed(error: impl Into<String>) -> Self { Self { status: "failed", text: String::new(), error: Some(error.into()), needs_approval: false } }
+    fn refused(error: &str) -> Self { Self { needs_approval: true, ..Self::failed(error) } }
+    fn of(result: Result<String, String>) -> Self { result.map_or_else(Self::failed, |text| Self::done("action_completed", text)) }
+    /// What people read: the answer, or else the reason.
+    fn summary(&self) -> &str { if self.text.trim().is_empty() { self.error.as_deref().unwrap_or("") } else { &self.text } }
+}
+
+/// Carries out a run that has started, by its time or by hand, and writes down how it ended.
 fn execute_automation_turn(
     suite: &Arc<ModulesSuite>,
     llm_route: Option<(&Arc<dyn ModelCaller>, &ModelRouteConfig)>,
     policy: &EffectivePolicy,
-    rec: &AutomationRecord,
-    expected_revision: i64,
-    at: DateTime<Utc>,
+    occurrence: &ScheduledOccurrence,
     cancel: Arc<AtomicBool>,
 ) -> Result<String, String> {
+    let (rec, at, expected_revision, occurrence_id) = (&occurrence.definition, occurrence.at, occurrence.definition_revision, &occurrence.id);
     let rec_ws = Path::new(&rec.workspace_root);
-    let raw_def = suite
-        .store
-        .get_module_record::<Value>(KIND_AUTOMATION, &rec.id)
-        .ok()
-        .flatten();
-    let live_revision = raw_def
-        .as_ref()
-        .and_then(|v| v.get("revision").and_then(Value::as_i64));
-    let format = automation_format_from_raw(raw_def.as_ref());
-    let active_caps = raw_def.as_ref().map(|def| {
-        crate::automations_messaging::active_automation_approved_capabilities(&suite.store, &rec.id, def)
-    }).unwrap_or_default();
-    let mut effective_policy = policy.clone();
-    let shell_allowed = crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps);
-    let network_allowed = effective_policy.network_allowed;
-    let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
-    let approval_needed = Arc::new(AtomicBool::new(false));
-    let mut terminal_ok_status = "answered";
+    let raw = suite.store.get_module_record::<Value>(KIND_AUTOMATION, &rec.id).ok().flatten().unwrap_or_default();
+    let format = automation_format_from_raw(Some(&raw));
+    let granted = crate::automations_messaging::active_automation_approved_capabilities(&suite.store, &rec.id, &raw);
+    // The task carries the permissions that the person chose for it. Nobody is there to be asked for more.
+    let mut policy = ["/executionSpec/spec/permission_profile", "/execution_spec/spec/permission_profile"].iter()
+        .find_map(|path| raw.pointer(path)?.as_str()).and_then(|name| PermissionProfile::parse_strict(name).ok())
+        .map_or_else(|| policy.clone(), |profile| crate::tool_policy::unattended_as(&suite.store, rec_ws, suite.user_home.as_deref(), profile));
+    let shell_allowed = crate::tool_policy::apply_scheduled(&suite.store, &mut policy, &granted);
+    let (network_on, network_allowed) = (crate::tool_policy::network_enabled(&suite.store), policy.network_allowed);
+    let session_id = format!("auto_{occurrence_id}");
 
-    let outcome: Result<String, String> = if live_revision != Some(expected_revision) {
-        Err(format!(
-            "stale occurrence aborted: automation '{}' revision changed after admission (expected {}, live {:?})",
-            rec.id, expected_revision, live_revision
-        ))
-    } else if !raw_def.as_ref().is_some_and(authorized) {
-        approval_needed.store(true, Ordering::Relaxed);
-        Err("automation requires approval".into())
+    let ending = if raw["revision"].as_i64() != Some(expected_revision) {
+        Ending::failed(format!("stale occurrence aborted: automation '{}' revision changed after admission (expected {expected_revision}, live {})", rec.id, raw["revision"]))
+    } else if !authorized(&raw) {
+        Ending::refused("automation requires approval")
+    } else if format == "script" && !shell_allowed {
+        Ending::refused("shell capability revoked or not authorized for this automation")
     } else if format == "script" {
-        terminal_ok_status = "action_completed";
-        if !shell_allowed {
-            approval_needed.store(true, Ordering::Relaxed);
-            Err("shell capability revoked or not authorized for this automation".into())
-        } else {
-            execute_script(raw_def.as_ref().unwrap(), rec_ws, rec_ws, effective_policy.profile,
-                network_allowed, Arc::clone(&cancel), 120)
-        }
+        Ending::of(execute_script(&raw, rec_ws, rec_ws, policy.profile, network_allowed, Arc::clone(&cancel), 120))
     } else if format == "webhook" {
-        terminal_ok_status = "action_completed";
-        let url = raw_def.as_ref().and_then(|v| v["url"].as_str()).unwrap_or("");
-        deliver_webhook(url, network_allowed, serde_json::json!({
+        Ending::of(deliver_webhook(raw["url"].as_str().unwrap_or(""), network_allowed, serde_json::json!({
             "automationId": rec.id, "name": rec.name, "prompt": rec.prompt,
             "scheduledAt": at.to_rfc3339(), "triggeredAt": Utc::now().to_rfc3339(),
-        }))
+        })))
     } else if let Some((caller, route)) = llm_route {
-        let auto_session_id = format!("auto_{occurrence_id}");
-        let registry = suite.tool_registry();
+        let mut registry = suite.unattended_tools();
+        if network_on && granted.iter().any(|c| c == "mcp") { suite.add_server_tools(&mut registry, &policy, &session_id, &cancel); }
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
         let mut ctx = ToolContext::new(rec_ws);
-        ctx.permission_profile = effective_policy.profile;
+        ctx.permission_profile = policy.profile;
         ctx.network_allowed = network_allowed;
         ctx.sandbox_mode = SandboxMode::from_env();
         ctx.cancel = Some(Arc::clone(&cancel));
 
         let hooks = crate::local_models_plugins::load_configured_hooks(
-            &suite.store,
-            rec_ws,
-            suite.user_home.as_deref(),
-            effective_policy.workspace_trusted,
-        );
+            &suite.store, rec_ws, suite.user_home.as_deref(), policy.workspace_trusted);
         // A scheduled run has no person available to approve a pending action. Preserve
         // the model's explanation, but do not publish the run as a completed delivery.
-        let approval_signal = Arc::clone(&approval_needed);
-        let cfg = AgentRunConfig {
-            session_id: Some(auto_session_id.clone()),
-            resume: false,
-            route: route.clone(),
-            frozen_system_blocks: prepare_turn(suite, raw_def.as_ref().unwrap(), rec_ws, &auto_session_id,
-                network_allowed, caller.discloses_externally(route), Some(&cancel)).map_err(|e| e.to_string())?,
-            host_capabilities: HostCapabilities {
-                interactive_user_input: false,
-                network_allowed,
-            },
-            policy: effective_policy,
-            hooks,
-            approval: Some(Arc::new(move |_, _, _| {
-                approval_signal.store(true, Ordering::Relaxed);
-                false
-            })),
-            max_steps: 24,
-            force_tool_set: ForceToolSet::Auto,
-            stream: false,
-            json_schema: None,
-            cancel,
-            auto_recall_memory: crate::memory::brings_memories(&suite.store, None),
-            inbox: None,
-        };
-        engine
-            .run(&ctx, &rec.prompt, cfg, |_| {})
-            .map_err(|e| e.to_string())
-            .and_then(|r| {
-                if r.cancelled { return Err("cancelled".to_owned()); }
-                if let Some(reason) = r.stop_reason { return Err(reason); }
-                if approval_needed.load(Ordering::Relaxed) {
-                    return Err(if r.final_text.trim().is_empty() {
-                        "approval_required".into()
-                    } else {
-                        r.final_text
-                    });
-                }
-                Ok(r.final_text)
-            })
+        let refused = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&refused);
+        prepare_turn(suite, &raw, rec_ws, &session_id, network_allowed, caller.discloses_externally(route), Some(&cancel)).map_err(|e| e.to_string()).and_then(|own| {
+            let mut frozen_system_blocks = suite.instructions(rec_ws);
+            frozen_system_blocks.extend(own);
+            engine.run(&ctx, &rec.prompt, AgentRunConfig {
+                session_id: Some(session_id.clone()),
+                resume: false,
+                route: route.clone(),
+                frozen_system_blocks,
+                host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
+                policy,
+                hooks,
+                approval: Some(Arc::new(move |_, _, _| {
+                    signal.store(true, Ordering::Relaxed);
+                    false
+                })),
+                max_steps: 24,
+                force_tool_set: ForceToolSet::Auto,
+                stream: false,
+                json_schema: None,
+                cancel,
+                auto_recall_memory: crate::memory::brings_memories(&suite.store, None),
+                inbox: None,
+            }, |_| {}).map_err(|e| e.to_string())
+        }).map_or_else(Ending::failed, |run| {
+            if run.cancelled { return Ending::failed("cancelled"); }
+            if refused.load(Ordering::Relaxed) { return Ending { text: run.final_text, ..Ending::refused("approval_required") }; }
+            match run.stop_reason {
+                Some(reason) => Ending { status: "incomplete", text: run.final_text, ..Ending::failed(reason) },
+                None => Ending::done("answered", run.final_text),
+            }
+        })
     } else {
-        Err("LLM route unavailable for scheduled agent automation".to_string())
+        Ending::failed("LLM route unavailable for scheduled agent automation")
     };
+    let summary = ending.summary();
 
     let mut notify_channel_id: Option<String> = None;
     let mut finalized = false;
     suite.store.with_write_tx(|tx| {
-        let Some(mut run) = tx.get_module_record::<Value>("automation_run", &occurrence_id)? else { return Ok(()); };
+        let Some(mut run) = tx.get_module_record::<Value>("automation_run", occurrence_id)? else { return Ok(()); };
         if run["status"] != "running" { return Ok(()); }
         finalized = true;
         let finished = Utc::now();
         let finished_iso = finished.to_rfc3339();
-        let (status, summary) = match &outcome {
-            Ok(text) => (terminal_ok_status, text.as_str()),
-            Err(reason) => ("failed", reason.as_str()),
-        };
-        run["status"] = Value::from(if outcome.is_ok() { "succeeded" } else { "failed" });
+        run["status"] = Value::from(if ending.error.is_none() { "succeeded" } else { "failed" });
         run["finished_at_ms"] = Value::from(finished.timestamp_millis());
         run["updated_at_ms"] = run["finished_at_ms"].clone();
-        tx.put_module_record("automation_run", &occurrence_id, &run)?;
+        tx.put_module_record("automation_run", occurrence_id, &run)?;
+        // The answer of a model stands in the chat already. What a script printed and why a run failed do not.
+        if ending.text.trim().is_empty() || ending.status == "action_completed" {
+            let (kind, event) = match &ending.error {
+                Some(error) => ("turn_failed", serde_json::json!({"type": "turn_failed", "session_id": session_id, "error": error})),
+                None => ("chat_assistant", serde_json::json!({"content": ending.text, "reasoning": "", "toolCalls": [], "uiSurfaces": []})),
+            };
+            tx.append_event(&session_id, kind, event, nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE)?;
+        }
 
         let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
         if let Some(def) = definition.as_mut() {
             let is_one_shot = def.get("one_shot").and_then(Value::as_bool).unwrap_or(false)
                 || def.get("oneShot").and_then(Value::as_bool).unwrap_or(false);
-            if is_one_shot && def.get("enabled").and_then(Value::as_bool) != Some(false) {
+            if is_one_shot && !occurrence.manual && def.get("enabled").and_then(Value::as_bool) != Some(false) {
                 def["enabled"] = Value::from(false);
                 def["updated_at_ms"] = Value::from(finished.timestamp_millis());
                 tx.put_module_record(KIND_AUTOMATION, &rec.id, def)?;
@@ -1342,37 +1282,30 @@ fn execute_automation_turn(
             "sourceUrl": source.and_then(|v| v["url"].as_str()).unwrap_or(""),
             "sourceFormat": source.and_then(|v| v["format"].as_str()).unwrap_or("agent"),
             "conversationId": run["session_id"], "runId": occurrence_id,
-            "status": status, "scheduledAt": at.to_rfc3339(), "createdAt": finished_iso,
+            "status": ending.status, "scheduledAt": at.to_rfc3339(), "createdAt": finished_iso,
             "fetchedAt": finished_iso, "previewText": summary.chars().take(240).collect::<String>(),
             "llmSummaryText": summary, "ackCount": 0, "expired": false, "events": []
         });
-        if approval_needed.load(Ordering::Relaxed) {
-            result["failureCode"] = Value::from("approval_required");
-        }
-        if outcome.is_err() { result["failureReason"] = Value::from(summary); }
-        save_automation_result(tx, &rec.id, &result, &rec.schedule, at, outcome.as_ref().err().map(String::as_str))
+        if ending.needs_approval { result["failureCode"] = Value::from("approval_required"); }
+        if let Some(error) = &ending.error { result["failureReason"] = Value::from(error.as_str()); }
+        save_automation_result(tx, &rec.id, &result, &rec.schedule, at, ending.error.as_deref())
     }).map_err(|e| e.to_string())?;
 
     if finalized {
         if let Some(ch_id) = notify_channel_id {
-            notify_result(suite, &ch_id, &rec.name, outcome.as_deref().unwrap_or_else(|e| e), outcome.is_err());
+            notify_result(suite, &ch_id, &rec.name, summary, ending.error.is_some());
         }
 
         let mut notif_params = std::collections::BTreeMap::new();
         notif_params.insert("title".to_string(), rec.name.clone());
         notif_params.insert(
             "detail".to_string(),
-            outcome
-                .as_deref()
-                .unwrap_or_else(|e| e.as_str())
-                .chars()
-                .take(240)
-                .collect::<String>(),
+            summary.chars().take(240).collect::<String>(),
         );
         let _ = crate::notifications::dispatch_notification(
             &suite.store,
             crate::notifications::NotificationCandidate {
-                kind: if outcome.is_ok() {
+                kind: if ending.error.is_none() {
                     crate::notifications::NotificationKind::AutomationCompleted
                 } else {
                     crate::notifications::NotificationKind::AutomationFailed
@@ -1381,7 +1314,7 @@ fn execute_automation_turn(
                     "automation:{}:{}:{}",
                     rec.id,
                     occurrence_id,
-                    if outcome.is_ok() { "ok" } else { "err" }
+                    if ending.error.is_none() { "ok" } else { "err" }
                 ),
                 collapse_key: format!("automation:{}", rec.id),
                 conversation_id: Some(format!("auto_{occurrence_id}")),
@@ -1394,10 +1327,10 @@ fn execute_automation_turn(
         );
     }
 
-    outcome
+    if ending.error.is_none() { Ok(ending.text) } else { Err(summary.to_owned()) }
 }
 
-pub fn notify_result(suite: &ModulesSuite, channel_id: &str, name: &str, summary: &str, failed: bool) {
+fn notify_result(suite: &ModulesSuite, channel_id: &str, name: &str, summary: &str, failed: bool) {
     if let Ok(Some(channel)) = suite.get_record::<MessagingChannel>(KIND_MESSAGING, channel_id) {
         let vault = open_scheduler_vault(&suite.store);
         let secret = resolve_channel_secret(&suite.store, vault.as_ref(), channel_id);

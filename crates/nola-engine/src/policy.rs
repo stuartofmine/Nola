@@ -295,6 +295,8 @@ fn inspect_shell_for_sensitive(cmd: &str, depth: usize) -> Option<&'static str> 
     None
 }
 
+// The detection of dangerous commands below is derived from OpenAI Codex (https://github.com/openai/codex,
+// codex-rs/shell-command), Copyright 2025 OpenAI, Apache-2.0. Modified for Nola. See LICENSES/THIRD_PARTY_NOTICES.md.
 const MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH: usize = 8;
 const MAX_READONLY_SHELL_DEPTH: usize = 4;
 

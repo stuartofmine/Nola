@@ -19,6 +19,10 @@ mod worker_assignment;
 mod worker_dialogue;
 #[path = "real_runtime_e2e/worker_lease.rs"]
 mod worker_lease;
+#[path = "real_runtime_e2e/mcp_servers.rs"]
+mod mcp_servers;
+#[path = "real_runtime_e2e/quiet_feed.rs"]
+mod quiet_feed;
 #[path = "real_runtime_e2e/relay_outages.rs"]
 mod relay_outages;
 #[path = "real_runtime_e2e/data_sources.rs"]
@@ -31,6 +35,14 @@ mod dispatch;
 mod agent_programs;
 #[path = "real_runtime_e2e/cut_replies.rs"]
 mod cut_replies;
+#[path = "real_runtime_e2e/chatgpt_sign_in.rs"]
+mod chatgpt_sign_in;
+#[path = "real_runtime_e2e/model_switches.rs"]
+mod model_switches;
+#[path = "real_runtime_e2e/scheduled_runs.rs"]
+mod scheduled_runs;
+#[path = "real_runtime_e2e/live_interface.rs"]
+mod live_interface;
 #[path = "real_runtime_e2e/failed_replies.rs"]
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
@@ -788,9 +800,7 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     );
     assert_no_secret_keys_in_json(&status, "daemon chatgpt_plan_status");
 
-    // Occupy the primary callback port to exercise the registered alternate
-    // through a real Core listener. Never print state or the full sign-in URL.
-    let _busy_port = std::net::TcpListener::bind("127.0.0.1:1455").ok();
+    // The real Core listener and the real address. Never print state or the full sign-in URL.
     let started = nola_app::daemon::dispatch_command(
         &store,
         &suite,
@@ -802,28 +812,13 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     let auth_url = started["authorizationUrl"]
         .as_str()
         .expect("authorizationUrl must be present");
-    assert!(
-        auth_url.starts_with("https://auth.openai.com/oauth/authorize?"),
-        "must use /oauth/authorize endpoint"
-    );
+    assert!(auth_url.starts_with("https://auth.openai.com/api/accounts/authorize?"), "must use the documented endpoint");
     let authorize = url::Url::parse(auth_url).expect("authorization URL");
-    assert!(authorize.query_pairs().any(|(name, value)| {
-        name == "redirect_uri" && value == "http://localhost:1457/auth/callback"
-    }));
-    assert!(
-        auth_url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
-        "must use registered Codex/ChatGPT OAuth client_id"
-    );
-    assert!(
-        auth_url.contains("codex_cli_simplified_flow=true")
-            && auth_url.contains("id_token_add_organizations=true")
-            && auth_url.contains("originator=codex_cli_rs"),
-        "must include required OpenAI OAuth flow parameters"
-    );
-    assert!(
-        !auth_url.contains("dynamic_agent_client") && !auth_url.contains("ext_agent_host_id"),
-        "must not emit rejected dynamic_agent_client / ext_agent_host_id parameters"
-    );
+    let value = |key: &str| authorize.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value.into_owned()).unwrap_or_default();
+    assert_eq!((value("client_id"), value("agent_name_hint")), ("dynamic_agent_client".into(), "Nola".into()), "Nola signs in under its own name");
+    assert!(value("redirect_uri").starts_with("http://127.0.0.1:") && value("redirect_uri").ends_with("/auth/callback"));
+    assert!(value("ext_agent_host_id").starts_with("urn:uuid:") && value("scope").contains("chatgpt.tokens.use.direct"));
+    assert!(!auth_url.contains("codex") && !auth_url.contains("originator"), "must not pass for another app");
     let attempt_id = started["attemptId"].as_str().expect("attemptId");
     let cancelled = nola_app::daemon::dispatch_command(
         &store,
@@ -5701,6 +5696,9 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
 
 
 fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, reqwest::blocking::Client, String) {
+    isolated_conversation_web_with(home, db, ws, &[])
+}
+fn isolated_conversation_web_with(home: &Path, db: &Path, ws: &Path, env: &[(&str, &str)]) -> (ChildGuard, reqwest::blocking::Client, String) {
     let port = free_local_port();
     let base = format!("http://127.0.0.1:{port}");
     let guard = ChildGuard(Command::new(env!("CARGO_BIN_EXE_nola"))
@@ -5708,6 +5706,7 @@ fn isolated_conversation_web(home: &Path, db: &Path, ws: &Path) -> (ChildGuard, 
         .current_dir(ws).env("NOLA_DB_PATH", db).env("NOLA_PROJECT_ROOT", ws)
         .env("NOLA_VAULT_PATH", home.join("vault.json"))
         .env("HOME", home).env("NOLA_CLI_PROJECT_ROOT", ws).env("NOLA_ALLOW_TEST_IMAP_LOOPBACK", "1")
+        .envs(env.iter().copied())
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -8056,7 +8055,7 @@ fn real_core_contract_lockstep_populated_payloads_and_security_guards_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     mcp_rec
         .extras
@@ -9627,6 +9626,7 @@ fn real_intelligent_ui_adversarial_edge_cases_and_security_e2e() {
             action: Some(UiActionRef {
                 instance_id: "go_btn".into(),
                 action_id: "go".into(),
+                local: false,
             }),
         },
     )
@@ -10106,6 +10106,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
             action: Some(UiActionRef {
                 instance_id: "f_submit".into(),
                 action_id: "sendMessage".into(),
+                local: false,
             }),
         },
     )
@@ -10264,6 +10265,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
             action: Some(UiActionRef {
                 instance_id: "t2_payload_btn".into(),
                 action_id: "sendMessage".into(),
+                local: false,
             }),
         },
     )
@@ -11905,7 +11907,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     let skill = catalog["skills"].as_array().unwrap().iter().find(|s| s["available"] == true).unwrap();
     assert_eq!(skill.as_object().unwrap().len(), 3);
     let mut registry = suite.tool_registry();
-    let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None));
+    let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None, None));
     let handlers = manager.discover_tools(&server.config).unwrap();
     let mcp_name = handlers.iter().find(|h| h.mcp_identity().is_some_and(|(_,_,n)| n == "memory_search"))
         .expect("real MCP memory_search").spec().schema.name;
@@ -14151,7 +14153,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
             headers: std::collections::BTreeMap::new(),
             enabled: true,
             oauth_client_id: None,
-            oauth_scopes: Vec::new(),
+            oauth_scopes: Vec::new(), timeout_ms: None,
         };
         // Also insert a self-referencing `nola mcp-serve` server to prove recursion guard skips it.
         let self_cfg = nola_types::McpServerConfig {
@@ -14165,7 +14167,7 @@ print(json.dumps({"ok": True, "output": {"op": op, "title": args.get("title", ""
             headers: std::collections::BTreeMap::new(),
             enabled: true,
             oauth_client_id: None,
-            oauth_scopes: Vec::new(),
+            oauth_scopes: Vec::new(), timeout_ms: None,
         };
         store
             .with_write_tx(|tx| {
@@ -14441,7 +14443,7 @@ fn real_round2_audit_regressions_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     let mut user_mcp = McpRecord::new(McpServerConfig {
         id: "user-mcp-1".into(),
@@ -14454,7 +14456,7 @@ fn real_round2_audit_regressions_e2e() {
         url: None,
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: Vec::new(),
+        oauth_scopes: Vec::new(), timeout_ms: None,
     });
     store
         .with_write_tx(|tx| {

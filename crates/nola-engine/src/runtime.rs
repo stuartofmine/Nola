@@ -1813,15 +1813,24 @@ impl ConversationRuntime {
         entry.revision
     }
 
-    pub fn record_ui_surface(&self, conversation_id: &str, surface: Value) -> u64 {
+    /// Keeps an interface together with the place in the reply where it first appeared.
+    /// Returns it as it was kept, or nothing when the turn is gone.
+    pub fn record_ui_surface(&self, conversation_id: &str, mut surface: Value) -> Option<Value> {
+        let mut kept = None;
         self.mutate_live_turn(conversation_id, |turn| {
-            if let Some(sid) = surface.pointer("/identity/surface_id").and_then(Value::as_str) {
-                turn.ui_surfaces.retain(|existing| {
-                    existing.pointer("/identity/surface_id").and_then(Value::as_str) != Some(sid)
-                });
+            let id = surface.pointer("/identity/surface_id").cloned();
+            let known = turn.ui_surfaces.iter().position(|shown| shown.pointer("/identity/surface_id") == id.as_ref());
+            surface["place"] = match known {
+                Some(at) => turn.ui_surfaces[at]["place"].clone(),
+                None => json!({"text_end_utf16": turn.text.encode_utf16().count(), "calls_before": turn.tool_calls.len()}),
+            };
+            match known {
+                Some(at) => turn.ui_surfaces[at] = surface.clone(),
+                None => turn.ui_surfaces.push(surface.clone()),
             }
-            turn.ui_surfaces.push(surface);
-        })
+            kept = Some(surface);
+        });
+        kept
     }
 
     pub fn record_expert_reply(&self, conversation_id: &str, reply: Value) -> u64 {

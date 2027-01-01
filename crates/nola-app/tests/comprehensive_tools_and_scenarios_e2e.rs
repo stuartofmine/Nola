@@ -1334,7 +1334,7 @@ fn scripted_scenario_mcp_streamable_http_discovery_execution_permission_gating_a
     fs::create_dir_all(&ws).unwrap();
     let store = Store::open_in_memory().unwrap();
 
-    let mcp_mgr = Arc::new(McpManager::new(None));
+    let mcp_mgr = Arc::new(McpManager::new(None, None));
     let mcp_cfg = McpServerConfig {
         id: "lab".into(),
         name: "QA Lab MCP".into(),
@@ -1346,7 +1346,7 @@ fn scripted_scenario_mcp_streamable_http_discovery_execution_permission_gating_a
         url: Some(format!("http://127.0.0.1:{port}/mcp")),
         headers: BTreeMap::new(),
         oauth_client_id: None,
-        oauth_scopes: vec![],
+        oauth_scopes: vec![], timeout_ms: None,
     };
 
     let discovered = mcp_mgr

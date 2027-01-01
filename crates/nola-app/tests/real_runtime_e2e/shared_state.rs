@@ -58,9 +58,9 @@ impl App {
         let raw = loaded["settings_json"].as_str().or_else(|| loaded["conversation"]["settings_json"].as_str()).unwrap_or_else(|| panic!("{loaded}"));
         serde_json::from_str(raw).unwrap()
     }
-    fn cursor(&self) -> Value { self.native("changes_since", json!({}))["cursor"].clone() }
+    pub(super) fn cursor(&self) -> Value { self.native("changes_since", json!({}))["cursor"].clone() }
     /// Without "activity": it tells of the whole process, so also of the tests that run beside this one.
-    fn topics(&self, cursor: &Value) -> String {
+    pub(super) fn topics(&self, cursor: &Value) -> String {
         let mut topics = self.native("changes_since", json!({"cursor": cursor}))["topics"].clone();
         topics.as_array_mut().unwrap().retain(|topic| topic != "activity");
         topics.to_string()

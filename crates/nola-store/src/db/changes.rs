@@ -25,17 +25,22 @@ pub struct ChangeSet {
 }
 
 /// Bump when a trigger body changes. Older generations are dropped on open.
-const GENERATION: &str = "change_feed_v2_";
+const GENERATION: &str = "change_feed_v3_";
 
 /// (table, source expression over the row alias, unchanged-row guard)
 const WATCHED: &[(&str, &str, &str)] = &[
     ("sessions", "'sessions'", "NEW.title IS NOT OLD.title OR NEW.workspace_root IS NOT OLD.workspace_root OR NEW.model_connection IS NOT OLD.model_connection OR NEW.model_id IS NOT OLD.model_id OR NEW.updated_at_ms IS NOT OLD.updated_at_ms"),
     ("memory_items", "'memory_items'", "NEW.namespace IS NOT OLD.namespace OR NEW.title IS NOT OLD.title OR NEW.content IS NOT OLD.content OR NEW.tags_json IS NOT OLD.tags_json"),
     ("mcp_servers", "'mcp_servers'", "NEW.json IS NOT OLD.json"),
-    ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json"),
+    // A worker reports every few seconds. That is news only after its last report had expired.
+    ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json AND (NEW.kind <> 'verify_node'
+        OR json_extract(NEW.json, '$.last_heartbeat_ms') - json_extract(OLD.json, '$.last_heartbeat_ms') > json_extract(OLD.json, '$.ttl_ms')
+        OR json_remove(NEW.json, '$.last_heartbeat_ms', '$.directory.heartbeat_id') IS NOT json_remove(OLD.json, '$.last_heartbeat_ms', '$.directory.heartbeat_id'))"),
     // Keep the public name of the chat default so a change also invalidates
     // inherited models. Never publish arbitrary suffixes (account/session IDs).
+    // Counters that grow while a phone reads have a family of their own: announced as devices they made the phone read again.
     ("kv", "'kv:' || CASE WHEN ROW.key = 'product_setting:chat.default_model' THEN 'chat.default_model'
+        WHEN ROW.key IN ('relay:traffic_daily:v1', 'relay:last_seen:v1') THEN 'relay_meter'
         WHEN instr(ROW.key, ':') = 0 THEN ROW.key ELSE substr(ROW.key, 1, instr(ROW.key, ':') - 1) END",
         "NEW.value_json IS NOT OLD.value_json"),
 ];

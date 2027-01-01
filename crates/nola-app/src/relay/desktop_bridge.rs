@@ -42,6 +42,7 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_HTTP_CHUNK_BYTES: usize = 512 * 1024;
 pub(super) const MAX_HTTP_CHUNKS: usize = MAX_HTTP_RESPONSE_BYTES.div_ceil(MAX_HTTP_CHUNK_BYTES);
 const RECENT_LOG_RING_SIZE: usize = 20;
+const LAST_SEEN_GAP_MS: i64 = 60_000;
 const MAX_CONCURRENT_RELAY_DISPATCH: usize = 64;
 const BUNDLE_HELPER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -209,6 +210,8 @@ pub struct DesktopRelayBridge {
     ctx: DesktopRelayHostContext,
     generation: Mutex<Option<Arc<BridgeGeneration>>>,
     peers: Arc<Mutex<HashMap<String, PeerSessionState>>>,
+    last_seen: Mutex<HashMap<String, i64>>,
+    reconciling: Mutex<()>,
     active_streams: Arc<Mutex<HashMap<(String, String), Arc<AtomicBool>>>>,
     active_bundle_hosts: Arc<Mutex<HashMap<String, ActiveBundleHost>>>,
     in_flight_dispatches: Arc<AtomicUsize>,
@@ -226,6 +229,8 @@ impl DesktopRelayBridge {
             ctx,
             generation: Mutex::new(None),
             peers: Arc::new(Mutex::new(HashMap::new())),
+            last_seen: Mutex::default(),
+            reconciling: Mutex::new(()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             active_bundle_hosts: Arc::new(Mutex::new(HashMap::new())),
             in_flight_dispatches: Arc::new(AtomicUsize::new(0)),
@@ -285,8 +290,22 @@ impl DesktopRelayBridge {
         )
     }
 
+    /// Relay settings and pairings also change in a terminal and in other programs of this computer.
+    pub(crate) fn follow_store(self: &Arc<Self>, closing: Arc<AtomicBool>) {
+        let bridge = Arc::clone(self);
+        crate::change_feed::on_change("nola-relay-follow", &self.ctx.store, nola_types::ChangeTopic::Devices, move || closing.load(Ordering::Acquire), move || {
+            let _ = bridge.reconcile();
+            let devices = load_paired_devices(&bridge.ctx.store);
+            let gone: Vec<String> = bridge.peers.lock().unwrap_or_else(|e| e.into_inner()).keys()
+                .filter(|id| devices.get(*id).is_none_or(|device| device.revoked)).cloned().collect();
+            for id in gone { bridge.invalidate_device(Some(&id)); }
+        });
+        let _ = self.reconcile();
+    }
+
     /// Reconciles live background multi-homed relay connections with persisted `RelayConfig`.
     pub fn reconcile(self: &Arc<Self>) -> Result<(), String> {
+        let _turn = self.reconciling.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = load_relay_config(&self.ctx.store);
         let identity = load_or_create_desktop_identity(&self.ctx.store)?;
         // New invitations are read from the store as messages arrive. Do not
@@ -650,7 +669,7 @@ impl DesktopRelayBridge {
         // Pin only after authentication. If two relay paths deliver a first
         // message concurrently, only the identity accepted by the store wins.
         let now = now_ms();
-        if dev.peer_kem_pk_b64.is_none() || now.saturating_sub(dev.last_seen_ms) > 5_000 {
+        if dev.peer_kem_pk_b64.is_none() {
             change_devices(&self.ctx.store, |_, live| {
                 let current = live.get_mut(&sender_id).filter(|row| {
                     !row.revoked && row.epoch == dev.epoch && row.exp_sec > now_ms() / 1000
@@ -659,10 +678,17 @@ impl DesktopRelayBridge {
                 if current.peer_kem_pk_b64.is_none() {
                     current.peer_kem_pk_b64 = Some(peer_pk_b64.to_owned());
                 }
-                current.last_seen_ms = current.last_seen_ms.max(now);
                 Ok(())
             }).map_err(|e| e.to_string())?;
         }
+        let silent = {
+            let mut seen = self.last_seen.lock().unwrap_or_else(|e| e.into_inner());
+            let at = seen.entry(sender_id.clone()).or_insert(0);
+            let silent = now.saturating_sub(*at) >= LAST_SEEN_GAP_MS;
+            if silent { *at = now; }
+            silent
+        };
+        if silent { super::note_device_seen(&self.ctx.store, &sender_id, now); }
         let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
         if gen.stop.load(Ordering::Acquire) {
             return Err("relay stopped".into());

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! SIWC Responses wire adapter (`siwc_responses`).
-//! Uses official `https://api.openai.com/v1/responses`, enforces `stream: true` and `store: false`,
+//! Uses the official `https://api.openai.com/v1/responses` under Nola's own name, enforces `stream: true` and `store: false`,
 //! strips forbidden sampling/token fields, strips internal `x-nola-read-only` schema extensions,
 //! and wraps local function tools inside the top-level `nola` namespace.
 
@@ -113,14 +113,11 @@ impl ProviderWireAdapter for SiwcResponsesAdapter {
         apply_siwc_payload_contract(&mut body);
         let url = siwc_endpoint(&route.endpoint);
         let mut headers = bearer_headers(&route.api_key);
+        headers.insert("User-Agent".into(), "Nola/2.0".into());
+        // A session of Nola 0.1.9 and before, until the person signs in again.
         if url.contains("chatgpt.com/backend-api/codex") {
-            headers.insert("originator".into(), "codex_cli_rs".into());
-            if let Some(cache_key) = route
-                .prompt_cache_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            headers.insert("originator".into(), "nola".into());
+            if let Some(cache_key) = route.prompt_cache_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 headers.insert("session_id".into(), cache_key.to_string());
             }
         }

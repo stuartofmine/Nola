@@ -552,18 +552,7 @@ impl ProviderWireAdapter for OpenAiResponsesAdapter {
         params: &GenerationParams,
         stream: bool,
     ) -> Result<BuiltHttpRequest, LlmError> {
-        let plan = route.connection_id.starts_with("chatgpt-plan:");
-        if plan && route.endpoint != "https://api.openai.com/v1" {
-            return Err(LlmError::Wire("Invalid ChatGPT plan endpoint".into()));
-        }
-        let body = build_responses_body(
-            ModelProtocol::OpenAiResponses,
-            route,
-            req,
-            params,
-            stream || plan,
-            plan,
-        )?;
+        let body = build_responses_body(ModelProtocol::OpenAiResponses, route, req, params, stream, false)?;
         Ok(BuiltHttpRequest {
             url: resolve_v1_endpoint(&route.endpoint, "/responses"),
             headers: bearer_headers(&route.api_key),

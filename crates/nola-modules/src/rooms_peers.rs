@@ -628,6 +628,7 @@ fn execute_single_expert_turn(
         return json!({"room_id":turn_ctx.room.id,"expert_id":expert.id,"expert_name":expert.name,
             "role":expert.role,"status":"failed","error":error.to_string(),"content":""});
     }
+    if turn_ctx.policy.network_allowed { turn_ctx.suite.add_server_tools(&mut registry, turn_ctx.policy, &session, turn_ctx.cancel); }
     let controls = store.get_kv(&format!("session_draft:{owner}"));
     let meta = store.get_kv(&format!("conv_meta:{owner}"));
     if let (Ok(draft), Ok(meta)) = (controls, meta) {

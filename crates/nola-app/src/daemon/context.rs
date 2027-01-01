@@ -749,7 +749,7 @@ fn projection_response(
                 _ => "completed",
             };
             let failure = m["error"].as_str().map(ToOwned::to_owned).or_else(|| (m["status"] == "incomplete")
-                .then(|| crate::tui::incomplete_turn_notice(m.str_or(&["stop_reason"], ""), locale).to_owned()));
+                .then(|| crate::tui::i18n::TuiLocale::from_env_or_override(locale, None).reply_ending(m.str_or(&["stop_reason"], "")).to_owned()));
             if let Some(obj) = m.as_object_mut() {
                 if let Some(detail) = &failure { obj.insert("error".into(), json!(detail)); }
                 obj.insert("id".into(), json!(msg_id));
@@ -781,7 +781,8 @@ fn projection_response(
                         // reply keeps its layout when it is committed.
                         let failed_only = failure.as_deref() == Some(content.as_str());
                         let mut tidx = 0;
-                        for piece in reply_pieces(&reasoning, if failed_only { "" } else { &content }, &tool_calls) {
+                        let interfaces = obj.get("uiSurfaces").and_then(Value::as_array).cloned().unwrap_or_default();
+                        for piece in reply_pieces(&reasoning, if failed_only { "" } else { &content }, &tool_calls, &interfaces) {
                             let tc = match piece {
                                 ReplyPiece::Reasoning(n, summary) => {
                                     parts.push(json!({
@@ -794,6 +795,15 @@ fn projection_response(
                                     parts.push(json!({
                                         "kind": "text", "part_id": numbered(&msg_id, "text", n), "revision": 1,
                                         "markdown": markdown, "is_final": true
+                                    }));
+                                    continue;
+                                }
+                                ReplyPiece::Interface(shown) => {
+                                    let Some(id) = shown.ptr_str(&["/identity/surface_id"]) else { continue };
+                                    let own = shown.ptr_str(&["/identity/owner/part_id"]).filter(|part| !part.trim().is_empty());
+                                    parts.push(json!({
+                                        "kind": "ui_surface", "part_id": own.map_or_else(|| format!("part-{id}"), ToOwned::to_owned), "revision": 1,
+                                        "surface": {"identity": shown["identity"], "revision": shown["revision"]}, "summary": shown.str_or(&["summary"], "")
                                     }));
                                     continue;
                                 }

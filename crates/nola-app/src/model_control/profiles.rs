@@ -349,14 +349,47 @@ pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
     } else if !items.is_empty() {
         items.retain(live);
         let records = store.list_module_records::<Value>("model_connection").storage_err()?;
+        // An earlier version left the models of a connection on when the connection was turned off.
+        for conn in records.iter().filter(|conn| conn["enabled"] == false) {
+            let count = items.len();
+            items.retain(|row| source(row)["connectionID"] != conn["id"]);
+            if items.len() < count { refresh(store, conn, now_ms())?; }
+        }
         let index = connections(&records);
         let catalog = Catalog::load(store)?;
-        for row in &mut items { catalog.overlay(row); project(row, &index); }
+        for row in &mut items {
+            catalog.overlay(row);
+            project(row, &index);
+            let (model, flags) = (row.str_or(&["model_name"], "").to_owned(), source(row)["executionCapabilities"].take());
+            crate::model_catalog::mark_only_media(row, &model, &flags);
+        }
     }
     Ok(json!({"kind":"model","items":items,"profiles":items}))
 }
 
-fn source(row: &Value) -> Value {
+/// A device keeps only the models that it can use. The page with the switches also needs
+/// those that were turned off, as long as their connection still has them.
+pub(crate) fn list_with_off(store: &Store) -> Outcome<Value> {
+    let mut listed = list(store, false)?;
+    let rows = store.list_module_records::<Value>("model").storage_err()?;
+    // A switch must not move a model in the list.
+    let place: HashMap<String, usize> = rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?.to_owned(), at))).collect();
+    let mut off: Vec<Value> = rows.into_iter().filter(|row| !live(row) && row["turned_off"] == true).collect();
+    if off.is_empty() { return Ok(listed); }
+    let all = crate::web_api::build_model_profiles_response(store);
+    let known: HashSet<(&str, &str)> = all.arr_any(&["profiles"]).into_iter().flatten()
+        .map(|row| (row["endpoint"].str_or(&["id"], ""), row.str_or(&["modelName"], ""))).collect();
+    off.retain(|row| known.contains(&(source(row).str_or(&["connectionID"], ""), row.str_or(&["model_name"], ""))));
+    for row in &mut off { row["deleted_at_ms"] = Value::Null; }
+    for key in ["items", "profiles"] {
+        let Some(rows) = listed[key].as_array_mut() else { continue };
+        rows.extend(off.iter().cloned());
+        rows.sort_by_key(|row| row["id"].as_str().and_then(|id| place.get(id)).copied());
+    }
+    Ok(listed)
+}
+
+pub(super) fn source(row: &Value) -> Value {
     row["source_json"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null)
 }
 
@@ -528,6 +561,14 @@ impl Changes {
                         check_revision(id, &old, rev)?;
                     }
                 }
+            }
+            // A person also deletes a model that is turned off.
+            if delete && old["turned_off"] == true {
+                let mut row = old.clone();
+                row["turned_off"] = json!(false);
+                stamp(&mut row, id, revision(&old), ts)?;
+                self.writes.push(row);
+                return Ok(json!(true));
             }
             if delete && (old.is_null() || !live(&old)) { return Ok(json!(false)); }
             if !live(&old) && !resurrecting { return Err(("conflict", format!("model profile '{id}' was deleted"))); }
@@ -720,6 +761,21 @@ fn write_changed(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), Store
     tx.put_module_record("model", id, row)
 }
 
+/// Switch a model that no connection owns. All its other values stay.
+pub(super) fn set_enabled(store: &Store, id: &str, on: bool) -> Outcome<()> {
+    store.with_write_tx(|tx| {
+        let Some(mut row) = tx.get_module_record::<Value>("model", id)?.filter(live) else { return Ok(()) };
+        if row["enabled"] == on { return Ok(()); }
+        row["enabled"] = json!(on);
+        let mut fields = source(&row);
+        if fields.is_object() {
+            fields["modelEnabled"] = json!(on);
+            row["source_json"] = json!(fields.to_string());
+        }
+        write_changed(tx, &mut row, now_ms())
+    }).storage_err()
+}
+
 pub(super) fn remove_connection(tx: &StoreTx<'_>, id: &str, ts: i64) -> Result<usize, StoreError> {
     tx.delete_kv(&format!("model_conn_selections:{id}"))?;
     tx.delete_kv(&format!("model_catalog_refreshed:{id}"))?;
@@ -747,7 +803,8 @@ fn disable_profiles(tx: &StoreTx<'_>, profiles: impl Iterator<Item = Value>, ts:
     Ok(removed.len())
 }
 
-/// None refreshes already enabled profiles without changing membership or order.
+/// None refreshes already enabled profiles without changing membership or order. The models of a connection
+/// that is off are off too; they come back with it, because the saved choice of the person stays.
 pub(crate) fn synchronize(
     tx: &StoreTx<'_>, conn: &Value, enabled: Option<&[String]>, selected: Option<&str>, ts: i64,
 ) -> Result<(), StoreError> {
@@ -762,16 +819,18 @@ pub(crate) fn synchronize(
     let mut existing = HashMap::new();
     let mut occupied = HashSet::new();
     let mut keys = Vec::new();
-    let mut offline = Vec::new();
+    let online = conn["enabled"] != false;
+    let kept = tx.get_kv(&format!("model_conn_selections:{id}"))?.unwrap_or_default();
+    let kept: HashSet<_> = kept["enabled"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|raw| model_key(raw, id, default)).collect();
     for row in tx.list_module_records::<Value>("model")? {
         if let Some(pid) = row["id"].as_str() { occupied.insert(pid.to_owned()); }
         let src = source(&row);
         if src["connectionID"] != id { continue; }
-        if conn["enabled"] == false && live(&row) { offline.push(row["id"].clone()); }
         let protocol = wire_protocol(src.str_or(&["wireProtocol"], default));
         let key = src.str_non_empty(&["catalogKey"]).map(str::to_owned)
             .unwrap_or_else(|| format!("{protocol}:{}", row.str_or(&["model_name"], "")));
-        if enabled.is_none() && live(&row) && row["enabled"] == true && src["modelEnabled"] != false {
+        let on = if live(&row) { row["enabled"] == true && src["modelEnabled"] != false } else { row["turned_off"] == true && kept.contains(&model_key(&key, id, default)) };
+        if enabled.is_none() && online && on {
             keys.push((src["modelOrder"].as_u64().unwrap_or(u64::MAX), key.clone()));
         }
         // Prefer a live alias to a tombstone. When rebuilding, reuse the
@@ -783,7 +842,7 @@ pub(crate) fn synchronize(
         }
         existing.insert(key, row);
     }
-    reset_default(tx, offline.iter().filter_map(Value::as_str), ts)?;
+    if enabled.is_none() && !online { return turn_off(tx, existing.into_values(), ts); }
     keys.sort_by_key(|(order, _)| *order);
     let active: Vec<_> = keys.into_iter().map(|(_, key)| key).collect();
     let selected = selected.map(|s| model_key(s, id, default));
@@ -837,12 +896,21 @@ pub(crate) fn synchronize(
         row["selected"] = json!(is_selected);
         row["enabled"] = json!(true);
         row["deleted_at_ms"] = Value::Null;
+        if let Some(row) = row.as_object_mut() { row.remove("turned_off"); }
         write_changed(tx, &mut row, ts)?;
     }
-    if enabled.is_some() {
-        disable_profiles(tx, existing.into_values().filter(live), ts)?;
+    if !online {
+        let rows = tx.list_module_records::<Value>("model")?;
+        turn_off(tx, rows.into_iter().filter(|row| source(row)["connectionID"] == id), ts)?;
+    } else if enabled.is_some() {
+        turn_off(tx, existing.into_values(), ts)?;
     }
     Ok(())
+}
+
+/// The page with the switches still shows these.
+fn turn_off(tx: &StoreTx<'_>, rows: impl Iterator<Item = Value>, ts: i64) -> Result<(), StoreError> {
+    disable_profiles(tx, rows.filter(live).map(|mut row| { row["turned_off"] = json!(true); row }), ts).map(drop)
 }
 
 pub(crate) fn refresh(store: &Store, conn: &Value, ts: i64) -> Outcome<()> {

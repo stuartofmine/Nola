@@ -157,6 +157,8 @@ fn drop_test_page_declarations(rows: &mut Vec<Value>, redeclared: &[(&str, &str,
     }
 }
 
+fn valid_key(key: &str) -> bool { !key.is_empty() && key.len() <= 8192 && key.bytes().all(|b| b.is_ascii_graphic()) }
+
 /// Replace only editable endpoints. The revision map covers removals as well as edits.
 pub fn replace_remote_catalog(
     store: &Store, body: &Value,
@@ -178,8 +180,10 @@ pub fn replace_remote_catalog(
     let mut revision = 0;
     let mut count = 0;
     let mut shown = HashMap::new();
+    let mut listed = HashSet::new();
     for profile in editable {
         let id = profile["id"].as_str().ok_or_else(conflict)?;
+        listed.extend(profile["endpoint"]["id"].as_str());
         shown.insert(id, &profile["executionCapabilities"]);
         if expected.get(id) != Some(&profile["revision"]) { return Err(conflict()); }
         revision = revision.max(profile["revision"].as_i64().ok_or_else(conflict)?);
@@ -196,6 +200,7 @@ pub fn replace_remote_catalog(
     let mut profiles = Vec::new();
     let mut profile_ids = HashSet::new();
     let mut best = None;
+    let mut rekeyed: Option<&str> = None;
     for (ep_idx, ep) in endpoints.iter().enumerate() {
         let id = ep.str_non_empty(&["id"]).ok_or_else(invalid)?;
         let protocol = ep.str_non_empty(&["wireProtocol"]).and_then(nola_types::ModelProtocol::parse)
@@ -209,8 +214,19 @@ pub fn replace_remote_catalog(
         }
         let endpoint = ep.str_non_empty(&["baseURL"]).ok_or_else(invalid)?;
         if !profile_endpoint_valid(endpoint) && conn.endpoint != endpoint { return Err(invalid()); }
-        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(id), false)
+        // An address and its key are one edit, so an old key never goes to another server.
+        let key = ep.get("apiKey").filter(|key| !key.is_null())
+            .map(|key| key.as_str().map(str::trim).filter(|key| valid_key(key)).ok_or((400, json!({"error":"invalid_credential_request"})))).transpose()?;
+        let clears = ep["clearApiKey"] == true;
+        let changes_key = key.is_some() || clears;
+        if changes_key && (key.is_some() && clears || rekeyed.replace(id).is_some()) { return Err(invalid()); }
+        conn.validate_endpoint_edit(endpoint, cfg.connection_extras.get(id), changes_key)
             .map_err(|code| (400, json!({"error":code})))?;
+        if changes_key {
+            conn.api_key = key.map(str::to_owned);
+            conn.api_key_env = None;
+            if let Some(extras) = cfg.connection_extras.get_mut(id) { extras.credential_ref = None; }
+        }
         conn.endpoint = endpoint.into();
         conn.protocol = Some(protocol.as_str().into());
         let before = std::mem::take(&mut conn.models);
@@ -254,7 +270,10 @@ pub fn replace_remote_catalog(
             .map(|m| m.id.clone()).collect::<Vec<_>>()));
         cfg.llm.connections.push(conn);
     }
-    let removed = previous.into_keys().collect::<Vec<_>>();
+    // An endpoint without models is in no list, so its absence here is no wish to remove it.
+    let (gone, unlisted): (BTreeMap<_, _>, BTreeMap<_, _>) = previous.into_iter().partition(|(id, _)| listed.contains(id.as_str()));
+    preserved.extend(unlisted.into_values());
+    let removed = gone.into_keys().collect::<Vec<_>>();
     for id in &removed { cfg.connection_extras.remove(id); }
     let preserved_default = cfg.llm.default_model.take().filter(|d| {
         preserved.iter().any(|c| c.id == d.connection)
@@ -303,7 +322,8 @@ pub fn replace_remote_catalog(
             super::profiles::remove_connection(tx, id, now)?;
             super::edit::bump_credential_revision(tx, id)?;
         }
-        let config = prepare_model_edit(&vault, &cfg, before.as_ref(), None).map_err(StoreError::Other)?;
+        if let Some(id) = rekeyed { super::edit::bump_credential_revision(tx, id)?; }
+        let config = prepare_model_edit(&vault, &cfg, before.as_ref(), rekeyed).map_err(StoreError::Other)?;
         tx.set_kv(KV_APPLIED_CONFIG, &config)?;
         tx.set_kv(PROFILES, &Value::Array(profiles))?;
         Ok(true)
@@ -353,8 +373,7 @@ pub fn update_endpoint_credential(
     let conn = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id).ok_or_else(missing)?;
     conn.api_key = match (body["action"].as_str(), body.get("secret")) {
         (Some("clear"), None) => None,
-        (Some("replace"), Some(Value::String(key))) if !key.is_empty() && key.len() <= 8192
-            && key.bytes().all(|b| b.is_ascii_graphic()) => Some(key.clone()),
+        (Some("replace"), Some(Value::String(key))) if valid_key(key) => Some(key.clone()),
         _ => return Err((400, json!({"error":"invalid_credential_request"}))),
     };
     conn.api_key_env = None;

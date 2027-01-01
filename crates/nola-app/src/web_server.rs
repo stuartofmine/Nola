@@ -19,8 +19,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use nola_engine::{
-    compact_session_now, is_plan_mode, load_session_plan, load_session_todos, AgentEngine,
-    AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
+    compact_session_now, is_plan_mode, load_session_plan, load_session_todos, EffectivePolicy, ModelCaller,
     SubagentManager,
 };
 use nola_llm::LlmClient;
@@ -43,17 +42,17 @@ use nola_modules::{
     RoomRuntime,
 };
 use nola_store::{EventPage, Store, Vault};
-use nola_tools::{ BrowserManager, NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext, };
+use nola_tools::{ BrowserManager, NativeBrowserBridge, PtyManager, ShellExecutionPipeline, };
 use nola_types::presentation::ConversationShelf;
 use nola_types::{
-    new_id, now_ms, sha256_hex, HostCapabilities, PermissionProfile,
+    new_id, now_ms, sha256_hex, PermissionProfile,
     PluginRecord, Session,
 };
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::config::{
-    build_frozen_system_blocks, default_home_dir, load_active_config,
+    default_home_dir, load_active_config,
     resolve_model_route, resolve_vault_path_for_store,
     DefaultModelSelection,
 };
@@ -566,13 +565,13 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     // Reconcile enabled harness plugins on startup so plugin MCP servers & skills are wired cleanly.
     let _ = reconcile_enabled_plugins(&store, &suite.workspace_root);
 
-    let vault_arc = Vault::open(resolve_vault_path_for_store(&store)).ok().map(Arc::new);
-    let mcp_manager = Arc::new(McpManager::new(vault_arc));
+    crate::execution_backends::ensure_external_expert_runner_registered();
+    let mcp_manager = crate::mcp_control::manager(&store);
+    crate::mcp_control::follow_store(&store, &suite);
     let pty_manager = Arc::new(PtyManager::default());
     let shell_pipeline = Arc::new(ShellExecutionPipeline::default());
     let initial_subagents = crate::config::http_model_caller(300).ok().map(|caller| {
         let caller: Arc<dyn ModelCaller> = Arc::new(caller);
-        crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
         let _ = mgr.reconcile_orphaned_tasks();
@@ -581,20 +580,11 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let subagent_manager: Arc<Mutex<Option<Arc<SubagentManager>>>> = Arc::new(Mutex::new(initial_subagents));
 
     // Spawn background automation scheduler so Web-created automations execute on schedule.
-    let scheduler_stop = crate::daemon::start_host_scheduler(&suite, &store, 300);
+    let scheduler_stop = crate::daemon::start_host_scheduler(&suite, &store);
 
     // Spawn durable background goal worker alongside the automation scheduler.
     let goal_worker_stop = Arc::new(AtomicBool::new(false));
-    let store_for_goals = store.clone();
-    let _goal_worker_handle = spawn_background_goal_worker(
-        store.clone(),
-        move || {
-            let cfg = load_active_config(&store_for_goals);
-            resolve_model_route(&cfg).ok()
-        },
-        suite.workspace_root.clone(),
-        Arc::clone(&goal_worker_stop),
-    );
+    let _goal_worker_handle = spawn_background_goal_worker(store.clone(), suite.workspace_root.clone(), Arc::clone(&goal_worker_stop));
 
     // Start messaging channel worker if enabled in persisted KV settings.
     let _ = reconcile_messaging_worker(&messaging_worker, &store, &suite.workspace_root);
@@ -657,7 +647,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
             tailcat_helper_sha256: tailcat.helper_sha256.clone(),
         },
     );
-    let _ = relay_bridge.reconcile();
+    relay_bridge.follow_store(shutdown_flag.clone());
 
     let state = Arc::new(WebServerState {
         worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, lan_host.clone(), shutdown_flag.clone(), &store),
@@ -1141,144 +1131,55 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "desktopPlatform": desktop_platform, "hostId": host_id, "version": env!("CARGO_PKG_VERSION")
             }));
         }
-        (Method::Get, "/api/relay/status") => {
-            let live = state.relay_bridge.live_health_json();
-            match crate::relay::cmd_relay_status(&store, Some(live)) {
+        // Local browser / local desktop app only. Never allow a paired phone, remote
+        // LAN/Tailcat client, or relay peer to mutate host relay identity or pairings.
+        (Method::Post, p) if p.starts_with("/api/relay/") && (is_relay_ingress || tailcat.ingress || !is_loopback_host_header
+            || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())) => reply_err(req, 403, "relay_admin_local_only", crypto_tok),
+        (Method::Post, "/api/relay/account-link") => {
+            let text = |key: &str| body.get(key).and_then(Value::as_str);
+            match crate::relay::account_link_proof(&store, text("mode"), text("return_url")) {
+                Ok(value) => reply_ok(req, &value, crypto_tok),
+                Err(_) => reply_err(req, 500, "internal_error", crypto_tok),
+            }
+        }
+        // Each of these answers with the whole state, so that no page has to guess what a change did.
+        (Method::Get, "/api/relay/status")
+        | (Method::Post, "/api/relay/config" | "/api/relay/account-link/complete" | "/api/relay/account-link/clear") => {
+            let mut agreed = None;
+            let changed = match path {
+                "/api/relay/config" => crate::relay::cmd_relay_configure(&store, &body).map(|_| { let _ = state.relay_bridge.reconcile(); }),
+                "/api/relay/account-link/complete" => crate::relay::complete_account_link(&store, &body).map(|yes| agreed = Some(yes)),
+                "/api/relay/account-link/clear" => crate::relay::clear_account_link(&store),
+                _ => Ok(()),
+            };
+            match changed.and_then(|()| crate::relay::cmd_relay_status(&store, Some(state.relay_bridge.live_health_json()))) {
                 Ok(mut val) => {
                     val["traffic"] = state.relay_bridge.live_traffic_json();
                     val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
                     val["via_relay"] = json!(is_relay_ingress);
+                    if let Some(agreed) = agreed { val["account_linked"] = json!(agreed); }
                     reply_ok(req, &val, crypto_tok);
                 }
                 Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
             }
         }
-        // Local browser / local desktop app only. Never allow a paired phone, remote
-        // LAN/Tailcat client, or relay peer to mutate host relay identity or pairings.
-        (Method::Post, "/api/relay/account-link") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                let mode = body.get("mode").and_then(Value::as_str);
-                let return_url = body.get("return_url").and_then(Value::as_str);
-                match crate::relay::account_link_proof(&store, mode, return_url) {
-                    Ok(value) => reply_ok(req, &value, crypto_tok),
-                    Err(_) => reply_err(req, 500, "internal_error", crypto_tok),
-                }
+        (Method::Post, "/api/relay/pairings") => match crate::relay::cmd_relay_pair_create(&store, &body) {
+            Ok(val) => {
+                let _ = state.relay_bridge.reconcile();
+                reply_ok(req, &val, crypto_tok);
             }
-        }
-        (Method::Post, "/api/relay/account-link/complete") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                let nonce = body.get("nonce").and_then(Value::as_str);
-                let label = body.get("account_label").and_then(Value::as_str);
-                match crate::relay::confirm_account_link(&store, nonce, label) {
-                    Ok(_) => {
-                        let live = state.relay_bridge.live_health_json();
-                        match crate::relay::cmd_relay_status(&store, Some(live)) {
-                            Ok(mut val) => {
-                                val["traffic"] = state.relay_bridge.live_traffic_json();
-                                val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
-                                val["via_relay"] = json!(is_relay_ingress);
-                                reply_ok(req, &val, crypto_tok);
-                            }
-                            Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                        }
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
+            Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
+        },
+        (Method::Post, p) if p == "/api/relay/rotate" || (p.starts_with("/api/relay/pairings/") && p.ends_with("/revoke")) => {
+            let device = (p != "/api/relay/rotate").then(|| strip_id(p, "/api/relay/pairings/", "/revoke"));
+            let request = device.as_ref().map_or_else(|| json!({"rotate_identity": true}), |id| json!({"device_id": id}));
+            match crate::relay::cmd_relay_pair_revoke(&store, &request) {
+                Ok(val) => {
+                    state.relay_bridge.invalidate_device(device.as_deref());
+                    if device.is_none() { let _ = state.relay_bridge.reconcile(); }
+                    reply_ok(req, &val, crypto_tok);
                 }
-            }
-        }
-        (Method::Post, "/api/relay/account-link/clear") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                match crate::relay::clear_account_link(&store) {
-                    Ok(()) => {
-                        let live = state.relay_bridge.live_health_json();
-                        match crate::relay::cmd_relay_status(&store, Some(live)) {
-                            Ok(mut val) => {
-                                val["traffic"] = state.relay_bridge.live_traffic_json();
-                                val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
-                                val["via_relay"] = json!(is_relay_ingress);
-                                reply_ok(req, &val, crypto_tok);
-                            }
-                            Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                        }
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                }
-            }
-        }
-        (Method::Post, "/api/relay/config") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                match crate::relay::cmd_relay_configure(&store, &body) {
-                    Ok(mut val) => {
-                        let _ = state.relay_bridge.reconcile();
-                        val["relay_health"] = json!(state.relay_bridge.live_health_json());
-                        val["traffic"] = state.relay_bridge.live_traffic_json();
-                        reply_ok(req, &val, crypto_tok);
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                }
-            }
-        }
-        (Method::Post, "/api/relay/pairings") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                match crate::relay::cmd_relay_pair_create(&store, &body) {
-                    Ok(val) => {
-                        let _ = state.relay_bridge.reconcile();
-                        reply_ok(req, &val, crypto_tok);
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                }
-            }
-        }
-        (Method::Post, p) if p.starts_with("/api/relay/pairings/") && p.ends_with("/revoke") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                let device_id = strip_id(p, "/api/relay/pairings/", "/revoke");
-                match crate::relay::cmd_relay_pair_revoke(&store, &json!({ "device_id": device_id })) {
-                    Ok(val) => {
-                        state.relay_bridge.invalidate_device(Some(&device_id));
-                        reply_ok(req, &val, crypto_tok);
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                }
-            }
-        }
-        (Method::Post, "/api/relay/rotate") => {
-            if is_relay_ingress || tailcat.ingress || !is_loopback_host_header
-                || !req.remote_addr().is_some_and(|addr| addr.ip().is_loopback())
-            {
-                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
-            } else {
-                match crate::relay::cmd_relay_pair_revoke(&store, &json!({ "rotate_identity": true })) {
-                    Ok(val) => {
-                        state.relay_bridge.invalidate_device(None);
-                        let _ = state.relay_bridge.reconcile();
-                        reply_ok(req, &val, crypto_tok);
-                    }
-                    Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
-                }
+                Err((code, msg)) => reply_relay_error(req, code, msg, crypto_tok),
             }
         }
         (Method::Post, "/api/transport/tailcat") => {
@@ -1579,7 +1480,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         return reply(req, if matches.is_empty() { 404 } else { 409 }, &json!({"error": "plugin_scope_mismatch"}));
                     };
                     let id = package["id"].as_str().unwrap_or("");
-                    let active_servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
                     let mut now_disabled = action == "remove";
                     let outcome = if action == "remove" {
                         nola_modules::local_models_plugins::remove_plugin_package(&suite, id)
@@ -1609,10 +1509,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         Err(error) => return reply(req, 500, &json!({"error": error.to_string()})),
                     }
                     crate::web_api::invalidate_read_caches(store.instance_id());
-                    if now_disabled && !id.is_empty() {
-                        let prefix = format!("plugin:{id}:");
-                        for srv in active_servers { if srv.id.starts_with(&prefix) { mcp_manager.disconnect(&srv.id); } }
-                    }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                     let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
                     if let Some(obj) = catalog.as_object_mut() {
@@ -1634,12 +1530,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/plugins/skills") => { core_command(req, "plugin_skills_list", json!({})); }
         (Method::Get, "/api/plugins/configuration") => { core_command(req, "plugin_configuration_get", json!({"plugin_id":parse_query_str(query, "plugin_id")})); }
         (Method::Post, "/api/plugins/configuration") => {
-            let pid = body.str_any(&["plugin_id", "id"]).map(str::trim).unwrap_or("").to_string();
             match dispatch_daemon_err_msg(&store, &suite, "plugin_configuration_save", &body) {
                 Ok(v) => {
-                    if !pid.is_empty() {
-                        mcp_manager.evict_prefix(&format!("plugin:{pid}:"));
-                    }
                     crate::web_api::invalidate_read_caches(store.instance_id());
                     reply_ok(req, &v, crypto_tok);
                 }
@@ -2103,7 +1995,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 || receipt["request_digest"] != body["request_digest"]
                                 || !matches!(receipt["phase"].as_str(), Some("rejected" | "cancelled"))
                             { return Err(nola_store::StoreError::Other("queued action receipt mismatch".into())); }
-                            nola_modules::a2ui::consume_ui_action(tx, &queue_key, command_id, None, None)?;
+                            nola_modules::a2ui::consume_ui_action(tx, &queue_key, command_id, None)?;
                         }
                     }
                     tx.set_kv(&format!("cancelled_ui_command:{id}:{command_id}"), &json!({
@@ -2329,7 +2221,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mobile_only = mobile_header
                 || parse_query_str(query, "mobile_only").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
             let tag = parse_query_str(query, "tag");
-            core_command(req, "bots_list", json!({"mobile_only": mobile_only, "tag": tag, "web_client": true}));
+            let in_composer = parse_query_str(query, "in_composer").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+            core_command(req, "bots_list", json!({"mobile_only": mobile_only, "in_composer": in_composer, "tag": tag, "web_client": true}));
         }
         (Method::Post, "/api/bots") => {
             if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
@@ -2395,6 +2288,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut merged = with_body_field(&body, "bot_id", json!(bid));
             merged = with_body_field(&merged, "mobile_client", json!(mobile_client));
             core_err_msg(req, "bot_conversation_create", merged);
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/bot") => {
+            let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/bot")));
+            let merged = with_body_field(&merged, "mobile_client", json!(is_mobile_bot_client(&req, is_relay_ingress)));
+            core_err_msg(req, "conversation_choose_bot", merged);
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") => {
             core_command(req, "conversation_control_get", json!({"conversation_id": conv_path_id(p, "/runtime-state")}));
@@ -3232,24 +3130,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return reply_err(req, 400, code, crypto_tok);
                 }
             }
-            let updated_default_model = if let Some(m) = model {
-                let normalized_model = if is_chatgpt_plan {
-                    m.strip_prefix(&conn_id)
-                        .and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix(':')))
-                        .unwrap_or(&m)
-                        .trim()
-                        .to_string()
-                } else {
-                    m
-                };
-                cfg.llm.default_model = Some(DefaultModelSelection {
-                    connection: conn_id.clone(),
-                    model: normalized_model.clone(),
-                });
-                Some(normalized_model)
-            } else {
-                None
-            };
+            let updated_default_model = model.is_some();
+            if let Some(m) = model {
+                let model = if is_chatgpt_plan {
+                    m.strip_prefix(&conn_id).and_then(|r| r.strip_prefix('/').or_else(|| r.strip_prefix(':'))).unwrap_or(&m).trim().to_string()
+                } else { m };
+                cfg.llm.default_model = Some(DefaultModelSelection { connection: conn_id.clone(), model });
+            }
             if has_default_image_model { crate::config::apply_image_model_value(&body, &mut cfg.llm); }
             if has_default_video_model { crate::config::apply_video_model_value(&body, &mut cfg.llm); }
             if let Some(obj) = body.as_object().filter(|_| has_routing_update) {
@@ -3258,26 +3145,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Err((code, _)) = edit.commit(&store, changes_key, None) {
                 reply_err(req, code_http_status(code), code, crypto_tok);
             } else {
-                if let Some(ref chosen_model) = updated_default_model {
-                    // Keep `product_setting:chat.default_model` in lockstep when an explicit
-                    // profile override existed previously so native & Web never diverge.
-                    if let Ok(crate::product_settings::ChatDefaultModelSelection::Profile(_)) =
-                        crate::product_settings::chat_default_model(&store)
-                    {
-                        let pid = if is_chatgpt_plan {
-                            format!("{conn_id}/{chosen_model}")
-                        } else {
-                            format!("conn:{conn_id}:{chosen_model}")
-                        };
-                        let val = json!({"version": 1, "selection": {"kind": "profile", "profile_id": pid}});
-                        let _ = crate::product_settings::write(
-                            &store,
-                            "chat.default_model",
-                            Some((val.clone(), val.to_string())),
-                            None,
-                            false,
-                            now_ms(),
-                        );
+                if updated_default_model {
+                    if let Err((code, message)) = crate::model_control::availability::pin_default(&store, load_active_config(&store).llm.default_model.as_ref()) {
+                        return reply_err_msg(req, code_http_status(code), code, message, crypto_tok);
                     }
                 }
                 sync_web_model_profiles_cache(&store);
@@ -3285,6 +3155,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
                 payload["llm"]["media_models"] = crate::media_generation::choices(&store, &load_active_config(&store), reader_locale(&req));
                 reply(req, 200, &payload);
+            }
+        }
+        (Method::Post, "/api/model-profiles/availability") => {
+            let plan = body.str_non_empty(&["connection_id"]).is_some_and(chatgpt_plan::is_plan_reference);
+            if plan && !plan_local_trust { return reply_err(req, 403, "chatgpt_plan_local_only", crypto_tok); }
+            match crate::model_control::availability::set(&store, &body, &Value::Null) {
+                Ok(change) => {
+                    let mut payload = build_model_profiles_response(&store);
+                    if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+                    payload["change"] = change;
+                    reply(req, 200, &payload);
+                }
+                Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
             }
         }
         (Method::Post, "/api/model-profiles/catalog/replace") => {
@@ -3422,10 +3305,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/model-connections") => reply_model_connections(req, &store, &suite, crypto_tok),
         (Method::Post, "/api/model-connections") => {
             let cmd_type = body.str_or(&["type"], "");
-            if matches!(cmd_type, "configure_connection_models" | "set_connection_capability_override") {
-                let result = if cmd_type == "configure_connection_models" {
-                    crate::model_control::profiles::configure(&store, &body, &body, false)
-                } else { crate::model_control::profiles::set_connection_capability_override(&store, &body, &body) };
+            // The same commands that the native clients send.
+            if matches!(cmd_type, "configure_connection_models" | "set_connection_capability_override" | "save_connection" | "delete_connection") {
+                let result = crate::daemon::dispatch_command(&store, &suite, "model", &json!({"command": body}));
                 if let Err((code, message)) = result { return reply_err_msg(req, code_http_status(code), code, message, crypto_tok); }
             } else {
                 let conn_id = body.str_non_empty(&["id", "connection_id"]).map(ToString::to_string).unwrap_or_else(new_id);
@@ -3611,8 +3493,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(e) => return reply_err_msg(req, 500, "settings_write_failed", e.to_string(), crypto_tok),
                 Ok(None) => {}
             }
-            for id in removed_servers { mcp_manager.disconnect(&id); }
-            for id in changed_servers { mcp_manager.evict(&id); }
+            crate::mcp_control::forget_sign_ins(&store, &removed_servers);
             crate::web_api::invalidate_read_caches(store.instance_id());
             let snapshot = if view.as_deref() == Some("capabilities") {
                 crate::web_api::agent_capability_settings_snapshot(&store, &suite)
@@ -3880,8 +3761,34 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- MCP Server Full CRUD ---
         (Method::Get, "/api/mcp") => {
-            let servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
-            reply(req, 200, &json!({"servers": servers}));
+            reply(req, 200, &json!({"servers": crate::web_api::project_mcp_servers(&store, &suite)}));
+        }
+        (Method::Post, p) if p.starts_with("/api/mcp/") && p.rsplit_once('/').is_some_and(|(id, op)| id.len() > "/api/mcp".len() && matches!(op, "check" | "sign-in" | "sign-out")) => {
+            let (id, op) = p["/api/mcp/".len()..].rsplit_once('/').unwrap_or_default();
+            let id = percent_decode_path(id);
+            // The browser comes back to this computer, so it has to run here as well.
+            let here = !is_relay_ingress && !tailcat.ingress && is_loopback_host_header && req.remote_addr().is_some_and(|addr| addr.ip().is_loopback());
+            let result = match op {
+                "check" => crate::mcp_control::check(&store, &suite, &id).map(|()| json!({})),
+                "sign-out" => crate::mcp_control::sign_out(&store, &suite, &id).map(|()| json!({})),
+                _ if !here => Err(("mcp_sign_in_local_only", "sign in on the computer that runs this server".into())),
+                _ => crate::mcp_control::start_sign_in(&store, &suite, &id)
+                    .and_then(|()| crate::mcp_control::sign_in_address(&store, &id, crate::mcp_control::SIGN_IN_START))
+                    .and_then(|address| address.ok_or(("mcp_sign_in_failed", "the server did not answer in time".into())))
+                    .map(|address| json!({"address": address})),
+            };
+            match result {
+                Ok(mut value) => {
+                    value["ok"] = json!(true);
+                    value["server"] = crate::web_api::project_mcp_servers(&store, &suite).into_iter().find(|server| server["id"] == id.as_str()).unwrap_or_default();
+                    reply(req, 200, &value);
+                }
+                Err((code, message)) => {
+                    let status = match code { "not_found" => 404, "mcp_sign_in_local_only" => 403, "storage_error" | "internal" => 500, _ => 409 };
+                    let message = crate::reasons::explain(&message, reader_locale(&req));
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
         }
         (Method::Post, "/api/mcp") | (Method::Put | Method::Delete, _) if (method == Method::Post && path == "/api/mcp")
                 || (method != Method::Post && path.strip_prefix("/api/mcp/").is_some_and(|id| !id.is_empty() && !id.contains('/'))) => {
@@ -3890,11 +3797,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let expected = body["expected_revision"].as_u64();
             match crate::mcp_control::mutate(&store, &suite, op, &body, id.as_deref(), expected) {
                 Ok(deleted) if method == Method::Delete => {
-                    if let Some(id) = &id { mcp_manager.disconnect(id); }
                     reply(req, 200, &json!({"ok":true, "deleted":deleted, "id":id}));
                 }
                 Ok(mut result) => {
-                    if let Some(id) = result["id"].as_str() { mcp_manager.evict(id); }
                     if let Some(server) = result["server"].as_object_mut() {
                         server.remove("configuration_json");
                     }
@@ -3920,6 +3825,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut val = body;
             let id = val.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(new_id);
             val["id"] = json!(id);
+            // Without these nothing could read the goal again.
+            for key in ["created_at_ms", "updated_at_ms"] { if val[key].as_i64().is_none() { val[key] = json!(now_ms()); } }
             match suite.upsert_record("goal", &id, &val) {
                 Ok(()) => reply(req, 200, &json!({"ok": true, "id": id, "goal": val})),
                 Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
@@ -3976,255 +3883,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "expectedRevision": expected_rev, "actualRevision": rev
                 }));
             }
-            let format = action.str_or(&["format"], "agent").to_string();
+            let script = action["format"] == "script";
+            let granted = nola_modules::automations_messaging::active_automation_approved_capabilities(&store, &action_id, &action);
             if !nola_modules::scheduler::authorized(&action) {
-                return reply(req, 403, &json!({"error": if format == "script" { "script_not_approved" } else { "approval_required" }}));
+                return reply(req, 403, &json!({"error": if script { "script_not_approved" } else { "approval_required" }}));
             }
-            let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(&store, &action_id, &action);
-            let name = action.str_any(&["name"]).unwrap_or(&action_id).to_string();
-            let exec_spec = action.pointer("/executionSpec/spec");
-            let ws_candidate = exec_spec.and_then(|s| s.pointer("/execution_scope/root")).and_then(Value::as_str)
-                .map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_dir());
-            let ws_root_path = match ws_candidate {
-                Some(p) if nola_tools::path_within_workspace(&suite.workspace_root, &p) => p,
-                Some(p) => {
-                    let stored_ws = action.str_any(&["workspaceRoot", "workspace_root", "workspacePath", "workspace_path"])
-                        .map(str::trim).unwrap_or("");
-                    if !stored_ws.is_empty() && std::path::Path::new(stored_ws) == p.as_path()
-                        && p != std::path::Path::new("/") && Some(p.as_path()) != suite.user_home.as_deref()
-                    {
-                        p
-                    } else {
-                        return reply(req, 403, &json!({"error": "workspace_boundary_denied"}));
-                    }
-                }
-                None => suite.workspace_root.clone(),
-            };
-            let spec_perm = exec_spec.and_then(|s| s.get("permission_profile")).and_then(Value::as_str)
-                .and_then(|s| PermissionProfile::parse_strict(s).ok()).unwrap_or(PermissionProfile::WorkspaceAuto);
-            let prompt_override = body.str_any(&["promptOverride", "prompt_override"]).filter(|s| !s.trim().is_empty());
-            if prompt_override.is_some() && (!active_caps.is_empty() || spec_perm == PermissionProfile::AllowAll) {
-                return reply(req, 403, &json!({"error": "prompt_override_forbidden_for_privileged_automation"}));
-            }
-            let base_prompt = prompt_override
-                .or_else(|| exec_spec.and_then(|s| s.get("prompt")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
-                .or_else(|| action.str_any(&["userPrompt", "prompt"]).filter(|s| !s.trim().is_empty()))
-                .unwrap_or("Run scheduled automation check");
-            let prompt = match body.get("payload").filter(|v| !v.is_null()) {
-                Some(trigger_payload) => format!("{base_prompt}\n\nTrigger payload:\n{trigger_payload}"),
-                None => base_prompt.to_string(),
-            };
-            let schedule = nola_modules::scheduler::parse_automation_value(&action, &ws_root_path)
-                .map(|r| r.schedule).unwrap_or_else(|| "0 9 * * *".into());
-            let run_id = new_id();
-            let occ_id = body.str_non_empty(&["occurrenceKey", "occurrence_key"])
-                .map(ToString::to_string).unwrap_or_else(|| format!("occ-{run_id}"));
-            let conv_id = format!("auto-{run_id}");
-            let (now_ts, now_dt) = (now_ms(), Utc::now());
-            let now_iso = now_dt.to_rfc3339();
-            let cfg = load_active_config(&store);
-            let turn_policy = match crate::turn_context::resolve_session_turn_policy(
-                &store, &cfg, &conv_id, None, None, Some(spec_perm),
-            ) {
-                Ok(policy) => policy,
-                Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
-            };
-            let network_allowed = turn_policy.network_allowed && active_caps.iter().any(|c| c == "network");
-            if format == "script" && !nola_engine::tool_policy::ToolLimits::saved(&store).script_allowed(&active_caps) {
+            if script && !nola_engine::tool_policy::ToolLimits::saved(&store).script_allowed(&granted) {
                 return reply(req, 403, &json!({"error": "approval_required"}));
             }
-            // Upsert conversation Session BEFORE running so Automation Center run detail never 404s,
-            // and tag origin='automation' so it stays excluded from main chat conversation lists.
-            let _ = store.upsert_session(&Session {
-                id: conv_id.clone(), title: format!("Automation: {name}"), workspace_root: ws_root_path.display().to_string(),
-                model_connection: None, model_id: None, created_at_ms: now_ts, updated_at_ms: now_ts,
-            });
-            let _ = store.set_kv(
-                &crate::web_api::session_meta_key(&conv_id),
-                &json!({"origin": "automation", "automationId": action_id}),
-            );
-            let _ = store.append_event(&conv_id, "chat_user", json!({"content": if format == "script" { &name } else { &prompt }, "attachments": []}), 50_000);
-
-            let exec_result: Result<(String, String, Vec<Value>, &'static str), (String, String, Vec<Value>)> = if format == "script" {
-                nola_modules::scheduler::execute_script(&action, &suite.workspace_root, &ws_root_path,
-                    turn_policy.effective_permission_profile, network_allowed, Arc::new(AtomicBool::new(false)), 60)
-                    .map(|out| (out, String::new(), Vec::new(), "action_completed"))
-                    .map_err(|e| (e, String::new(), Vec::new()))
-            } else if format == "webhook" {
-                nola_modules::scheduler::deliver_webhook(action.str_or(&["url"], ""), network_allowed, json!({
-                    "automationId": action_id, "name": name, "prompt": prompt, "payload": body.get("payload"), "triggeredAt": now_iso,
-                }))
-                .map(|out| (out, String::new(), Vec::new(), "action_completed"))
-                .map_err(|e| (e, String::new(), Vec::new()))
-            } else {
-                match resolve_model_route(&cfg) {
-                    Err(e) => Err((e, String::new(), Vec::new())),
-                    Ok(mut route) => {
-                        crate::config::ensure_fresh_route_credentials(&store, &mut route);
-                        match crate::config::http_model_caller(300) {
-                            Err(e) => Err((e.to_string(), String::new(), Vec::new())),
-                            Ok(http_caller) => {
-                                let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
-                                let mut policy = crate::turn_context::hydrate_effective_policy(
-                                    &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
-                                );
-                                policy.grant_tool_types(&active_caps);
-                                let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
-                                let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
-                                let mut auto_reg = suite.tool_registry();
-                                crate::register_media_generation_tools(&mut auto_reg, Arc::new(store.clone()), None);
-                                let cloud = caller.discloses_externally(&route);
-                                let engine = AgentEngine::new(store.clone(), Arc::new(auto_reg), caller);
-                                let mut ctx = ToolContext::new(&ws_root_path);
-                                ctx.permission_profile = policy.profile;
-                                ctx.network_allowed = network_allowed;
-                                let mut frozen_system_blocks = build_frozen_system_blocks(&ws_root_path, &cfg);
-                                match nola_modules::scheduler::prepare_turn(
-                                    &suite, &action, &ws_root_path, &conv_id, network_allowed, cloud, None,
-                                ) {
-                                    Ok(blocks) => frozen_system_blocks.extend(blocks),
-                                    Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
-                                }
-                                let run_cfg = AgentRunConfig {
-                                    session_id: Some(conv_id.clone()), resume: false, route, frozen_system_blocks,
-                                    host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
-                                    policy, hooks, approval: None, max_steps: 12, force_tool_set: ForceToolSet::Auto,
-                                    stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),
-                                    auto_recall_memory: turn_policy.auto_recall_memory, inbox: None,
-                                };
-                                let mut reasoning_buf = String::new();
-                                let mut tool_calls_buf: Vec<Value> = Vec::new();
-                                let mut tool_index_by_id: HashMap<String, usize> = HashMap::new();
-                                let run_res = engine.run(&ctx, &prompt, run_cfg, |ev| match ev {
-                                    nola_engine::AgentEvent::StreamReset => {
-                                        reasoning_buf.clear();
-                                    }
-                                    nola_engine::AgentEvent::ReasoningDelta { delta } => {
-                                        reasoning_buf.push_str(&delta);
-                                    }
-                                    nola_engine::AgentEvent::ToolStarted { call_id, name, arguments } => {
-                                        let idx = tool_calls_buf.len();
-                                        tool_index_by_id.insert(call_id.clone(), idx);
-                                        tool_calls_buf.push(json!({
-                                            "call_id": call_id,
-                                            "name": name,
-                                            "arguments": arguments,
-                                            "status": "running",
-                                            "ok": false,
-                                            "summary": "",
-                                        }));
-                                    }
-                                    nola_engine::AgentEvent::ToolFinished { call_id, name, is_error, summary, cancelled, .. } => {
-                                        let status = if cancelled {
-                                            "cancelled"
-                                        } else if is_error {
-                                            "failed"
-                                        } else {
-                                            "completed"
-                                        };
-                                        let ok = !cancelled && !is_error;
-                                        if let Some(&idx) = tool_index_by_id.get(&call_id) {
-                                            if let Some(entry) = tool_calls_buf.get_mut(idx) {
-                                                entry["status"] = json!(status);
-                                                entry["ok"] = json!(ok);
-                                                entry["is_error"] = json!(is_error);
-                                                entry["summary"] = json!(summary);
-                                            }
-                                        } else {
-                                            tool_calls_buf.push(json!({
-                                                "call_id": call_id,
-                                                "name": name,
-                                                "status": status,
-                                                "ok": ok,
-                                                "is_error": is_error,
-                                                "summary": summary,
-                                            }));
-                                        }
-                                    }
-                                    _ => {}
-                                });
-                                for entry in &mut tool_calls_buf {
-                                    if entry["status"].as_str() == Some("running") {
-                                        entry["status"] = json!("failed");
-                                        entry["ok"] = json!(false);
-                                        entry["is_error"] = json!(true);
-                                    }
-                                }
-                                match run_res {
-                                    Ok(res) if res.cancelled => Err((nola_engine::AgentError::Cancelled.to_string(), reasoning_buf, tool_calls_buf)),
-                                    Ok(res) => {
-                                        let kind = match res.stop_reason.as_deref() {
-                                            Some("approval_required") => "approval_required",
-                                            Some(_) => "incomplete",
-                                            None => "answered",
-                                        };
-                                        Ok((res.final_text, reasoning_buf, tool_calls_buf, kind))
-                                    }
-                                    Err(err) => Err((err.to_string(), reasoning_buf, tool_calls_buf)),
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-
-            let (summary, reasoning_text, tool_calls_val, terminal_kind, failure) = match exec_result {
-                Ok((text, reasoning, calls, kind)) => (text, reasoning, calls, kind, None),
-                Err((e, reasoning, calls)) => (format!("Automation failed: {e}"), reasoning, calls, "failed", Some(e)),
-            };
-            let _ = store.append_event(&conv_id, "chat_assistant",
-                json!({"content": &summary, "reasoning": &reasoning_text, "toolCalls": &tool_calls_val, "uiSurfaces": []}), 50_000);
-            let mut rec = json!({
-                "resultId": new_id(), "sourceId": action_id, "sourceName": name,
-                "sourceUrl": action.str_or(&["url"], ""), "sourceFormat": format,
-                "conversationId": conv_id, "runId": run_id, "status": terminal_kind,
-                "scheduledAt": now_iso, "createdAt": now_iso, "fetchedAt": now_iso,
-                "previewText": summary.chars().take(240).collect::<String>(),
-                "llmSummaryText": summary, "ackCount": 0, "expired": false, "events": []
-            });
-            if let Some(reason) = &failure { rec["failureReason"] = json!(reason); }
-            if let Err(err) = store.with_write_tx(|tx| {
-                nola_modules::scheduler::save_automation_result(tx, &action_id, &rec, &schedule, now_dt, failure.as_deref())
+            let prompt = body.str_any(&["promptOverride", "prompt_override"]).filter(|s| !s.trim().is_empty());
+            let allows_all = ["/executionSpec/spec/permission_profile", "/execution_spec/spec/permission_profile"].iter()
+                .any(|path| action.pointer(path).and_then(Value::as_str) == Some("allow_all"));
+            if prompt.is_some() && (!granted.is_empty() || allows_all) {
+                return reply(req, 403, &json!({"error": "prompt_override_forbidden_for_privileged_automation"}));
+            }
+            let run = match nola_modules::scheduler::run_now(&suite, &action_id, &nola_modules::scheduler::ManualRun {
+                key: body.str_non_empty(&["occurrenceKey", "occurrence_key"]), prompt, payload: body.get("payload").filter(|v| !v.is_null()),
             }) {
-                return reply(req, 500, &json!({"error": err.to_string()}));
+                Ok(run) => run,
+                Err(error) => return reply(req, match error.as_str() {
+                    "action_not_found" => 404, "workspace_boundary_denied" => 403, "revision_conflict" => 409, _ => 500,
+                }, &json!({"error": error})),
+            };
+            let result = &run["result"];
+            let binding = json!({"occurrence_id": run["id"], "definition_revision": run["definition_revision"], "conversation_id": run["session_id"], "run_id": run["id"]});
+            let mut answer = json!({"success": true, "ok": true, "occurrenceId": run["id"], "execution": {"binding": binding}, "result": result});
+            if run["status"] == "running" { return reply(req, 202, &answer); }
+            let failed = run["status"] != "succeeded";
+            let kind = if result["failureCode"] == "approval_required" { json!("blocked") } else if result.is_null() { json!("incomplete") } else { result["status"].clone() };
+            answer["receipt"] = json!({"binding": binding, "terminal": {"result": {"value": {"kind": kind}}}});
+            if failed {
+                (answer["success"], answer["ok"], answer["error"]) = (json!(false), json!(false), result["failureReason"].clone());
             }
-            if let Some(ch_id) = action.str_non_empty(&["notifyChannelId", "notify_channel_id"]) {
-                if suite.get_record::<Value>("automation", &action_id).ok().flatten().is_some_and(|v| v["revision"].as_i64() == Some(rev)) {
-                    nola_modules::scheduler::notify_result(&suite, ch_id, &name, &summary, failure.is_some());
-                }
-            }
-            let mut notif_params = BTreeMap::new();
-            notif_params.insert("title".to_string(), name.clone());
-            notif_params.insert("detail".to_string(), summary.chars().take(240).collect::<String>());
-            let _ = nola_modules::dispatch_notification(
-                &store,
-                nola_modules::NotificationCandidate {
-                    kind: if failure.is_none() {
-                        nola_modules::NotificationKind::AutomationCompleted
-                    } else {
-                        nola_modules::NotificationKind::AutomationFailed
-                    },
-                    dedupe_key: format!(
-                        "automation_manual:{}:{}:{}",
-                        action_id,
-                        run_id,
-                        if failure.is_none() { "ok" } else { "err" }
-                    ),
-                    collapse_key: format!("automation:{action_id}"),
-                    conversation_id: Some(conv_id.clone()),
-                    run_id: Some(run_id.clone()),
-                    params: notif_params,
-                    duration_secs: None,
-                    source_tag: None,
-                },
-                None,
-            );
-            if let Some(error) = failure { return reply(req, 400, &json!({"error": error})); }
-            let binding = json!({"occurrence_id": occ_id, "definition_revision": rev, "conversation_id": conv_id, "run_id": run_id});
-            reply(req, 200, &json!({
-                "success": true, "ok": true, "occurrenceId": occ_id, "execution": { "binding": binding },
-                "receipt": { "binding": binding, "terminal": { "result": { "value": { "kind": terminal_kind } } } }, "result": rec
-            }));
+            // Scripts call the trigger and look at the status.
+            reply(req, if failed && p.ends_with("/trigger") { 400 } else { 200 }, &answer);
         }
 
         // --- Data Sources (Real Usage + Real Connection Probing + Connector Presets) ---

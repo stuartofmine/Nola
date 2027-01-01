@@ -45,8 +45,27 @@ fn mcp_target(server: &nola_types::McpServerConfig) -> String {
     })
 }
 
+/// What the last contact with a server showed, in one word of the terminal.
+fn mcp_state(server: &Value) -> &'static str {
+    match server["availability"].as_str() {
+        Some("available") => "connected",
+        Some("authorization_required") => "needs sign-in",
+        Some(_) => "unavailable",
+        None => "not checked yet",
+    }
+}
+
+fn print_mcp_state(server: &Value) {
+    let id = server["id"].as_str().unwrap_or_default();
+    match mcp_state(server) {
+        "connected" => println!("{}", output::say_with("Connected. Tools: {count}.", &[("{count}", &server["tools"].as_object().map_or(0, |tools| tools.len()).to_string())])),
+        "needs sign-in" => println!("{}", output::say_with("This server needs a sign-in: nola mcp login {id}", &[("{id}", id)])),
+        state => println!("{}: {}", output::say(state), server["error"].as_str().unwrap_or_default()),
+    }
+}
+
 pub(super) fn handle_mcp_cmd(
-    store: &Store, suite: &ModulesSuite, db_path: &Path, workspace: &Path, args: &[String], command: Option<&[String]>,
+    store: &Store, suite: &ModulesSuite, workspace: &Path, args: &[String], command: Option<&[String]>,
 ) -> Result<u8, String> {
     let servers = || nola_modules::effective_mcp_servers(store, workspace).map_err(|e| e.to_string());
     let find = |id: Option<&String>| -> Result<nola_types::McpServerConfig, String> {
@@ -63,13 +82,15 @@ pub(super) fn handle_mcp_cmd(
                 // A value may be a secret. Programs need only the names.
                 output::print_value(&servers.iter().map(|s| json!({
                     "id": s.id, "name": s.name, "transport": s.transport, "enabled": s.enabled, "target": mcp_target(s),
+                    "state": mcp_state(&crate::mcp_control::add_state(store, json!({"id": s.id}))),
                     "env": s.env.keys().collect::<Vec<_>>(), "headers": s.headers.keys().collect::<Vec<_>>(),
                 })).collect::<Vec<_>>());
             } else if servers.is_empty() {
                 println!("{}", output::say("No MCP servers yet. Add one with: nola mcp add"));
             } else {
-                output::table(&["ID", "ACTIVE", "ADDRESS"], &servers.iter()
-                    .map(|s| vec![s.id.clone(), output::say(if s.enabled { "yes" } else { "no" }).to_owned(), mcp_target(s)]).collect::<Vec<_>>());
+                output::table(&["ID", "STATE", "ADDRESS"], &servers.iter().map(|s| vec![s.id.clone(), output::say(if s.enabled {
+                    mcp_state(&crate::mcp_control::add_state(store, json!({"id": s.id})))
+                } else { "off" }).to_owned(), mcp_target(s)]).collect::<Vec<_>>());
             }
         }
         Some("add") => {
@@ -115,7 +136,11 @@ pub(super) fn handle_mcp_cmd(
             server["name"] = json!(name);
             change("create", &id, server)?;
             if output::for_programs() { output::print_value(&json!({"ok": true, "id": id})); }
-            else { println!("{}", output::say_with("Added {id}. New messages can use its tools.", &[("{id}", &id)])); }
+            else {
+                println!("{}", output::say_with("Added {id}. New messages can use its tools.", &[("{id}", &id)]));
+                // A wrong address or a missing sign-in shows here, not in the middle of a chat.
+                if crate::mcp_control::check(store, suite, &id).is_ok() { print_mcp_state(&crate::mcp_control::add_state(store, json!({"id": id}))); }
+            }
         }
         Some("remove") => {
             let server = find(args.get(1))?;
@@ -125,16 +150,30 @@ pub(super) fn handle_mcp_cmd(
         }
         Some("login") => {
             let server = find(args.get(1))?;
-            let url = server.url.as_deref().ok_or_else(|| format!("MCP server '{}' has no web address to sign in to", server.id))?;
-            let vault = Arc::new(nola_store::Vault::open(default_vault_path(db_path)).map_err(|e| e.to_string())?);
-            nola_mcp::run_interactive_oauth_flow_with_options(
-                &server.id, url, vault, server.oauth_client_id.as_deref(), &server.oauth_scopes, nola_mcp::DEFAULT_OAUTH_CALLBACK_TIMEOUT,
-                |address| eprintln!("{}\n  {address}", output::say("Open this address to sign in:")),
-            ).map_err(|e| e.to_string())?;
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            crate::mcp_control::sign_in(store, suite, &server.id, &stop, |address| eprintln!("{}\n  {address}", output::say("Open this address to sign in:")))
+                .map_err(|(_, why)| why)?;
             if output::for_programs() { output::print_value(&json!({"ok": true, "id": server.id})); }
             else { println!("{}", output::say_with("Signed in to {id}.", &[("{id}", &server.id)])); }
         }
-        Some(other) => return Err(format!("unknown mcp subcommand '{other}' (expected list|add|remove|login)")),
+        Some("logout") => {
+            let server = find(args.get(1))?;
+            crate::mcp_control::sign_out(store, suite, &server.id).map_err(|(_, why)| why)?;
+            if output::for_programs() { output::print_value(&json!({"ok": true, "id": server.id})); }
+            else { println!("{}", output::say_with("Signed out of {id}.", &[("{id}", &server.id)])); }
+        }
+        Some("check") => {
+            let server = find(args.get(1))?;
+            crate::mcp_control::check(store, suite, &server.id).map_err(|(_, why)| why)?;
+            let shown = crate::mcp_control::add_state(store, json!({"id": server.id}));
+            let ready = shown["availability"] == "available";
+            if output::for_programs() {
+                output::print_value(&json!({"ok": ready, "id": shown["id"], "state": mcp_state(&shown), "error": shown["error"],
+                    "tools": shown["tools"].as_object().map(|tools| tools.keys().collect::<Vec<_>>())}));
+            } else { print_mcp_state(&shown); }
+            return Ok(u8::from(!ready));
+        }
+        Some(other) => return Err(format!("unknown mcp subcommand '{other}' (expected list|add|remove|check|login|logout)")),
     }
     Ok(0)
 }
@@ -182,11 +221,16 @@ pub(super) fn handle_doctor_cmd(store: &Store, db_path: &Path, workspace: &Path)
         rows.push(("Sandbox", if ready { "ok" } else { "warn" },
             if ready { name.to_owned() } else { output::say_with("{name} does not work here. Commands run without a sandbox.", &[("{name}", name)]) }));
     }
+    crate::mcp_control::check_all(store, workspace);
     for server in nola_modules::effective_mcp_servers(store, workspace).map_err(|e| e.to_string())?.into_iter().filter(|s| s.enabled) {
         let missing = server.command.as_deref().is_some_and(|command| find_binary_on_path(command).is_none());
-        rows.push(("MCP", if missing { "fail" } else { "ok" }, if missing {
-            format!("{} · {}: {}", server.id, output::say("command not found"), server.command.unwrap_or_default())
-        } else { format!("{} · {}", server.id, mcp_target(&server)) }));
+        let seen = crate::mcp_control::add_state(store, json!({"id": server.id}));
+        rows.push(match mcp_state(&seen) {
+            _ if missing => ("MCP", "fail", format!("{} · {}: {}", server.id, output::say("command not found"), server.command.unwrap_or_default())),
+            "connected" => ("MCP", "ok", format!("{} · {}", server.id, mcp_target(&server))),
+            "needs sign-in" => ("MCP", "warn", output::say_with("This server needs a sign-in: nola mcp login {id}", &[("{id}", &server.id)])),
+            state => ("MCP", "fail", format!("{} · {}: {}", server.id, output::say(state), seen["error"].as_str().unwrap_or_default())),
+        });
     }
 
     let failed = rows.iter().any(|(_, state, _)| *state == "fail");

@@ -35,6 +35,7 @@ const KV_RELAY_DEVICES: &str = "relay:devices:v1";
 const KV_RELAY_ACCOUNT: &str = "relay:account:v1";
 const KV_RELAY_PENDING_LINKS: &str = "relay:pending_links:v1";
 const KV_RELAY_TRAFFIC_DAILY: &str = "relay:traffic_daily:v1";
+const KV_RELAY_LAST_SEEN: &str = "relay:last_seen:v1";
 const VAULT_RELAY_IDENTITY: &str = "relay:desktop_identity:v1";
 const KV_RELAY_IDENTITY_FALLBACK: &str = "relay:desktop_identity_fallback:v1";
 
@@ -318,6 +319,21 @@ fn change_devices<T>(
         tx.set_kv(KV_RELAY_DEVICES, &serde_json::to_value(&devices)?)?;
         Ok(result)
     })
+}
+
+/// Kept beside the device list: a sign of life is not a change of the devices.
+pub(crate) fn note_device_seen(store: &Store, device_id: &str, at_ms: i64) {
+    let _ = store.with_write_tx(|tx| {
+        let devices = decode_devices(tx.get_kv(KV_RELAY_DEVICES)?)?;
+        let mut seen = decode_last_seen(tx.get_kv(KV_RELAY_LAST_SEEN)?);
+        seen.insert(device_id.to_owned(), at_ms);
+        seen.retain(|id, _| devices.contains_key(id));
+        tx.set_kv(KV_RELAY_LAST_SEEN, &serde_json::to_value(&seen)?)
+    });
+}
+
+fn decode_last_seen(value: Option<Value>) -> BTreeMap<String, i64> {
+    value.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
 fn revoke_worker_access(tx: &StoreTx<'_>, device: &RelayPairedDevice) -> Result<(), StoreError> {
@@ -609,21 +625,6 @@ fn percent_encode_query_component(raw: &str) -> String {
     out
 }
 
-fn sanitize_account_return_url(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() || trimmed.len() > 512 {
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
-        return None;
-    }
-    if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
-        return None;
-    }
-    Some(parsed.into())
-}
-
 // This proof authorizes account enrollment only. Never sign caller-supplied
 // bytes or include pairing material. The account service enforces one use.
 // Pending nonces are persisted in SQLite KV so host restarts mid-OAuth never lose state.
@@ -650,7 +651,7 @@ pub(crate) fn account_link_proof(
                 .unwrap_or_default();
             map.retain(|_, entry| entry.expires_sec > now_sec);
             while map.len() >= 64 {
-                if let Some(oldest) = map.keys().next().cloned() {
+                if let Some(oldest) = map.iter().min_by_key(|(_, entry)| entry.expires_sec).map(|(nonce, _)| nonce.clone()) {
                     map.remove(&oldest);
                 } else {
                     break;
@@ -677,7 +678,7 @@ pub(crate) fn account_link_proof(
     // Changing only the fragment skips document startup and reuses the previous
     // enrollment. The navigation id is unrelated to the proof or its nonce.
     let open_id = new_id();
-    let ret_query = sanitize_account_return_url(return_url)
+    let ret_query = crate::signin_page::loopback_address(return_url)
         .map(|u| format!("&ret={}", percent_encode_query_component(&u)))
         .unwrap_or_default();
     let authorize_url = format!(
@@ -693,47 +694,44 @@ pub(crate) fn account_link_proof(
     }))
 }
 
-pub(crate) fn confirm_account_link(
-    store: &Store,
-    nonce: Option<&str>,
-    account_label: Option<&str>,
-) -> Result<RelayAccountBinding, (&'static str, String)> {
-    let identity = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
-    let now_sec = now_ms() / 1000;
-    let clean_label = account_label
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .map(ToString::to_string);
-    let binding = RelayAccountBinding {
-        room_id: identity.room_id.clone(),
-        linked_at_ms: now_ms(),
-        account_label: clean_label,
-    };
-    let verified = store
-        .with_write_tx(|tx| {
-            let mut map: BTreeMap<String, PendingAccountLink> = tx
-                .get_kv(KV_RELAY_PENDING_LINKS)?
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            map.retain(|_, entry| entry.expires_sec > now_sec);
-            let ok = if let Some(n) = nonce.map(str::trim).filter(|s| !s.is_empty()) {
-                map.remove(n).is_some_and(|entry| {
-                    entry.room_id == identity.room_id && entry.expires_sec > now_sec
-                })
-            } else {
-                false
-            };
-            tx.set_kv(KV_RELAY_PENDING_LINKS, &serde_json::to_value(&map)?)?;
-            if ok {
-                tx.set_kv(KV_RELAY_ACCOUNT, &serde_json::to_value(&binding)?)?;
-            }
-            Ok(ok)
-        })
-        .map_err(|e| ("storage_error", e.to_string()))?;
-    if !verified {
-        return Err(("invalid_params", "no matching pending account link request".into()));
+/// What the account page sends back: `nola-account://linked/<nonce>?label=…` to an app,
+/// `account_nonce` and `account_label` on a loopback address to a browser or a terminal.
+fn read_account_callback(raw: &str) -> Option<(bool, String, Option<String>)> {
+    let url = url::Url::parse(raw.trim()).ok().filter(|_| raw.len() <= 2048)?;
+    let value = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    if url.scheme() == "nola-account" {
+        let linked = match url.host_str()? { "linked" => true, "cancel" => false, _ => return None };
+        return Some((linked, url.path().trim_matches('/').to_owned(), value("label")));
     }
-    Ok(binding)
+    // Who refuses comes back without a nonce.
+    crate::signin_page::loopback_address(Some(raw)).map(|_| value("account_nonce").map_or_else(|| (false, String::new(), None), |nonce| (true, nonce, value("account_label"))))
+}
+
+/// Takes `callback`, or `nonce` and `account_label` as the page of a popup posts them.
+/// Only a request that this host made counts, and only once. Returns whether the person agreed.
+pub(crate) fn complete_account_link(store: &Store, body: &Value) -> Result<bool, (&'static str, String)> {
+    let unknown = || ("invalid_params", "no matching pending account link request".to_owned());
+    let (agreed, nonce, label) = match body["callback"].as_str() {
+        Some(raw) => read_account_callback(raw).ok_or_else(unknown)?,
+        None => (true, body["nonce"].as_str().unwrap_or_default().trim().to_owned(), body["account_label"].as_str().map(str::to_owned)),
+    };
+    let identity = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
+    let binding = RelayAccountBinding {
+        room_id: identity.room_id,
+        linked_at_ms: now_ms(),
+        account_label: label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)),
+    };
+    let now_sec = now_ms() / 1000;
+    let known = store.with_write_tx(|tx| {
+        let mut map: BTreeMap<String, PendingAccountLink> = tx.get_kv(KV_RELAY_PENDING_LINKS)?
+            .and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        map.retain(|_, entry| entry.expires_sec > now_sec);
+        let known = map.remove(&nonce).is_some_and(|entry| entry.room_id == binding.room_id);
+        tx.set_kv(KV_RELAY_PENDING_LINKS, &serde_json::to_value(&map)?)?;
+        if known && agreed { tx.set_kv(KV_RELAY_ACCOUNT, &serde_json::to_value(&binding)?)?; }
+        Ok(known)
+    }).map_err(|e| ("storage_error", e.to_string()))?;
+    if known || !agreed { Ok(agreed) } else { Err(unknown()) }
 }
 
 pub(crate) fn clear_account_link(store: &Store) -> Result<(), (&'static str, String)> {
@@ -771,6 +769,7 @@ pub fn cmd_relay_status(store: &Store, live_health: Option<Vec<Value>>) -> Resul
     let id = load_or_create_desktop_identity(store).map_err(|e| ("internal_error", e))?;
     let devices = store.get_kv(KV_RELAY_DEVICES).and_then(decode_devices)
         .map_err(|e| ("storage_error", e.to_string()))?;
+    let last_seen = decode_last_seen(store.get_kv(KV_RELAY_LAST_SEEN).ok().flatten());
     let binding = load_relay_account_binding(store, &id.room_id);
     let daily_traffic = load_daily_relay_traffic(store);
     let using_official_relays =
@@ -786,7 +785,7 @@ pub fn cmd_relay_status(store: &Store, live_health: Option<Vec<Value>>) -> Resul
                 "epoch": d.epoch,
                 "exp_sec": d.exp_sec,
                 "created_at_ms": d.created_at_ms,
-                "last_seen_ms": d.last_seen_ms,
+                "last_seen_ms": last_seen.get(&d.device_id).copied().unwrap_or_default().max(d.last_seen_ms),
                 "bound": d.peer_kem_pk_b64.is_some(),
                 "worker_node_id": d.worker_node_id,
             })

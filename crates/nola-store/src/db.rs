@@ -910,8 +910,8 @@ fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
 /// Things people set up and later look for in the same place. They are listed newest
 /// first, and changing one does not move it. Upserts keep the row, so its rowid is
 /// the order of creation.
-const KINDS_THAT_KEEP_THEIR_PLACE: [&str; 7] =
-    ["automation", "bot", "data_source", "expert_peer", "messaging_channel", "plugin", "skill"];
+const KINDS_THAT_KEEP_THEIR_PLACE: [&str; 8] =
+    ["automation", "bot", "data_source", "expert_peer", "messaging_channel", "model", "plugin", "skill"];
 
 fn list_module_records_conn<T: DeserializeOwned>(conn: &Connection, kind: &str) -> Result<Vec<T>, StoreError> {
     let sql = if KINDS_THAT_KEEP_THEIR_PLACE.contains(&kind) {
@@ -1003,6 +1003,9 @@ pub struct McpRecord {
     pub revision: i64,
 }
 
+/// What the last contact with a server showed. Gone as soon as the server is edited or removed.
+pub fn mcp_status_key(id: &str) -> String { format!("mcp_status:{id}") }
+
 impl McpRecord {
     pub fn new(config: McpServerConfig) -> Self {
         Self { config, created_at_ms: now_ms(), extras: Default::default(), revision: 0 }
@@ -1012,6 +1015,10 @@ impl McpRecord {
 fn decode_mcp_row((raw, revision): (String, i64)) -> Result<McpRecord, StoreError> {
     let mut record: McpRecord = serde_json::from_str(&raw)?;
     record.revision = revision;
+    // Older records kept the time limit among the unknown fields.
+    for key in ["timeout_ms", "timeoutMs"] {
+        if let Some(limit) = record.extras.remove(key) { record.config.timeout_ms = record.config.timeout_ms.or(limit.as_u64()); }
+    }
     Ok(record)
 }
 
@@ -1209,6 +1216,7 @@ impl StoreTx<'_> {
             params![&record.config.id, serde_json::to_string(record)?, now_ms()],
             |row| row.get(0),
         )?;
+        self.delete_kv(&mcp_status_key(&record.config.id))?;
         Ok(())
     }
 
@@ -1218,6 +1226,7 @@ impl StoreTx<'_> {
             .optional()?;
         if let Some(revision) = revision {
             self.set_kv(&format!("mcp_deleted:{id}"), &Value::from(revision))?;
+            self.delete_kv(&mcp_status_key(id))?;
         }
         Ok(revision.is_some())
     }
@@ -1402,13 +1411,13 @@ impl Store {
         self.instance_id
     }
 
-    /// SQLite compares data_version only on the same connection. The writer
-    /// therefore observes commits from other Store handles or processes, while
-    /// local writes use the normal mutation invalidation path. A cache lookup
+    /// Differs after every commit: the first number after one from another Store handle or process,
+    /// the second after one of this handle, also from a thread in the background. A cache lookup
     /// must never queue behind a write or hold the writer during a rebuild.
-    pub fn external_data_version(&self) -> Option<i64> {
+    pub fn data_version(&self) -> Option<(i64, i64)> {
         let conn = self.conn.try_lock().ok()?;
-        conn.query_row("PRAGMA main.data_version", [], |row| row.get(0)).ok()
+        let number = |sql| conn.query_row(sql, [], |row| row.get(0)).ok();
+        Some((number("PRAGMA main.data_version")?, number("SELECT total_changes()")?))
     }
 
     /// Open or create a persistent SQLite WAL database at `path`.

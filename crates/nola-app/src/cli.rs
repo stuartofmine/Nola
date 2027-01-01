@@ -155,6 +155,12 @@ fn tui_launch_opts(db_path: &Path, opts: &CliOptions) -> TuiLaunchOptions {
     }
 }
 
+/// A person reads the reason in their own language, a program gets it as it is.
+pub fn error_for_reader(error: &str) -> String {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() { crate::reasons::explain(error, crate::tui::i18n::TuiLocale::detect()) } else { error.to_owned() }
+}
+
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
     if args == ["--internal-verification-runner"] {
@@ -309,7 +315,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "mcp" => {
                 // Everything after `--` is the command of the server.
                 let split = opts.double_dash_pos.map_or(rest.len(), |at| at.saturating_sub(1).min(rest.len()));
-                project_cmd::handle_mcp_cmd(&store, &suite, &db_path, &workspace, &rest[..split], opts.double_dash_pos.map(|_| &rest[split..]))
+                project_cmd::handle_mcp_cmd(&store, &suite, &workspace, &rest[..split], opts.double_dash_pos.map(|_| &rest[split..]))
             }
             "doctor" => project_cmd::handle_doctor_cmd(&store, &db_path, &workspace),
             "review" => {

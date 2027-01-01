@@ -343,6 +343,28 @@ impl TuiLocale {
         CATALOG[self.code()][format!("securityPolicy.{key}")].as_str().unwrap_or_default()
     }
 
+    /// The words beside a choice of model or Bot are the same on every client.
+    pub(super) fn choice_word(self, key: &str) -> &'static str {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/model-choice.json"))
+                .expect("valid shared model choice words")
+        });
+        CATALOG[self.code()][format!("modelChoice.{key}")].as_str().unwrap_or_default()
+    }
+
+    /// Why a reply ended early. The engine names the reason, and every client shows these words.
+    pub(crate) fn reply_ending(self, reason: &str) -> &'static str {
+        self.known_reply_ending(reason).or_else(|| self.known_reply_ending("other")).unwrap_or_default()
+    }
+
+    pub(crate) fn known_reply_ending(self, reason: &str) -> Option<&'static str> {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/reply-endings.json"))
+                .expect("valid shared reply endings")
+        });
+        CATALOG[self.code()][format!("replyEnd.{reason}")].as_str()
+    }
+
     pub(super) fn permission_label(self, profile: PermissionProfile) -> &'static str {
         self.permission_word(&format!("mode.{}", profile.as_canonical_str()))
     }
@@ -356,14 +378,6 @@ impl TuiLocale {
             TaskStatus::Stopped => STOPPED,
             TaskStatus::Interrupted => INTERRUPTED,
         })
-    }
-
-    pub(super) fn format_experts_badge(self, count: usize) -> String {
-        let c = count.to_string();
-        self.fmt([
-            " · {0} experts", " · {0} 位专家", " · {0} 位專家", " · {0} 人のエキスパート",
-            " · 전문가 {0}명", " · {0} Experten", " · {0} expertos", " · {0} experts", " · {0} эксперт(ов)", " · {0} especialistas", " · {0} خبراء", " · {0} esperti", " · {0} विशेषज्ञ", " · {0} pakar",
-        ], &[("{0}", &c)])
     }
 
     pub(super) fn format_tools_count(self, count: usize) -> String {
@@ -478,14 +492,14 @@ impl TuiLocale {
                 let (c2, d2) = (SHORTCUTS[row * 2 + 1].0, self.pick(SHORTCUTS[row * 2 + 1].1));
                 let pad = 20usize.saturating_sub(super::str_display_width(d1)).max(2);
                 format!(
-                    "   \x1b[38;5;250m{c1:<9}\x1b[0m \x1b[38;5;245m{d1}{}\x1b[38;5;250m{c2:<10}\x1b[0m \x1b[38;5;245m{d2}\x1b[0m",
+                    "\x1b[38;5;250m{c1:<9}\x1b[0m \x1b[38;5;245m{d1}{}\x1b[38;5;250m{c2:<10}\x1b[0m \x1b[38;5;245m{d2}\x1b[0m",
                     " ".repeat(pad)
                 )
             }).collect()
         } else {
             SHORTCUTS[..4].iter().map(|(c, rows)| {
                 let d = self.pick(*rows);
-                format!("   \x1b[38;5;250m{c:<10}\x1b[0m \x1b[38;5;245m{d}\x1b[0m")
+                format!("\x1b[38;5;250m{c:<10}\x1b[0m \x1b[38;5;245m{d}\x1b[0m")
             }).collect()
         }
     }
@@ -581,16 +595,6 @@ impl TuiLocale {
         ], &[("{0}", tool), ("{1}", target)])
     }
 
-    pub(super) fn format_denied_tool(self, tool: &str, target: &str) -> String {
-        self.fmt([
-            "Denied `{0}` ({1}).", "已拒绝 `{0}` ({1})。",
-            "已拒絕 `{0}` ({1})。", "`{0}` ({1}) を拒否しました。",
-            "`{0}` ({1}) 실행을 거부했습니다.", "`{0}` ({1}) abgelehnt.",
-            "Se denegó `{0}` ({1}).", "`{0}` ({1}) refusé.",
-            "Отклонено: `{0}` ({1}).", "`{0}` ({1}) negado.", "تم رفض `{0}` ({1}).", "`{0}` ({1}) negato.", "`{0}` ({1}) अस्वीकृत।", "`{0}` ({1}) ditolak.",
-        ], &[("{0}", tool), ("{1}", target)])
-    }
-
     pub(super) fn format_compacted_context(self, before: usize, after: usize) -> String {
         let (b, a) = (before.to_string(), after.to_string());
         self.fmt([
@@ -672,53 +676,8 @@ impl TuiLocale {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn format_status_overview(
-        self,
-        session_id: &str,
-        route: Option<&ModelRouteConfig>,
-        permission: PermissionProfile,
-        plan_on: bool,
-        expert: &str,
-        running: bool,
-        bg: usize,
-        undo_d: usize,
-        redo_d: usize,
-        attachments: usize,
-        usage_line: &str,
-    ) -> String {
-        let think_lbl = route.map_or("—", |r| self.effort_label(r.reasoning_effort.as_deref()));
-        let model = route.map_or_else(|| self.unavailable_model().to_owned(),
-            |r| format!("{}:{} ({})", r.connection_id, r.model, r.protocol.as_str()));
-        let perm_lbl = self.permission_label(permission);
-        let plan_lbl = if plan_on { self.t("ON [PLAN]", "已开启 [计划]") } else { self.t("OFF", "已关闭") };
-        let run_lbl = if running { self.t("Running", "运行中") } else { self.t("ready", "就绪") };
-        let l_sess = self.pick(["Session", "会话", "工作階段", "セッション", "세션", "Sitzung", "Sesión", "Session", "Сессия", "Sessão", "الجلسة", "Sessione", "सत्र", "Sesi"]);
-        let l_model = self.pick(["Model", "模型", "模型", "モデル", "모델", "Modell", "Modelo", "Modèle", "Модель", "Modelo", "النموذج", "Modello", "मॉडल", "Model"]);
-        let l_think = self.pick(["Thinking", "思考强度", "思考強度", "思考強度", "사고 강도", "Denktiefe", "Razonamiento", "Réflexion", "Мышление", "Raciocínio", "التفكير", "Ragionamento", "सोच रहा है", "Berpikir"]);
-        let l_perm = self.permission_word("mode.label");
-        let l_plan = self.pick(["Plan Mode", "计划模式", "計畫模式", "プランモード", "플랜 모드", "Planmodus", "Modo Plan", "Mode Plan", "Режим плана", "Modo Plano", "وضع التخطيط", "Modalità Piano", "प्लान मोड", "Mode Rencana"]);
-        let l_exp = self.pick(["Expert", "当前专家", "目前專家", "エキスパート", "전문가", "Experte", "Experto", "Expert", "Эксперт", "Especialista", "خبير", "Esperto", "विशेषज्ञ", "Pakar"]);
-        let l_state = self.pick(["State", "运行状态", "執行狀態", "状態", "상태", "Status", "Estado", "État", "Состояние", "Estado", "الوضع", "Stato", "अवस्था", "Keadaan"]);
-        let l_bg = self.pick(["Tasks/Jobs", "后台任务", "背景任務", "バックグラウンド", "백그라운드", "Aufgaben", "Tareas", "Tâches", "Задачи", "Tarefas/Trabalhos", "المهام/الوظائف", "Attività/Processi", "कार्य/जॉब्स", "Tugas/Pekerjaan"]);
-        let l_cp = self.pick(["Checkpoints", "检查点", "檢查點", "チェックポイント", "체크포인트", "Prüfpunkte", "Puntos control", "Points contrôle", "Точки восст.", "Pontos de verificação", "نقاط التحقق", "Checkpoint", "चेकपॉइंट्स", "Titik pemeriksaan"]);
-        let l_att = self.pick(["Attachments", "待发送附件", "待傳送附件", "添付ファイル", "첨부파일", "Anhänge", "Adjuntos", "Pièces jointes", "Вложения", "Anexos", "المرفقات", "Allegati", "अनुलग्नक", "Lampiran"]);
-        let l_lang = self.pick(["Language", "界面语言", "介面語言", "言語", "언어", "Sprache", "Idioma", "Langue", "Язык", "Idioma", "اللغة", "Lingua", "भाषा", "Bahasa"]);
-        let active_word = self.t("active", "运行中");
-        format!(
-            "{l_sess}: {session_id}\n\
-             {l_model}: {model}\n\
-             {l_think}: {think_lbl}\n\
-             {l_perm}: {perm_lbl}\n\
-             {l_plan}: {plan_lbl}\n\
-             {l_exp}: {expert}\n\
-             {l_state}: {run_lbl}\n\
-             {l_bg}: {bg} {active_word}\n\
-             {l_cp}: undo={undo_d}, redo={redo_d}\n\
-             {l_att}: {attachments}\n\
-             {l_lang}: {} ({})\n\
-             {usage_line}",
-            self.native_name(), self.code(),
-        )
+    pub(super) fn context_word(self) -> &'static str {
+        self.pick(["Context", "上下文", "上下文", "コンテキスト", "컨텍스트", "Kontext", "Contexto", "Contexte", "Контекст", "Contexto", "السياق", "Contesto", "संदर्भ", "Konteks"])
     }
 
     pub(super) fn format_context_usage_line(
@@ -732,7 +691,7 @@ impl TuiLocale {
         let pct = ((used_tokens as f64 / window as f64) * 100.0).min(100.0);
         let used_k = used_tokens as f64 / 1000.0;
         let win_k = window as f64 / 1000.0;
-        let ctx_lbl = self.pick(["Context", "上下文", "上下文", "コンテキスト", "컨텍스트", "Kontext", "Contexto", "Contexte", "Контекст", "Contexto", "السياق", "Contesto", "संदर्भ", "Konteks"]);
+        let ctx_lbl = self.context_word();
         let cache_lbl = self.pick(["cache hit", "缓存命中", "快取命中", "キャッシュヒット", "캐시 적중", "Cache-Treffer", "acierto caché", "taux cache", "попадание кэша", "cache hit", "إصابة ذاكرة التخزين المؤقت", "cache hit", "कैश हिट", "cache hit"]);
         let Some(cache_bps) = latest_usage.cache_hit_rate_bps_normalized(excl_cache) else {
             return format!("{ctx_lbl} {pct:.0}% · {used_k:.1}k/{win_k:.0}k · {cache_lbl} —");

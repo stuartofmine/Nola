@@ -90,6 +90,9 @@ pub struct BotRecord {
     /// Host-side access control: whether paired mobile clients (iOS/Android) may see and use this Bot.
     #[serde(default)]
     pub mobile_accessible: bool,
+    /// Whether the list beside the message field offers this Bot next to the models.
+    #[serde(default = "default_true")]
+    pub show_in_composer: bool,
     /// User-defined organizational tags for filtering and categorizing Bots.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -102,6 +105,9 @@ pub struct BotRecord {
 }
 
 impl BotRecord {
+    /// What a person can pick beside the message field.
+    pub fn in_composer(&self) -> bool { self.enabled && self.show_in_composer }
+
     /// A Bot without a chosen colour gets the one that belongs to its id.
     fn with_color(mut self) -> Self {
         self.avatar_color = Some(nola_types::identity_color::identity_color(self.avatar_color.as_deref(), &self.id).into());
