@@ -1,5 +1,7 @@
 package com.nola.ui.screen.settings
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import com.nola.ui.adaptive.NolaTwoPanes
 import android.app.LocaleManager
 import android.content.*
 import android.net.Uri
@@ -160,8 +162,7 @@ internal fun SettingsContent(
     val scope = rememberCoroutineScope()
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
-    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
-    val dualPane = foldable.isDualPane
+    val dualPane = LocalFoldableWindowState.current.isDualPane
     var detailSection by detailState
     BackHandler(enabled = !dualPane && detailSection != null) { detailSection = null }
     var isClearingData by remember { mutableStateOf(false) }
@@ -441,22 +442,7 @@ internal fun SettingsContent(
     }
 
     if (dualPane) {
-        BoxWithConstraints(Modifier.fillMaxSize().testTag("settings.foldable.dualPane")) {
-            val leftWidth = foldable.leftPaneWidthDp(maxWidth)
-            val hingeWidth = foldable.hingeSpacerWidthDp()
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                    renderDetail(null)
-                }
-                Box(
-                    Modifier.width(hingeWidth).fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                )
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    key(shownBeside) { renderDetail(shownBeside) }
-                }
-            }
-        }
+        NolaTwoPanes("settings.foldable.dualPane", list = { renderDetail(null) }) { key(shownBeside) { renderDetail(shownBeside) } }
     } else {
         AnimatedContent(
             targetState = detailSection,

@@ -229,7 +229,7 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(NolaRadius.message))
+            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(NolaRadius.message))
                 .background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState()).padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),

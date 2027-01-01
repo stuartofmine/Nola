@@ -49,6 +49,11 @@
         android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <!-- HyperOS: the pages follow the size of the window by themselves, also while the screen folds. -->
+        <meta-data android:name="android.supports_size_changes" android:value="true" />
+        <meta-data android:name="miui.supportAppContinuity" android:value="true" />
+        <meta-data android:name="LandscapeForPad" android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

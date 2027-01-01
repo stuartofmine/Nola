@@ -1,5 +1,9 @@
 package com.nola.ui.components
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.layout.absoluteOffset
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Bitmap
@@ -880,11 +884,11 @@ fun NolaModalBottomSheet(
     grouped: Boolean = false, // `NolaGroup` panels sit on the canvas, as on a settings page.
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
-    val sheetMaxWidth = if (foldable.isDualPane) minOf(640.dp, foldable.widthDp - 32.dp) else BottomSheetDefaults.SheetMaxWidth
+    // A bent screen shows the sheet on one side of the fold.
+    val side = LocalFoldableWindowState.current.dialogSide(LocalLayoutDirection.current == LayoutDirection.Rtl)
     ModalBottomSheet(
-        modifier = modifier.dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
-        sheetMaxWidth = sheetMaxWidth,
+        modifier = Modifier.absoluteOffset(x = side?.second ?: 0.dp).then(modifier).dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
+        sheetMaxWidth = minOf(BottomSheetDefaults.SheetMaxWidth, side?.first ?: BottomSheetDefaults.SheetMaxWidth),
         containerColor = if (grouped) MaterialTheme.colorScheme.background else NolaDialogTokens.containerColor, tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape, contentWindowInsets = { WindowInsets(0) },
         sheetState = sheetState, content = content,

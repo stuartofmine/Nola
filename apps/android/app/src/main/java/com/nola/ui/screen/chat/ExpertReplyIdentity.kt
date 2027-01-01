@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaIdentityColor
 import androidx.compose.foundation.background
@@ -25,7 +26,6 @@ import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 
@@ -58,7 +58,7 @@ internal fun NolaExpertAvatar(name: String, color: String?, size: Dp = 30.dp, mo
 /** Name and avatar occupy the same outside column; neither consumes bubble space. */
 @Composable
 internal fun ExpertReplyIdentity(name: String, color: String?) {
-    Column(Modifier.width(if (LocalConfiguration.current.screenWidthDp < 360) 34.dp else 38.dp).padding(top = 3.dp),
+    Column(Modifier.width(if (LocalFoldableWindowState.current.isNarrowCover) 34.dp else 38.dp).padding(top = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         NolaExpertAvatar(name, color)

@@ -2,6 +2,8 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import com.nola.ui.adaptive.NolaTwoPanes
 import com.nola.ui.components.NolaMenu
 import com.nola.ui.components.NolaReplyMotion
 import com.nola.ui.components.closesGently
@@ -107,6 +109,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -333,8 +336,7 @@ internal fun ChatScreen(
         navigationFocusManager.clearFocus()
         navigationKeyboard?.hide()
     }
-    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
-    val dualPane = foldable.isDualPane
+    val dualPane = LocalFoldableWindowState.current.isDualPane
     var showConversations by rememberSaveable { mutableStateOf(true) }
     var choosingHostConversation by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     fun setShowConversations(show: Boolean) {
@@ -2727,28 +2729,32 @@ internal fun ChatScreen(
     }
     }
 
+    // Folding or opening the screen keeps the chat in which the person writes or waits for a reply, and its keyboard.
+    var wasDualPane by rememberSaveable { mutableStateOf(dualPane) }
+    val writing = remember(dualPane) { mentionFocused }
+    LaunchedEffect(dualPane) {
+        if (wasDualPane == dualPane) return@LaunchedEffect
+        wasDualPane = dualPane
+        if (!dualPane && showConversations && (writing || composerDraft.hasComposerContent || state.processingState.isGenerating)) setShowConversations(false)
+        // The chat slides in where the list stood, so its editor can take some frames to appear.
+        if (writing) for (frame in 1..60) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (runCatching { focusComposer() }.isSuccess) break
+        }
+    }
+    // One page for both layouts, so that its keyboard, selection and scroll position stay.
+    val latestChatPane by rememberUpdatedState(activeChatPane)
+    val chatPane = remember { movableContentOf { latestChatPane() } }
+
     if (dualPane) {
-        BoxWithConstraints(Modifier.fillMaxSize().testTag("chat.foldable.dualPane")) {
-            val leftWidth = foldable.leftPaneWidthDp(maxWidth)
-            val hingeWidth = foldable.hingeSpacerWidthDp()
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                    conversationListPane()
+        NolaTwoPanes("chat.foldable.dualPane", list = conversationListPane) {
+            if (handoff == null || handoff.blocked) {
+                HandoffShield(handoff, ::returnFromHandoff) {
+                    chooseComputerConversation()
+                    preferredComputer = handoff?.sourceHostId
                 }
-                Box(
-                    Modifier.width(hingeWidth).fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                )
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (handoff == null || handoff.blocked) {
-                        HandoffShield(handoff, ::returnFromHandoff) {
-                            chooseComputerConversation()
-                            preferredComputer = handoff?.sourceHostId
-                        }
-                    } else {
-                        activeChatPane()
-                    }
-                }
+            } else {
+                chatPane()
             }
         }
     } else {
@@ -2768,7 +2774,7 @@ internal fun ChatScreen(
                     preferredComputer = handoff?.sourceHostId
                 }
             } else {
-                activeChatPane()
+                chatPane()
             }
         }
     }
@@ -4278,7 +4284,7 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
         return
     }
     val tint = com.nola.ui.components.NolaIdentityColor.fromCore(color).bubble(com.nola.ui.components.NolaColors.isDark)
-    val narrow = LocalConfiguration.current.screenWidthDp < 360
+    val narrow = LocalFoldableWindowState.current.isNarrowCover
     val bubblePadding = if (narrow) 12.dp else 14.dp
     val enteredLive = remember(reply.submissionId) { reply.isStreaming }
     val compactWidth = if (!enteredLive && !reply.isStreaming && reply.message == null)
@@ -4605,7 +4611,7 @@ fun MessageBubble(
                 history.canonicalText?.let { text -> text.toByteArray(Charsets.UTF_8).size.toLong() == history.canonicalTextUTF8Bytes } == true
         }
     }
-    val expertPadding = if (LocalConfiguration.current.screenWidthDp < 360) 12.dp else 14.dp
+    val expertPadding = if (LocalFoldableWindowState.current.isNarrowCover) 12.dp else 14.dp
     val enteredLive = remember(message.presentationId) { isStreaming }
     val compactExpertWidth = if (assistantContainerColor != null && !enteredLive && !isStreaming && thinking.isBlank() &&
         modelRetry == null && !isCompactingContext && visibleHostToolEvents.isEmpty() &&

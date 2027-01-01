@@ -219,6 +219,7 @@ private fun SurfaceContent(
     }
     modal?.let { id ->
         Dialog(onDismissRequest = { modal = null }) {
+            com.nola.ui.adaptive.KeepDialogOffFold()
             Surface(
                 shape = com.nola.ui.components.NolaDialogTokens.shape,
                 color = com.nola.ui.components.NolaDialogTokens.containerColor,

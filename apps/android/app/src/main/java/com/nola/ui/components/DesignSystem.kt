@@ -1,5 +1,9 @@
 package com.nola.ui.components
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import com.nola.ui.adaptive.KeepDialogOffFold
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import android.text.format.DateUtils
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -23,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -286,7 +289,7 @@ internal fun nolaRelativeTime(timestampMs: Long): String {
 }
 
 @Composable
-fun nolaPageGutter(): Dp = if (LocalConfiguration.current.screenWidthDp < 360) 16.dp else 20.dp
+fun nolaPageGutter(): Dp = if (LocalFoldableWindowState.current.isNarrowCover) 16.dp else 20.dp
 
 @Composable
 internal fun NolaRootPageTitle(title: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
@@ -618,9 +621,10 @@ fun NolaAlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
 ) {
+    val side = LocalFoldableWindowState.current.dialogSide(LocalLayoutDirection.current == LayoutDirection.Rtl)
     AlertDialog(
-        onDismissRequest = onDismissRequest, confirmButton = confirmButton,
-        modifier = modifier.border(1.dp, NolaDialogTokens.borderColor, NolaDialogTokens.shape),
+        onDismissRequest = onDismissRequest, confirmButton = { KeepDialogOffFold(); confirmButton() },
+        modifier = (if (side == null) modifier else modifier.widthIn(max = side.first - 32.dp)).border(1.dp, NolaDialogTokens.borderColor, NolaDialogTokens.shape),
         dismissButton = dismissButton, icon = icon, title = title, text = text,
         shape = NolaDialogTokens.shape, containerColor = NolaDialogTokens.containerColor,
         titleContentColor = MaterialTheme.colorScheme.onSurface,

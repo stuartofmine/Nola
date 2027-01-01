@@ -579,8 +579,35 @@ private fun ConversationListRow(
                 displayedTitle
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(rowTitle, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(rowTitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isPinned) Icon(NolaIcons.Pin, null, Modifier.size(14.dp), tint = NolaColors.inkMuted)
+                            if (conv.lastActiveAt > 0L) Text(
+                                listTime(conv.lastActiveAt),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                                color = NolaColors.inkMuted, maxLines = 1,
+                            )
+                        }
+                        NolaMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
+                            if (!isArchived) DropdownMenuItem(
+                                text = { Text(stringResource(if (isPinned) R.string.conversation_unpin else R.string.conversation_pin)) },
+                                onClick = { onDismissMenu(); onTogglePin() },
+                            )
+                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_rename_conversation)) }, onClick = { onDismissMenu(); onRename(displayedTitle) })
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (isArchived) R.string.conversation_unarchive else R.string.conversation_archive)) },
+                                onClick = { onDismissMenu(); onToggleArchive() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_delete), color = if (!isBusy) NolaColors.danger else NolaColors.danger.copy(alpha = 0.38f)) },
+                                enabled = !isBusy, onClick = { onDismissMenu(); onDelete() },
+                            )
+                        }
+                    }
+                }
                 val status = when {
                     draft.isNotBlank() -> stringResource(R.string.chat_draft)
                     live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
@@ -612,32 +639,6 @@ private fun ConversationListRow(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-            }
-            Spacer(Modifier.width(10.dp))
-            Box {
-                Column(Modifier.heightIn(min = 46.dp), horizontalAlignment = Alignment.End) {
-                    if (conv.lastActiveAt > 0L) Text(
-                        listTime(conv.lastActiveAt),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                        color = NolaColors.inkMuted, maxLines = 1,
-                    )
-                    if (isPinned) Icon(NolaIcons.Pin, null, Modifier.padding(top = 6.dp).size(14.dp), tint = NolaColors.inkMuted)
-                }
-                NolaMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
-                    if (!isArchived) DropdownMenuItem(
-                        text = { Text(stringResource(if (isPinned) R.string.conversation_unpin else R.string.conversation_pin)) },
-                        onClick = { onDismissMenu(); onTogglePin() },
-                    )
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_rename_conversation)) }, onClick = { onDismissMenu(); onRename(displayedTitle) })
-                    DropdownMenuItem(
-                        text = { Text(stringResource(if (isArchived) R.string.conversation_unarchive else R.string.conversation_archive)) },
-                        onClick = { onDismissMenu(); onToggleArchive() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.common_delete), color = if (!isBusy) NolaColors.danger else NolaColors.danger.copy(alpha = 0.38f)) },
-                        enabled = !isBusy, onClick = { onDismissMenu(); onDelete() },
-                    )
-                }
             }
         }
         if (showDivider) HorizontalDivider(Modifier.padding(horizontal = gutter), thickness = 0.5.dp, color = NolaColors.hairlineBorder)
@@ -696,11 +697,16 @@ private fun HostConversationListRow(
                         Icon(NolaIcons.Lock, null, Modifier.size(14.dp), tint = NolaColors.warning)
                     }
                     Text(
-                        title,
+                        title, Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
                         color = if (row.locked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    if (row.updatedAt > 0L) Text(
+                        listTime(row.updatedAt), Modifier.padding(start = 4.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                        color = NolaColors.inkMuted, maxLines = 1,
                     )
                 }
                 if (row.live != null) LiveChatLine(row.live)
@@ -710,16 +716,6 @@ private fun HostConversationListRow(
                     color = if (row.locked) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            if (row.updatedAt > 0L) {
-                Text(
-                    listTime(row.updatedAt),
-                    Modifier.align(Alignment.Top),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = NolaColors.inkMuted,
-                    maxLines = 1,
                 )
             }
         }

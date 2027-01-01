@@ -1,5 +1,6 @@
 package com.nola.ui.navigation
 
+import com.nola.ui.adaptive.LocalFoldableWindowState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -125,8 +126,8 @@ fun NolaScaffold(
         showRoot(if (tab == NolaTab.Workbench && librarySelected) NolaTab.Information else tab)
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize().dismissImeOnBlankTap()) {
-        val navigationLayout = nolaNavigationLayout(maxWidth.value)
+    Box(modifier.fillMaxSize().dismissImeOnBlankTap()) {
+        val navigationLayout = nolaNavigationLayout(LocalFoldableWindowState.current.widthDp.value)
         val usesSideNavigation = welcomeRoute == null && navigationLayout != NolaNavigationLayout.Bottom
         val isRootTabRoute = currentRoute == null || (currentRoute == NolaTab.Chat.route && !chatDetailVisible) ||
             currentRoute == NolaTab.Connections.route || currentRoute == NolaTab.Workbench.route || currentRoute == NolaTab.Information.route ||
