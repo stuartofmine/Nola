@@ -1546,4 +1546,14 @@
     <string name="models_subagent_routing_image_hint">会話で画像を頼んだときに使います。「自動」では、画像を作れる接続済みモデルのうち最初のものを使います。</string>
     <string name="models_subagent_routing_video_label">既定の動画生成モデル</string>
     <string name="models_subagent_routing_video_hint">会話で動画を頼んだときに使います。「自動」では、動画を作れる接続済みモデルのうち最初のものを使います。</string>
+    <string name="mcp_state_available">接続済み</string>
+    <string name="mcp_state_sign_in">サインインが必要</string>
+    <string name="mcp_state_unavailable">接続できません</string>
+    <string name="mcp_state_unknown">未確認</string>
+    <string name="mcp_state_checking">接続中…</string>
+    <string name="mcp_sign_in">サインイン</string>
+    <string name="mcp_sign_out">サインアウト</string>
+    <string name="mcp_check_again">もう一度確認</string>
+    <string name="mcp_finish_sign_in">開いたページでサインインを完了してください。</string>
+    <string name="mcp_sign_in_on_computer">Nola を実行しているパソコンでサインインしてください。</string>
 </resources>

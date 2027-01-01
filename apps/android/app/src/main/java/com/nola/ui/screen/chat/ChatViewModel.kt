@@ -210,6 +210,7 @@ class ChatViewModel @Inject constructor(
     private val agentTurnService: AndroidAgentTurnService,
     private val contextPreparer: ChatContextPreparer,
     private val applicationRuntime: com.nola.data.local.AndroidApplicationRuntime,
+    private val bots: com.nola.data.repository.BotDirectory,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     private val defaultModel = com.nola.data.local.AppDefaultModel(prefs, applicationRuntime)
@@ -807,14 +808,16 @@ class ChatViewModel @Inject constructor(
                     context.getString(R.string.chat_conversation_unavailable)
                 }
                 val binding = conversation.executionHostBinding
+                // A click that only changes the interface sends nothing, so there is nothing to look up after a break.
+                val local = input.interaction.action?.local == true
                 if (binding != null) {
                     val configuration = resolveBoundHost(binding)
-                    val intent = uiIntents.stage(input, buildJsonObject {
+                    val intent = if (local) null else uiIntents.stage(input, buildJsonObject {
                         put("host_id", configuration.expectedHostId); put("base_url", configuration.hostBaseUrl)
                         put("certificate", configuration.pinnedCertificateSha256)
                     })
                     val result = webAgentProvider.submitUiInteraction(input, configuration)
-                    if (result.status != "unknown") uiIntents.retire(intent)
+                    if (intent != null && result.status != "unknown") uiIntents.retire(intent)
                     if (result.status == "committed" && result.receipt?.queued_submission_id != null) {
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             remoteUiWakeSuppressed.remove(conversationId)
@@ -832,12 +835,12 @@ class ChatViewModel @Inject constructor(
                 check(conversation.selectedModelInfo?.source != ModelInfo.ModelSource.WebHost) {
                     "Remote conversation has no bound Host"
                 }
-                val intent = uiIntents.stage(input, buildJsonObject { put("local", true) })
+                val intent = if (local) null else uiIntents.stage(input, buildJsonObject { put("local", true) })
                 val receipt = try { applicationRuntime.submitUiInteraction(input) }
                 catch (rejected: com.nola.data.local.AndroidApplicationRuntime.RejectedMutation) {
-                    uiIntents.retire(intent); throw rejected
+                    intent?.let { uiIntents.retire(it) }; throw rejected
                 }
-                uiIntents.retire(intent)
+                intent?.let { uiIntents.retire(it) }
                 receipt.queued_submission_id?.let { commandId ->
                     viewModelScope.launch(Dispatchers.Main.immediate) {
                         dispatchQueuedUiInput(receipt.snapshot.identity.owner.conversation_id, commandId)
@@ -1307,7 +1310,7 @@ class ChatViewModel @Inject constructor(
         val epoch = settings.sourceStoreEpoch?.takeIf { it.isNotBlank() } ?: error("The Host source catalog is unavailable; update or reconnect it")
         val source = state.conversationId?.let { applicationRuntime.conversationSourceOwner(it) }
         if (source is com.nola.data.local.ConversationSourceOwner.Remote) require(source.hostId == configuration.expectedHostId && source.storeEpoch == epoch)
-        val models = settings.modelProfiles.map { ModelInfo(it.modelName, it.displayName, ModelInfo.ModelSource.Cloud,
+        val models = settings.modelProfiles.filter { !it.onlyMedia }.map { ModelInfo(it.modelName, it.displayName, ModelInfo.ModelSource.Cloud,
             profileId = it.profileId, profileRevision = it.revision, executionCapabilitiesDeclared = false) }
         val efforts = settings.modelProfiles.associate { it.profileId to it.reasoning?.takeIf { it.control == "effort" }?.efforts.orEmpty()
             .filter { value -> value in listOf("none", "minimal", "low", "medium", "high", "xhigh", "max") }.distinct() }
@@ -1696,9 +1699,12 @@ class ChatViewModel @Inject constructor(
             clearRetiredHost(previous.baseURL, previous.tlsCertificateSHA256.orEmpty())
         }
         updateChat { state ->
-            val applyDefault = state.conversationId == null && state.currentModel == null && composerDrafts.ownsRead(owner, null, modelSelectionGeneration)
+            // A model that was turned off leaves the new chat to the default, unless the person picked it here.
+            val gone = state.currentModel?.takeIf { it.source == ModelInfo.ModelSource.Cloud && models.none { row -> row.selectionId == it.selectionId } }
+            val applyDefault = state.conversationId == null && (state.currentModel == null || gone != null) &&
+                composerDrafts.ownsRead(owner, null, modelSelectionGeneration)
             state.copy(
-                availableModels = models, modelCatalogLoaded = true,
+                availableModels = models.filter { !it.onlyMedia || it.selectionId == state.currentModel?.selectionId }, modelCatalogLoaded = true,
                 currentModel = if (applyDefault) activeModel else state.currentModel,
                 currentParameters = if (applyDefault) activeParameters ?: state.currentParameters else state.currentParameters,
                 executionHostBinding = if (applyDefault) defaultHostBinding else state.executionHostBinding,
@@ -1831,6 +1837,7 @@ class ChatViewModel @Inject constructor(
         val window: com.nola.domain.projection.ConversationProjectionWindowV1,
         val messages: List<ConversationMessage>,
         val trace: AgentTraceProjection,
+        val stoppedModelName: String?,
         val expertParent: String?,
         val snapshot: com.nola.data.local.ConversationRuntimeSnapshot?,
         val parameters: ModelParameters?,
@@ -1885,14 +1892,47 @@ class ChatViewModel @Inject constructor(
                 }
             }
             val snapshot = runCatching { applicationRuntime.conversationRuntimeSnapshot(convId) }.getOrNull()
-            OpeningPresentation(conv, remoteBacked, tasks, window, messages, trace.await(),
+            val stopped = conv.modelSelectionID?.takeIf { local && conv.selectedModelInfo == null }?.removePrefix("configured:")
+                ?.let { name -> applicationRuntime.listModelProfiles(includeOff = true).firstOrNull { it.id == name }?.displayName ?: name.substringAfterLast(':') }
+            OpeningPresentation(conv, remoteBacked, tasks, window, messages, trace.await(), stopped,
                 expertParent, snapshot, parameters).also { mark("Worker finished") }
         }
+
+    /** The Bots that can be picked beside the message field. */
+    internal val composerBots = MutableStateFlow<List<com.nola.data.repository.MobileBotRecord>>(emptyList())
+    internal val choosingBot = MutableStateFlow(false)
+    private var botLoad: kotlinx.coroutines.Job? = null
+
+    private fun loadComposerBots() {
+        botLoad?.cancel()
+        botLoad = launchCancellable(onError = { Log.w("ChatViewModel", "The Bots cannot be read", it) }) {
+            val device = bots.device(inComposer = true)
+            composerBots.update { shown -> device + shown.filter { it.hostId != null } }
+            composerBots.value = device + bots.paired(inComposer = true)
+        }
+    }
+
+    /** A Bot answers here while nothing has been said, and otherwise in a conversation of its own.
+     * The message being written goes along. */
+    internal fun chooseBot(record: com.nola.data.repository.MobileBotRecord?) {
+        val from = displayedState.value.conversationId
+        if (!choosingBot.compareAndSet(expect = false, update = true)) return
+        launchCancellable(onError = { failure -> updateChat { it.copy(error = bots.explain(failure, record)) } }) {
+            composerDrafts.flush()
+            val chosen = bots.choose(record, from)
+            loadConversations()
+            if (displayedState.value.conversationId != from) return@launchCancellable
+            if (chosen == from) { reloadConversationInBackground(chosen); return@launchCancellable }
+            composerDrafts.handOver(from, chosen)
+            loadConversation(chosen)
+        }.invokeOnCompletion { choosingBot.value = false }
+    }
 
     fun loadConversation(convId: String) = loadConversation(convId, background = false)
     /** Model limits, names and Bot settings can change on another screen while this chat stays open. */
     fun onModelsOrBotsChanged() {
         loadAvailableModels()
+        loadComposerBots()
         followOpenConversation()
     }
 
@@ -2091,7 +2131,7 @@ class ChatViewModel @Inject constructor(
                         queuedMessages = emptyList(), queueErrorRes = null,
                         toolEvents = restoredToolEvents.distinctBy { e -> e.id }, hostPermissionQueue = emptyList(),
                         processingState = liveProcessingState,
-                        currentExecutionBackend = conv.executionBackend, currentModel = selectedModel,
+                        currentExecutionBackend = conv.executionBackend, currentModel = selectedModel, stoppedModelName = prepared.stoppedModelName,
                         configurationRevision = conv.configurationRevision, pendingCommandId = null, executionHostBinding = conv.executionHostBinding,
                         // Reacquiring the same bookmark still needs a fresh Host snapshot. Its
                         // previous remote session ID does not confirm that the chat is empty.
@@ -3595,7 +3635,7 @@ class ChatViewModel @Inject constructor(
                 McpServerConfig(name = it.resolvedName.ifBlank { context.getString(R.string.chat_host_mcp_default_name) }, url = it.resolvedUrl, enabled = it.enabled,
                     serverId = it.serverId ?: it.resolvedName, availability = it.availability, protocolVersion = it.protocolVersion,
                     tools = it.tools.keys.sorted(), resources = it.resources.keys.sorted(),
-                    resourceTemplates = it.resourceTemplates.keys.sorted(), prompts = it.prompts.keys.sorted())
+                    resourceTemplates = it.resourceTemplates.keys.sorted(), prompts = it.prompts.keys.sorted(), error = it.error)
             }
             val computerUse = settings.computerUse?.let { s ->
                 HostComputerUseStatus(s.featureEnabled, s.tokenConfigured, s.connected,
@@ -4327,8 +4367,7 @@ class ChatViewModel @Inject constructor(
                     submission.getValue("type").jsonPrimitive.content == "user_input" &&
                     submission.getValue("submission_id").jsonPrimitive.content == commandId)
                 val (messageId, summary) = com.nola.core.queuedUiInputPresentation(submission, conversationId, commandId)
-                com.nola.core.AndroidQueuedUserAdmission(commandId, owner,
-                    lease.getValue("delivery_attempt").jsonPrimitive.content.toLong(), messageId) to summary
+                com.nola.core.AndroidQueuedUserAdmission(commandId, owner, messageId) to summary
             } ?: return
             if (_uiState.value.conversationId != conversationId) {
                 releaseAgentCommandLease(conversationId, commandId, pending.first.leaseOwner)
@@ -4355,7 +4394,7 @@ class ChatViewModel @Inject constructor(
     ) {
         val ctx = if (nonCancellable) kotlinx.coroutines.NonCancellable + Dispatchers.IO else Dispatchers.IO
         withContext(ctx) {
-            // Owner-fenced release is a no-op once BeginQueuedUserTurn consumed
+            // Owner-fenced release is a no-op once the turn has consumed
             // the command. Failed preparation/cancellation leaves it recoverable.
             runCatching {
                 applicationRuntime.execute(buildJsonObject {
@@ -4750,8 +4789,9 @@ class ChatViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(messages = when {
                                 queuedMessageId != null -> it.messages
-                                asked != null && it.messages.any { shown -> shown.id == asked.id } ->
-                                    it.messages.map { shown -> if (shown.id == asked.id) userMsg else shown }
+                                // Shown at once above, or already read from Core, as for a message that an interface sent.
+                                it.messages.any { shown -> shown.id == userMsg.id || shown.id == asked?.id } ->
+                                    it.messages.map { shown -> if (shown.id == userMsg.id || shown.id == asked?.id) userMsg else shown }
                                 else -> it.messages + userMsg
                             },
                             processingState = ProcessingState.Streaming, conversationId = convId)
@@ -4766,7 +4806,7 @@ class ChatViewModel @Inject constructor(
                             input = text, convId = convId, prepared = prepared, state = turnState, toolPlan = toolPlan, attachments = modelAttachments,
                             canonicalTurn = AndroidCanonicalTurnDescriptor(
                                 conversationId = convId, conversationTitle = conv.title.orEmpty(), submissionId = submissionId,
-                                userMessageId = queuedAdmission?.userMessageId ?: userMsg.id, queuedUserAdmission = queuedAdmission,
+                                userMessageId = userMsg.id,
                                 queuedMessageId = queuedMessageId,
                                 userText = text,
                                 userContentJson = messageMeta?.let { vals -> JsonObject(vals.mapValues { JsonPrimitive(it.value) }).toString() },

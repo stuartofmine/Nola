@@ -1,5 +1,6 @@
 package com.nola.ui.screen.intelligence
 
+import android.net.Uri
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,7 @@ import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.datastore.isProfileEntry
 import com.nola.data.remote.api.*
 import com.nola.domain.model.*
+import com.nola.ui.components.McpContact
 import com.nola.ui.screen.models.isRelayLogicalOrigin
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -39,6 +41,7 @@ data class IntelligenceUiState(
     val skillAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
     val mcpAccess: List<AndroidManagedResourceAccessProjection> = emptyList(),
     val gitHubSkillState: GitHubSkillSheetState = GitHubSkillSheetState(),
+    val mcpContact: McpContact? = null,
 )
 
 private val PRINCIPAL_KINDS = mapOf(
@@ -217,6 +220,32 @@ class IntelligenceViewModel @Inject constructor(
         requireAccess(original, pid, AgentCoreResourcePermission.Delete)
         memoryProfileDataStore.deleteMcpServer(original)
     }
+
+    private var mcpJob: Job? = null
+    private fun contactMcp(started: McpContact, act: suspend () -> Unit) {
+        mcpJob?.cancel()
+        _uiState.update { it.copy(mcpContact = started) }
+        mcpJob = viewModelScope.launch {
+            try { act() } catch (c: CancellationException) { throw c }
+            catch (e: Exception) { _uiState.update { it.copy(mcpContact = McpContact(started.serverId, failure = e.displayMessage())) } }
+        }
+    }
+
+    fun checkMcp(server: McpServerConfig) = contactMcp(McpContact(server.serverId, checkedBefore = server.checkedAtMs)) {
+        memoryProfileDataStore.checkMcpServer(server.serverId)
+        // Longer than Core waits for a server.
+        delay(90_000)
+        _uiState.update { it.copy(mcpContact = null) }
+    }
+
+    fun signInMcp(server: McpServerConfig, open: (Uri) -> Unit) = contactMcp(McpContact(server.serverId, opening = true)) {
+        val address = Uri.parse(memoryProfileDataStore.startMcpSignIn(server.serverId))
+        require(address.scheme == "https" || address.scheme == "http")
+        open(address)
+        _uiState.update { it.copy(mcpContact = McpContact(server.serverId, inBrowser = true)) }
+    }
+
+    fun signOutMcp(server: McpServerConfig) = contactMcp(McpContact(server.serverId)) { memoryProfileDataStore.signOutMcpServer(server.serverId) }
 
     private fun mutateMcp(recordSave: Boolean = true, mcpDraft: McpServerConfig? = null, onCommitted: () -> Unit = {}, operation: suspend (String) -> Unit) {
         if (!canMutate()) return

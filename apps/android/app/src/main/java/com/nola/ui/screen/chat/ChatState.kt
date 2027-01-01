@@ -155,6 +155,8 @@ data class ChatUiState(
     val configurationRevision: Long = 0,
     val executionHostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
     val availableModels: List<ModelInfo> = emptyList(),
+    /** The chat named this model, and it was turned off or removed since. */
+    val stoppedModelName: String? = null,
     val modelCatalogLoaded: Boolean = false,
     val executionBackends: List<ExecutionBackendDto> = emptyList(),
     val currentExecutionBackend: String = "nola",

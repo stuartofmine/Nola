@@ -202,6 +202,7 @@ data class BotSummaryDto(
     @SerialName("model_override") val modelOverride: String? = null,
     @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     @SerialName("updated_at_ms") val updatedAtMs: Long? = null,
+    @SerialName("show_in_composer") val showInComposer: Boolean = true,
 ) {
     init { require(id.isNotBlank() && name.isNotBlank()) }
 }
@@ -257,6 +258,7 @@ data class NativeBrowserHostDto(
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class McpServerDto(
+    val error: String? = null,
     val name: String = "",
     @SerialName("server_id") val serverId: String = "",
     val endpoint: String? = null,
@@ -304,6 +306,8 @@ data class HostModelProfileDto(
     val source: String? = null,
     val enabled: Boolean = true,
     val reasoning: HostModelReasoningDto? = null,
+    /** Core's answer: it only makes pictures or videos, so nobody can chat with it. */
+    @SerialName("only_media") val onlyMedia: Boolean = false,
 )
 
 @Serializable

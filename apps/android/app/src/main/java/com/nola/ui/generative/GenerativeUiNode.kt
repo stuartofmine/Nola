@@ -8,7 +8,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
@@ -46,7 +46,7 @@ internal fun GenerativeUiNode(
     value: (String, String, JsonElement?) -> JsonElement?, edit: (String, String, JsonElement) -> Unit,
     dispatch: (UiActionRef) -> Unit, present: (String) -> Unit,
     depth: Int = 0, presentationOnly: Boolean = false,
-    composition: (String, Boolean) -> Unit = { _, _ -> }, actionsEnabled: Boolean = enabled,
+    composition: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     if (depth > 32) return
     val node = snapshot.nodes[id] ?: return
@@ -55,7 +55,7 @@ internal fun GenerativeUiNode(
     val current = value(id, "value", node.props["value"])
     val label = node.text("label").ifEmpty { node.text("ariaLabel") }
     val child: @Composable (String) -> Unit = { cid ->
-        key(cid) { GenerativeUiNode(cid, snapshot, enabled, value, edit, dispatch, present, depth + 1, presentationOnly, composition, actionsEnabled) }
+        key(cid) { GenerativeUiNode(cid, snapshot, enabled, value, edit, dispatch, present, depth + 1, presentationOnly, composition) }
     }
     val slot: @Composable (String) -> Unit = { name -> node.slots[name].orEmpty().forEach { child(it) } }
     val labelSlot: @Composable (String) -> Unit = { name ->
@@ -76,7 +76,7 @@ internal fun GenerativeUiNode(
         } else Modifier
     } else Modifier
 
-    Column(modifier = nodeModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val content: @Composable () -> Unit = {
         when (node.component) {
             "Text" -> {
                 val v = node.text("variant")
@@ -91,7 +91,7 @@ internal fun GenerativeUiNode(
                     "subtitle", "h4", "h5", "h6" -> MaterialTheme.typography.titleSmall
                     "caption" -> MaterialTheme.typography.bodySmall; else -> MaterialTheme.typography.bodyLarge
                 }
-                Text(node.text("text"), style = style, fontWeight = weight, color = if (v in setOf("subtitle", "caption", "h6")) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
+                Text(if (presentationOnly) AnnotatedString(node.text("text")) else inlineMarkdown(node.text("text")), style = style, fontWeight = weight, color = if (v in setOf("subtitle", "caption", "h6")) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
             }
             "Icon" -> GenerativeUiIcon(node.props["name"], node.text("ariaLabel"))
             "Row", "Column", "List" -> GenerativeUiLayout(node, snapshot, child)
@@ -100,7 +100,7 @@ internal fun GenerativeUiNode(
             }
             "Divider" -> HorizontalDivider()
             "Button" -> if (presentationOnly) labelSlot("child") else {
-                val actionable = interactive && actionsEnabled && node.actions["action"] != null && node.validation_errors.isEmpty()
+                val actionable = interactive && node.actions["action"] != null && node.validation_errors.isEmpty()
                 val clicked = { node.actions["action"]?.let(dispatch); Unit }
                 val mod = Modifier.heightIn(min = 48.dp)
                 when (node.text("variant")) {
@@ -139,7 +139,7 @@ internal fun GenerativeUiNode(
                 if (min.isFinite() && max.isFinite() && min < max) {
                     val v = ((current as? JsonPrimitive)?.floatOrNull ?: min).coerceIn(min, max)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (label.isNotEmpty()) Text(label, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
+                        if (label.isNotEmpty()) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
                         Text(if (v % 1f == 0f) v.toInt().toString() else "%.1f".format(v), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Slider(v, { edit(id, "value", JsonPrimitive(it)) }, Modifier.semantics { contentDescription = label }, editable, min..max, (node.number("steps", 0.0).toInt() - 1).coerceIn(0, 10000))
@@ -162,18 +162,14 @@ internal fun GenerativeUiNode(
                         key(index) {
                             val optionText = (optionValue as? JsonPrimitive)?.contentOrNull
                             val isSelected = selected.any { matchesOption(it, optionValue, optionText) }
-                            com.nola.ui.components.NolaChoiceFilterChip(
-                                selected = isSelected, enabled = editable,
-                                onClick = {
-                                    if (isMultiple) {
-                                        val next = selected.toMutableList()
-                                        val idx = next.indexOfFirst { matchesOption(it, optionValue, optionText) }
-                                        if (idx >= 0) next.removeAt(idx) else next.add(optionValue)
-                                        edit(id, "value", JsonArray(next))
-                                    } else edit(id, "value", if (isScalarBound) optionValue else JsonArray(listOf(optionValue)))
-                                },
-                                label = { Text(optionLabel, style = MaterialTheme.typography.bodySmall, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
-                            )
+                            GenerativeUiOption(optionLabel, isSelected, editable) {
+                                if (isMultiple) {
+                                    val next = selected.toMutableList()
+                                    val idx = next.indexOfFirst { matchesOption(it, optionValue, optionText) }
+                                    if (idx >= 0) next.removeAt(idx) else next.add(optionValue)
+                                    edit(id, "value", JsonArray(next))
+                                } else edit(id, "value", if (isScalarBound) optionValue else JsonArray(listOf(optionValue)))
+                            }
                         }
                     }
                 }
@@ -187,9 +183,9 @@ internal fun GenerativeUiNode(
                 var selected by remember(id) { mutableIntStateOf(0) }
                 if (titles.isNotEmpty()) {
                     val idx = selected.coerceIn(titles.indices)
-                    ScrollableTabRow(idx, containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface, indicator = { pos ->
-                        if (idx in pos.indices) TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[idx]), color = if (NolaColors.isDark) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-                    }) { titles.forEachIndexed { i, t -> Tab(idx == i, { selected = i }, text = { Text((t as? JsonPrimitive)?.contentOrNull.orEmpty()) }) } }
+                    val name: @Composable (Int) -> String = { (titles[it] as? JsonPrimitive)?.contentOrNull.orEmpty() }
+                    if (titles.size <= 5) NolaSlidingTabs(titles.indices.toList(), idx, name, { "a2ui.tab.$id.$it" }) { selected = it }
+                    else NolaFilterBar(titles.indices.toList(), idx, name, { "a2ui.tab.$id.$it" }) { selected = it }
                     slot("tab:$idx")
                 }
             }
@@ -205,6 +201,9 @@ internal fun GenerativeUiNode(
         }
         node.validation_errors.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
+    // Cards that stand side by side are equally high.
+    if (node.component == "Metric" || node.component == "Card") Box(nodeModifier, propagateMinConstraints = true) { content() }
+    else Column(nodeModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
 }
 
 private fun UiNodeSnapshot.text(name: String): String = (props[name] as? JsonPrimitive)?.contentOrNull.orEmpty()

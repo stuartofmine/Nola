@@ -1531,4 +1531,14 @@
     <string name="models_subagent_routing_image_hint">Digunakan saat Anda meminta gambar dalam obrolan. Otomatis mengambil model terhubung pertama yang dapat membuatnya.</string>
     <string name="models_subagent_routing_video_label">Model video default</string>
     <string name="models_subagent_routing_video_hint">Digunakan saat Anda meminta video dalam obrolan. Otomatis mengambil model terhubung pertama yang dapat membuatnya.</string>
+    <string name="mcp_state_available">Terhubung</string>
+    <string name="mcp_state_sign_in">Perlu masuk</string>
+    <string name="mcp_state_unavailable">Tidak bisa terhubung</string>
+    <string name="mcp_state_unknown">Belum diperiksa</string>
+    <string name="mcp_state_checking">Menghubungkan…</string>
+    <string name="mcp_sign_in">Masuk</string>
+    <string name="mcp_sign_out">Keluar</string>
+    <string name="mcp_check_again">Periksa lagi</string>
+    <string name="mcp_finish_sign_in">Selesaikan proses masuk di halaman yang terbuka.</string>
+    <string name="mcp_sign_in_on_computer">Masuk di komputer yang menjalankan Nola.</string>
 </resources>

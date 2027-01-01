@@ -122,6 +122,10 @@ data class ModelInfo(
     @Transient val endpointHost: String? = null,
     @Transient val endpointProtocol: ModelWireProtocol? = null,
     @Transient val managedConnection: Boolean = false,
+    /** Only the page with the switches lists a model that is turned off. */
+    @Transient val enabled: Boolean = true,
+    /** It only makes pictures or videos, so nobody can chat with it. */
+    @Transient val onlyMedia: Boolean = false,
 ) {
     enum class ModelSource { Local, Cloud, WebHost }
     val selectionId: String get() = profileId ?: id
@@ -172,6 +176,8 @@ data class McpServerConfig(
     val resourceTemplates: List<String> = emptyList(), val prompts: List<String> = emptyList(),
     val resourceId: String? = null, val accessOwnerId: String? = null, val accessRevision: Long = 1,
     val accessGrants: List<ResourceAccessGrantRecord> = emptyList(),
+    // What the last contact showed. Core keeps it apart from the settings.
+    @Transient val error: String? = null, @Transient val signedIn: Boolean = false, @Transient val checkedAtMs: Long = 0,
 )
 
 @Serializable

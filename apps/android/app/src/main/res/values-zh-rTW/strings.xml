@@ -1535,4 +1535,14 @@
     <string name="models_subagent_routing_image_hint">在對話中要求畫圖時使用。選「自動」會用第一個能畫圖的已連接模型。</string>
     <string name="models_subagent_routing_video_label">預設影片模型</string>
     <string name="models_subagent_routing_video_hint">在對話中要求生成影片時使用。選「自動」會用第一個能生成影片的已連接模型。</string>
+    <string name="mcp_state_available">已連線</string>
+    <string name="mcp_state_sign_in">需要登入</string>
+    <string name="mcp_state_unavailable">無法連線</string>
+    <string name="mcp_state_unknown">尚未檢查</string>
+    <string name="mcp_state_checking">正在連線…</string>
+    <string name="mcp_sign_in">登入</string>
+    <string name="mcp_sign_out">登出</string>
+    <string name="mcp_check_again">重新檢查</string>
+    <string name="mcp_finish_sign_in">請在開啟的網頁中完成登入。</string>
+    <string name="mcp_sign_in_on_computer">請在執行 Nola 的電腦上登入。</string>
 </resources>

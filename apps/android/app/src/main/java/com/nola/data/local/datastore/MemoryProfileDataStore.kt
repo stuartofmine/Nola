@@ -11,6 +11,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -73,6 +74,7 @@ class MemoryProfileDataStore @Inject constructor(
     val agentLlmModel: Flow<String> = revisionFlow { modelConfiguration.load()?.model.orEmpty() }
     fun agentLlmConfiguration(): AndroidModelConfiguration.Snapshot? = modelConfiguration.load()
     fun configuredApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.configuredProfiles()
+    fun savedApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.savedProfiles()
 
     internal fun chatGptRoute(profile: CanonicalModelProfile, resolved: JsonObject) =
         modelConfiguration.planRoute(profile, resolved)
@@ -185,6 +187,17 @@ class MemoryProfileDataStore @Inject constructor(
         if (original == null) applicationRuntime.createMcpServer(edited.copy(serverId = UUID.randomUUID().toString()))
         else applicationRuntime.configureMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before editing" }), edited)
         bumpRevision()
+    }
+    suspend fun checkMcpServer(id: String) = withContext(Dispatchers.IO) { applicationRuntime.checkMcpServer(id) }
+    suspend fun signOutMcpServer(id: String) = withContext(Dispatchers.IO) { applicationRuntime.signOutMcpServer(id) }
+    /** The address where the person signs in to this server. */
+    suspend fun startMcpSignIn(id: String): String {
+        var first = true
+        while (true) {
+            withContext(Dispatchers.IO) { applicationRuntime.mcpSignInAddress(id, first) }?.let { return it }
+            first = false
+            delay(300)
+        }
     }
     suspend fun deleteMcpServer(original: McpServerConfig) = withContext(Dispatchers.IO) {
         applicationRuntime.deleteMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before deleting" }))

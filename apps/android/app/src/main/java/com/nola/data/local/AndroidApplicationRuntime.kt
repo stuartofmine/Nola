@@ -43,6 +43,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -540,8 +542,9 @@ class AndroidApplicationRuntime(
             put("updated_at_ms", updatedAtMs)
         }.extractJsonArray("profiles").map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
 
-    fun listModelProfiles(): List<CanonicalModelProfile> =
-        execDomain("model", "list_profiles").extractJsonArray("profiles", "items", "records")
+    /** [includeOff] also lists the models that a person turned off. */
+    fun listModelProfiles(includeOff: Boolean = false): List<CanonicalModelProfile> =
+        execDomain("model", "list_profiles") { if (includeOff) put("include_off", true) }.extractJsonArray("profiles", "items", "records")
             .map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
     fun deleteModelProfile(id: String, deletedAtMs: Long): Boolean =
         execDomain("model", "delete_profile") { put("id", id); put("deleted_at_ms", deletedAtMs) }.extractOkBoolean()
@@ -781,14 +784,26 @@ class AndroidApplicationRuntime(
 
     private fun decodeMcpSnapshot(value: JsonElement): McpEditorSnapshot {
         val r = value.jsonObject; val cfg = r.reqStr("configuration_json"); val rev = r.reqLong("revision")
+        fun names(key: String) = (r[key] as? JsonObject)?.keys?.sorted().orEmpty()
         return McpEditorSnapshot(
             json.decodeFromString<McpServerConfig>(cfg).copy(
                 canonicalConfiguration = json.parseToJsonElement(cfg).jsonObject, canonicalRevision = rev,
                 serverId = r.reqStr("id"), name = r.reqStr("display_name"), enabled = r.reqStr("enabled").toBooleanStrict(),
+                availability = r.str("availability"), protocolVersion = r.str("protocol_version"),
+                tools = names("tools"), resources = names("resources"), resourceTemplates = names("resource_templates"), prompts = names("prompts"),
+                error = r.str("error"), signedIn = r["signed_in"] == JsonPrimitive(true), checkedAtMs = r.str("checked_at_ms")?.toLongOrNull() ?: 0,
             ),
             rev,
         )
     }
+
+    /** Both go on in the background. The state of the server tells when they are done. */
+    fun checkMcpServer(id: String) { execDomain("mcp", "check") { put("id", id) } }
+    fun signOutMcpServer(id: String) { execDomain("mcp", "sign_out") { put("id", id) } }
+
+    /** Starts a sign-in ([first]) or asks again for its address, which follows when the server has told it. */
+    fun mcpSignInAddress(id: String, first: Boolean): String? =
+        execDomain("mcp", if (first) "sign_in" else "sign_in_address") { put("id", id) }.jsonObject.str("address")
 
     fun configureMcpServer(snapshot: McpEditorSnapshot, edited: McpServerConfig): McpEditorSnapshot {
         require(edited.serverId == snapshot.server.serverId) { "MCP editor cannot change server identity" }
@@ -1116,6 +1131,8 @@ data class CanonicalModelProfile(
     val selected: Boolean, val enabled: Boolean, val revision: Long,
     @SerialName("created_at_ms") val createdAtMs: Long, @SerialName("updated_at_ms") val updatedAtMs: Long,
     @SerialName("deleted_at_ms") val deletedAtMs: Long? = null,
+    /** Core's answer: it only makes pictures or videos, so nobody can chat with it. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("only_media") val onlyMedia: Boolean = false,
 )
 
 private fun JsonObject.toCanonicalProductSetting() =

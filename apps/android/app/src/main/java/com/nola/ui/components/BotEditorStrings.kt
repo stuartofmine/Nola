@@ -42,6 +42,11 @@ internal class BotEditorStrings(locale: Locale) : CatalogStrings(locale, "bot-ed
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
+/** Words for turning models on and off and for Bots beside the message field. */
+internal class ModelChoiceStrings(locale: Locale) : CatalogStrings(locale, "model-choice", "modelChoice") {
+    constructor(context: Context) : this(context.resources.configuration.locales[0])
+}
+
 internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "worker-pairing", "verifyRuntime") {
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 
@@ -74,6 +79,12 @@ internal class ConnectionStrings(locale: Locale, section: String? = null) :
 internal fun rememberConnectionStrings(section: String): ConnectionStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale, section) { ConnectionStrings(locale, section) }
+}
+
+@Composable
+internal fun rememberModelChoiceStrings(): ModelChoiceStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { ModelChoiceStrings(locale) }
 }
 
 @Composable

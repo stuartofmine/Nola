@@ -529,8 +529,8 @@ class WebHostApiService @Inject constructor(
     suspend fun botContext(hostBaseUrl: String, token: String, id: String, pin: String): JsonObject =
         getV2Json(hostBaseUrl, token, "bots/context/latest?conversation_id=" + URLEncoder.encode(id, "UTF-8"), pin)
 
-    suspend fun v2ListBots(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): JsonObject =
-        getV2Json(hostBaseUrl, token, "bots", pinnedCertificateSha256)
+    suspend fun v2ListBots(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = "", inComposer: Boolean = false): JsonObject =
+        getV2Json(hostBaseUrl, token, if (inComposer) "bots?in_composer=1" else "bots", pinnedCertificateSha256)
 
     suspend fun v2CreateBotConversation(
         hostBaseUrl: String, token: String, botId: String, pinnedCertificateSha256: String = "",

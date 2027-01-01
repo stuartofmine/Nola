@@ -643,6 +643,11 @@ internal fun ChatScreen(
         conversationCatalog.firstOrNull { it.id == state.conversationId }
     }
     val activeBotConversation = activeConversation?.takeIf { !it.botId.isNullOrBlank() }
+    val composerBots by viewModel.composerBots.collectAsStateWithLifecycle()
+    val choosingBot by viewModel.choosingBot.collectAsStateWithLifecycle()
+    val choiceWords = com.nola.ui.components.rememberModelChoiceStrings()
+    val modelStopped = state.stoppedModelName != null && state.conversationId != null && state.currentModel == null
+    val stoppedModel = if (modelStopped) state.stoppedModelName + " · " + choiceWords("modelOff") else null
     val hostBot = activeBotConversation?.executionHostBinding != null || state.executionHostBinding != null
     // Opening an inspector is navigation within this conversation. Its panel reloads
     // the authoritative content when the asynchronous Host binding becomes available.
@@ -1673,14 +1678,7 @@ internal fun ChatScreen(
                             .clickable(
                                 interactionSource = botInteraction,
                                 indication = null,
-                            ) {
-                                if (hostBot) {
-                                    showContextSheet = ContextDisplayMode.Context
-                                    showContextSheetOpen = true
-                                } else {
-                                    showBotSettingsSheet = true
-                                }
-                            }
+                            ) { showModelMenu = true }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1694,7 +1692,7 @@ internal fun ChatScreen(
                         val botTargetSubtitle = when {
                             isWebHostModel -> activeHostModelLabel
                             currentModel != null -> currentModel.name
-                            else -> ""
+                            else -> stoppedModel.orEmpty()
                         }
                         Column(
                             modifier = Modifier.weight(1f, fill = false),
@@ -1719,19 +1717,15 @@ internal fun ChatScreen(
                                     Text(
                                         text = botTargetSubtitle,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (modelStopped) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
-                        Icon(
-                            if (hostBot) NolaIcons.Cloud else NolaIcons.Settings,
-                            contentDescription = com.nola.ui.components.rememberBotEditorStrings()(if (hostBot) "host" else "settings"),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Icon(NolaIcons.ChevronDown, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     }
                 } else {
                 val modelInteraction = remember { MutableInteractionSource() }
@@ -1758,13 +1752,14 @@ internal fun ChatScreen(
                         text = when {
                             isWebHostModel -> activeHostModelLabel
                             currentModel != null -> currentModel.name
+                            stoppedModel != null -> stoppedModel
                             state.modelCatalogLoaded && state.availableModels.isEmpty() -> stringResource(R.string.chat_no_model_configured)
                             else -> stringResource(R.string.onboarding_choose_model)
                         },
                         modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (modelStopped) NolaColors.warning else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1794,9 +1789,26 @@ internal fun ChatScreen(
                     // A borrowed chat stays on its source computer. Its model can still be
                     // selected using the Host model row above.
                     if (handoff?.held == true) { thinking(); return@NolaMenu }
+                    ChatBotChoices(
+                        composerBots, composerBots.firstNotNullOfOrNull { it.hostId }?.let { computerPairing?.namesByHost?.get(it) },
+                        activeBotConversation, hasMessages = state.messages.isNotEmpty(), enabled = !choosingBot,
+                    ) { record -> showModelMenu = false; viewModel.chooseBot(record) }
+                    val botSettings: @Composable () -> Unit = {
+                        DropdownMenuItem(
+                            modifier = Modifier.testTag("chat.bot.settings"),
+                            text = { Text(com.nola.ui.components.rememberBotEditorStrings()("settings"), style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = { ChatMenuMark(NolaIcons.Settings) },
+                            onClick = { showModelMenu = false; showBotSettingsSheet = true },
+                        )
+                    }
+                    // A Bot of the computer uses the models there. They are behind the row above.
+                    if (activeBotConversation != null && hostBot) { thinking(); return@NolaMenu }
                     val sourceOrder = listOf(ModelInfo.ModelSource.Local, ModelInfo.ModelSource.WebHost, ModelInfo.ModelSource.Cloud)
-                    val modelsBySource = state.availableModels.groupBy { it.source }
+                    // A Bot of this phone does not run on the computer.
+                    val modelsBySource = state.availableModels.filter { activeBotConversation == null || it.source != ModelInfo.ModelSource.WebHost }.groupBy { it.source }
                         .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE })
+                    if (activeBotConversation != null && modelsBySource.isNotEmpty())
+                        ChatMenuHeading(choiceWords("botModel", "name" to activeBotConversation.botName.orEmpty()))
                     modelsBySource.forEach { (source, models) ->
                         val (icon, label) = when (source) {
                             ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.chat_execution_cloud)
@@ -1804,10 +1816,7 @@ internal fun ChatScreen(
                             ModelInfo.ModelSource.WebHost -> NolaIcons.Host to stringResource(R.string.models_web_host)
                         }
                         // One group needs no name.
-                        if (modelsBySource.size > 1) DropdownMenuItem(
-                            text = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text(label, style = MaterialTheme.typography.labelSmall) } },
-                            onClick = {}, enabled = false,
-                        )
+                        if (modelsBySource.size > 1) ChatMenuHeading(label)
                         models.forEach { model ->
                             val isSelected = model.selectionId == currentModel?.selectionId && model.source == currentModel.source
                             val option = if (source == ModelInfo.ModelSource.WebHost) {
@@ -1815,18 +1824,15 @@ internal fun ChatScreen(
                             } else Modifier
                             DropdownMenuItem(
                                 modifier = option.semantics { selected = isSelected },
+                                leadingIcon = { ChatMenuMark(icon) },
                                 text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                                            if (model.source == ModelInfo.ModelSource.WebHost && state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty())
-                                                Text(stringResource(R.string.chat_execution_hybrid), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        if (isSelected) {
-                                            Icon(NolaIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                        }
+                                    Column {
+                                        Text(model.name, style = MaterialTheme.typography.bodyMedium)
+                                        if (model.source == ModelInfo.ModelSource.WebHost && state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty())
+                                            Text(stringResource(R.string.chat_execution_hybrid), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 },
+                                trailingIcon = if (isSelected) ({ Icon(NolaIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }) else null,
                                 onClick = { viewModel.setModel(model); showModelMenu = false },
                             )
                         }
@@ -1835,19 +1841,19 @@ internal fun ChatScreen(
                     if (efforts.isNotEmpty() && state.availableModels.isNotEmpty()) HorizontalDivider()
                     thinking()
                     if (state.availableModels.isNotEmpty()) HorizontalDivider()
-                    DropdownMenuItem(
+                    if (activeBotConversation != null) botSettings() else DropdownMenuItem(
                         modifier = Modifier.testTag("chat.modelPicker.manageHost"),
                         text = {
                             Text(stringResource(if (ModelInfo.ModelSource.WebHost in modelsBySource) {
                                 R.string.chat_manage_host_connection
-                            } else R.string.chat_setup_host))
+                            } else R.string.chat_setup_host), style = MaterialTheme.typography.bodyMedium)
                         },
-                        leadingIcon = { Icon(NolaIcons.Host, null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingIcon = { ChatMenuMark(NolaIcons.Host) },
                         onClick = { showModelMenu = false; onOpenHost() },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = { Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary) },
+                        text = { Text(if (modelsBySource.isEmpty()) stringResource(R.string.chat_add_model_cta) else choiceWords("manageModels"), style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = { ChatMenuMark(if (modelsBySource.isEmpty()) NolaIcons.Plus else NolaIcons.Tune) },
                         onClick = { showModelMenu = false; onOpenModels() },
                     )
                 }
@@ -2188,7 +2194,12 @@ internal fun ChatScreen(
             uiSurfaces = uiSurfaces,
             uiSurfaceFailure = if (hasForeignExpertMessage) stringResource(R.string.canonical_message_owner_error) else uiSurfaceFailure,
             onCancelQueuedUiAction = viewModel::cancelRejectedQueuedUiAction,
-            onUiSubmit = viewModel::submitUiInteraction,
+            onUiSubmit = { input ->
+                viewModel.submitUiInteraction(input).also {
+                    // It sent a message. The view goes there, as after the composer's button.
+                    if (it is com.nola.ui.generative.UiSubmissionOutcome.Committed && input.interaction.action?.local == false) scrollToBottomNonce += 1
+                }
+            },
             onUiPreview = viewModel::previewUiSurface,
             onUiReadHistory = viewModel::loadUiSurfaceRevision,
             onUiRestore = viewModel::restoreUiInteraction,
@@ -2923,7 +2934,7 @@ internal fun ChatTranscript(
     }
     // Only reader navigation survives a switch. A fast reply can pause the
     // current view, but its old pixel offset is stale when the chat opens again.
-    var followsLatest by rememberSaveable(owner) { mutableStateOf(true) }
+    var followsLatest by com.nola.ui.components.rememberSaveableFor(owner) { mutableStateOf(true) }
     var holdingReply by remember(owner) { mutableStateOf(false) }
     val replyHold = remember(owner) { ReplyHold() }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
@@ -3201,7 +3212,8 @@ internal fun ChatTranscript(
             }
         }
         val showLatest = !openingConversation && (!followsLatest || holdingReply) && canShowLatestShortcut && timelineMessages.isNotEmpty()
-        LazyColumn(
+        val interfaceUsed = remember(listState) { { if (moves) followsLatest = false } }
+        androidx.compose.runtime.CompositionLocalProvider(com.nola.ui.generative.LocalUiSurfaceUsed provides interfaceUsed) { LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(readerScroll)
@@ -3488,7 +3500,7 @@ internal fun ChatTranscript(
                         .testTag(CHAT_TRANSCRIPT_TAIL_TEST_TAG)
                 )
             }
-        }
+        } }
         androidx.compose.animation.AnimatedVisibility(
             visible = showLatest,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
@@ -4412,8 +4424,8 @@ private fun UserQuestionCard(
     pendingCount: Int = 1,
     onRespond: (String, String?) -> Unit,
 ) {
-    var answerText by rememberSaveable(requestId) { mutableStateOf("") }
-    var selectedOption by rememberSaveable(requestId) { mutableStateOf<String?>(null) }
+    var answerText by com.nola.ui.components.rememberSaveableFor(requestId) { mutableStateOf("") }
+    var selectedOption by com.nola.ui.components.rememberSaveableFor(requestId) { mutableStateOf<String?>(null) }
     LaunchedEffect(isSubmitting) { if (!isSubmitting) selectedOption = null }
     // Core puts what the options mean below the question.
     val parts = remember(question) { question.split(Regex("\n{2,}"), limit = 2) }
@@ -4981,7 +4993,7 @@ internal fun AgentCoreTaskCard(
         TaskChildDetailSheet(loadDetail) { showDetail = false }
     }
     var expanded by remember(task.id) { mutableStateOf(false) }
-    var draft by rememberSaveable(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf("") }
+    var draft by com.nola.ui.components.rememberSaveableFor(listOf(task.ownerSessionId, task.ownerTurnId, task.id)) { mutableStateOf("") }
     var sendingGuidance by remember(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf(false) }
     val guidanceScope = rememberCoroutineScope()
     val active = task.state.isActive

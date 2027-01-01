@@ -943,10 +943,12 @@ fun NolaChoiceFilterChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
+    colors: SelectableChipColors = nolaChoiceChipColors(),
+    border: BorderStroke = nolaChoiceChipBorder(enabled, selected),
 ) {
     FilterChip(
         selected = selected, onClick = onClick, enabled = enabled, shape = CircleShape,
-        colors = nolaChoiceChipColors(), border = nolaChoiceChipBorder(enabled, selected),
+        colors = colors, border = border,
         leadingIcon = leadingIcon, label = label, modifier = modifier,
     )
 }

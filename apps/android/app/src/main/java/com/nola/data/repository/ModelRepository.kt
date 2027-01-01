@@ -30,6 +30,8 @@ interface ModelRepository {
         models.map { it.selectionId to if (repeated[it.name] == 1) it.name else it.name + " · " + it.selectionId }
     }
     suspend fun listConfiguredModels(): List<ModelInfo>
+    /** Also the models that are turned off. */
+    suspend fun listSavedModels(): List<ModelInfo>
     suspend fun getApiModelConfig(): ApiModelConfig?
     suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
     suspend fun saveApiModelConfig(config: ApiModelConfig, catalog: ApiModelCatalog?): ModelInfo
@@ -62,6 +64,10 @@ class ModelRepositoryImpl @Inject constructor(
 
     override suspend fun listConfiguredModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         memoryProfileDataStore.configuredApiModelProfiles().map(CanonicalModelProfile::toConfiguredModelInfo)
+    }
+
+    override suspend fun listSavedModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
+        memoryProfileDataStore.savedApiModelProfiles().map(CanonicalModelProfile::toConfiguredModelInfo)
     }
 
     override suspend fun getApiModelConfig(): ApiModelConfig? = withContext(Dispatchers.IO) {
@@ -133,6 +139,7 @@ internal fun CanonicalModelProfile.toConfiguredModelInfo(): ModelInfo {
         profileRevision = revision,
         endpointHost = host,
         endpointProtocol = ModelWireProtocol.fromWireValue(source["wireProtocol"]?.jsonPrimitive?.contentOrNull ?: "chat_completions"),
+        enabled = enabled, onlyMedia = onlyMedia,
         managedConnection = isChatGptPlan || !source["connectionID"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
         executionCapabilitiesDeclared = capabilities is kotlinx.serialization.json.JsonObject,
         executionCapabilities = runCatching {

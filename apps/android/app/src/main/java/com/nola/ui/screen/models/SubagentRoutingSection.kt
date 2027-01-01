@@ -85,7 +85,7 @@ internal fun buildSubagentRoutingModelOptions(state: ModelsUiState): List<Subage
             addOption(id, profile.displayName, profile.modelName)
         }
     } else {
-        state.configuredApiModels.forEach { addOption(it.selectionId, it.name, it.id, it.endpointHost) }
+        state.configuredApiModels.filter { it.enabled }.forEach { addOption(it.selectionId, it.name, it.id, it.endpointHost) }
         state.chatGptPlan?.takeIf { it.state == "connected" }?.models?.forEach { addOption(it.id, it.name) }
         state.installedLocalModels.forEach { addOption(it.id, it.name) }
     }

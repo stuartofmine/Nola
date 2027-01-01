@@ -1544,4 +1544,14 @@
     <string name="models_subagent_routing_image_hint">Utilisé quand vous demandez une image dans une conversation. « Automatique » prend le premier modèle connecté capable d’en créer une.</string>
     <string name="models_subagent_routing_video_label">Modèle vidéo par défaut</string>
     <string name="models_subagent_routing_video_hint">Utilisé quand vous demandez une vidéo dans une conversation. « Automatique » prend le premier modèle connecté capable d’en créer une.</string>
+    <string name="mcp_state_available">Connecté</string>
+    <string name="mcp_state_sign_in">Connexion requise</string>
+    <string name="mcp_state_unavailable">Connexion impossible</string>
+    <string name="mcp_state_unknown">Pas encore vérifié</string>
+    <string name="mcp_state_checking">Connexion…</string>
+    <string name="mcp_sign_in">Se connecter</string>
+    <string name="mcp_sign_out">Se déconnecter</string>
+    <string name="mcp_check_again">Vérifier à nouveau</string>
+    <string name="mcp_finish_sign_in">Terminez la connexion sur la page ouverte.</string>
+    <string name="mcp_sign_in_on_computer">Connectez-vous sur l’ordinateur qui exécute Nola.</string>
 </resources>

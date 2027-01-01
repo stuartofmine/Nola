@@ -1260,9 +1260,9 @@ class RealModelE2EAndroidTest {
         assertEquals("auth.openai.com", auth.host)
         assertEquals("S256", auth.getQueryParameter("code_challenge_method"))
         val redirect = android.net.Uri.parse(checkNotNull(auth.getQueryParameter("redirect_uri")))
-        assertEquals("localhost", redirect.host)
+        assertEquals("127.0.0.1", redirect.host)
+        assertEquals("Nola", auth.getQueryParameter("agent_name_hint"))
         assertEquals("/auth/callback", redirect.path)
-        assertTrue(redirect.port == 1455 || redirect.port == 1457)
         val state = checkNotNull(auth.getQueryParameter("state"))
         selectTab(R.string.tab_connections)
         composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("connections.section.0").fetchSemanticsNodes().size == 1 }

@@ -245,6 +245,20 @@ internal class ConversationComposerDrafts(
     }
     private var pickerOwner: String? = null
     private fun key(id: String?): String = id?.let { conversationOwners[it] ?: "conversation:$it" } ?: "draft:${pending.value}"
+    /** Another conversation takes over the message being written. It is saved there before it leaves here. */
+    suspend fun handOver(from: String?, to: String) {
+        val source = awaitReady(from)
+        if (key(from) == key(to) || source.importing.value || source.sideQuestion || !source.hasComposerContent) return
+        val target = awaitReady(to)
+        if (target.hasComposerContent) return
+        target.caret = source.caret
+        target.setContent(source.text.value, source.mentions)
+        target.attachments.value = source.attachments.value
+        flush()
+        if (target.persistenceError.value != null) return
+        source.setContent("", emptyList())
+        source.attachments.value = emptyList()
+    }
     suspend fun bindConversation(id: String, expectedOwner: String) {
         require(expectedOwner.startsWith("draft:") && drafts.containsKey(expectedOwner) && expectedOwner !in retired)
         loads[expectedOwner]?.join()

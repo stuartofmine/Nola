@@ -1531,4 +1531,14 @@
     <string name="models_subagent_routing_image_hint">Usado ao pedir uma imagem em um chat. Automático escolhe o primeiro modelo conectado capaz de criá-la.</string>
     <string name="models_subagent_routing_video_label">Modelo de vídeo padrão</string>
     <string name="models_subagent_routing_video_hint">Usado ao pedir um vídeo em um chat. Automático escolhe o primeiro modelo conectado capaz de criá-lo.</string>
+    <string name="mcp_state_available">Conectado</string>
+    <string name="mcp_state_sign_in">Precisa de login</string>
+    <string name="mcp_state_unavailable">Não conecta</string>
+    <string name="mcp_state_unknown">Ainda não verificado</string>
+    <string name="mcp_state_checking">Conectando…</string>
+    <string name="mcp_sign_in">Entrar</string>
+    <string name="mcp_sign_out">Sair</string>
+    <string name="mcp_check_again">Verificar de novo</string>
+    <string name="mcp_finish_sign_in">Conclua o login na página que abriu.</string>
+    <string name="mcp_sign_in_on_computer">Entre no computador que executa o Nola.</string>
 </resources>

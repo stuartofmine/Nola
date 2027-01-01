@@ -1,5 +1,12 @@
 package com.nola.ui.screen.models
 
+import com.nola.core.str
+import com.nola.ui.components.ModelChoiceStrings
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import android.content.Context
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
@@ -75,11 +82,17 @@ data class HostProbeStatus(
     val needsPairing: Boolean = false,
 )
 
+/** What a switch did besides turning a model off, in Core's words, and the command that takes it back. */
+data class ModelSwitchNotice(val text: String, val modelId: String, val undo: JsonObject)
+
 data class ModelsUiState(
     val connectionInventory: ModelConnectionInventory? = null,
     val connectionInventoryLoading: Boolean = false,
     val connectionInventoryFailed: Boolean = false,
     val configuredApiModels: List<ModelInfo> = emptyList(),
+    /** Switches that were pressed and that Core has not confirmed yet. */
+    val switching: Map<String, Boolean> = emptyMap(),
+    val switchNotice: ModelSwitchNotice? = null,
     val unlistedFiles: List<DeviceModelStore.UnlistedFile> = emptyList(),
     val installedLocalModels: List<ModelInfo> = emptyList(),
     val deviceCatalog: List<DeviceModelCatalogEntry> = DeviceModelCatalog.entries,
@@ -622,11 +635,11 @@ class ModelsViewModel @Inject constructor(
             val hasWebHostConfig = host != null
             val savedName = activeSavedHost?.computerName ?: context.getString(R.string.models_web_host)
             val hostModel = host?.let { ModelInfo("web-host", savedName, ModelInfo.ModelSource.WebHost) }
-            val configuredModels = modelRepo.listConfiguredModels()
+            val configuredModels = modelRepo.listSavedModels()
             val localRecords = deviceModelStore.installedModels()
             val unlistedFiles = deviceModelStore.unlistedFiles()
             val localModels = localRecords.map { ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local) }
-            val savedDefault = defaultModel.current(configuredModels + localModels + listOfNotNull(hostModel))
+            val savedDefault = defaultModel.current(configuredModels.filter { it.enabled } + localModels + listOfNotNull(hostModel))
 
             // Publish the saved selection and forms without waiting for the
             // computer. Its status stays unverified until the probe finishes.
@@ -702,6 +715,42 @@ class ModelsViewModel @Inject constructor(
                     subagentRoutingError = loadedSubagentRoutingError,
                 )
             }
+        }
+    }
+
+    private val switchMutex = kotlinx.coroutines.sync.Mutex()
+
+    /** A press counts at once, in the picker of every open chat too. */
+    fun switchModel(model: ModelInfo, on: Boolean) = pressSwitch(model.selectionId, buildJsonObject {
+        put("type", "set_availability"); put("profile_id", model.selectionId); put("enabled", on)
+    }, on)
+
+    fun undoSwitch(notice: ModelSwitchNotice) = pressSwitch(notice.modelId, notice.undo, on = true)
+    fun forgetSwitch(notice: ModelSwitchNotice) { _uiState.update { if (it.switchNotice === notice) it.copy(switchNotice = null) else it } }
+
+    private fun pressSwitch(id: String, command: JsonObject, on: Boolean) {
+        _uiState.update { it.copy(switching = it.switching + (id to on), switchNotice = null) }
+        launchCancellable(
+            onError = { error ->
+                _uiState.update { it.copy(switching = it.switching - id) }
+                publishStatus(failureMessageWithDetail(context.getString(R.string.models_endpoint_save_failed), error), false)
+            },
+        ) {
+            val answer = switchMutex.withLock { withContext(Dispatchers.IO) { connections.switch(command) } }
+            // The model in use is the one that went off. What Core chose instead follows with the list.
+            if (!on && modelService.currentProfileId == id) { openAiProvider.config = null; modelService.usePlaceholder() }
+            val words = ModelChoiceStrings(context)
+            _uiState.update { state ->
+                if (state.switching[id] != on) return@update state
+                state.copy(
+                    switching = state.switching - id,
+                    configuredApiModels = state.configuredApiModels.map { if (it.selectionId == id) it.copy(enabled = on) else it },
+                    switchNotice = (answer["notice"] as? JsonObject)?.let { notice ->
+                        ModelSwitchNotice(words(checkNotNull(notice.str("text")), "name" to notice.str("name").orEmpty(), "count" to notice["count"].toString()), id, answer.getValue("undo").jsonObject)
+                    },
+                )
+            }
+            loadModels(silent = true)
         }
     }
 
@@ -871,7 +920,7 @@ class ModelsViewModel @Inject constructor(
             pendingActivation = config.copy(target = target) to configured
             if (editing != null) _uiState.update { it.copy(editingApiConfig = editing.copy(target = target)) }
             modelInventoryJob?.cancel()
-            val configuredModels = modelRepo.listConfiguredModels()
+            val configuredModels = modelRepo.listSavedModels()
             _uiState.update { it.copy(configuredApiModels = configuredModels) }
             val resolved = requireNotNull(modelRepo.getApiModelConfigFor(configured)) { context.getString(R.string.models_saved_not_published) }
             configureOpenAiProvider(resolved, configured, "cloud")
@@ -893,7 +942,7 @@ class ModelsViewModel @Inject constructor(
     fun saveExecutionCapabilities(model: ModelInfo, capabilities: ModelExecutionCapabilities, onResult: (String?) -> Unit) {
         launchCancellable(onError = { onResult(it.localizedMessage ?: context.getString(R.string.models_config_save_failed)) }) {
             modelRepo.updateModelExecutionCapabilities(model, capabilities)
-            val refreshed = modelRepo.listConfiguredModels()
+            val refreshed = modelRepo.listSavedModels()
             _uiState.update { it.copy(configuredApiModels = refreshed) }
             if (model.selectionId == modelService.currentProfileId) {
                 openAiProvider.config = openAiProvider.config?.copy(executionCapabilities = capabilities)
@@ -964,7 +1013,7 @@ class ModelsViewModel @Inject constructor(
             val target = ModelProfileTarget(model.profileId ?: throw ModelEditConflict(), model.profileRevision ?: throw ModelEditConflict())
             withContext(Dispatchers.IO) { memoryProfileDataStore.deleteApiModelProfile(target) }
             modelInventoryJob?.cancel()
-            val configuredModels = modelRepo.listConfiguredModels()
+            val configuredModels = modelRepo.listSavedModels()
             val wasSelected = _uiState.value.selectedModelId == model.selectionId && _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
             if (wasSelected) { openAiProvider.config = null; modelService.usePlaceholder(); defaultModel.forget(ModelInfo.ModelSource.Cloud) }
             _uiState.update {

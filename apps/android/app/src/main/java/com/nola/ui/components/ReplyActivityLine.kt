@@ -68,7 +68,7 @@ internal fun rememberReplyEntrance(
 ): Modifier {
     val enteredLive = remember(owner) { live }
     if (!enteredLive && !live) return Modifier
-    var shown by rememberSaveable(owner) { mutableStateOf(false) }
+    var shown by rememberSaveableFor(owner) { mutableStateOf(false) }
     if (shown || !visible) return Modifier
     val opacity = remember(owner) { Animatable(if (appended) NolaReplyMotion.appendOpacity else 0f) }
     LaunchedEffect(owner) {

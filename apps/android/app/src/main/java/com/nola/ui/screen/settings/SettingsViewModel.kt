@@ -6,7 +6,8 @@ import com.nola.core.str
 import com.nola.data.remote.dto.BotConversationReceipt
 import com.nola.data.remote.dto.BotSummaryDto
 import com.nola.data.remote.dto.HOST_PERMISSION_PROTOCOL_VERSION
-import com.nola.data.repository.ConversationRepository
+import com.nola.data.repository.BotDirectory
+import com.nola.data.repository.MobileBotRecord
 import com.nola.domain.model.ExecutionHostBinding
 import com.nola.ui.components.BotEditorStrings
 import kotlinx.coroutines.CancellationException
@@ -51,10 +52,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import javax.inject.Inject
 
-data class MobileBotRecord(val bot: BotSummaryDto, val hostId: String? = null) {
-    val key: String get() = if (hostId == null) "device:" + bot.id else "host:$hostId:" + bot.id
-}
-
 data class SettingsUiState(
     val isLoading: Boolean = true,
     val loadFailed: Boolean = false,
@@ -78,8 +75,7 @@ class SettingsViewModel @Inject constructor(
     private val memoryProfileDataStore: MemoryProfileDataStore,
     private val modelParametersStore: ModelParametersStore,
     private val runtime: AndroidApplicationRuntime,
-    private val webHostApi: WebHostApiService,
-    private val conversationRepo: ConversationRepository,
+    private val bots: BotDirectory,
 ) : ViewModel() {
 
     val appearance = prefs.appearance
@@ -245,11 +241,6 @@ class SettingsViewModel @Inject constructor(
     }
 
     private var botLoad: Job? = null
-    private val pendingHostBots = mutableMapOf<String, BotConversationReceipt>()
-
-    private fun decodeBotList(payload: JsonObject, hostId: String? = null): List<MobileBotRecord> =
-        NolaJson.Default.decodeFromJsonElement<List<BotSummaryDto>>(payload.getValue("bots"))
-            .map { MobileBotRecord(it, hostId) }
 
     /** Follow Core only after the Bot page has asked for the list. */
     fun refreshLoadedBots() { if (botLoad != null) loadBots(silent = true) }
@@ -261,9 +252,7 @@ class SettingsViewModel @Inject constructor(
         botLoad = viewModelScope.launch {
             _uiState.update { it.copy(botsLoading = !silent, botsError = null) }
             val local = try {
-                withContext(Dispatchers.IO) {
-                    decodeBotList(runtime.executeQuery(buildJsonObject { put("type", "bots_list") }).jsonObject)
-                }
+                bots.device()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -271,55 +260,12 @@ class SettingsViewModel @Inject constructor(
                 emptyList()
             }
             ensureActive()
-            // Local bots are ready immediately; do not keep spinner blocking or spam top-level errors if Host is offline.
-            _uiState.update { it.copy(bots = local, botsLoading = false) }
-            try {
-                val host = prefs.pairedWebHost() ?: return@launch
-                val remote = withContext(Dispatchers.IO) {
-                    decodeBotList(webHostApi.v2ListBots(host.address, host.token, host.pin), host.identity)
-                }
-                ensureActive()
-                if (prefs.pairedWebHost()?.identity == host.identity) {
-                    _uiState.update { it.copy(bots = local + remote) }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Paired Host is offline; keep local bots usable without spamming an error banner.
-            } finally {
-                if (isActive) _uiState.update { it.copy(botsLoading = false) }
-            }
+            // The Bots of this phone are ready at once. Those of the computer stay until it answers.
+            _uiState.update { it.copy(bots = local + it.bots.filter { row -> row.hostId != null }, botsLoading = false) }
+            val paired = bots.paired()
+            ensureActive()
+            _uiState.update { it.copy(bots = local + paired) }
         }
-    }
-
-    private class HostChanged(val messageId: Int) : IllegalStateException()
-
-    private suspend fun startHostBot(record: MobileBotRecord): String {
-        val host = prefs.pairedWebHost()?.takeIf { it.identity == record.hostId }
-            ?: throw HostChanged(R.string.chat_error_host_identity_changed)
-        val identity = webHostApi.getAgentSettings(host.address, host.token, host.pin, modelsOnly = true).hostIdentity
-        if (identity?.id != host.identity) throw HostChanged(R.string.chat_error_host_identity_changed)
-        if (identity.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
-            throw HostChanged(R.string.chat_error_host_permission_protocol)
-        }
-        suspend fun checkPairing() {
-            val current = prefs.pairedWebHost()
-            if (current?.identity != host.identity || current.address != host.address || current.pin != host.pin) {
-                throw HostChanged(R.string.chat_error_host_identity_changed)
-            }
-        }
-        checkPairing()
-        val receipt = pendingHostBots[record.key]
-            ?: webHostApi.v2CreateBotConversation(host.address, host.token, record.bot.id, host.pin)
-                .also { pendingHostBots[record.key] = it }
-        checkPairing()
-        val binding = ExecutionHostBinding(host.address, host.pin.takeIf(String::isNotBlank))
-        val conversation = conversationRepo.attachHostBot(
-            host.identity, binding, receipt, modelParametersStore.loadParameters("web-host"),
-        )
-        checkPairing()
-        pendingHostBots.remove(record.key)
-        return conversation.id
     }
 
     fun startBotConversation(record: MobileBotRecord, onOpened: (String) -> Unit) {
@@ -329,24 +275,11 @@ class SettingsViewModel @Inject constructor(
         _uiState.update { it.copy(startingBotKey = record.key, botsError = null) }
         viewModelScope.launch {
             try {
-                val id = if (record.hostId != null) startHostBot(record) else withContext(Dispatchers.IO) {
-                    val response = runtime.execute(buildJsonObject {
-                        put("type", "bot_conversation_create")
-                        put("bot_id", record.bot.id)
-                    }).jsonObject
-                    checkNotNull(response.str("conversation_id")?.takeIf(String::isNotBlank))
-                }
-                onOpened(id)
+                onOpened(bots.start(record))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                val message = when {
-                    failure is HostChanged -> context.getString(failure.messageId)
-                    record.key in pendingHostBots -> BotEditorStrings(context)("attachFailed")
-                    record.hostId != null && failure is java.io.IOException -> context.getString(R.string.models_error_host_unreachable)
-                    else -> BotEditorStrings(context)("createFailed")
-                }
-                _uiState.update { it.copy(botsError = message) }
+                _uiState.update { it.copy(botsError = bots.explain(failure, record)) }
             } finally {
                 _uiState.update { it.copy(startingBotKey = null) }
             }

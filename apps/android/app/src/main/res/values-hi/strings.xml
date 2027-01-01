@@ -1531,4 +1531,14 @@
     <string name="models_subagent_routing_image_hint">चैट में चित्र मांगने पर इसका उपयोग होता है। ऑटोमैटिक पहला कनेक्टेड मॉडल चुनता है जो चित्र बना सकता है।</string>
     <string name="models_subagent_routing_video_label">डिफ़ॉल्ट वीडियो मॉडल</string>
     <string name="models_subagent_routing_video_hint">चैट में वीडियो मांगने पर इसका उपयोग होता है। ऑटोमैटिक पहला कनेक्टेड मॉडल चुनता है जो वीडियो बना सकता है।</string>
+    <string name="mcp_state_available">कनेक्टेड</string>
+    <string name="mcp_state_sign_in">साइन-इन ज़रूरी</string>
+    <string name="mcp_state_unavailable">कनेक्ट नहीं हो सका</string>
+    <string name="mcp_state_unknown">अभी जाँचा नहीं गया</string>
+    <string name="mcp_state_checking">कनेक्ट हो रहा है…</string>
+    <string name="mcp_sign_in">साइन इन करें</string>
+    <string name="mcp_sign_out">साइन आउट करें</string>
+    <string name="mcp_check_again">फिर से जाँचें</string>
+    <string name="mcp_finish_sign_in">खुले हुए पेज पर साइन-इन पूरा करें।</string>
+    <string name="mcp_sign_in_on_computer">उस कंप्यूटर पर साइन इन करें जिस पर Nola चल रहा है।</string>
 </resources>

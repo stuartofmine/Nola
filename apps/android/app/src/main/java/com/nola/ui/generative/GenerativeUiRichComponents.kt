@@ -101,9 +101,8 @@ private fun parseHexColorOrNull(raw: String?): Color? {
 private fun formatChartValue(value: Double, unit: String): String {
     if (!value.isFinite()) return "0$unit"
     val formatted = when {
-        abs(value - value.roundToInt()) < 1e-6 && abs(value) < 1e12 -> value.roundToInt().toString()
-        abs(value) >= 100.0 -> String.format(Locale.US, "%.1f", value)
-        else -> String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+        abs(value) >= 100.0 -> java.text.NumberFormat.getInstance().apply { maximumFractionDigits = 1 }.format(value)
+        else -> java.text.NumberFormat.getInstance().apply { maximumFractionDigits = 2 }.format(value)
     }
     return if (unit.isEmpty()) formatted else "$formatted$unit"
 }
@@ -142,6 +141,21 @@ private fun RichCard(
     Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.md), color = color, border = border, content = content)
 }
 
+/** A chosen option is tinted, so it does not look like the main button next to it. */
+@Composable
+internal fun GenerativeUiOption(text: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val tone = resolveSemanticTone("accent")
+    com.nola.ui.components.NolaChoiceFilterChip(
+        selected, onClick, enabled = enabled,
+        label = { Text(text, style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
+        colors = com.nola.ui.components.nolaChoiceChipColors().copy(
+            selectedContainerColor = tone.fill, selectedLabelColor = tone.ink, disabledSelectedContainerColor = tone.fill,
+        ),
+        border = if (selected) BorderStroke(1.25.dp, tone.accent.copy(alpha = if (enabled) 0.7f else 0.3f))
+            else com.nola.ui.components.nolaChoiceChipBorder(enabled, false),
+    )
+}
+
 @Composable
 private fun TonePill(
     text: String,
@@ -156,7 +170,7 @@ private fun TonePill(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = if (letterSpacing) 0.15.sp else MaterialTheme.typography.labelSmall.letterSpacing,
-            color = palette.ink,
+            color = palette.ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
         )
     }
@@ -226,6 +240,9 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (caption.isNotBlank()) {
+            Text(caption, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (searchable) {
             NolaTextField(
                 value = searchQuery,
@@ -335,9 +352,6 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
             }
         }
 
-        if (caption.isNotBlank()) {
-            Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }
 
@@ -349,20 +363,22 @@ internal fun GenerativeUiChart(node: UiNodeSnapshot) {
     val showLegend = node.richFlag("showLegend", chartType == "pie" || chartType == "donut")
     val isDark = NolaColors.isDark
     val palette = if (isDark) chartPaletteDark else chartPaletteLight
+    // Only slices need colours to tell them apart. Bars and lines are one series.
+    val colorAt = { index: Int -> palette[if (chartType == "pie" || chartType == "donut") index % palette.size else 0] }
 
     val points = remember(node.props["series"], node.props["labels"], node.props["values"], isDark) {
         val fromSeries = (node.props["series"] as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
             val value = obj["value"].asFiniteDoubleOrNull() ?: return@mapIndexedNotNull null
             val label = obj.firstString("label").orEmpty().ifEmpty { "#${index + 1}" }
-            ChartPoint(label, value, parseHexColorOrNull(obj.firstString("color")) ?: palette[index % palette.size])
+            ChartPoint(label, value, parseHexColorOrNull(obj.firstString("color")) ?: colorAt(index))
         }
         fromSeries.ifEmpty {
             val rawLabels = (node.props["labels"] as? JsonArray).orEmpty()
             (node.props["values"] as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
                 val value = item.asFiniteDoubleOrNull() ?: return@mapIndexedNotNull null
                 val label = (rawLabels.getOrNull(index) as? JsonPrimitive)?.contentOrNull.orEmpty().ifEmpty { "#${index + 1}" }
-                ChartPoint(label, value, palette[index % palette.size])
+                ChartPoint(label, value, colorAt(index))
             }
         }
     }
@@ -629,15 +645,16 @@ internal fun GenerativeUiMetric(node: UiNodeSnapshot) {
             if (label.isNotBlank()) {
                 Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (unit.isNotBlank()) {
                     Text(unit, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (delta.isNotBlank()) TonePill("$trendPrefix$delta", trendTone, horizontalPadding = 8.dp, verticalPadding = 3.dp)
             }
-            if (caption.isNotBlank()) {
-                Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // The change has a line of its own, so it also fits when two stand side by side.
+            if (delta.isNotBlank() || caption.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (delta.isNotBlank()) TonePill("$trendPrefix$delta", trendTone, horizontalPadding = 8.dp, verticalPadding = 3.dp)
+                if (caption.isNotBlank()) Text(caption, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -741,7 +758,7 @@ internal fun GenerativeUiCallout(node: UiNodeSnapshot) {
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (text.isNotBlank()) {
-                    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(inlineMarkdown(text), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

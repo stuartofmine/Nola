@@ -33,8 +33,9 @@ enum class UiSurfacePhase {
     @SerialName("deleted") Deleted,
 }
 
+/** A [local] action changes only what the interface shows. The model is not asked. */
 @Serializable
-data class UiActionRef(val instance_id: String, val action_id: String)
+data class UiActionRef(val instance_id: String, val action_id: String, val local: Boolean = false)
 
 @Serializable
 data class UiNodeSnapshot(

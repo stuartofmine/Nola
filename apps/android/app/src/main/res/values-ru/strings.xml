@@ -1544,4 +1544,14 @@
     <string name="models_subagent_routing_image_hint">Используется, когда вы просите в чате картинку. «Автоматически» берёт первую подключённую модель, которая умеет создавать изображения.</string>
     <string name="models_subagent_routing_video_label">Видеомодель по умолчанию</string>
     <string name="models_subagent_routing_video_hint">Используется, когда вы просите в чате видео. «Автоматически» берёт первую подключённую модель, которая умеет создавать видео.</string>
+    <string name="mcp_state_available">Подключено</string>
+    <string name="mcp_state_sign_in">Нужен вход</string>
+    <string name="mcp_state_unavailable">Нет подключения</string>
+    <string name="mcp_state_unknown">Ещё не проверено</string>
+    <string name="mcp_state_checking">Подключение…</string>
+    <string name="mcp_sign_in">Войти</string>
+    <string name="mcp_sign_out">Выйти</string>
+    <string name="mcp_check_again">Проверить снова</string>
+    <string name="mcp_finish_sign_in">Завершите вход на открывшейся странице.</string>
+    <string name="mcp_sign_in_on_computer">Войдите на компьютере, на котором работает Nola.</string>
 </resources>

@@ -1531,4 +1531,14 @@
     <string name="models_subagent_routing_image_hint">يُستخدم عند طلب صورة في الدردشة. يختار «تلقائي» أول نموذج متصل يمكنه إنشاؤها.</string>
     <string name="models_subagent_routing_video_label">نموذج الفيديو الافتراضي</string>
     <string name="models_subagent_routing_video_hint">يُستخدم عند طلب فيديو في الدردشة. يختار «تلقائي» أول نموذج متصل يمكنه إنشاؤه.</string>
+    <string name="mcp_state_available">متصل</string>
+    <string name="mcp_state_sign_in">يلزم تسجيل الدخول</string>
+    <string name="mcp_state_unavailable">تعذّر الاتصال</string>
+    <string name="mcp_state_unknown">لم يُفحص بعد</string>
+    <string name="mcp_state_checking">جارٍ الاتصال…</string>
+    <string name="mcp_sign_in">تسجيل الدخول</string>
+    <string name="mcp_sign_out">تسجيل الخروج</string>
+    <string name="mcp_check_again">التحقق مرة أخرى</string>
+    <string name="mcp_finish_sign_in">أكمل تسجيل الدخول في الصفحة التي فُتحت.</string>
+    <string name="mcp_sign_in_on_computer">سجّل الدخول على الكمبيوتر الذي يشغّل Nola.</string>
 </resources>

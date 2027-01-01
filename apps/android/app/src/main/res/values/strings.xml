@@ -1555,4 +1555,14 @@
     <string name="models_subagent_routing_image_hint">Used when you ask for a picture in a chat. Automatic takes the first connected model that can make one.</string>
     <string name="models_subagent_routing_video_label">Default video model</string>
     <string name="models_subagent_routing_video_hint">Used when you ask for a video in a chat. Automatic takes the first connected model that can make one.</string>
+    <string name="mcp_state_available">Connected</string>
+    <string name="mcp_state_sign_in">Sign-in needed</string>
+    <string name="mcp_state_unavailable">Can’t connect</string>
+    <string name="mcp_state_unknown">Not checked yet</string>
+    <string name="mcp_state_checking">Connecting…</string>
+    <string name="mcp_sign_in">Sign in</string>
+    <string name="mcp_sign_out">Sign out</string>
+    <string name="mcp_check_again">Check again</string>
+    <string name="mcp_finish_sign_in">Finish signing in on the page that opened.</string>
+    <string name="mcp_sign_in_on_computer">Sign in on the computer that runs Nola.</string>
 </resources>

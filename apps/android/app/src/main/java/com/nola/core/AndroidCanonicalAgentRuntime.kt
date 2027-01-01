@@ -54,7 +54,6 @@ internal fun normalizedPermissionInstruction(
 data class AndroidQueuedUserAdmission(
     val commandId: String,
     val leaseOwner: String,
-    val deliveryAttempt: Long,
     val userMessageId: String,
 )
 
@@ -72,7 +71,6 @@ data class AndroidCanonicalTurnDescriptor(
     val automationSpec: com.nola.data.local.AndroidAutomationSpec? = null,
     val expectedConfigurationRevision: Long? = null,
     val expectedParentMessageId: String? = null,
-    val queuedUserAdmission: AndroidQueuedUserAdmission? = null,
     val mainExpertSelection: JsonObject? = null,
     val queuedMessageId: String? = null,
 )

@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.data.repository.MobileBotRecord
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.datastore.*
 import com.nola.ui.components.*

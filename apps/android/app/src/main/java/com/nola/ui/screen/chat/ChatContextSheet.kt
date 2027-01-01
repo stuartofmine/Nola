@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.McpState
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaTextField
 import androidx.activity.compose.BackHandler
@@ -535,7 +536,6 @@ fun ChatContextScreen(
                         hostMcpServers.forEachIndexed { index, server ->
                             val identity = server.serverId.ifBlank { server.name }
                             val expanded = identity in expandedMcpServerIds
-                            val catalogCount = server.tools.size + server.resources.size + server.resourceTemplates.size + server.prompts.size
                             if (index > 0) HorizontalDivider(Modifier.padding(vertical = NolaSpacing.sm))
                             Column(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
@@ -543,25 +543,24 @@ fun ChatContextScreen(
                                     .heightIn(min = 48.dp).padding(vertical = NolaSpacing.xs),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(NolaIcons.CheckCircle, null, Modifier.size(18.dp),
-                                        tint = if (server.availability == "available") NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(Modifier.width(NolaSpacing.sm))
                                     Column(Modifier.weight(1f)) {
                                         Text(server.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text(stringResource(R.string.chat_host_mcp_catalog_count, catalogCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        McpState(server)
                                     }
                                     Icon(if (expanded) NolaIcons.ChevronUp else NolaIcons.ChevronDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (expanded) {
+                                    val note = if (server.availability == "authorization_required") stringResource(R.string.mcp_sign_in_on_computer) else server.error
+                                    if (!note.isNullOrBlank()) Text(note, Modifier.padding(top = NolaSpacing.sm), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     server.protocolVersion?.takeIf { it.isNotBlank() }?.let {
-                                        Text(stringResource(R.string.chat_host_mcp_protocol, it), Modifier.padding(start = 26.dp, top = NolaSpacing.sm),
+                                        Text(stringResource(R.string.chat_host_mcp_protocol, it), Modifier.padding(top = NolaSpacing.sm),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     listOf(
                                         R.string.chat_host_mcp_tools to server.tools, R.string.chat_host_mcp_resources to server.resources,
                                         R.string.chat_host_mcp_templates to server.resourceTemplates, R.string.chat_host_mcp_prompts to server.prompts,
                                     ).filter { it.second.isNotEmpty() }.forEach { (labelRes, names) ->
-                                        Text("${stringResource(labelRes)} · ${names.joinToString(", ")}", Modifier.padding(start = 26.dp, top = NolaSpacing.xs),
+                                        Text("${stringResource(labelRes)} · ${names.joinToString(", ")}", Modifier.padding(top = NolaSpacing.xs),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }

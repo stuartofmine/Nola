@@ -52,8 +52,11 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         it.provider == "openai-compatible" && it.runtime == "remote" && it.enabled
     }
 
-    fun configuredProfiles(): List<CanonicalModelProfile> = runtime.listModelProfiles().filter {
-        (it.provider == "openai-compatible" || it.isChatGptPlan) && it.runtime == "remote" && it.enabled && it.deletedAtMs == null
+    fun configuredProfiles(): List<CanonicalModelProfile> = savedProfiles(includeOff = false).filter { it.enabled }
+
+    /** Also the models that are turned off. */
+    fun savedProfiles(includeOff: Boolean = true): List<CanonicalModelProfile> = runtime.listModelProfiles(includeOff).filter {
+        (it.provider == "openai-compatible" || it.isChatGptPlan) && it.runtime == "remote" && it.deletedAtMs == null
     }
 
     /** Called only on explicit selection. Reopening never recreates a removed profile. */

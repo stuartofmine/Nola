@@ -230,7 +230,8 @@ class WebAgentProvider @Inject constructor(
             val receipt = checkNotNull(result.receipt)
             require(receipt.snapshot.identity == input.interaction.identity &&
                 receipt.snapshot.revision > input.interaction.expected_surface_revision &&
-                receipt.snapshot.revision - input.interaction.expected_surface_revision == 1L &&
+                // A local click counts from the state as it is now.
+                (input.interaction.action?.local == true || receipt.snapshot.revision - input.interaction.expected_surface_revision == 1L) &&
                 (receipt.queued_submission_id == null || receipt.queued_submission_id == input.submission_id))
         }
         return result
