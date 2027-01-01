@@ -125,6 +125,7 @@ jobs:
           if [[ -f LICENSE ]]; then
             cp LICENSE "$STAGE/$PKG_NAME/LICENSE"
           fi
+          cp -R LICENSES "$STAGE/$PKG_NAME/"
           if [[ -d apps/web/app/static ]]; then
             python3 -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], ignore=shutil.ignore_patterns("__pycache__", "agent_artifacts", "*.db", "*.log", ".DS_Store"))' \
               apps/web/app/static "$STAGE/$PKG_NAME/web/app/static"

@@ -135,6 +135,7 @@ chmod 755 "$STAGE/$PKG_NAME/nola"
 if [[ -f "$ROOT/LICENSE" ]]; then
   cp "$ROOT/LICENSE" "$STAGE/$PKG_NAME/LICENSE"
 fi
+cp -R "$ROOT/LICENSES" "$STAGE/$PKG_NAME/"
 if [[ "$SKIP_WEB" == "0" && -d "$ROOT/apps/web/app/static" ]]; then
   python3 - "$ROOT/apps/web/app/static" "$STAGE/$PKG_NAME/web/app/static" <<'PY'
 import shutil, sys

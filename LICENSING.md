@@ -24,7 +24,7 @@ The exception covers the listed interfaces. The code implementing them, includin
 
 Earlier Nola revisions released under Apache-2.0 remain available under their original terms. This change does not revoke those grants. The last public main revision before this change was [b961bea4](https://github.com/stuartofmine/Nola/commit/b961bea435795818bcb76ef45920e3a9d6488687).
 
-Third-party code, bundled skills, fonts, datasets, and other components with separate licenses retain their own terms. Preserve applicable copyright, attribution and license notices. Check the license files and notices shipped with each component.
+Third-party code, bundled skills, fonts, datasets, and other components with separate licenses retain their own terms. Preserve applicable copyright, attribution and license notices. [THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md) lists the code that Nola contains from other projects.
 
 ## Redistribution and network use
 

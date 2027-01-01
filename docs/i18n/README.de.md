@@ -59,7 +59,7 @@ Cloud-Chat-Apps können nicht sicher auf lokale Repositories oder den Desktop zu
 
 Nolas einzelnes statisches Rust-Binary (`nola run --json --atif-trajectory`) wurde unabhängig auf dem Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) über **137 reale Software-Engineering-Aufgaben (411 Durchläufe)** aus **Terminal-Bench 2.1** (87) und **DeepSWE v1.1** (50) bei festen Modellgewichten und Netzwerkisolation evaluiert ([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)):
 
-- **Platz #3 Gesamt (`66.9%`, 95%-KI `62.0%–72.1%`)** — statistisch in der **#1-Spitzengruppe** unter 30 getesteten Agent-Harnesses, vor Referenz-Harnesses wie **OpenCode** (`66.8%`), **Oppi** (`66.0%`) und **Grok Build** (`65.3%`).
+- **Platz #3 Gesamt (`66.9%`, 95%-KI `62.0%–72.1%`)** — statistisch in der **#1-Spitzengruppe** unter 30 getesteten Agent-Harnesses, gleichauf mit **OpenCode** (`66.8%`), **Oppi** (`66.0%`) und **Grok Build** (`65.3%`) auf denselben Aufgaben: Die Unterschiede liegen weit innerhalb des Konfidenzintervalls.
 - **`80.0%` (`40/50`) auf DeepSWE v1.1** und **`77.4%` gesamt** mit `DeepSeek-V4.1-Flash (low)` bei nur `$0.051` pro Durchlauf.
 
 ---
@@ -205,6 +205,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## Danksagung
+
+Das Parsen strukturierter Patches und die Erkennung gefährlicher Befehle in Nola sind aus [OpenAI Codex](https://github.com/openai/codex) (Apache-2.0) übernommen und angepasst. Die Dateien `soul.md` / `agents.md` / `memory.md` eines Bots folgen der Konvention von [OpenClaw](https://github.com/openclaw/openclaw). Der öffentliche Quellcode von [OpenCode](https://github.com/anomalyco/opencode) und [pi](https://github.com/earendil-works/pi) diente beim Entwurf als Referenz. Danke an alle diese Projekte. Enthaltener Code Dritter: [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md).
 
 ---
 

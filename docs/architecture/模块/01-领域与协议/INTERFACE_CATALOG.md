@@ -1,178 +1,160 @@
 # 当前接口源码索引
 
-2026-12-30 按工作树核对固定路由，并从命令契约重新生成顶层命令表。本索引是导航，不是执行授权、API 稳定性或运行验收证明。固定路由元组与顶层 command tag 是不同统计口径；原生 ABI 和子命令还需阅读相应类型。
+2027-01-01 按工作树重新生成固定路由表与顶层命令表。本索引是导航，不是执行授权、API 稳定性或运行验收证明。固定路由元组与顶层 command tag 是不同统计口径；原生 ABI 和子命令还需阅读相应类型。
 
 Local Rust Host method/path tuples and Application command tags are indexed below. Some literal paths are suffixes within a scoped handler. Consult the enclosing dispatch and authentication checks. [English API guide](API.md)
 
 ## Rust Host 固定路由
 
-来源：`apps/cli/src/web_parts/routes.rs` 中字面量 `(&Method, path)` 分支。早期 if/matches! 分派、动态 suffix、已配对移动加密 payload 与其他 handler 分流不包含在这个固定元组清单里；不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
+由 [`web_server.rs`](../../../../crates/nola-app/src/web_server.rs) 中字面量 `(Method, "/路径")` 分支生成，共 145 条。带参数的路径（例如 `/api/bots/{id}`）、更早的前置分派和已配对移动端的加密载荷不在表里，不能把“未列出”解释为接口不存在。认证与方法限制以实际分支及 handler 为准。
 
-| 方法 | 路径 | 源码 |
-| --- | --- | --- |
-| GET | `/api/health` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/health` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/model-profiles` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/model-profiles/catalog/replace` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/agent/skill-settings-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/skill-settings-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/assistant/memory-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/assistant/memory-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PUT | `/api/assistant/memory-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PUT | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/messaging-channels` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/messaging-channels` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PUT | `/api/messaging-channels` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/permission_rules` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/agent/tools` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/agent/tools` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/native-browser/status` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/native-browser/status` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/native-browser/command` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/native-browser/host/poll` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/native-browser/host/result` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/login` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/web-handoff` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/web/session` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/web/session` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/web/login` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/web/logout` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/transport/tailcat` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/mobile/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/mobile/me` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/mobile/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/mobile/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/agent/tool-plan/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/agent/tool-plan/read` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/tool-plan/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/agent/tool-plan/read` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/attachments/parse` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/auxiliary/prepare` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/agent-rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/auxiliary/invoke` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/auxiliary/admit` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/auxiliary/inspect` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/auxiliary/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/goal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/mobile/chat/agent/v2/device-tool` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/automation-skills` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/automation-skills` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/activity` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/activity/detail` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/results` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/results` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/documents/search` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/documents/search` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/workspace/today` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/workspace/today` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/home` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/home` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `/api/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/data-sources/usage` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/data-sources/usage` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/favicon.ico` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/favicon.ico` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `test` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `queued-input` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `queued-input` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `queued-input/cancel` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `ui-surface-changes` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `ui-surface-preview` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `ui-surface-revision` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `ui-interactions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `ui-surfaces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `ui-surfaces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `edited-expert-resend` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `edited-expert-resend` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `edited-resend` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `edited-resend` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `context-usage` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `context-usage` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `configuration` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `configuration` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PATCH | `configuration` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `messages` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `messages` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `admit-user-message` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `browser` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `browser` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `browser/switch-page` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `resources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `resources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `resources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `truncate` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `branch` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `historical-part` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `historical-part` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `export` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `export` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `context` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `context` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `recall` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `recall` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `goal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `goal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `user-input-waits` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `user-input-waits` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `user-input-waits/respond` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `plan` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `plan` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `goal` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `traces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `traces` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PATCH | `session-memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `session-memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `session-memory` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `compact` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `memory/search` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `memory/search` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `approve-script` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `run-now` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/models` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/data-sources` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/scheduled-actions` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/workspace-review` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/conversations` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/conversations` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/rooms` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `download` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `start` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `select` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `stop` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| POST | `configuration` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| DELETE | `installation` | [route](../../../../crates/nola-app/src/web_server.rs) |
+| 方法 | 路径 |
+| --- | --- |
+| POST | `/api/activity` |
+| POST | `/api/activity/detail` |
+| GET | `/api/agent-rooms` |
+| POST | `/api/agent-rooms` |
+| GET | `/api/agent/permission_rules` |
+| POST | `/api/agent/permission_rules` |
+| GET | `/api/agent/settings` |
+| GET | `/api/agent/skill-settings-review` |
+| POST | `/api/agent/skill-settings-review` |
+| POST | `/api/agent/tool-plan/prepare` |
+| POST | `/api/agent/tool-plan/read` |
+| GET | `/api/agent/tools` |
+| GET | `/api/assistant/memory-default` |
+| PUT | `/api/assistant/memory-default` |
+| POST | `/api/attachments/parse` |
+| GET | `/api/automations` |
+| POST | `/api/automations` |
+| POST | `/api/automations/tick` |
+| POST | `/api/auxiliary/prepare` |
+| GET | `/api/bots` |
+| POST | `/api/bots` |
+| GET | `/api/bots/capabilities/catalog` |
+| GET | `/api/bots/context/latest` |
+| GET | `/api/changes` |
+| GET | `/api/chat/conversations` |
+| POST | `/api/chat/conversations` |
+| GET | `/api/chat/slash-commands` |
+| POST | `/api/chat/slash-commands/execute` |
+| GET | `/api/chatgpt-plan/status` |
+| GET | `/api/data-sources` |
+| POST | `/api/data-sources` |
+| GET | `/api/data-sources/presets` |
+| GET | `/api/data-sources/usage` |
+| GET | `/api/documents/search` |
+| POST | `/api/documents/search` |
+| GET | `/api/execution-backends` |
+| GET | `/api/execution-backends/usage` |
+| GET | `/api/goals` |
+| POST | `/api/goals` |
+| POST | `/api/harness-plugins` |
+| GET | `/api/health` |
+| GET | `/api/home` |
+| GET | `/api/lan/hosts` |
+| GET | `/api/local-models` |
+| POST | `/api/local-models/cancel` |
+| DELETE | `/api/local-models/engine-runtime` |
+| GET | `/api/local-models/engine-status` |
+| GET | `/api/local-models/hardware` |
+| POST | `/api/local-models/install-plan` |
+| POST | `/api/local-models/recommend` |
+| GET | `/api/local-models/search` |
+| POST | `/api/local-models/search` |
+| POST | `/api/local-models/setup-engine` |
+| POST | `/api/local-models/setup-engine/cancel` |
+| GET | `/api/local-models/setup-engine/status` |
+| POST | `/api/login` |
+| GET | `/api/mcp` |
+| POST | `/api/mcp` |
+| GET | `/api/me` |
+| GET | `/api/memory` |
+| POST | `/api/memory` |
+| POST | `/api/memory/consolidate` |
+| GET | `/api/memory/core-profile` |
+| GET | `/api/messaging-channel-worker` |
+| PUT | `/api/messaging-channel-worker` |
+| GET | `/api/messaging-channels` |
+| PUT | `/api/messaging-channels` |
+| GET | `/api/model-connections` |
+| POST | `/api/model-connections` |
+| POST | `/api/model-connections/probe` |
+| POST | `/api/model-endpoints/discover` |
+| GET | `/api/model-gateway/access` |
+| POST | `/api/model-gateway/access` |
+| GET | `/api/model-gateway/attempts` |
+| GET | `/api/model-profiles` |
+| POST | `/api/model-profiles` |
+| POST | `/api/model-profiles/availability` |
+| POST | `/api/model-profiles/catalog/replace` |
+| GET | `/api/model-profiles/presets` |
+| GET | `/api/models` |
+| GET | `/api/models/config` |
+| POST | `/api/models/config` |
+| POST | `/api/native-browser/command` |
+| POST | `/api/native-browser/host/poll` |
+| POST | `/api/native-browser/host/result` |
+| GET | `/api/native-browser/status` |
+| GET | `/api/notifications` |
+| POST | `/api/notifications/clear` |
+| POST | `/api/notifications/focus` |
+| GET | `/api/notifications/preferences` |
+| PATCH | `/api/notifications/preferences` |
+| POST | `/api/notifications/read` |
+| GET | `/api/orchestration/runs` |
+| POST | `/api/orchestration/runs` |
+| GET | `/api/plugins/configuration` |
+| POST | `/api/plugins/configuration` |
+| GET | `/api/plugins/model-providers` |
+| POST | `/api/plugins/model-providers/activate` |
+| GET | `/api/plugins/pages` |
+| GET | `/api/plugins/skills` |
+| POST | `/api/relay/account-link` |
+| POST | `/api/relay/pairings` |
+| GET | `/api/relay/status` |
+| GET | `/api/results` |
+| GET | `/api/runtime/environments` |
+| POST | `/api/runtime/environments/plugin/ensure` |
+| PATCH | `/api/runtime/environments/policy` |
+| GET | `/api/scheduled-actions` |
+| POST | `/api/scheduled-actions` |
+| GET | `/api/security/policy` |
+| PATCH | `/api/security/policy` |
+| POST | `/api/security/policy` |
+| DELETE | `/api/security/policy/rules` |
+| GET | `/api/sessions` |
+| GET | `/api/settings/assistant` |
+| PATCH | `/api/settings/assistant` |
+| GET | `/api/settings/compaction` |
+| PATCH | `/api/settings/compaction` |
+| GET | `/api/settings/conversations` |
+| PATCH | `/api/settings/conversations` |
+| GET | `/api/settings/hooks` |
+| POST | `/api/settings/hooks` |
+| GET | `/api/skills` |
+| POST | `/api/skills/github/install` |
+| GET | `/api/skills/github/search` |
+| GET | `/api/software-update` |
+| POST | `/api/software-update/check` |
+| GET | `/api/software-update/package` |
+| GET | `/api/sops` |
+| GET | `/api/tools/custom` |
+| POST | `/api/tools/custom` |
+| GET | `/api/toolsets` |
+| POST | `/api/toolsets` |
+| POST | `/api/toolsets/import` |
+| POST | `/api/transport/tailcat` |
+| POST | `/api/web-handoff` |
+| POST | `/api/web/login` |
+| POST | `/api/web/logout` |
+| GET | `/api/web/session` |
+| GET | `/api/workspace/directories` |
+| GET | `/api/workspace/today` |
+| GET | `/api/worktree/fanout` |
+| POST | `/api/worktree/fanout` |
+| GET | `/automations` |
+| GET | `/ui/automations` |
 
 ### 前置与动态分派
 
@@ -184,7 +166,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 
 ## Application 顶层命令 tag
 
-由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 230 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
+由 [`command_contract.json`](../../../../crates/nola-app/src/daemon/command_contract.json) 生成，共 232 条，实现入口是 [`daemon.rs`](../../../../crates/nola-app/src/daemon.rs)。它们不是 HTTP 路径。修改类命令走准入、幂等与事务。Model、Memory、Skill、MCP 等嵌套命令由各自枚举定义。
 
 | wire tag | 类别 |
 | --- | --- |
@@ -225,6 +207,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `commit_archive_restore` | 修改 |
 | `commit_received_assistant_run_terminal` | 修改 |
 | `compact_conversation` | 修改 |
+| `conversation_choose_bot` | 修改 |
 | `conversation_control_get` | 读取 |
 | `conversation_control_patch` | 修改 |
 | `conversation_handoff` | 修改 |
@@ -355,6 +338,7 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | `read_content_upload_chunk` | 读取 |
 | `read_conversation_export_range` | 读取 |
 | `read_conversation_part_derivation` | 读取 |
+| `read_conversation_resource_chunk` | 读取 |
 | `read_conversation_text_range` | 读取 |
 | `read_conversation_tool_source_range` | 读取 |
 | `read_conversation_tool_sources` | 读取 |

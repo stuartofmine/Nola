@@ -171,6 +171,11 @@ android {
         rootProject.projectDir.parentFile.parentFile.resolve("apps/ios/SharedPrompts")
     )
 
+    // The notices of other projects whose code is in the app.
+    sourceSets.getByName("main").assets.srcDir(
+        rootProject.projectDir.parentFile.parentFile.resolve("LICENSES")
+    )
+
     sourceSets.getByName("main").jniLibs.srcDir(
         layout.buildDirectory.dir("llama-release/jniLibs")
     )

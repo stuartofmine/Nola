@@ -61,7 +61,7 @@
 
 Nola 的单一静态二进制 Rust 代理运行时（`nola run --json --atif-trajectory`）已在 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) 完成独立第三方盲测：在固定开源模型权重与推理档位、断网隔离（`network_policy: deny`）条件下，横跨 **Terminal-Bench 2.1**（87 题）与 **DeepSWE v1.1**（50 题）共 **137 道真实软件工程任务（411 轮评测）**。源码审计与原生 ATIF-v1.7 轨迹已在 [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola) 公开可查。
 
-- **总榜第 3 名（综合通过率 `66.9%`，95% 置信区间 `62.0%–72.1%`）** — 在全部 30 个受测编程代理框架中**统计并列第一梯队（Tied for 1st）**，同题库表现领先 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）与 **Grok Build**（`65.3%`）等参考基线。
+- **总榜第 3 名（综合通过率 `66.9%`，95% 置信区间 `62.0%–72.1%`）** — 在全部 30 个受测编程代理框架中**统计并列第一梯队（Tied for 1st）**，与同题库的 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）、**Grok Build**（`65.3%`）处于同一水平，差距远小于置信区间。
 - 搭配 `DeepSeek-V4.1-Flash (low)` 时，**DeepSWE v1.1 通过率达 `80.0%`（`40/50`）**，综合通过率 **`77.4%`**，单次任务均摊成本仅 **$0.051**。
 
 | 评测切片（固定开源模型 · 137 题同集对比） | Terminal-Bench 2.1 (87) | DeepSWE v1.1 (50) | 综合通过率 | 备注 |
@@ -378,6 +378,12 @@ node --test apps/web/tests/real_browser_e2e.mjs
 Nola 覆盖 Rust 核心以及 CLI、Web、Windows、macOS、iOS 与 Android 多端实现，对外部 Pull Request 进行代码评审、跨平台实测与长期维护需要投入大量额外精力。为确保核心研发与多端稳定性打磨的投入，当前项目实行**「开放源码、暂不接受外部代码提交」**策略，现阶段仅合并作者本人的代码变更。
 
 非常欢迎通过 GitHub Issues 反馈 Bug、提出功能建议或分享使用场景，也欢迎在遵守 [AGPL-3.0 协议](LICENSE) 的前提下自由 Fork 与定制。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+---
+
+## 致谢
+
+Nola 的结构化补丁解析和危险命令检测改写自 [OpenAI Codex](https://github.com/openai/codex)（Apache-2.0）。Bot 的 `soul.md` / `agents.md` / `memory.md` 文件约定受 [OpenClaw](https://github.com/openclaw/openclaw) 启发。设计过程中也参考了 [OpenCode](https://github.com/anomalyco/opencode) 和 [pi](https://github.com/earendil-works/pi) 的公开源码。感谢这些项目。包含的第三方代码见 [THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md)。
 
 ---
 

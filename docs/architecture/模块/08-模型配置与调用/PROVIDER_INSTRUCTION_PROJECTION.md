@@ -1,59 +1,42 @@
 > 本文适用于 Nola 2.0.0 及后续兼容版本。[接口与数据兼容策略](../../总体设计/VERSION_COMPATIBILITY.md)
 
-# Provider 指令投影与缓存边界
+# Provider 指令投影与缓存断点
 
-状态：协议层整改；不代表真实 provider 缓存命中率已验收。
+状态：2027-01-01 按当前源码重写。说明请求怎样组成、缓存断点放在哪里；不代表真实服务的缓存命中率。
 
-## 所有权和输入输出
+## 请求的组成
 
-Core 持有授权、恢复阶段和请求内容的权威状态。Host 将已提交的请求投影为 canonical messages；provider adapter 只负责线路协议，不重新决定授权、不推断用户需求、不根据工具输出提升权限。
+Core 每一步都从同一份数据编译请求，协议适配器只负责转换成各家的线路格式，不改变授权，也不推断用户意图。
 
-输入包括有序 messages（role/content、工具调用 ID、结果 ID）、本 Step 工具 schema、模型路线和显式缓存配置。输出是最终请求 body；真实缓存收益以该请求的 provider usage 为准。内部缓存指纹、相等的 JSON 前缀都不是命中证明。
-
-稳定政策和动态信息必须分开理解：
-
-- 稳定政策：Core 定义的约束、工具权限语义、应用规范。
-- 动态可信指令：当前恢复要求、权限拒绝后的动作限制。即使变化频繁，也不能为缓存而降级成 user 内容。
-- 动态观察数据：工具结果、授权收据、诊断报告。它们不是新授权；其中引用的网页、文件、命令输出也不能成为系统指令。
-
-Core 现在在生成处将权限收据、预算计数、工程错误/资源列表、Skill 待完成记录和完成审计数据显式投影为 `nola.runtime_facts.v1` JSON，使用尾部 user-role 传输；这是数据，不是用户新请求。静态政策仍用 System。最终合成的工具证据、候选答案和审计报告不再提升为 System。独立审查按 canonical 历史消息身份区分真实用户请求与传输用事实，不再只看 role。Host 的批次拒绝和协议失败也在生成处写运行事实，不通过关键字或消息 ID 猜测降权。
-
-真正阶段控制（权限拒绝、工具预算关闭、候选/审查阶段切换）仍保持原指令级别。不同阶段的指令集合可能改变，因此并不承诺 Anthropic 在所有状态转换都保持历史缓存；常规变量更新不再改写同一政策文本。
-
-## 各协议的确定行为
-
-| 路线 | 指令位置 | 缓存边界及限制 |
+| 部分 | 内容 | 是否稳定 |
 | --- | --- | --- |
-| Chat Completions | 保留 system/developer 的原始顺序；工具协议修复不把尾部恢复指令前移 | 稳定历史不因指令归并被主动改写 |
-| Responses | system/developer 以有序 input 消息投影；保留 function_call/output 配对 | 不把动态指令拼进另一份顶层 instructions |
-| Anthropic 当前路线 | system/developer 保留为顶层 text blocks，按原相对顺序；不降级为 user | 单独标记 leading instruction segment 末块，因此后面的动态指令变化不改变该政策块；动态顶层指令仍使其后的整个历史前缀变化 |
+| `frozen_system_prefix` | 规则、Bot 身份、项目说明等 | 整轮不变；压缩或 Bot 资料变化时才刷新 |
+| `prefix_stable_tools` | 本轮可用的工具 | 整轮不变，顺序固定 |
+| `history` | 消息、工具调用与结果 | 只在末尾追加；压缩时才改写 |
+| `ephemeral_tail_reminders` | 当前步骤的提醒，例如联网已关闭、预算将尽 | 每一步都可能不同，只放在请求末尾 |
 
-Anthropic 部分路线可能支持原生会话中 system 更新。参考 pi 的 `supportsMidConvoSystemMessages` 是显式能力，而不是按模型名猜测。Nola 尚未声明或验证该能力，所以真正指令保持原级别。仅拆分顶层 blocks 不能保证跨阶段缓存；本轮消除的是混入其中的可变观察数据，不能静默降低安全指令权限。
+不稳定的内容永远放在末尾，前面的内容就能逐字节保持一致，服务端缓存才有机会命中。提醒以 `<runtime_reminder>` 包裹，使用 user 角色传输：它们是 Nola 的数据，不是用户的新要求，也不写进会话历史。工具结果、网页和文件内容同样只是数据，不会变成系统指令。
 
-## Anthropic 缓存写入规则
+## 各协议
 
-1. 开启缓存时，leading instruction segment 的最后一个非空 text block 设置一个断点。这个 segment 是可缓存候选，不保证内容事实上不变。
-2. message 断点落在指定消息的最后一个支持缓存的 block，而不是第一个 text。相邻 user 消息合并后，所有并行 tool_result 和图片/PDF 数据仍在断点之前。
-3. 不为纯工具结果或图片消息追加虚构的空 text block。
-4. 一次性 fork 的 skip-cache-write 请求只标记共享的倒数第二条消息；只有一条消息时不标记。该函数是调用方的显式策略，普通请求不自动变为 fork。
-5. 不随断点前移给旧 tool_result 增补 cache_reference。缓存编辑是另一种尚未实现的能力；没有 cache_edits 事务，就不应重写旧结果形状。
-6. 不改变 tool_choice 来阻止摘要工具调用。缓存配置不授予执行能力，具体调用仍由 Core 授权。
+| 协议 | 稳定前缀 | 末尾提醒 | 缓存 |
+| --- | --- | --- | --- |
+| Chat Completions | 第一条 system 消息 | 末尾的 user 消息 | 服务端自动 |
+| Responses、ChatGPT 计划 | `instructions` | 末尾的 user 输入 | 服务端自动；可用时带 `prompt_cache_key` |
+| Anthropic | `system` 文本块 | 并入末尾的 user 消息 | 显式断点，见下节 |
 
-工具调用和结果 ID 不变，结果不得被夹在一对 tool_use/tool_result 之间的动态指令打断。Anthropic 会合并相邻同 role 消息，但不改变结果块顺序。
+## Anthropic 断点
 
-## 验证与未完成事项
+`crates/nola-llm/src/anthropic.rs` 每个请求最多设置三个断点，少于接口允许的四个：
 
-自动化入口：`privileged_instruction_order_and_cache_boundaries_survive_wire_projection` 比较 Chat、Responses、Anthropic 最终 body，覆盖 developer 权限等级、动态指令更新、稳定政策断点、两工具结果配对以及不可信结果文本。`anthropic_cache_*` 覆盖多模态末块和单消息 fork。媒体/PDF、canonical tool protocol 的既有回归必须继续通过。
+1. 最后一个 `system` 文本块。
+2. 历史中最后一条 user 消息里最后一个可缓存的块（文本、工具结果、图片或文件）。断点在追加末尾提醒**之前**放好，提醒变化不会让历史缓存失效。没有这样的消息时，才放到最终请求的最后一条 user 消息上。
+3. 最后一个工具定义。
 
-真实验收还需：同一模型路线连续请求的最终 body 与 cache-read/write usage；改变动态权限状态的请求；完整工具结果后热分叉压缩。不得以 LAN Chat 的收益推导 Anthropic 收益。当前未连接真实 Anthropic 服务验证，历史缓存改进也未闭环。
+默认使用 5 分钟有效期。模型配置打开 `anthropic_cache_ttl_1h` 后，三个断点都使用 1 小时有效期。
 
-注：Anthropic 缓存断点与多块缓存语义须以实际 provider 返回的 usage 为准。
+断点规则来自公开文档 [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)：缓存只在断点处写入；读取时最多向前查找 20 个块。因此每一步都把断点移到历史末尾。
 
-## 原生专家提示词模板的默认来源
+## 验收
 
-专家显式保存的 `selectedPromptTemplateID` 优先；未指定时不读取父主会话的模板。客户端空值选项显示“未指定模板”，不承诺跟随主会话，也不把未指定解释为跨平台完全相同的默认模板。
-
-- macOS 从 `MacPromptLibrary.defaultTemplateID` 读取应用全局默认；没有已选全局模板时捕获 `NoTemplate`。
-- iOS 的现有捕获路径在专家 defaults 带有 `language` 时使用应用全局选中模板，或该语言的内置默认；没有显式模板且没有该字段时捕获 `NoTemplate`。新建专家通常不保存 `language`。本次仅纠正文案，没有改变这条既有选择语义。
-
-模板选择及可读正文通过可信 Host capture 交给 Core，不能由模型参数提供模板正文。已冻结任务从原捕获记录恢复，不因全局默认后来变化而重新选择模板。
+缓存是否命中只看服务返回的 usage（`cache_read` / `cache_creation`）。没有返回时记为未知，不显示成零。请求前缀相同只说明具备命中条件，不能当作已经命中。

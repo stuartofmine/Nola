@@ -29,7 +29,7 @@ class Nola < Formula
   def install
     libexec.install "nola"
     libexec.install "web" if File.directory?("web")
-    pkgshare.install "LICENSE" if File.exist?("LICENSE")
+    pkgshare.install Dir["LICENSE", "LICENSES"]
     (bin/"nola").write_env_script libexec/"nola", NOLA_WEB_ROOT: libexec/"web"
   end
 

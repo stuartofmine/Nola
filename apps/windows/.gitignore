@@ -7,6 +7,8 @@ resources/bin/*.pdb
 .cache/
 resources/licenses/llama.cpp.txt
 resources/licenses/sandbox-runtime.txt
+resources/licenses/Apache-2.0.txt
+resources/licenses/THIRD_PARTY_NOTICES.md
 test-results/
 resources/native-runtime.json
 

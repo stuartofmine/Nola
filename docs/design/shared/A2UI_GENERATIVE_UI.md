@@ -1,6 +1,6 @@
 # A2UI 生成界面交互要求
 
-更新：2026-10-28。本文件为交互要求，不作为完成证明；实施记录已归档，任务状态见当前入口（本地工作记录，不随仓库分发）。关联阶段实施记录（本地工作记录，不随仓库分发）与[运行时契约](../../architecture/模块/13-客户端投影/A2UI_RUNTIME_CONTRACT.md)。本文件细化现有设计系统，不创建另一套应用外壳。
+更新：2027-01-01。本文件为交互要求，不作为完成证明；实施记录已归档，任务状态见当前入口（本地工作记录，不随仓库分发）。关联阶段实施记录（本地工作记录，不随仓库分发）与[运行时契约](../../architecture/模块/13-客户端投影/A2UI_RUNTIME_CONTRACT.md)。本文件细化现有设计系统，不创建另一套应用外壳。
 
 ## 会话与卡片
 
@@ -51,6 +51,19 @@ Web 下拉、提示和对话框使用现有统一 overlay/portal 层级：不被
 ## 单一内联渲染路径与弱模型容错（2026-12）
 
 - **唯一内联渲染入口**：Web / Windows（`ChatMessageItem.svelte`）、macOS（`MacMessageReferencedSurface`）、iOS（`IOSCanonicalMessageSurface`）和 Android（`CanonicalUiReference`）四端均已收敛为**消息流内联唯一渲染路径**，不再存在底部输入框 Dock / Banner 的第二套重复渲染器，彻底消除同一卡片同时出现在消息气泡和底部的重叠问题。
-- **非图形端剔除**：CLI / TUI 及子 Agent 自动剥离 `render_ui_surface` / `delete_ui_surface` 工具，终端场景统一改用 `request_user_input` 或简洁编号文本选项。
+- **非图形端剔除**（内联 `nola-ui` 见下一节）：CLI / TUI 及子 Agent 自动剥离 `render_ui_surface` / `delete_ui_surface` 工具，终端场景统一改用 `request_user_input` 或简洁编号文本选项。
 - **弱模型参数容错（Rust Core `a2ui.rs`）**：自动为遗漏 `binding` 的输入组件补全绑定、将纯字符串数组的 `ChoicePicker.options` 归一化为 `{label, value}`、将标量 `ChoicePicker` 值包装为数组、为缺少 `action` 的 `Button` 合成默认提交动作。
 - **原生控件可读性**：Apple 与 Android 均实时展示 `Slider` 当前数值，强化主按钮与 `ChoicePicker` 选中态高对比度边框与整行点击区域，Android 卡片提供独立关闭按钮。
+
+## 位置、文字形式与统一外观（2027-01）
+
+- **位置**：界面显示在回复写到它的地方，前后的文字各在其位。Core 在 Surface 快照里记录 `place`：`text_end_utf16` 是它之前正文的长度（UTF-16 单位），`calls_before` 是它之前的工具调用数。更新同一界面时原地替换，位置不变。没有 `place` 的旧记录排在回复末尾。Web、桌面、手机和终端用同一份顺序（`crates/nola-app/src/reply_order.rs`）。
+- **终端**：TUI 和 CLI 把界面显示为文字：字段写成“标签: 值”，选项用 `○ ●`、`☐ ☑`，图表和表格写成表格，按钮写成 `[ 名称 ]`。实现只有一处：`crates/nola-modules/src/a2ui_text.rs`。终端里不能点按钮。
+- **使用时不动**：流式输出期间点按或输入，界面留在原处，下面的文字继续写。离开屏幕的界面可以跳过绘制，但必须先知道真实高度，否则触摸时对话会跳到顶部。
+- **外观**：
+  - 容器统一设间距，叶子组件不带外边距，文字与界面左缘对齐。
+  - 标签页使用各端已有的分段控件。
+  - 已选选项用浅色底加强调色边框；实心按钮只留给主要操作。
+  - 柱状图和折线图只有一组数据时用一种颜色，饼图才逐块换色。
+  - 指标卡第二行放涨跌和说明，并排放两张也放得下。
+  - 表格标题在表格上方。

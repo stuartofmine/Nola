@@ -59,7 +59,7 @@
 
 Nola의 단일 바이너리 Rust 에이전트 하네스(`nola run --json --atif-trajectory`)는 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)(고정 오픈 웨이트 모델 · 오프라인 격리 조건에서 **Terminal-Bench 2.1** 87개 + **DeepSWE v1.1** 50개 = **총 137개 실제 엔지니어링 과제 / 411회 시도**)에서 독립 검증되었습니다([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola) ATIF-v1.7 궤적 공개):
 
-- **전체 3위 (종합 통과율 `66.9%`, 95% CI `62.0%–72.1%`)** — 평가된 30개 에이전트 하네스 중 **통계적 최상위 그룹(공동 1위권)**에 올랐으며, 동일 과제 기준 **OpenCode**(`66.8%`), **Oppi**(`66.0%`), **Grok Build**(`65.3%`)를 앞섭니다.
+- **전체 3위 (종합 통과율 `66.9%`, 95% CI `62.0%–72.1%`)** — 평가된 30개 에이전트 하네스 중 **통계적 최상위 그룹(공동 1위권)**에 올랐으며, 동일 과제 기준 **OpenCode**(`66.8%`), **Oppi**(`66.0%`), **Grok Build**(`65.3%`)와 같은 수준입니다. 차이는 신뢰구간보다 훨씬 작습니다.
 - `DeepSeek-V4.1-Flash (low)` 조합에서 **DeepSWE v1.1 `80.0%`(`40/50`)**, 종합 **`77.4%`**(시도당 평균 비용 `$0.051`)를 달성했습니다.
 
 ---
@@ -205,6 +205,12 @@ cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 node --test apps/web/tests/real_browser_e2e.mjs
 ./scripts/run_real_e2e_suite.sh
 ```
+
+---
+
+## 감사의 말
+
+Nola의 구조화된 패치 분석과 위험 명령 감지는 [OpenAI Codex](https://github.com/openai/codex)(Apache-2.0)를 수정한 것입니다. Bot의 `soul.md` / `agents.md` / `memory.md` 파일 구성은 [OpenClaw](https://github.com/openclaw/openclaw)의 관례를 따릅니다. 설계 과정에서 [OpenCode](https://github.com/anomalyco/opencode)와 [pi](https://github.com/earendil-works/pi)의 공개 소스도 참고했습니다. 모든 프로젝트에 감사드립니다. 포함된 제3자 코드는 [THIRD_PARTY_NOTICES.md](../../LICENSES/THIRD_PARTY_NOTICES.md)에 있습니다.
 
 ---
 
