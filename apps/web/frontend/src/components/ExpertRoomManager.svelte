@@ -343,7 +343,7 @@
                             {#each [...new Set([...setOptions.map(s => s.id), ...form.setIds])] as id (id)}
                                 {@const option = setOptions.find(s => s.id === id)}
                                 <button type="button" class="tool-chip" class:selected={form.setIds.includes(id)} aria-pressed={form.setIds.includes(id)} disabled={saving} onclick={() => (form.setIds = toggleListItem(form.setIds, id))}>
-                                    {option ? (option.builtin_preset ? t($locale, 'customTools.' + id + '_name') : option.name) : t($locale, 'customTools.unavailable')}{#if option?.read_only_only} · {t($locale, 'customTools.readOnly')}{/if}
+                                    {option ? (option.builtin_preset ? t($locale, 'customTools.' + id + '_name') : option.name) : t($locale, 'customTools.unavailable')}{#if option?.read_only_only}{' · '}{t($locale, 'customTools.readOnly')}{/if}
                                 </button>
                             {/each}
                         </div>

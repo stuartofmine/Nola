@@ -69,7 +69,7 @@
     <label><input type="checkbox" disabled={!credentialBinding || !snapshot.document.connection.enabled || pending} bind:checked={confirmed} /> {t($locale, 'connections.probeConsent')}</label>
     <button type="button" disabled={!confirmed || pending || !credentialBinding || !snapshot.document.connection.enabled} onclick={() => void probe()}>{t($locale, 'connections.probeSend')}</button>
     <details>
-        <summary class="disclosure-toggle">{t($locale, 'connections.overrideTitle')}{#if assessment?.user_override} · {t($locale, 'connections.enabled')}{/if}</summary>
+        <summary class="disclosure-toggle">{t($locale, 'connections.overrideTitle')}{#if assessment?.user_override}{' · '}{t($locale, 'connections.enabled')}{/if}</summary>
         <p>{t($locale, 'connections.overrideHint')}</p>
         <fieldset disabled={pending}>
             <div class="switch-rows">

@@ -247,24 +247,13 @@ async function run() {
         await stageBtn.click();
         await createDialog.waitFor({ state: 'hidden' });
 
-        const saveCatalogBtn = page.locator('.catalog-actions button.primary');
-        await saveCatalogBtn.waitFor({ state: 'visible' });
-        await saveCatalogBtn.click();
-        await page.locator('.catalog-actions button.primary').waitFor({ state: 'hidden' });
-
-        // If an API key is provided in env, save it through EndpointCredentialEditor without logging it.
+        // The key goes in beside the address. It is never logged.
         if (LLM_API_KEY) {
-            const firstEndpoint = page.locator('details.endpoint-card').first();
-            await firstEndpoint.locator('summary.endpoint-summary').click();
-            const credBtn = firstEndpoint.locator('.wide-actions button').filter({ hasText: /凭据|密钥|Credential|API Key/i }).first();
-            await credBtn.click();
-            const credDialog = page.locator('dialog[open]').last();
-            await credDialog.locator('input[type="password"]').waitFor({ state: 'visible' });
-            await credDialog.locator('input[type="password"]').fill(LLM_API_KEY);
-            await credDialog.locator('button.primary').click();
-            await credDialog.locator('[role="status"]').waitFor({ state: 'visible' });
-            await credDialog.locator('.actions button').filter({ hasText: /关闭|Close/i }).first().click();
-            await credDialog.waitFor({ state: 'hidden' });
+            await page.locator('[data-testid=model-edit-address]').first().click();
+            const editor = page.locator('[data-testid=model-endpoint-edit][open]');
+            await editor.locator('input[type="password"]').fill(LLM_API_KEY);
+            await editor.locator('button.primary').click();
+            await editor.waitFor({ state: 'hidden' });
         }
 
         await page.reload({ waitUntil: 'networkidle' });
@@ -280,7 +269,7 @@ async function run() {
         // ------------------------------------------------------------------
         // Stage 1b: /models — Discover Models on configured LAN endpoint card
         // ------------------------------------------------------------------
-        const discoverBtn = endpointCard.locator('.model-toolbar .actions button').filter({ hasText: /发现|Discover/i }).first();
+        const discoverBtn = endpointCard.locator('.model-toolbar .actions button').filter({ hasText: /刷新|Refresh/i }).first();
         await discoverBtn.waitFor({ state: 'visible' });
         const discoverBtnHandle = await discoverBtn.elementHandle();
         await page.waitForFunction(
@@ -300,7 +289,6 @@ async function run() {
             discoveredList.includes(LLM_MODEL),
             `Expected discovered models to include ${LLM_MODEL}, got ${JSON.stringify(discoveredList)}`,
         );
-        await page.locator('.profile-settings p[role="status"]').first().waitFor({ state: 'visible' });
         assert.equal(await page.locator('.profile-settings .notice.error').count(), 0, 'Unexpected error notice after discover');
         await recordShot(page, 'web-01b-models-discover.png');
         stages.modelsDiscover = { ok: true, discoveredCount: discoveredList.length, includesTargetModel: true };
@@ -348,9 +336,6 @@ async function run() {
         await geminiCreateDialog.locator('button.primary').click();
         await geminiCreateDialog.waitFor({ state: 'hidden' });
 
-        await page.locator('.catalog-actions button.primary').click();
-        await page.locator('.catalog-actions button.primary').waitFor({ state: 'hidden' });
-
         await page.reload({ waitUntil: 'networkidle' });
         // Verify Codex imported connection survived saving Remote Models.
         await page.locator('section.connections details.connection-detail').getByText('Codex E2E Provider', { exact: false }).first().waitFor({ state: 'visible' });
@@ -375,8 +360,6 @@ async function run() {
         await geminiSaveBtn.click();
         await geminiConfigDialog.waitFor({ state: 'hidden' });
 
-        await page.locator('.catalog-actions button.primary').click();
-        await page.locator('.catalog-actions button.primary').waitFor({ state: 'hidden' });
         await page.reload({ waitUntil: 'networkidle' });
         const geminiCardAfter = page.locator('details.endpoint-card').filter({ hasText: 'Google Gemini' }).first();
         if (!(await geminiCardAfter.evaluate(el => el.hasAttribute('open')))) {
@@ -661,8 +644,9 @@ async function run() {
         // Stage 6: /automations — Create scheduled task via UI, reload & verify
         // ------------------------------------------------------------------
         await page.goto(`${baseUrl}/automations`, { waitUntil: 'networkidle' });
-        await page.locator('header.page-header button.primary').click();
-        const autoDialog = page.locator('dialog.automation-dialog[open]');
+        // The button stands in the middle of an empty page, and in its header later.
+        await page.locator('.automation-content button.primary, header.page-header button.primary').first().click();
+        const autoDialog = page.locator('dialog.automation-dialog:not(.auth-dialog)[open]');
         await autoDialog.waitFor({ state: 'visible' });
 
         const autoInputs = autoDialog.locator('.editor-body > fieldset > label > input');
@@ -672,6 +656,10 @@ async function run() {
         await autoDialog.locator('.editor-body > fieldset > label > select').nth(1).selectOption('cautious');
         await autoDialog.locator('footer button[type="submit"].primary').click();
         await autoDialog.waitFor({ state: 'hidden' });
+        const authDialog = page.locator('dialog.auth-dialog[open]');
+        await authDialog.waitFor({ state: 'visible' });
+        await authDialog.locator('button[type="submit"]').click();
+        await authDialog.waitFor({ state: 'hidden' });
 
         await page.locator('.automation-row').getByText('Daily E2E Check', { exact: false }).waitFor({ state: 'visible' });
         await page.reload({ waitUntil: 'networkidle' });
@@ -704,9 +692,11 @@ async function run() {
         const runText = runReceipt.result.llmSummaryText;
         assert.ok(typeof runText === 'string' && runText.trim().length > 0);
         await recordShot(page, 'web-06-automations.png');
-        await page.locator(`a[href*="conversation=${runReceipt.result.conversationId}"]`).click();
+        await page.locator(`a[href*="conversation=${encodeURIComponent(runReceipt.result.conversationId)}"]`).first().click();
         await page.locator('article.message.assistant').last().waitFor({state: 'visible'});
-        assert.equal(new URL(page.url()).searchParams.get('conversation'), runReceipt.result.conversationId);
+        // The record opens as a tab beside the chat.
+        const record = new URL(new URL(page.url()).searchParams.get('content'), baseUrl);
+        assert.equal(record.searchParams.get('conversation'), runReceipt.result.conversationId);
         await recordShot(page, 'web-06b-automation-result.png');
         stages.automations = { ok: true, created: 'Daily E2E Check', toggled: true, runNowTriggered: true, resultOpened: true, resultCharacters: runText.length };
 

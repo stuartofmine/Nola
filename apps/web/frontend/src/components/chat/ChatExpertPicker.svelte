@@ -53,7 +53,7 @@
                 </span>
                 <span class="expert-option-body">
                     <span class="expert-option-name">
-                        {#if display.name !== exp.name}{display.name} · {/if}@{exp.name}
+                        {#if display.name !== exp.name}{display.name}{' · '}{/if}@{exp.name}
                         {#if exp.executionBackend && exp.executionBackend !== 'nola'}
                             <span class="expert-backend-pill">{exp.executionBackend}</span>
                         {/if}

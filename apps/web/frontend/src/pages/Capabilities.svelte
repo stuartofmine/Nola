@@ -8,6 +8,8 @@
     import { onCoreChange } from '../lib/changes';
     import { slideTabs } from '../lib/slideTabs';
     import McpLaunchEditor from '../components/McpLaunchEditor.svelte';
+    import McpConnection from '../components/McpConnection.svelte';
+    import McpState from '../components/McpState.svelte';
     import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick, untrack, type Snippet } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
@@ -214,6 +216,12 @@
             }
         } catch (cause) { showError(cause); }
     }
+    /** What a contact with the server shows belongs to the open editor too. The draft and its revision stay. */
+    function showContact(now: Capability) {
+        if (!original) return;
+        const { availability, error, signed_in, protocol_version, tools, resources, resource_templates, prompts } = now;
+        original = { ...original, availability, error, signed_in, protocol_version, tools, resources, resource_templates, prompts };
+    }
     function addLocalMcp() { try { edit({ server_id: randomId(), name: t($locale, 'capability.newMcp'), command: '', enabled: false }); } catch (cause) { showError(cause); } }
     async function openSkillReview() {
         if (disposed || reviewLoading) return;
@@ -415,15 +423,16 @@
                                 {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                             </button>
                             <div class="capability-footer">
+                                {#if mode === 'mcp'}<McpState server={item} />{/if}
                                 {#if item.plugin_id || String(item.id ?? '').startsWith('plugin:') || String(item.server_id ?? '').startsWith('plugin:')}
                                     <PluginOrigin id={item.id ?? item.server_id} owner={item.plugin_id}/>
                                 {:else}
-                                <span class="capability-badge">
+                                {#if mode === 'skills'}<span class="capability-badge">
                                     <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         {#if isBuiltIn(item)}<path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" /><path d="M12 22V12M12 12 3 7M12 12l9-5" />{:else}<path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />{/if}
                                     </svg>
                                     <span>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
-                                </span>
+                                </span>{/if}
                                 <label class="capability-switch"><input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => { const next = event.currentTarget.checked; event.currentTarget.checked = item.enabled !== false; void persist({ ...item, enabled: next }, index); }} /></label>
                                 {/if}
                             </div>
@@ -456,6 +465,7 @@
         <form onsubmit={save} aria-busy={editorBusy}>
             <h2 class="dialog-head">{editorTitle}</h2>
             <div class="editor-fields dialog-body">
+                {#if mode === 'mcp' && selected !== null && original.enabled !== false}<McpConnection server={original} onchange={showContact} />{/if}
                 <fieldset disabled={editorBusy || pluginOwned}>
                     <label>
                         {t($locale, 'capability.name')}
@@ -485,10 +495,10 @@
                     <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'capability.enable')}</label></div>
                     <p class="enable-hint">{t($locale, mode === 'mcp' ? 'capability.discoveryHint' : 'capability.permissionHint')}</p>
                 </fieldset>
-                {#if mode === 'mcp' && selected !== null}
+                {#if mode === 'mcp' && selected !== null && (original.protocol_version || capabilityCatalog(original).some(group => group.entries.length))}
                     <section class="capability-catalog">
                         <h3>{t($locale, 'capability.catalogTitle')}</h3>
-                        <p class="muted">{original.protocol_version ? 'MCP ' + original.protocol_version : t($locale, 'capability.notDiscovered')}</p>
+                        {#if original.protocol_version}<p class="muted">MCP {original.protocol_version}</p>{/if}
                         {#each capabilityCatalog(original).filter(group => group.entries.length) as group (group.key)}
                             <details open={group.entries.length <= 6}>
                                 <summary class="disclosure-toggle">{t($locale, group.titleKey)} · {group.entries.length.toLocaleString($locale)}</summary>
@@ -533,9 +543,9 @@
         {#if error}<p class="error" role="alert">{t($locale, error, { detail: errorDetail })}</p>{/if}
         <h3>{t($locale, 'capability.previousSettings')}</h3>
         {#if Array.isArray(skillReview.previous)}
-            {#each skillReview.previous as prev}<p>{typeof prev === 'object' && prev !== null ? displayName(prev as Capability) : String(prev)}{#if typeof prev === 'object' && prev !== null && 'enabled' in prev} · {t($locale, (prev as { enabled?: boolean }).enabled === false ? 'capability.disabled' : 'capability.enabled')}{/if}</p>{/each}
+            {#each skillReview.previous as prev}<p>{typeof prev === 'object' && prev !== null ? displayName(prev as Capability) : String(prev)}{#if typeof prev === 'object' && prev !== null && 'enabled' in prev}{' · '}{t($locale, (prev as { enabled?: boolean }).enabled === false ? 'capability.disabled' : 'capability.enabled')}{/if}</p>{/each}
         {:else if skillReview.previous && typeof skillReview.previous === 'object'}
-            {#each Object.entries(skillReview.previous as Record<string, unknown>) as [key, value]}<p>{key}{#if typeof value === 'boolean'} · {t($locale, value ? 'capability.enabled' : 'capability.disabled')}{:else if value && typeof value === 'object' && 'enabled' in value} · {t($locale, (value as { enabled?: boolean }).enabled === false ? 'capability.disabled' : 'capability.enabled')}{/if}</p>{/each}
+            {#each Object.entries(skillReview.previous as Record<string, unknown>) as [key, value]}<p>{key}{#if typeof value === 'boolean'}{' · '}{t($locale, value ? 'capability.enabled' : 'capability.disabled')}{:else if value && typeof value === 'object' && 'enabled' in value}{' · '}{t($locale, (value as { enabled?: boolean }).enabled === false ? 'capability.disabled' : 'capability.enabled')}{/if}</p>{/each}
         {:else}<p class="muted">{t($locale, 'capability.empty')}</p>{/if}
         <details><summary class="disclosure-toggle">{t($locale, 'capability.coreSettings')}</summary>{#each skillReview.current as item}<p>{displayName(item)} · {t($locale, item.enabled === false ? 'capability.disabled' : 'capability.enabled')}</p>{/each}</details>
         <div class="actions"><button type="button" disabled={busy} onclick={() => reviewDialog.close()}>{t($locale, 'capability.cancel')}</button>{#if skillReview.pending}<button type="button" class="primary" disabled={busy} onclick={confirmSkillReview}>{t($locale, 'capability.useCore')}</button>{/if}</div>

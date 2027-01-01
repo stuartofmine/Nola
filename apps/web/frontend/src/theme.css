@@ -391,9 +391,9 @@ dialog h3, .management-content dialog h3 { font-size: var(--text-panel); font-we
 .nola-generative-surface button.a2ui-button:not(.primary):not(.borderless):hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
 .nola-generative-surface button.a2ui-button.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; border-radius: 12px; }
 .nola-generative-surface button.a2ui-button.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
-.nola-generative-surface .options.chips button.chip { background: var(--choice-bg); border-color: var(--choice-border); border-radius: 12px; padding: 0.4rem 0.85rem; }
-.nola-generative-surface .options.chips button.chip:hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
-.nola-generative-surface .options.chips button.chip.selected, .nola-generative-surface .options.chips button.chip.selected:hover:not(:disabled) { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
+.nola-generative-surface .options.chips button.chip { border-radius: 12px; padding: 0.4rem 0.85rem; }
+.nola-generative-surface .options.chips button.chip:not(.selected) { background: var(--choice-bg); border-color: var(--choice-border); }
+.nola-generative-surface .options.chips button.chip:not(.selected):hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
 dialog.a2ui-modal { background: var(--dialog-bg); border-color: var(--dialog-border); border-radius: 20px; box-shadow: var(--dialog-shadow); }
 dialog.a2ui-modal::backdrop { background: rgb(0 0 0 / .48); backdrop-filter: var(--scrim-filter); -webkit-backdrop-filter: var(--scrim-filter); }
 dialog.a2ui-modal .dismiss button { background: var(--choice-bg); border-color: var(--choice-border); border-radius: 12px; }

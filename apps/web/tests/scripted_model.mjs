@@ -21,8 +21,8 @@ const prepared = [
     ['不能拆箱或跨店拼箱', () => ({ reasoning: thinking('五家门店各自的最低成本').repeat(6), text: '五家门店的总预算是 745 元。' })],
     ['32 个适合城市漫步的地点', () => ({ pace: 10, text: Array.from({ length: 32 }, (_, index) =>
         `${index + 1}. **${places[index % places.length]}** (Walk ${index + 1})：清早人少，适合慢慢走，沿路有树荫和长椅。`).join('\n') })],
-    ['只输出一张 Markdown 表格', () => ({ pace: 45, text: ['| 地点 | 公里 | 分钟 |', '| :--- | :---: | ---: |',
-        ...Array.from({ length: 12 }, (_, index) => `| ${index === 11 ? '有一百多年历史的市中心植物园南门' : places[index % places.length]} | ${index + 1} | ${(index + 1) * 12} |`)].join('\n') })],
+    ['转成一张 Markdown 表格', (_, ask) => ({ pace: 45, text: ['| 地点 | 公里 | 分钟 |', '| :--- | :---: | ---: |',
+        ...ask.split('\n').slice(1).map(row => `| ${row.split(',').join(' | ')} |`)].join('\n') })],
 ];
 
 function answer({ messages, tools = [] }) {
@@ -31,7 +31,7 @@ function answer({ messages, tools = [] }) {
     const offered = new Set(tools.map(tool => tool.function.name));
     const result = messages.slice(start + 1).findLast(m => m.role === 'tool');
     const known = prepared.find(([phrase]) => ask.includes(phrase))?.[1];
-    if (known) return known(result);
+    if (known) return known(result, ask);
     if (result) {
         const raw = textOf(result.content);
         let value;
@@ -47,7 +47,7 @@ function answer({ messages, tools = [] }) {
     }
     const command = /command: `(.+?)`\. Wait/s.exec(ask)?.[1];
     if (command && offered.has('bash')) return { calls: [['bash', { command }]] };
-    if (ask.includes('read_file tool twice')) {
+    if (/read_file tool twice|two parallel read_file calls/.test(ask)) {
         return { calls: [...ask.matchAll(/`([\w.]+\.txt)`/g)].map(match => ['read_file', { path: match[1] }]) };
     }
     if (ask.includes('ask_coordinator') && offered.has('ask_coordinator')) {

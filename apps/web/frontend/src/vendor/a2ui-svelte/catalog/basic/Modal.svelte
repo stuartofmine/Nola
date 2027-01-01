@@ -91,7 +91,7 @@
 		border-radius: var(--a2ui-radius);
 		background: var(--a2ui-color-surface);
 		color: var(--a2ui-color-text);
-		padding: var(--a2ui-space-inset);
+		padding: 20px;
 		max-width: min(90vw, 32rem);
         max-height: 85dvh;
         box-sizing: border-box;
@@ -105,11 +105,12 @@
 	.body {
 		display: flex;
 		flex-direction: column;
+		gap: 12px;
 	}
 	.dismiss {
 		display: flex;
 		justify-content: flex-end;
-		margin-top: 0.75rem;
+		margin-top: 16px;
 	}
 	.dismiss button {
 		min-height: 44px;

@@ -180,8 +180,8 @@
 	.chip.selected:hover:not(:disabled) {
 		background: var(--a2ui-accent-soft, rgba(79, 107, 237, 0.14));
 		border-color: var(--a2ui-accent, var(--a2ui-color-primary));
-		color: var(--a2ui-accent, var(--a2ui-color-primary));
-		font-weight: 550;
+		color: var(--a2ui-info-ink, var(--a2ui-color-primary));
+		font-weight: 600;
 	}
 	.chip:disabled {
 		opacity: 0.55;

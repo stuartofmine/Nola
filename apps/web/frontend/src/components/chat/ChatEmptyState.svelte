@@ -1,14 +1,19 @@
 <script lang="ts">
     import { locale, t } from '../../lib/i18n';
+    import BotFace from '../BotFace.svelte';
     import PrototypeIcon from '../PrototypeIcon.svelte';
+    import type { V2BotChoice } from '../../lib/v2Chat';
 
     let {
         showConfigureModel,
+        bot = null,
         onconfigureModel,
         onconnectComputer,
         onselectPrompt,
     }: {
         showConfigureModel: boolean;
+        /** Who answers here, if not Nola itself. */
+        bot?: V2BotChoice | null;
         onconfigureModel: () => void;
         onconnectComputer?: () => void;
         onselectPrompt?: (prompt: string) => void;
@@ -42,11 +47,16 @@
 
 <div class="empty-state" class:setup={showConfigureModel}>
     <div class="welcome-header">
-        <h1>{t($locale, showConfigureModel ? 'chatSession.setupTitle' : greetingKey)}</h1>
-        <p class="welcome-subtitle" class:guidance={showConfigureModel}>
-            {t($locale, !showConfigureModel ? 'chatPage.welcomeSubtitle'
-                : onconnectComputer ? 'chatSession.setupChoices' : 'chatSession.setupHint')}
-        </p>
+        {#if bot && !showConfigureModel}
+            <div class="bot-identity"><BotFace name={bot.name} color={bot.avatarColor} image={bot.avatarImage} size={44} /><h1>{bot.name}</h1></div>
+            {#if bot.description}<p class="welcome-subtitle">{bot.description}</p>{/if}
+        {:else}
+            <h1>{t($locale, showConfigureModel ? 'chatSession.setupTitle' : greetingKey)}</h1>
+            <p class="welcome-subtitle" class:guidance={showConfigureModel}>
+                {t($locale, !showConfigureModel ? 'chatPage.welcomeSubtitle'
+                    : onconnectComputer ? 'chatSession.setupChoices' : 'chatSession.setupHint')}
+            </p>
+        {/if}
     </div>
 
     {#if showConfigureModel}
@@ -66,7 +76,7 @@
                 </button>
             {/if}
         </div>
-    {:else}
+    {:else if !bot}
         <div class="suggestion-grid" role="group">
             {#each suggestions as item (item.id)}
                 <button
@@ -129,6 +139,8 @@
         margin: 0 0 8px;
         color: var(--content);
     }
+    .bot-identity { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .empty-state .bot-identity h1 { margin: 0; }
     .welcome-subtitle {
         margin: 0;
         font-size: 1rem;

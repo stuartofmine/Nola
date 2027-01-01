@@ -55,7 +55,11 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
     node.addEventListener('keydown', navigateTabs);
     const observer = new ResizeObserver(() => measure(false));
     observer.observe(node);
-    for (const item of node.children) observer.observe(item);
+    const watchItems = () => { for (const item of node.children) observer.observe(item); };
+    // A reply that is still being written adds tabs to the row one by one.
+    const added = new MutationObserver(() => { watchItems(); measure(false); });
+    added.observe(node, { childList: true });
+    watchItems();
     measure(false);
     return {
         update(next: string | boolean) {
@@ -67,6 +71,7 @@ export function slideTabs(node: HTMLElement, selection: string | boolean) {
             disposed = true;
             node.removeEventListener('keydown', navigateTabs);
             observer.disconnect();
+            added.disconnect();
         },
     };
 }

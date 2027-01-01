@@ -1321,28 +1321,26 @@ test('Real Chrome E2E for the ChatGPT account entry in both appearances', async 
         for (const mode of ['light', 'dark']) {
             await cdp.evalJson(`localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','${mode}');true`);
             await cdp.navigate(baseUrl + '/models?tab=api');
-            const row = '.chatgpt-plan > summary';
+            const row = '.chatgpt-plan .provider-row';
             await ready(query(row));
             await ready(query('.profile-settings [data-testid=model-new-endpoint]'));
             assert.ok(await cdp.evalJson(query(row) + ".closest('.profile-settings') !== null"));
             assert.equal(await cdp.evalJson("document.querySelectorAll('.models-content .chatgpt-plan').length"), 1);
             await screenshot(cdp, 'provider-choices-' + mode);
-            await cdp.evalJson(query(row) + ".scrollIntoView({block:'center'});true");
-            await click(row);
             // Never follow the provider link or supply credentials.
-            const cta = '.chatgpt-plan[open] button.account-sign-in';
+            const cta = '.chatgpt-plan button.account-sign-in';
             await ready(query(cta) + "?.textContent.includes('ChatGPT')");
             await cdp.evalJson(query(cta) + ".scrollIntoView({block:'center'});true");
             await screenshot(cdp, 'account-' + mode);
             await click(cta);
-            const link = '.chatgpt-plan[open] a.account-sign-in';
+            const link = '.chatgpt-plan a.account-sign-in';
             await ready(query(link) + '?.href');
             const auth = new URL(await cdp.evalJson(query(link) + '.href'));
             assert.equal(auth.origin, 'https://auth.openai.com');
             assert.equal(auth.searchParams.get('code_challenge_method'), 'S256');
             const callback = new URL(auth.searchParams.get('redirect_uri'));
-            assert.equal(callback.hostname, 'localhost');
-            assert.ok(['1455', '1457'].includes(callback.port));
+            assert.equal(callback.hostname, '127.0.0.1');
+            assert.equal(auth.searchParams.get('agent_name_hint'), 'Nola');
             assert.equal(callback.pathname, '/auth/callback');
             assert.ok(auth.searchParams.get('state'));
             callback.searchParams.set('error', 'access_denied');
@@ -1361,7 +1359,7 @@ test('Real Chrome E2E for the ChatGPT account entry in both appearances', async 
             assert.equal(await cdp.evalJson('document.documentElement.scrollWidth <= innerWidth'), true);
             await click(cta);
             await ready(query(link));
-            await click('.chatgpt-plan[open] button:not(.account-sign-in)');
+            await click('.chatgpt-plan .plan-actions button:not(.account-sign-in)');
             await ready(query(cta));
             assert.equal(await cdp.evalJson(query(failure)), null);
         }
@@ -1587,6 +1585,77 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         await ready(query(empty));
         assert.deepEqual((await (await fetch(endpoint)).json()).mcp_servers, []);
     });
+});
+
+test('Real Chrome E2E for signing in to an MCP server, its state and a server that breaks', { timeout: 60000 }, async t => {
+    // A real MCP service with accounts. Its sign-in page agrees at once.
+    let token, made = 0;
+    const service = http.createServer(async (req, res) => {
+        let body = ''; for await (const part of req) body += part;
+        const here = 'http://' + req.headers.host, url = new URL(req.url, here);
+        const send = (status, value, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(value)); };
+        const paths = {
+            '/about': () => send(200, { resource: here + '/mcp', authorization_servers: [here] }),
+            '/.well-known/oauth-authorization-server': () => send(200, { issuer: here, authorization_endpoint: here + '/agree', token_endpoint: here + '/token', registration_endpoint: here + '/register' }),
+            '/register': () => send(201, { client_id: 'nola' }),
+            '/agree': () => send(302, {}, { location: url.searchParams.get('redirect_uri') + '?code=yes&state=' + url.searchParams.get('state') }),
+            '/token': () => { token = 'token-' + ++made; send(200, { access_token: token, refresh_token: 'renew', token_type: 'Bearer' }); },
+            '/mcp': () => {
+                if (!token || req.headers.authorization !== 'Bearer ' + token) return send(401, {}, { 'www-authenticate': `Bearer resource_metadata="${here}/about"` });
+                const ask = JSON.parse(body || '{}');
+                if (ask.id === undefined) return send(202, {});
+                send(200, { jsonrpc: '2.0', id: ask.id, result: {
+                    initialize: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'notes', version: '1' } },
+                    'tools/list': { tools: [{ name: 'find_note', description: 'Finds a note', inputSchema: { type: 'object' } }] },
+                }[ask.method] ?? {} });
+            },
+        };
+        (paths[url.pathname] ?? (() => send(404, {})))();
+    });
+    await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { query, ready, click, tap, viewport, capturePage } = pageActions(cdp);
+            const add = body => fetch(baseUrl + '/api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(body) });
+            assert.equal((await add({ id: 'notes', name: 'Team notes', description: 'Notes of the whole team', transport: 'http', url: `http://127.0.0.1:${service.address().port}/mcp` })).status, 200);
+            await viewport(1260, 820);
+            await cdp.navigate(baseUrl + '/api/health');
+            await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light');true");
+            await cdp.navigate(baseUrl + '/capabilities?tab=mcp');
+            const state = (name, text) => `[...document.querySelectorAll('.capability')].some(card => card.textContent.includes(${JSON.stringify(name)}) && card.querySelector('.mcp-state')?.textContent === ${JSON.stringify(text)})`;
+            await ready(state('Team notes', '需要登录'));
+            // The page is open when somebody adds a server in a terminal. It shows why that one does not start.
+            assert.equal((await add({ id: 'local', name: 'Local files', transport: 'stdio', command: process.execPath, args: ['-e', 'console.error("FILES_ROOT is not set"); process.exit(3)'] })).status, 200);
+            await ready(state('Local files', '无法连接'));
+            await capturePage('mcp-states');
+            await cdp.evalJson(`[...document.querySelectorAll('.capability-open')].find(card => card.textContent.includes('Local files')).click();true`);
+            await ready(query('dialog[open] .connection .reason') + "?.textContent.includes('FILES_ROOT is not set')");
+            await capturePage('mcp-broken');
+            await cdp.evalJson("[...document.querySelectorAll('dialog[open] .actions button')].find(b => b.textContent.trim() === '取消').click();true");
+            await ready('!' + query('dialog[open]'));
+
+            await cdp.evalJson(`[...document.querySelectorAll('.capability-open')].find(card => card.textContent.includes('Team notes')).click();true`);
+            const signIn = 'dialog[open] .connection .primary';
+            await ready(query(signIn));
+            await capturePage('mcp-sign-in');
+            await cdp.evalJson(query('dialog[open] input[required]') + ".scrollIntoView();true");
+            await cdp.evalJson(query(signIn) + ".scrollIntoView({block:'center'});true");
+            await tap(signIn);
+            // A page of its own opens, comes back to this computer, and the editor shows the tools.
+            await ready(query('dialog[open] .connection .mcp-state') + "?.textContent === '已连接'", 15000);
+            await ready(query('dialog[open] .capability-catalog') + "?.textContent.includes('find_note')");
+            await ready('!' + query(signIn));
+            await capturePage('mcp-signed-in');
+            await click('dialog[open] .connection .buttons button:last-child');
+            await ready(query(signIn));
+            assert.equal(await cdp.evalJson(query('dialog[open] button[type=submit]') + '.disabled'), true, 'a contact is no edit');
+            await cdp.evalJson("[...document.querySelectorAll('dialog[open] .actions button')].find(b => b.textContent.trim() === '取消').click();true");
+            await viewport(390, 844, true);
+            await ready(state('Team notes', '需要登录'));
+            await capturePage('mcp-states-phone');
+            assert.equal(await cdp.evalJson('document.documentElement.scrollWidth <= innerWidth'), true);
+        });
+    } finally { service.close(); }
 });
 
 test('Real Chrome E2E for rejected privacy changes and recovery', async t => {
@@ -4268,6 +4337,149 @@ test('Real Chrome E2E for external CLI profile drafts, errors and argument bound
     });
 });
 
+test('Real Chrome E2E for model switches, their undo, and Bots beside the message field', async t => {
+    // A provider that lists its models and answers each chat.
+    const provider = http.createServer((request, response) => {
+        if (request.url.endsWith('/models')) {
+            response.setHeader('content-type', 'application/json');
+            return response.end(JSON.stringify({ data: ['one', 'two', 'three'].map(id => ({ id })) }));
+        }
+        request.resume().on('end', () => {
+            response.setHeader('content-type', 'text/event-stream');
+            response.end('data: {"choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        });
+    });
+    await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+    const address = `http://127.0.0.1:${provider.address().port}/v1`;
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { query, ready, click, fill, viewport } = pageActions(cdp);
+            const post = async (url, body, method = 'POST') => {
+                const result = await fetch(baseUrl + url, { method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                assert.ok(result.ok, url + ': ' + await result.clone().text());
+                return result.json();
+            };
+            const read = async () => (await (await fetch(baseUrl + '/api/model-profiles')).json()).profiles;
+            const saved = async (check, what) => {
+                for (const end = Date.now() + 5000; ;) {
+                    const rows = await read();
+                    if (check(rows)) return;
+                    assert.ok(Date.now() < end, what + ': ' + JSON.stringify(rows.map(row => [row.modelName, row.enabled, row.selected, row.endpoint.enabled])));
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                }
+            };
+            const model = name => ({ id: randomUUID(), modelName: name, displayName: name, enabled: true, priority: 50, capabilities: ['chat'], parameters: {} });
+            await post('/api/model-profiles/catalog/replace', { expectedRevisions: {}, endpoints: [
+                { id: randomUUID(), name: 'Studio', baseURL: address, wireProtocol: 'chat_completions', enabled: true, models: [model('alpha'), model('beta')] }] });
+            // The other kind of connection, as the Mac app saves it.
+            await post('/api/model-connections', { type: 'save_connection', connection: { id: 'from-mac', display_name: 'From the Mac', base_url: address, protocols: ['chat_completions'], provider: 'deepseek' } });
+            await post('/api/model-endpoints/from-mac/discover', {});
+            await viewport(1440, 920);
+            await cdp.navigate(baseUrl + '/api/health');
+            await cdp.evalJson("localStorage.setItem('nola.web.locale','en');true");
+            await cdp.navigate(baseUrl + '/models?tab=api');
+            const toggle = name => `.model-toggle input[aria-label$=": ${name}"]`;
+            const chosen = name => `[...document.querySelectorAll('.endpoint-choice')].find(row => row.textContent.includes(${JSON.stringify(name)}))`;
+            await ready(query(toggle('alpha')) + '?.checked && ' + query('.default-badge'));
+            assert.equal(await cdp.evalJson("!!document.querySelector('.sticky-save-bar')"), false);
+
+            // The default goes off: another model takes its place, the notice says so, and one press takes it back.
+            await click(toggle('alpha'));
+            await ready(query('.toast-action') + " && document.body.innerText.includes('beta')");
+            await saved(rows => rows.some(row => row.modelName === 'alpha' && !row.enabled) && rows.some(row => row.modelName === 'beta' && row.selected), 'alpha is off and beta is the default');
+            await ready('!' + query(toggle('alpha')) + '.checked && ' + query(toggle('beta')) + '.checked');
+            await screenshot(cdp, 'model-switch-undo');
+            await click('.toast-action');
+            await saved(rows => rows.some(row => row.modelName === 'alpha' && row.enabled && row.selected), 'undo gives alpha back');
+            await ready(query(toggle('alpha')) + '.checked');
+            // Several quick presses all count, in their order.
+            await cdp.evalJson(`for (const name of ['alpha', 'beta', 'alpha', 'beta', 'alpha']) document.querySelector('.model-toggle input[aria-label$=": ' + name + '"]').click();true`);
+            await saved(rows => rows.some(row => row.modelName === 'alpha' && !row.enabled) && rows.some(row => row.modelName === 'beta' && row.enabled && row.selected), 'the last press of each model counts');
+            await click('.connection-switch input');
+            await saved(rows => rows.filter(row => row.endpoint.name === 'Studio').every(row => row.endpoint.enabled === false), 'the connection is off');
+            await ready(query(toggle('beta')) + '.disabled');
+            await click('.connection-switch input');
+            await saved(rows => rows.filter(row => row.endpoint.name === 'Studio').every(row => row.endpoint.enabled !== false), 'the connection is on');
+            await click(toggle('alpha'));
+
+            // A connection of a native client stands beside it and is switched the same way.
+            await ready(chosen('From the Mac'));
+            await cdp.evalJson(chosen('From the Mac') + '.click();true');
+            await click(toggle('two'));
+            await saved(rows => rows.some(row => row.connectionId === 'from-mac' && row.modelName === 'two' && row.enabled), 'two is on');
+            await screenshot(cdp, 'model-switch-managed');
+            // A change elsewhere shows here by itself.
+            await post('/api/model-profiles/availability', { connection_id: 'from-mac', model_ids: ['three'], enabled: true });
+            await ready(query(toggle('three')) + '.checked');
+
+            const bots = [];
+            for (const name of ['Reviewer', 'Writer']) bots.push((await post('/api/bots', { name, description: name + ' at work' })).bot);
+            const conversation = (await post('/api/chat/conversations', {})).conversationId;
+            await cdp.navigate(baseUrl + '/chat?conversation=' + conversation);
+            const pill = '.composer-footer .runtime-pill-trigger', title = query(pill) + ".getAttribute('title')";
+            const option = text => `[...document.querySelectorAll('.runtime-popover .runtime-model-option')].find(row => row.querySelector('.opt-name').textContent === ${JSON.stringify(text)})`;
+            const choose = async text => {
+                await ready(query(pill) + '?.disabled === false');
+                if (!await cdp.evalJson('!!' + query('.runtime-popover'))) await click(pill);
+                await ready(option(text));
+                await cdp.evalJson(option(text) + '.click();true');
+                await ready('!' + query('.runtime-popover'));
+            };
+            await ready(query(pill));
+            await fill('#chat-composer', 'Look at this change');
+            await choose('Reviewer');
+            await ready(title + ".startsWith('Reviewer')");
+            await ready(query('.empty-state') + ".innerText.includes('Reviewer at work')");
+            assert.equal(await cdp.evalJson("new URLSearchParams(location.search).get('conversation')"), conversation, 'An empty conversation keeps its place');
+            assert.equal(await cdp.evalJson(query('#chat-composer') + '.value'), 'Look at this change');
+            await screenshot(cdp, 'picker-bot');
+            await choose('two');
+            await ready(title + " === 'Reviewer · two'");
+            await choose('Without a Bot');
+            await ready(title + " === 'beta'");
+            await choose('Writer');
+            await ready(title + ".startsWith('Writer')");
+            await click('.composer-send-btn');
+            await ready("document.querySelector('.messages-list')?.innerText.includes('Done.')");
+
+            // With messages, another Bot answers in a new conversation that takes the draft along.
+            await fill('#chat-composer', 'And this one');
+            await ready(query(pill) + '?.disabled === false');
+            await click(pill);
+            await ready(option('Reviewer') + "?.textContent.includes('New chat') && !" + option('Without a Bot'));
+            await screenshot(cdp, 'picker-bot-new-chat');
+            await choose('Reviewer');
+            await ready(title + ".startsWith('Reviewer') && new URLSearchParams(location.search).get('conversation') !== " + JSON.stringify(conversation));
+            await ready(query('#chat-composer') + ".value === 'And this one'");
+            await ready("document.querySelectorAll('.messages-list .message').length === 0 && " + query('.empty-state'));
+            const left = await (await fetch(baseUrl + '/api/chat/conversations/' + conversation + '/runtime-state')).json();
+            assert.equal(left.draft_text, '');
+
+            // The pill opens the Bot itself, whose setting decides if it stands in the list.
+            await click('[data-testid=active-bot-pill]');
+            await ready(query('[data-testid=bot-in-composer]') + '?.checked && [...document.querySelectorAll("input")].some(input => input.value === "Reviewer")');
+            await click('[data-testid=bot-in-composer]');
+            await click('.bot-mgr button[type=submit]');
+            await ready(query('.bot-mgr button[type=submit]') + '.disabled');
+            await cdp.navigate(baseUrl + '/chat?conversation=' + conversation);
+            await ready(title + ".startsWith('Writer')");
+            await click(pill);
+            await ready(option('Writer') + ' && !' + option('Reviewer'));
+            await click(pill);
+
+            // A chosen model that is turned off later keeps its name and says what is wrong.
+            await choose('beta');
+            await ready(title + " === 'Writer · beta'");
+            await post('/api/model-profiles/availability', { connection_id: (await read()).find(row => row.modelName === 'beta').endpoint.id, model_ids: ['beta'], enabled: false });
+            await ready(query(pill + '[data-stopped]') + " && " + title + " === 'Writer · beta · Turned off'");
+            await screenshot(cdp, 'picker-model-off');
+        });
+    } finally {
+        provider.closeAllConnections();
+        await new Promise(resolve => provider.close(resolve));
+    }
+});
+
 test('Real Chrome E2E for API model defaults and concurrent catalog edits', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { query, ready, click, fill, viewport } = pageActions(cdp);
@@ -4299,18 +4511,20 @@ test('Real Chrome E2E for API model defaults and concurrent catalog edits', asyn
             assert.equal(profiles.find(p => p.selected)?.id, models[index].id);
             assert.ok(profiles.every(p => p.priority === 50));
         }
-        await click(row + ' .action-menu summary');
-        await click(row + ' .menu-panel button[aria-label*=": "]');
+        await click(row + ' button.identity');
         const dialog = '[data-testid=model-preferences][open]';
         const name = dialog + ' fieldset .fields input';
-        await fill(name, 'Unsaved draft');
+        await fill(name, 'My name for it');
         models[0].displayName = 'Another window';
+        models[0].parameters = { maxOutputTokens: 8192 };
         await write();
         await ready(query(chooser) + ".textContent.includes('Another window')");
         await click(dialog + ' .dialog-foot .primary');
-        await ready(query(dialog + ' [role=alert]'));
-        assert.equal(await cdp.evalJson(query(name) + '.value'), 'Unsaved draft');
-        assert.equal((await read()).find(p => p.id === models[0].id).displayName, 'Another window');
+        await ready('!' + query(dialog) + ' && ' + query(chooser) + ".textContent.includes('My name for it')");
+        // What was typed here counts. What only the other window changed stays.
+        const merged = (await read()).find(p => p.id === models[0].id);
+        assert.equal(merged.displayName, 'My name for it');
+        assert.equal(merged.parameters.maxOutputTokens, 8192);
     });
 });
 
@@ -4445,55 +4659,30 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
         const edit = '[data-testid="model-endpoint-edit"][open]';
         const openEdit = '[data-testid="model-edit-address"]';
         const changedURL = 'http://127.0.0.1:8098/v1';
-        const reviewCapabilities = async () => {
-            await click('[data-testid="model-review-capabilities"]');
-            await ready(query('[data-testid="model-confirm-capabilities"]'));
-            await screenshot(cdp, 'model-check-capabilities-de-' + await cdp.evalJson('document.documentElement.dataset.appearance'));
-            await click('[data-testid="model-confirm-capabilities"]');
-            await ready('!' + query('[data-testid="model-preferences"][open]'));
-            await ready('!' + query('[data-testid="model-review-capabilities"]'));
-        };
         await click(openEdit);
         await fill(edit + ' input[type="url"]', changedURL);
-        await click(edit + ' .actions .primary');
-        await reviewCapabilities();
-        await ready(query('.sticky-save-actions .primary'));
-        assert.equal(await cdp.evalJson(query('.sticky-save-actions .primary') + '.disabled'), false,
-            await cdp.evalJson("document.querySelector('.notice.error[role=alert]')?.textContent || 'Invalid catalog'"));
-        // The second writer changes just the credential. The catalog draft still
-        // has the same profile revisions, but must not move that credential.
+        await ready(query(edit + ' .actions .primary') + '.disabled === false');
+        // Another window saves a key while the address is being edited. It must not go to the new address.
         const change = await post(path, { ...original, action: 'replace', secret: 'nola-web-e2e-placeholder' });
         assert.equal(change.status, 200);
         const current = await status();
         assert.equal(current.hasCredential, true);
-        assert.equal(current.baseURL, original.baseURL);
         assert.equal((await post(path, { ...original, action: 'clear' })).status, 409);
-        await click('.sticky-save-actions .primary');
-        await ready(query('.notice.error[role="alert"]') + "?.innerText.includes('Zugangsdaten')");
+        await click(edit + ' .actions .primary');
+        await ready(query('[data-testid="endpoint-key-bound"]') + ' && ' + query(edit + ' .primary') + '.disabled && ' + query(edit + ' .dialog-foot [role=alert]'));
         const retained = await status();
         assert.equal(retained.baseURL, original.baseURL);
         assert.equal(retained.credentialRevision, current.credentialRevision);
         assert.equal(retained.hasCredential, true);
-        await click('.sticky-save-actions .danger');
-        await click('.confirmation .danger');
-        await ready('!' + query('.sticky-save-actions'));
-        await click(openEdit);
-        await fill(edit + ' input[type="url"]', changedURL);
-        await ready(query('[data-testid="endpoint-key-bound"]') + ' && ' + query(edit + ' .primary') + '.disabled');
+        assert.equal(await cdp.evalJson(query(edit + ' input[type="url"]') + '.value'), changedURL);
         await screenshot(cdp, 'model-key-bound-de-light');
         await appearance('dark');
         await viewport(390, 832, true);
         await screenshot(cdp, 'model-key-bound-de-dark');
-        await escape();
-        await click('.confirmation .danger');
-        assert.equal((await post(path, { ...retained, action: 'clear' })).status, 200);
         await viewport(1280, 865);
-        await click(openEdit);
-        await fill(edit + ' input[type="url"]', changedURL);
+        await click('[data-testid="endpoint-key-remove"]');
         await click(edit + ' .actions .primary');
-        await reviewCapabilities();
-        await click('.sticky-save-actions .primary');
-        await ready('!' + query('.sticky-save-actions'));
+        await ready('!' + query(edit));
         const updated = await status();
         assert.equal(updated.baseURL, changedURL);
         assert.equal(updated.hasCredential, false);
@@ -5432,6 +5621,29 @@ test('Real Chrome E2E for explicit connection invitations, receipts and sign-out
         await cdp.navigate(baseUrl + '/connections');
         await ready("document.querySelector('[data-testid=manage-relay-account]') && document.querySelector('[data-testid=relay-account-strip]')?.innerText.includes('alice@example.com')");
         await screenshot(cdp, 'connections-logged-in-dark');
+        // The account page comes back while another page is open: the desktop app is woken, or the same tab opens again.
+        const request = async mode => (await (await fetch(baseUrl + '/api/relay/account-link', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode, return_url: baseUrl + '/connections?account_linked=1' }),
+        })).json()).nonce;
+        const label = async () => (await relay()).account?.account_label;
+        const wake = url => cdp.evalJson("window.dispatchEvent(new CustomEvent('nola:account-callback', {detail: " + JSON.stringify(url) + "}));true");
+        const until = async (what, want) => { for (let i = 0; i < 100; i++) { if (await what() === want) return; await new Promise(r => setTimeout(r, 50)); } assert.equal(await what(), want); };
+        assert.equal(await cdp.evalJson("document.querySelector('[data-testid=link-relay-account]').innerText.trim()"), '重新绑定');
+        await cdp.navigate(baseUrl + '/chat');
+        await ready("location.pathname === '/chat' && document.querySelector('#app main')");
+        const used = await request('mac');
+        await wake('nola-account://linked/' + used + '?label=bob%40example.com');
+        await until(label, 'bob@example.com');
+        // Refused, used before, or never asked for: nothing changes.
+        await wake('nola-account://cancel/' + await request('mac'));
+        await wake('nola-account://linked/' + used + '?label=mallory');
+        await wake('nola-account://linked/' + 'x'.repeat(43) + '?label=mallory');
+        await new Promise(r => setTimeout(r, 400));
+        assert.equal(await label(), 'bob@example.com');
+        await cdp.navigate(baseUrl + '/connections?account_linked=1&account_nonce=' + await request('tab') + '&account_label=carol%40example.com');
+        await ready("document.querySelector('[data-testid=relay-account-strip]')?.innerText.includes('carol@example.com') && !location.href.includes('account_')");
+        await ready("document.querySelector('.connections-page [role=status]')");
         await fetch(baseUrl + '/api/relay/account-link/clear', {
             method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: '{}',
         });
@@ -5966,23 +6178,13 @@ test('Web phone saves and edits a manual provider through Connections', async t 
             const button = card + ' [data-testid=model-edit-address]';
             assert.ok(await cdp.evalJson(`(() => {
                 const row = document.querySelector('details.endpoint-card[open] .endpoint-head');
-                const direct = row.querySelector('[data-testid=model-edit-address]');
-                const more = row.querySelector('.action-menu summary');
-                return direct.offsetHeight >= 44 && more.offsetHeight >= 44
-                    && !row.querySelector('.endpoint-credentials').offsetWidth
-                    && !row.querySelector('.menu-panel [aria-label="编辑端点"]')
+                const toggle = row.querySelector('.connection-switch');
+                return [toggle, row.querySelector('[data-testid=model-edit-address]'), row.querySelector('.action-menu summary')]
+                    .every(control => control.offsetHeight >= 44) && toggle.querySelector('span').offsetWidth > 0
                     && row.scrollWidth <= row.clientWidth + 1;
-            })()`), 'Edit belongs on the row, credentials inside More on compact screens');
+            })()`), 'The switch names itself on a phone, and every control can be touched');
             await scrollTo(button);
             await tap(button);
-        };
-        const endpointAction = async label => {
-            const menu = card + ' .endpoint-head .action-menu';
-            await scrollTo(menu + ' summary');
-            await tap(menu + ' summary');
-            const popover = menu + ' .menu-panel:popover-open';
-            await ready(query(popover) + '?.getAnimations().every(a => a.playState !== "running")');
-            await tap(popover + ' button[aria-label="' + label + '"]');
         };
         await editAddress();
         await ready(query(edit + ' input[type=url]') + '?.value === ' + JSON.stringify(original));
@@ -5992,15 +6194,7 @@ test('Web phone saves and edits a manual provider through Connections', async t 
         await capturePage('phone-provider-edit');
         await fill(edit + ' input[type=url]', updated);
         await tap(edit + ' .actions .primary');
-        const review = '[data-testid=model-review-capabilities]';
-        await scrollTo(review);
-        assert.deepEqual(await persisted('工作室', original), first, 'Staging a new route must not save it');
-        await tap(review);
-        await tap('[data-testid=model-confirm-capabilities]');
-        await ready('!' + query('[data-testid=model-preferences][open]') + ' && !' + query(review));
-        await scrollTo('.sticky-save-actions .primary');
-        await tap('.sticky-save-actions .primary');
-        await ready('!' + query('.sticky-save-bar'));
+        await ready('!' + query(edit));
         const saved = await persisted('项目组', updated);
         assert.equal(saved.id, first.id);
         assert.equal(saved.endpointId, first.endpointId);
@@ -6037,11 +6231,6 @@ test('Web phone saves and edits a manual provider through Connections', async t 
         await ready(query(create + ' .endpoint-label bdi') + '?.textContent === ' + JSON.stringify(shown));
         await escape();
         await ready('!' + query(create));
-        await endpointAction('凭据…');
-        await ready(query('dialog[open] dd') + '?.textContent === ' + JSON.stringify(shown));
-        await escape();
-        await ready('!' + query('dialog[open]'));
-
         // Editing only the name must keep the exact route, including its hidden query.
         await editAddress();
         const address = query(edit + ' input[type=url]');
@@ -6057,10 +6246,7 @@ test('Web phone saves and edits a manual provider through Connections', async t 
         }
         await ready(address + ".value === '' && " + query(edit + ' .actions .primary:enabled'));
         await tap(edit + ' .actions .primary');
-        await scrollTo('.sticky-save-actions .primary');
-        assert.equal(await cdp.evalJson('!!' + query(review)), false);
-        await tap('.sticky-save-actions .primary');
-        await ready('!' + query('.sticky-save-bar'));
+        await ready('!' + query(edit));
         const renamed = await persisted('项目组 API', updated);
         assert.equal(renamed.endpointId, first.endpointId);
         assert.equal(renamed.id, first.id);
@@ -9663,6 +9849,125 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         } catch {
             // ignore
         }
+    }
+});
+
+test('Real Chrome E2E: an interface stays steady while it is used and while the reply arrives', { timeout: 90000 }, async t => {
+    const source = [
+        '好的，下面是清单。', '```nola-ui id="steady"', "const [n, setN] = useState(0);", 'const [more, setMore] = useState(false);', "const [note, setNote] = useState('');",
+        '<Card title="清单">', '  <Text id="count">{`点了 ${n} 次`}</Text>', '  <Button id="add" onClick={() => setN(n + 1)}>加一</Button>',
+        '  <CheckBox id="more" label="写备注" checked={more} onChange={setMore} />',
+        '  {more && <TextField id="note" label="备注" value={note} onChange={setNote} />}', '  {more && <Text id="echo">{`备注：${note}`}</Text>}',
+        "  <Button id=\"send\" onClick={() => send('保存备注')}>保存</Button>", '</Card>', '```', '', '这份清单可以直接用，说明在下面。'.repeat(60),
+    ].join('\n');
+    const llm = await startLoopbackOpenAiSseServer(source, { chunkSize: 12, chunkDelayMs: 40 });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({ connection_id: 'steady', endpoint: llm.baseUrl, protocol: 'chat_completions', model: 'nola-e2e-steady', api_key: 'e2e-local-api-key' }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            await cdp.navigate(`${baseUrl}/chat?new=1`);
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+            await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+            await fill('#chat-composer', '做一份清单');
+            await click('.composer-send-btn');
+            const surface = `document.querySelector('.nola-generative-surface[data-ui-surface="steady"]')`;
+            const button = text => `[...${surface}.querySelectorAll('button')].find(b => b.textContent.includes('${text}'))`;
+            const running = `!!document.querySelector('.composer-stop-btn')`;
+            await ready(`${surface} && ${button('保存')} && !${button('加一')}.disabled && ${running}`, 30000);
+
+            // Every click counts, the reply goes on, and nothing in the interface turns gray for a moment.
+            // It also stays where it is, while the text below it grows.
+            const place = `Math.round(${button('加一')}.getBoundingClientRect().top)`, textLength = `document.querySelector('.message.assistant').textContent.length`;
+            await cdp.evalJson(`(() => {
+                window.grayed = 0;
+                new MutationObserver(list => { for (const m of list) if (m.target.disabled) window.grayed++; }).observe(${surface}, { attributes: true, subtree: true, attributeFilter: ['disabled'] });
+                for (let i = 0; i < 5; i++) ${button('加一')}.click();
+                return true;
+            })()`);
+            await ready(`${surface}.textContent.includes('点了 5 次') && ${running}`);
+            const [top, written] = await cdp.evalJson(`[${place}, ${textLength}]`);
+            // The button to the end shows that the text has left the screen below.
+            await ready(`${textLength} > ${written + 150} && !!document.querySelector('.scroll-latest-btn')`);
+            assert.deepEqual(await cdp.evalJson(`[${place}, ${running}]`), [top, true], 'the interface moved away while it was used');
+
+            // The field exists only because of an edit that is not saved. It keeps its text and the cursor.
+            await cdp.evalJson(`${surface}.querySelector('input[type=checkbox]').click(); true`);
+            const field = `${surface}.querySelector('input[type=text], textarea')`;
+            await ready(`!!${field}`);
+            await cdp.evalJson(`${field}.focus(); window.noteField = ${field}; true`);
+            for (const letter of '买牛奶和面包') {
+                await cdp.send('Input.insertText', { text: letter });
+                assert.equal(await cdp.evalJson(`document.activeElement === window.noteField && window.noteField.isConnected`), true, 'the field lost the cursor after ' + letter);
+            }
+            await ready(`${surface}.textContent.includes('备注：买牛奶和面包')`);
+            assert.equal(await cdp.evalJson(running), true, 'the reply ended too early to test a click during it');
+            await cdp.evalJson(`${button('加一')}.click(); true`);
+            await ready(`${surface}.textContent.includes('点了 6 次')`);
+            assert.deepEqual(await cdp.evalJson(`({ grayed: window.grayed, note: window.noteField.value, here: window.noteField.isConnected, errors: ${surface}.querySelectorAll('[role=alert]').length })`),
+                { grayed: 0, note: '买牛奶和面包', here: true, errors: 0 });
+            await ready(`!${running}`, 60000);
+            await cdp.evalJson('window.beforeReload = true');
+            await cdp.send('Page.reload');
+            await ready(`!window.beforeReload && ${surface} && ${surface}.textContent.includes('点了 6 次') && ${field}?.value === '买牛奶和面包'`, 30000);
+
+            // A click right after the last letter waits for Core and then goes out with the whole text.
+            const before = llm.requests.length;
+            await cdp.evalJson(`${field}.focus(); ${field}.setSelectionRange(99, 99); true`);
+            await cdp.send('Input.insertText', { text: '，还有蛋' });
+            await cdp.evalJson(`${button('保存')}.click(); true`);
+            await ready(`${running} || document.querySelectorAll('.message.user').length > 1`);
+            for (let i = 0; i < 100 && llm.requests.length === before; i++) await new Promise(resolve => setTimeout(resolve, 50));
+            assert.match(JSON.stringify(llm.requests.slice(before).map(r => r.tail)), /买牛奶和面包，还有蛋/);
+        });
+    } finally {
+        await llm.close();
+    }
+});
+
+test('Real Chrome E2E: on a phone a chat with an interface opens at its end, and a tap in it stays where it is', { timeout: 60000 }, async t => {
+    const rows = Array.from({ length: 30 }, (_, i) => `{ name: '第 ${i + 1} 项', cost: ${i + 1} }`).join(', ');
+    const source = [
+        '费用如下。', '```nola-ui id="long"', `<Table caption="费用" columns={[{ key: 'name', label: '项目' }, { key: 'cost', label: '费用' }]} rows={[${rows}]} />`,
+        '<Tabs><Tab title="说明"><Text>按月计算</Text></Tab><Tab title="记录"><Text>昨天改过</Text></Tab></Tabs>', '```', '', '以上。',
+    ].join('\n');
+    const llm = await startLoopbackOpenAiSseServer(source, { chunkSize: 40, chunkDelayMs: 5 });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click, tap, viewport } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({ connection_id: 'long', endpoint: llm.baseUrl, protocol: 'chat_completions', model: 'nola-e2e-long', api_key: 'e2e-local-api-key' }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            await viewport(390, 844, true);
+            await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+            await cdp.navigate(`${baseUrl}/chat?new=1`);
+            await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+            await fill('#chat-composer', '列出费用');
+            await click('.composer-send-btn');
+            const tabs = `document.querySelector('.nola-generative-surface [role=tablist]')`, view = `document.querySelector('.transcript')`;
+            await ready(`${tabs}?.children.length === 2 && !document.querySelector('.composer-stop-btn') && document.querySelector('.message.assistant').textContent.includes('以上。')`, 30000);
+            // The highlight covers one tab, also when the second one arrived later.
+            const highlight = `Math.abs(parseFloat(${tabs}.style.getPropertyValue('--tab-width')) - ${tabs}.querySelector('[aria-selected=true]').offsetWidth) <= 1`;
+            await ready(highlight);
+
+            await cdp.evalJson('window.beforeReload = true');
+            await cdp.send('Page.reload');
+            await ready(`!window.beforeReload && ${tabs} && ${view}.scrollHeight > ${view}.clientHeight * 1.5`, 30000);
+            await ready(`${view}.scrollHeight - ${view}.scrollTop - ${view}.clientHeight <= 8`);
+            await ready(`${view}.querySelector('.a2ui-settled')`);
+            const before = await cdp.evalJson(`${view}.scrollTop`);
+            await tap('.nola-generative-surface [role=tab]:nth-child(2)');
+            await ready(`${tabs}.children[1].getAttribute('aria-selected') === 'true' && document.querySelector('.nola-generative-surface').textContent.includes('昨天改过')`);
+            assert.ok(Math.abs(await cdp.evalJson(`${view}.scrollTop`) - before) < 60, 'the chat jumped when the interface was touched');
+            await ready(highlight);
+        });
+    } finally {
+        await llm.close();
     }
 });
 

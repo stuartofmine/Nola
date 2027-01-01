@@ -47,7 +47,8 @@
     const keyFieldId = $props.id();
     let keyCleared = $state(false);
 
-    let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
+    /** `searched`: the person already asked this provider for its models, so its list can be fetched again. */
+    let { profiles, onCreate }: { profiles: RemoteProfile[]; onCreate: (profile: RemoteProfile, apiKey?: string, searched?: boolean) => Promise<string | null> } = $props();
     let dialog: HTMLDialogElement;
     let confirmation: ConfirmationHandle;
     let endpointId = $state(''), endpointName = $state(''), baseURL = $state(''), apiKey = $state('');
@@ -103,7 +104,7 @@
             discoverSearch = '';
             discoveryOpen = discoveredCatalog.length > 0;
             if (discoveredCatalog.length) keyCleared = false;
-            if (!discoveredCatalog.length) discoverError = t($locale, rows.length ? 'remote.discovery_empty' : 'remote.no_results_manual');
+            if (!discoveredCatalog.length) discoverError = t($locale, rows.length ? 'modelChoice.noNewModels' : 'remote.no_results_manual');
             else if (discoveredCatalog.length === 1 && !modelName.trim()) applyModel(discoveredCatalog[0]);
         } catch {
             if (!request.signal.aborted) discoverError = t($locale, 'remote.refresh_failed');
@@ -278,7 +279,7 @@
         saving = true;
         stopDiscovery();
         try {
-            const failure = await onCreate(profile, (!endpointId ? apiKey.trim() : '') || undefined);
+            const failure = await onCreate(profile, (!endpointId ? apiKey.trim() : '') || undefined, discoveredCatalog.length > 0);
             if (failure) { submitError = failure; return; }
             cancelRequests();
             apiKey = ''; dialog.close(); opened = false;
@@ -377,7 +378,7 @@
                         <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
                             {#each filteredDiscovered.slice(0, catalogLimit) as item (item.model_id)}
                                 <button type="button" class="preset-chip" aria-pressed={modelName.trim() === item.model_id} onclick={() => selectDiscoveredModel(item)}>
-                                    {item.model_id}{#if item.context_window} · {Math.round(item.context_window / 1000)}k{/if}
+                                    {item.model_id}{#if item.context_window}{' · '}{Math.round(item.context_window / 1000)}k{/if}
                                 </button>
                             {:else}
                                 <span role="status">{t($locale, 'remote.no_matches')}</span>
@@ -396,7 +397,7 @@
                     <h3>{t($locale, 'remote.execution_capabilities_hint')}</h3>
                     <div class="switch-rows">
                         {#each executionFlags as [key, labelKey]}
-                            <label><input type="checkbox" role="switch" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
+                            <label><input type="checkbox" role="switch" data-ability={key} bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
                         {/each}
                         {#if chosen && executionCapabilities.reasoning && executionCapabilities.samplingParameters && ['responses', 'siwc_responses', 'chat_completions'].includes(wireProtocol)}
                             <label><input type="checkbox" role="switch" bind:checked={executionCapabilities.samplingRequiresNoReasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
@@ -425,7 +426,7 @@
         <div class="dialog-foot">
         {#if submitError}<p class="validation-hint" role="alert">{submitError}</p>
         {:else if visibleError && opened}<p class="validation-hint" role="status">{t($locale, visibleError)}</p>{/if}
-        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
+        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : 'remote.add_model')}</button></div>
         </div>
     </form>
 </dialog>

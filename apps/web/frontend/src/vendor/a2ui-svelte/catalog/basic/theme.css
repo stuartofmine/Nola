@@ -33,8 +33,8 @@
 
 	/* Editorial surfaces & elevation (Warm Neutral / Obsidian) */
 	--a2ui-card-bg: #ffffff;
-	--a2ui-subtle-bg: #f8f7f5;
-	--a2ui-header-bg: #f4f3f0;
+	--a2ui-subtle-bg: #f7f7f9;
+	--a2ui-header-bg: #f4f4f6;
 	--a2ui-hairline: rgba(24, 24, 27, 0.08);
 	--a2ui-hairline-strong: rgba(24, 24, 27, 0.14);
 	--a2ui-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -70,8 +70,9 @@
 	--a2ui-danger-bar: #d4666a;
 	--a2ui-danger-ink: #a93b40;
 
-	/* Leaf-margin strategy: containers contribute no spacing, leaves do. */
-	--a2ui-space-leaf: 0.5rem;
+	/* The container sets the space between its children, as in the native apps. So everything
+	   lines up with the text around the interface. */
+	--a2ui-space-leaf: 0;
 	--a2ui-space-inset: 1rem;
 	--a2ui-radius: 12px;
 	--a2ui-radius-small: 8px;

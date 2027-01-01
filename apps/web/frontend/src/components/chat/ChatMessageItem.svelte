@@ -40,24 +40,16 @@
         if (cachedSurfaceComponent) return Promise.resolve(cachedSurfaceComponent);
         return (surfaceComponentPromise ??= import('../../vendor/a2ui-svelte/render/Surface.svelte').then(m => (cachedSurfaceComponent = m.default)));
     }
-
-    /** Why a reply ends early. Core names the reason. */
-    const stopReasonText: Record<string, string> = {
-        max_steps: 'chatPage.stepLimit',
-        no_progress: 'chatPage.noProgress',
-        empty_reply: 'chatPage.emptyReply',
-        interrupted: 'chatPage.interrupted',
-    };
 </script>
 
 <script lang="ts">
     import { fade, slide } from 'svelte/transition';
     import { replyActivity, replyDetailsOpen } from '../../lib/corePresentationPolicy';
-    import { tick, untrack } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
     import { formatToolInlinePreview, shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
     import { classifyToolCallStage, computeExecutionElapsedMs, formatElapsedDuration, normalizeBackendStage, toolCommand } from '../../lib/executionStages';
-    import { uiIdentityKey, type UiInteraction, type UiSubmissionOutcome } from '../../lib/generativeUi';
-    import { locale, localizedToolName, t } from '../../lib/i18n';
+    import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../../lib/generativeUi';
+    import { locale, localizedToolName, replyEnding, t } from '../../lib/i18n';
     import { isImeComposingKeyEvent } from '../../lib/ime';
     import { attachmentItemKey } from '../../lib/interactionQueue';
     import { extractMessageSources } from '../../lib/messageSources';
@@ -107,6 +99,25 @@
         return prefix.trim() ? prefix : '';
     });
     const answerText = $derived(beforeTools ? msg.content.slice(beforeTools.length).replace(/^[\r\n]+/, '') : msg.content);
+    // The answer with each interface where it was written. One without a place comes last.
+    type AnswerPart = { key: string; text?: string; shown?: UiSnapshot };
+    const answerParts = $derived.by((): AnswerPart[] => {
+        const parts: AnswerPart[] = [], before = msg.content.length - answerText.length;
+        let said = 0;
+        const say = (end: number, index: number) => {
+            const text = answerText.slice(said, end);
+            if (text.trim()) { parts.push({ key: 't' + index, text }); said = end; }
+        };
+        msg.uiSurfaces?.forEach((shown, index) => {
+            const end = (shown.place?.text_end_utf16 ?? Infinity) - before;
+            if (end > said) say(textBoundary(answerText, end) ? end : answerText.length, index);
+            parts.push({ key: uiIdentityKey(shown.identity), shown });
+        });
+        say(answerText.length, msg.uiSurfaces?.length ?? 0);
+        return parts;
+    });
+    let arrived = $state(false);
+    onMount(() => { arrived = true; });
     const hasReply = $derived(hasBody || !!msg.expertReplies?.length || !!msg.uiSurfaces?.length || !!msg.attachments?.length);
     // Words that turn out to lead to a step move into the process in one go. Their room closes
     // gently, so what is read around it does not jump. New words grow in it as usual.
@@ -446,11 +457,15 @@
             </div>
         {/if}
 
-        {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
         {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {expertColor} />{/if}
-        {#if showBody && !(confirmingEdit && msg.role === 'user')}
+        {#if (showBody || msg.uiSurfaces?.length) && !(confirmingEdit && msg.role === 'user')}
             <div class="message-body" bind:this={bodyElement}>
-                {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={revealFirstReply ? '' : answerText} streaming={isStreamingMessage} />{/if}{/if}
+                {#if msg.role === 'assistant'}
+                    {#if showRaw && !isStreamingMessage && msg.content}<pre class="raw-output"><code>{answerText}</code></pre>{/if}
+                    {#each answerParts as part, index (part.key)}
+                        {#if part.shown}{#if SurfaceComponentRef}<div class="ui-surfaces"><SurfaceComponentRef snapshot={part.shown} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} /></div>{/if}
+                        {:else if showBody && !(showRaw && !isStreamingMessage)}<Markdown prose source={part.text ?? ''} initialText={revealFirstReply || arrived ? '' : part.text} streaming={isStreamingMessage && index === answerParts.length - 1} />{/if}
+                    {/each}
                 {:else}<p class="user-text" dir="auto">{msg.content}</p>{/if}
             </div>
         {/if}
@@ -482,12 +497,12 @@
     {#if messageSources.length > 0 && !isStreamingMessage}
         <section class="reply-references" aria-label={t($locale, 'chatPage.sourcesTitle')} in:fade={{ duration: replyMotion.handoffMs }}>
             <p class="reply-references-heading">{t($locale, 'chatPage.sourcesTitle')} <span>{messageSources.length}</span></p>
-            <ol>{#each visibleSources as src, idx (src.url)}<li><span>[{idx + 1}]</span><a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}{#if src.title !== src.host && !src.title.startsWith(src.host + ' · ')} · <bdi>{src.host}</bdi>{/if}</a></li>{/each}</ol>
+            <ol>{#each visibleSources as src, idx (src.url)}<li><span>[{idx + 1}]</span><a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}{#if src.title !== src.host && !src.title.startsWith(src.host + ' · ')}{' · '}<bdi>{src.host}</bdi>{/if}</a></li>{/each}</ol>
             {#if messageSources.length > 3}<button type="button" class="reply-references-toggle" aria-expanded={sourcesExpanded} onclick={() => (sourcesExpanded = !sourcesExpanded)}>{sourcesExpanded ? t($locale, 'chatPage.fewerSources') : t($locale, 'chatPage.allSources')}</button>{/if}
         </section>
     {/if}
     {#if msg.outcome && !(cancelled && hasProcess && !msg.outcome.error)}
-        <p class="turn-outcome" data-status={msg.outcome.status}>{t($locale, (msg.outcome.status === 'incomplete' && stopReasonText[msg.outcome.stopReason ?? '']) || `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
+        <p class="turn-outcome" data-status={msg.outcome.status}>{msg.outcome.status === 'incomplete' ? replyEnding($locale, msg.outcome.stopReason) : t($locale, `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
     {/if}
     <div class="message-actions" hidden={!!interactionLabel} class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
         {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
@@ -643,7 +658,7 @@
     .process-preview .reasoning-prose:global([data-scrolled]) { mask-image: linear-gradient(transparent, #000 1.5lh); }
     .reasoning-prose :global(p) { margin: 0 0 0.55em; } .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
     .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }
-    .ui-surfaces { display: flex; flex-direction: column; gap: 8px; } .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; text-wrap: pretty; }
+    .ui-surfaces:not(:first-child) { margin-block-start: 12px; } .ui-surfaces:not(:last-child) { margin-block-end: 12px; } .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; text-wrap: pretty; }
     .turn-outcome { margin: 0.5rem 0 0; font-size: 0.875rem; color: var(--content); overflow-wrap: anywhere; } .turn-outcome span { display: block; }
     .reply-references { font-size: var(--text-caption); color: var(--citation-muted, var(--citation-muted-default)); margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--hairline); }
     .reply-references-heading { margin: 0; font-weight: 500; } .reply-references-heading span { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }

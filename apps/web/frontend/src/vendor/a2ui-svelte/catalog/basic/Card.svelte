@@ -19,6 +19,7 @@
 	.a2ui-card {
 		display: flex;
 		flex-direction: column;
+		gap: 12px;
 		min-width: 0;
 		margin: var(--a2ui-space-leaf);
 		padding: 18px;
@@ -30,6 +31,8 @@
 
 	/* Nested cards outline rather than stack opaque surfaces. */
 	.a2ui-card :global(.a2ui-card) {
+		padding: 14px;
+		border-radius: 12px;
 		background: transparent;
 		box-shadow: none;
 	}

@@ -41,6 +41,8 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
+		min-height: 2rem;
+		padding: 0;
 		cursor: pointer;
 	}
 	input {

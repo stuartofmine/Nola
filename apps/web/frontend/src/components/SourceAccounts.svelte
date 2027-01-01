@@ -5,9 +5,10 @@
     const api = workspacePageApi(unscopedApi);
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import type { RemoteProfile } from '../lib/modelProfiles';
     import ChatGPTPlan from './ChatGPTPlan.svelte';
     import ModelSetupLabel from './ModelSetupLabel.svelte';
-    let { selectedModelId = '', onChanged }: { selectedModelId?: string; onChanged: () => void } = $props();
+    let { profiles, onSaved, onChanged }: { profiles: RemoteProfile[]; onSaved: (profiles: RemoteProfile[]) => void; onChanged: () => void } = $props();
     let management = $state<'checking' | 'local' | 'remote' | 'unavailable'>('checking');
     async function checkManagement() {
         if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
@@ -26,7 +27,7 @@
 </script>
 
 {#if management === 'local'}
-    <ChatGPTPlan {selectedModelId} {onChanged} />
+    <ChatGPTPlan {profiles} {onSaved} {onChanged} />
 {:else if management === 'unavailable'}
     <div class="account-entry provider-row">
         <p role="alert" class="error">{t($locale, 'settings.sessionError')}</p>

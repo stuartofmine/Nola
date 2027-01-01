@@ -336,7 +336,7 @@
     });
 </script>
 
-{#snippet schedule(action: Automation, scheduledDisplay: string)}{#if action.format !== 'agent'}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {/if}{action.scheduleText}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
+{#snippet schedule(action: Automation, scheduledDisplay: string)}{#if action.format !== 'agent'}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`}{' · '}{/if}{action.scheduleText}{#if scheduledDisplay}{' · '}{t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
 {#snippet capabilityFieldset(selected: AutomationCapabilityDomain[], onToggle: (cap: AutomationCapabilityDomain) => void, disabled = false)}
     <fieldset class="authorization-fields" {disabled}>
         <legend>{t($locale, 'automation.executionAuthorization')}</legend>
@@ -425,7 +425,7 @@
                     {@render capabilityFieldset(draft.approvedCapabilities, toggleCapability)}
                     <div class="readonly-field"><span class="field-label">{t($locale, 'automation.modelSelection')}</span><span class="readonly-value">{t($locale, 'automation.currentDefault')}</span></div>
                     <details class="skill-picker" open={skillsFailed || undefined}>
-                        <summary class="disclosure-toggle">{t($locale, 'automation.skills')}{#if draft.skillIds.length} · {draft.skillIds.length}{/if}</summary>
+                        <summary class="disclosure-toggle">{t($locale, 'automation.skills')}{#if draft.skillIds.length}{' · '}{draft.skillIds.length}{/if}</summary>
                         <div class="skill-options">
                             {#if skillsLoading}<p role="status">{t($locale, 'automation.loading')}</p>{/if}
                             {#if skillsFailed}<p role="alert" class="error">{t($locale, 'automation.skillsFailed')}</p><button type="button" onclick={refreshSkills}>{t($locale, 'automation.refresh')}</button>{/if}

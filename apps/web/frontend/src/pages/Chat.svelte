@@ -63,8 +63,6 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
     import { inspectorUsesOverlay, layoutDefaults, setWorkspaceWidth, visiblePanelWidths, workspaceWidths } from '../lib/workspaceLayout';
-    import { avatarInitial } from '../lib/avatarInitial';
-    import { identitySolid } from '../lib/identityColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { PERMISSION_PROFILE_MODES } from '../lib/securityPolicy';
@@ -76,13 +74,13 @@
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
-        listV2Conversations, loadV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
+        chooseV2Bot, listV2BotChoices, listV2Conversations, loadV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
         normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, saveV2ConversationDraft, reconcileCanonicalMessages, respondV2Permission,
         updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, followV2Reply,
         submitV2UiInteraction, updateV2ConversationPlan,
         type V2AgentRoom, type V2Attachment, type V2ConversationPlan, type V2ConversationRuntimeSnapshot,
-        type V2Expert, type V2ExecutionBackendUsageItem, type V2ModelChoice, type V2PermissionProfile,
+        type V2BotChoice, type V2Expert, type V2ExecutionBackendUsageItem, type V2ModelChoice, type V2PermissionProfile,
         type V2PermissionPrompt, type V2PermissionResolution, type V2QueuedMessageItem, type V2ReasoningEffort,
         type V2PendingPrompt, type V2StreamCallbacks, type V2TurnObservation, type V2UiActionPayload, type V2UserQuestion, type V2WorkspaceDirectoryListing,
     } from '../lib/v2Chat';
@@ -106,6 +104,7 @@
     import ChatEmptyState from '../components/chat/ChatEmptyState.svelte';
     import { sidebarNotices } from '../lib/sidebarNotices';
     import ChatMessageItem from '../components/chat/ChatMessageItem.svelte';
+    import BotFace from '../components/BotFace.svelte';
     import RuntimePickerPopover from '../components/chat/RuntimePickerPopover.svelte';
     import ChatPermissionCard from '../components/chat/ChatPermissionCard.svelte';
     import ChatMessageQueue from '../components/chat/ChatMessageQueue.svelte';
@@ -827,6 +826,8 @@
 
     // Model, external agent runtime, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
+    let offModels = $state.raw<Record<string, string>>({});
+    let botChoices = $state.raw<V2BotChoice[]>([]);
     let hostNeedsModel = $state<boolean>();
     let modelCatalog = $state<'loading' | 'complete' | 'partial'>('loading');
     let modelRequest = 0;
@@ -1150,9 +1151,7 @@
         return () => controller.abort();
     });
     const composerPlaceholder = $derived(
-        isRemoteHost && hostDisplayName
-            ? t($locale, 'chatPage.placeholderHost', { host: hostDisplayName })
-            : t($locale, 'chatPage.placeholderHost', { host: 'Nola' }),
+        t($locale, 'chatPage.placeholderHost', { host: active?.botName || (isRemoteHost && hostDisplayName) || 'Nola' }),
     );
 
     const activeWorkspaceFullPath = $derived(conversationWorkspacePath || hostWorkspacePath);
@@ -1160,6 +1159,8 @@
         const path = activeWorkspaceFullPath;
         if (!path) return '';
         const normalized = path.replace(/[\\/]+$/, '');
+        // The folder that Nola made for a Bot has a long id as its name.
+        if (active?.botId && /[\\/]\.nola[\\/]bots[\\/]/.test(normalized)) return active.botName || 'Bot';
         const parts = normalized.split(/[\\/]/).filter(Boolean);
         return parts.length ? parts[parts.length - 1] : path;
     });
@@ -1640,7 +1641,10 @@
     function readingStop(viewport: HTMLElement, clientHeight: number): number | null {
         const reply = viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
         if (heldReply && heldReply !== reply) heldReply = null;
-        if (reply && replyHolds(reply, !!messages.at(-1)?.content, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
+        const now = performance.now();
+        // A saved reply also grows while the chat opens, by its pictures and interfaces. That is not a new reply.
+        if (reply && (streaming || now < settlesUntil)
+            && replyHolds(reply, !!messages.at(-1)?.content, reply.getBoundingClientRect().height, clientHeight, now)) heldReply = reply;
         const card = interactionLabel ? interactionCard : null;
         const row = card ?? (heldReply?.isConnected ? heldReply : null);
         if (!row) return null;
@@ -1700,6 +1704,7 @@
     let pendingForceScroll = false;
     let lastScrollTop = 0;
     let lastTouchY: number | null = null;
+    let interfaceHeld = false;
     let cachedSendShortcut = $state(readWebPreferences().sendShortcut);
 
     function cancelPendingScroll() {
@@ -1744,8 +1749,10 @@
         }
         if (historyAnchor && Math.abs(top - historyAnchor.scrollTop) > 1) historyAnchor = null;
         const distanceFromBottom = Math.max(0, scrollHeight - top - clientHeight);
-        if (distanceFromBottom <= 8) {
+        // An interface that is used at the very end is no wish to follow. Moving down to the end is one.
+        if (distanceFromBottom <= 8 && !(interfaceHeld && top <= lastScrollTop + 1)) {
             isPinnedToBottom = true;
+            interfaceHeld = false;
         } else if (isPinnedToBottom) {
             // Explicit upward user scroll (scrollbar thumb drag, PageUp/ArrowUp) must disengage
             // follow immediately even if document height grew or shrank slightly on the same frame.
@@ -1796,10 +1803,18 @@
         lastTouchY = y;
     }
 
+    /** Someone who uses an interface in the reply keeps it in place. The text below goes on without moving it. */
+    function handleInterfaceUse(event: Event) {
+        if (!streaming || !isPinnedToBottom || !(event.target as Element).closest?.('.ui-surfaces')) return;
+        disengageFollowForUserScroll();
+        interfaceHeld = true;
+    }
+
     function transcriptScrollListeners(node: HTMLElement) {
         const listeners: Array<[keyof HTMLElementEventMap, EventListener]> = [
             ['scroll', handleTranscriptScroll], ['wheel', handleTranscriptWheel as EventListener],
             ['touchstart', handleTranscriptTouchStart as EventListener], ['touchmove', handleTranscriptTouchMove as EventListener],
+            ['focusin', handleInterfaceUse], ['click', handleInterfaceUse], ['input', handleInterfaceUse],
         ];
         for (const [ev, fn] of listeners) node.addEventListener(ev, fn, { passive: true });
         return {
@@ -1813,7 +1828,7 @@
     async function scrollToBottom(force = false) {
         if (!force && !isPinnedToBottom) return;
         if (force) {
-            cancelPendingScroll(); historyAnchor = null; heldReply = null; isPinnedToBottom = true; pendingForceScroll = true;
+            cancelPendingScroll(); historyAnchor = null; heldReply = null; interfaceHeld = false; isPinnedToBottom = true; pendingForceScroll = true;
             followLockUntil = performance.now() + 350;
             const owner = generation;
             await tick();
@@ -1984,11 +1999,12 @@
             .then(list => { if (request === modelRequest) externalBackends = list; })
             .catch(() => {});
         try {
-            const { choices: list, complete } = await loadV2ModelChoices();
+            const { choices: list, off, complete } = await loadV2ModelChoices();
             if (request !== modelRequest) return;
             modelCatalog = complete ? 'complete' : 'partial';
             if (!complete && !list.length) return;
             modelChoices = list;
+            offModels = off;
             if (!active && !list.some(model => model.id === selectedModelId)) {
                 selectedModelId = fallbackModelId(list);
             }
@@ -1998,6 +2014,17 @@
         } catch {
             if (request === modelRequest) modelCatalog = 'partial';
         }
+    }
+
+    const activeBot = $derived<V2BotChoice | null>(active?.botId ? {
+        id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage,
+        description: botChoices.find(bot => bot.id === active?.botId)?.description,
+    } : null);
+    let botRequest = 0;
+    async function refreshBotChoices() {
+        const request = ++botRequest;
+        const bots = await listV2BotChoices().catch(() => undefined);
+        if (bots && request === botRequest) botChoices = bots;
     }
 
     async function ensureExpertsLoaded(forceRefresh = false) {
@@ -2081,8 +2108,10 @@
         const existing = list ?? [];
         const nextKey = uiIdentityKey(surface.identity);
         const idx = existing.findIndex(s => uiIdentityKey(s.identity) === nextKey);
+        // The answer to a click and the arriving reply can cross. The newer state stays.
+        if (idx >= 0 && existing[idx].revision > surface.revision) return existing;
         return idx >= 0
-            ? existing.map((s, i) => (i === idx ? surface : s))
+            ? existing.map((s, i) => (i === idx ? { ...surface, place: surface.place ?? s.place } : s))
             : [...existing, surface];
     }
 
@@ -2606,9 +2635,9 @@
             queuedBackendSelection = { backend, model };
             return;
         }
-        const previous = { backend: selectedExecutionBackend, model: selectedExternalModelId, effort: reasoningEffort };
+        const previous = { backend: selectedExecutionBackend, own: selectedModelId, model: selectedExternalModelId, effort: reasoningEffort };
         if (backend !== selectedExecutionBackend) applyBackendPrefs(backend, true);
-        if (model !== undefined) selectedExternalModelId = model;
+        if (model !== undefined) { if (backend === 'nola') selectedModelId = model; else selectedExternalModelId = model; }
         if (!active) { newChatRuntimeTouched = true; return; }
         const id = active.conversationId, serial = generation;
         const selected = backend === 'nola' ? selectedModelId : selectedExternalModelId;
@@ -2625,6 +2654,7 @@
         } catch (cause) {
             if (!isCurrentConversation(id, serial)) return;
             selectedExecutionBackend = previous.backend;
+            selectedModelId = previous.own;
             selectedExternalModelId = previous.model;
             reasoningEffort = previous.effort;
             reportChatError(cause);
@@ -2637,6 +2667,38 @@
                     void selectBackend(queued.backend, queued.model);
                 }
             }
+        }
+    }
+
+    /** Core moves the Bot into an empty conversation. One with messages stays, and the Bot gets a new one with the draft. */
+    async function chooseBot(botId: string | null) {
+        if (modelSaving || (active?.botId ?? null) === botId) return;
+        const from = active?.conversationId, key = currentDraftKey(), serial = generation;
+        modelSaving = true;
+        try {
+            if (from) { flushAllDraftSyncTimers(); await draftWrites.get(key); }
+            const result = await chooseV2Bot(from, botId);
+            const conv = await getV2Conversation(result.conversationId);
+            void conversationManager?.refresh();
+            if (serial !== generation) return;
+            modelSaving = false;
+            if (!result.created) { await syncActiveConversation(); return; }
+            // The text stays in the field while the new conversation opens.
+            const held = { text: draft, attachments: [...attachments], experts: [...selectedExperts] };
+            if (from) {
+                conversationDrafts.delete(key);
+                conversationDrafts.set(conv.conversationId, held);
+            } else {
+                saveDraftForKey(conv.conversationId, held.text, held.attachments, held.experts, true);
+                conversationDrafts.delete(NEW_DRAFT_KEY);
+                cancelNewDraftTimer();
+                newDraft.write(null);
+            }
+            await openNewConversation(conv);
+        } catch (cause) {
+            if (serial === generation) reportChatError(cause);
+        } finally {
+            if (serial === generation) modelSaving = false;
         }
     }
 
@@ -4068,11 +4130,16 @@
     async function handleSurfaceInteraction(interaction: UiInteraction, requestId: string, submittedAtMs: number): Promise<UiSubmissionOutcome> {
         if (!active) return { status: 'rejected', message: t($locale, 'chatPage.noSession') };
         const convId = active.conversationId, serial = generation;
-        if (sending || streaming || cancelling || surfaceCommitConversation !== null) {
-            return { status: 'rejected', message: t($locale, 'chatPage.surfaceBusy') };
+        // A click that only changes the interface starts no reply, so it also works while one arrives.
+        const local = interaction.action?.local === true;
+        if (!local) {
+            if (sending || streaming || cancelling || surfaceCommitConversation !== null) {
+                return { status: 'rejected', message: t($locale, 'chatPage.surfaceBusy') };
+            }
+            surfaceCommitConversation = convId;
         }
-        surfaceCommitConversation = convId;
-        const result = await submitV2UiInteraction(convId, interaction, requestId, submittedAtMs).finally(() => { surfaceCommitConversation = null; });
+        const result = await submitV2UiInteraction(convId, interaction, requestId, submittedAtMs)
+            .finally(() => { if (!local) surfaceCommitConversation = null; });
         if (!isCurrentConversation(convId, serial)) return result.outcome;
         if (result.snapshot) replaceSurfaceSnapshot(result.snapshot);
         if (result.outcome.status === 'committed' && result.actionId) {
@@ -4221,7 +4288,7 @@
         pendingChatSources = false;
         void ensureToolsetsLoaded();
         void ensureExpertsLoaded();
-        return Promise.all([refreshModelChoices(), refreshHostIdentity()]);
+        return Promise.all([refreshModelChoices(), refreshBotChoices(), refreshHostIdentity()]);
     }
 
     /**
@@ -4237,6 +4304,7 @@
         ]);
         if (!isCurrentConversation(id, serial) || conversationHeld()) return;
         active = conv;
+        conversationWorkspacePath = conv.workspaceRoot ?? '';
         applyRuntimeSnapshot(snap);
         if (handoff.locked) return;
         const backend = normalizeExecutionBackendId(conv.executionBackend);
@@ -4258,7 +4326,7 @@
         || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || awaitingNext || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
 
     onCoreChange(['models', 'settings'], loadChatSources);
-    onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
+    onCoreChange(['agents'], () => Promise.all([refreshBotChoices(), expertsLoaded ? ensureExpertsLoaded(true) : undefined]));
     onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
     onCoreChange(
         ['conversation_state', 'conversations', 'activity', 'models', 'agents', 'permissions', 'data_sources', 'goals'],
@@ -4439,16 +4507,22 @@
         selectedNolaModelId={selectedModelId}
         {reasoningEffort}
         nolaModels={modelChoices}
+        modelsComplete={modelCatalog === 'complete'}
+        {offModels}
+        bots={botChoices}
+        bot={activeBot}
+        hasMessages={messages.length > 0}
         needsModel={showModelSetup}
         {externalBackends}
         {enabledExternalModelIds}
         disabled={streaming || loading || hydratingControls || modelSaving}
-        onSelectExecutionBackend={backend => void selectBackend(backend)}
-        onSelectNolaModel={modelId => void handleModelChange(modelId)}
-        onSelectExternalModel={modelId => void selectBackend(selectedExecutionBackend, modelId)}
-        onSelectExternalBackendAndModel={(backend, modelId) => void selectBackend(backend, modelId)}
+        onSelectBot={botId => void chooseBot(botId)}
+        onSelectNolaModel={modelId => void (selectedExecutionBackend === 'nola' ? handleModelChange(modelId) : selectBackend('nola', modelId))}
+        onSelectExternal={(backend, modelId) => void selectBackend(backend, modelId)}
         onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
         onConfigureModels={() => openManagementTab('/models')}
+        onManage={target => openManagementTab('/' + target)}
+        onPicked={() => { if (viewportWidth > 760) composerEl?.focus({ preventScroll: true }); }}
     />
 {/snippet}
 
@@ -4825,7 +4899,7 @@
                         {/if}
                     {/snippet}
                     {#if viewportWidth > 600}{@render secondaryActions()}{/if}
-                    {#if active?.botId}
+                    {#if active?.botId && viewportWidth > 760}
                         {@const topBotName = active.botName || 'Bot'}
                         <button
                             type="button"
@@ -4833,29 +4907,9 @@
                             data-testid="active-bot-pill"
                             title={t($locale, 'chatPage.editTopBot', { name: topBotName })}
                             aria-label={t($locale, 'chatPage.editTopBot', { name: topBotName })}
-                            onclick={() => openManagementTab('/bots')}
+                            onclick={() => openManagementTab('/bots?bot=' + encodeURIComponent(active?.botId ?? ''))}
                         >
-                            <span
-                                style:width="20px"
-                                style:height="20px"
-                                style:border-radius="50%"
-                                style:overflow="hidden"
-                                style:display="inline-flex"
-                                style:align-items="center"
-                                style:justify-content="center"
-                                style:background={active.botAvatarImage ? 'transparent' : identitySolid(active.botAvatarColor)}
-                                style:color="#fff"
-                                style:font-size="11px"
-                                style:font-weight="700"
-                                style:flex="none"
-                                aria-hidden="true"
-                            >
-                                {#if active.botAvatarImage}
-                                    <img src={active.botAvatarImage} alt="" style:width="100%" style:height="100%" style:object-fit="cover" style:display="block" />
-                                {:else}
-                                    {avatarInitial(topBotName)}
-                                {/if}
-                            </span>
+                            <BotFace name={topBotName} color={active.botAvatarColor} image={active.botAvatarImage} size={20} />
                             <span class="topbar-bot-name">{topBotName}</span>
                         </button>
                     {/if}
@@ -5012,6 +5066,7 @@
                         {:else if !loading && messages.length === 0 && !$hostOffline}
                             <ChatEmptyState
                                 showConfigureModel={showModelSetup}
+                                bot={activeBot}
                                 onconfigureModel={() => openManagementTab('/models')}
                                 onconnectComputer={isRelayTransportActive() || isUnauthorizedError ? undefined
                                     : () => openManagementTab(connectionHref('remoteHost'))}

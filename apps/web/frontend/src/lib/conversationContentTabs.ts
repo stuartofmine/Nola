@@ -39,11 +39,14 @@ export function managementContentPath(href: string, origin: string): {path: stri
         return {path: url.pathname + url.search + url.hash, titleKey};
     } catch { return null; }
 }
+/** Pages that show one of several objects. Another object opens in the same tab. */
+const sharedPage = (path: string) => isConnectionsPage(path) ? '/connections' : path.split(/[?#]/)[0] === '/bots' ? '/bots' : undefined;
 export function openPageContentTab(state: ConversationContentTabs, path: string, titleKey: string): ConversationContentTabs {
     // Opening a specific direction from chat must supersede the last selected
     // section. Keep a single mounted panel so active invitations stay visible.
-    if (isConnectionsPage(path)) {
-        const page = state.items.find(item => item.kind === 'page' && isConnectionsPage(item.path));
+    const shared = sharedPage(path);
+    if (shared) {
+        const page = state.items.find(item => item.kind === 'page' && sharedPage(item.path) === shared);
         if (page?.kind === 'page') {
             const next = path.includes('?') && path !== page.path
                 ? updatePageContentLocation(state, page.key, path)

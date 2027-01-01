@@ -1,23 +1,25 @@
 <script lang="ts">
 	import Slot from '../../render/Slot.svelte';
 	import type { SlotContent } from '../types.js';
-	import { ALIGN, JUSTIFY } from './layout.js';
+	import { ALIGN, gapOf, JUSTIFY } from './layout.js';
 
 	interface Props {
 		slots: Record<string, SlotContent>;
 		justify?: keyof typeof JUSTIFY;
 		align?: keyof typeof ALIGN;
+		gap?: number | string;
 		weight?: number;
 		ariaLabel?: string;
 	}
 
-	let { slots, justify = 'start', align, weight, ariaLabel }: Props = $props();
+	let { slots, justify = 'start', align, gap, weight, ariaLabel }: Props = $props();
 </script>
 
 <div
 	class="a2ui-row"
 	style:justify-content={JUSTIFY[justify] ?? 'flex-start'}
 	style:align-items={align ? ALIGN[align] : undefined}
+	style:gap={gapOf(gap)}
 	style:flex-grow={weight}
 	aria-label={ariaLabel}
 >
@@ -29,9 +31,8 @@
 		display: flex;
 		flex-direction: row;
 		flex-wrap: wrap;
-		align-items: flex-end;
+		align-items: center;
 		min-width: 0;
-		/* Invisible containers contribute no spacing — leaves own their margins. */
 		margin: 0;
 		padding: 0;
 	}

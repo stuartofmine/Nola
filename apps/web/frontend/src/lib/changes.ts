@@ -69,7 +69,7 @@ async function request(signal: AbortSignal): Promise<ChangeSet> {
 function deliver(change: ChangeSet) {
     if (!change.reset && !change.topics.length) return;
     // Reads that began before this commit must not answer the refresh below.
-    if (change.reset || change.topics.some(topic => !TURN_TOPICS.has(topic))) clearApiCache();
+    clearApiCache(!change.reset && change.topics.every(topic => TURN_TOPICS.has(topic)));
     for (const subscriber of [...subscribers]) {
         if (change.reset || change.topics.some(topic => subscriber.topics.has(topic))) subscriber.notify();
     }

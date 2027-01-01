@@ -674,7 +674,7 @@
         </div>
         <div class="dialog-foot">
             {#if formError}
-                <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>
+                <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)}{' '}{/if}{message(formError)}</div>
             {:else if operation}
                 <p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>
             {/if}

@@ -520,9 +520,36 @@ export interface V2ModelChoice {
     displayName: string;
     modelName: string;
     endpointId: string;
+    /** Tells two models of the same name apart. */
+    endpointName?: string;
     efforts?: string[];
     selected: boolean;
     source?: 'remote' | 'local';
+    /** Only makes pictures or videos. */
+    media?: boolean;
+}
+
+export interface V2BotChoice {
+    id: string;
+    name: string;
+    description?: string;
+    avatarColor?: string | null;
+    avatarImage?: string | null;
+}
+
+/** The Bots that stand beside the models at the message field. */
+export async function listV2BotChoices(signal?: AbortSignal): Promise<V2BotChoice[]> {
+    const { bots } = await api<{ bots?: Obj[] }>('/api/bots?in_composer=1', { signal });
+    return (bots ?? []).map(bot => ({
+        id: String(bot.id), name: String(bot.name ?? ''), description: pickStr(bot, 'description'),
+        avatarColor: pickStr(bot, 'avatar_color'), avatarImage: pickStr(bot, 'avatar_image'),
+    }));
+}
+
+/** Core decides if the Bot joins this conversation or answers in a new one that takes the draft along. */
+export async function chooseV2Bot(conversationId: string | undefined, botId: string | null): Promise<{ conversationId: string; created: boolean }> {
+    const res = await postJson<Obj>(`${conversationUrl(conversationId ?? 'new')}/bot`, { bot_id: botId, move_draft: true });
+    return { conversationId: String(res.conversation_id), created: res.created === true };
 }
 
 export interface V2SendOptions {
@@ -643,29 +670,32 @@ export async function getV2Conversation(id: string, signal?: AbortSignal): Promi
 }
 
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
-    return (await loadV2ModelChoices(signal)).choices;
+    return (await loadV2ModelChoices(signal)).choices.filter(choice => !choice.media);
 }
 
 /** Only a complete Core catalog can establish that the user has no model choices. */
-export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choices: V2ModelChoice[]; complete: boolean }> {
-    type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string } };
+export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choices: V2ModelChoice[]; off: Record<string, string>; complete: boolean }> {
+    type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; /** Core: it only makes pictures or videos. */ only_media?: boolean; endpoint?: { id?: string; name?: string; enabled?: boolean; wireProtocol?: string } };
     type LocalItem = { id?: string; displayName?: string; name?: string; runtime?: string; installed?: boolean; selected?: boolean };
     const [remoteRes, localRes] = await Promise.allSettled([
         api<{ profiles?: RemoteItem[] }>('/api/model-profiles', { signal }),
         api<{ models?: LocalItem[] }>('/api/local-models', { signal }),
     ]);
     const choices: V2ModelChoice[] = [];
+    const off: Record<string, string> = {};
     const seen = new Set<string>();
     const push = (c: V2ModelChoice) => { if (!seen.has(c.id)) { seen.add(c.id); choices.push(c); } };
 
     for (const p of (remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles) ? remoteRes.value.profiles : [])) {
-        if (!p.id || p.enabled === false || p.endpoint?.enabled === false || (p.capabilities && !p.capabilities.includes('chat'))) continue;
+        if (!p.id || (p.capabilities && !p.capabilities.includes('chat'))) continue;
         const id = String(p.id);
+        if (p.enabled === false || p.endpoint?.enabled === false) { off[id] = String(p.displayName || p.modelName || id); continue; }
         push({
             id, displayName: String(p.displayName || p.modelName || id), modelName: String(p.modelName || id),
-            endpointId: String(p.endpoint?.id || ''),
+            endpointId: String(p.endpoint?.id || ''), endpointName: p.endpoint?.name || p.endpoint?.id,
             efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
             selected: p.selected === true, source: 'remote',
+            media: p.only_media === true,
         });
     }
     for (const m of (localRes.status === 'fulfilled' && Array.isArray(localRes.value.models) ? localRes.value.models : [])) {
@@ -677,7 +707,7 @@ export async function loadV2ModelChoices(signal?: AbortSignal): Promise<{ choice
         });
     }
     return {
-        choices,
+        choices, off,
         complete: remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)
             && localRes.status === 'fulfilled' && Array.isArray(localRes.value.models),
     };

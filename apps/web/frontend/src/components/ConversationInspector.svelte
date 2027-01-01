@@ -1650,7 +1650,7 @@
                         <button type="button" role="tab"
                             aria-selected={knowledgeSubTab === id} tabindex={knowledgeSubTab === id ? 0 : -1}
                             onclick={() => (knowledgeSubTab = id)}>
-                            {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
+                            {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount}{' · '}{knowledgePointCount}{/if}
                         </button>
                     {/each}
                 </div>
@@ -1714,7 +1714,7 @@
                                         {@const allowed = isCapabilityAllowed(conversationAccess, group)}
                                         {@const inherited = conversationAccess.inherited_blocked?.includes(group)}
                                         <label class="access-option">
-                                            <span>{t($locale, `conversationAccess.group.${group}`)}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
+                                            <span>{t($locale, `conversationAccess.group.${group}`)}{#if inherited}{' '}<small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
                                             <input type="checkbox" role="switch" checked={allowed} disabled={accessLoading || inherited} aria-disabled={accessSaving || inherited} onchange={event => { event.currentTarget.checked = allowed; void applyConversationAccessPatch({ group, allowed: !allowed }); }} />
                                         </label>
                                     {/each}

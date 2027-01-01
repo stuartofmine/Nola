@@ -306,7 +306,7 @@
 		justify-content: space-between;
 		flex-wrap: wrap;
 		gap: 0.5rem;
-		padding: 0.68rem 0.95rem;
+		padding: 0.68rem 16px;
 		border-bottom: 1px solid var(--a2ui-hairline);
 		background: var(--a2ui-card-bg);
 	}
@@ -352,7 +352,7 @@
 	}
 	.a2ui-table th,
 	.a2ui-table td {
-		padding: 10px 12px;
+		padding: 10px 16px;
 		border-bottom: 1px solid var(--a2ui-hairline);
 		vertical-align: middle;
 	}

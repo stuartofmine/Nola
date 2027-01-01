@@ -38,6 +38,7 @@
     import { pushToast } from '../lib/toast';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import ApiModels from './ApiModels.svelte';
+    import { switchModels } from '../lib/modelSwitch';
     import InlineError from '../components/InlineError.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -236,7 +237,7 @@
         if (!disposed) await api(`${base}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
     }
     async function selectDefaultChatModel(modelId: string, selectEl?: HTMLSelectElement) {
-        if (!modelId || defaultModelSaving || apiPage?.defaultSelectionBlocked()) return;
+        if (!modelId || defaultModelSaving) return;
         const choice = modelChoices.find(m => m.id === modelId);
         if (!choice) return;
         defaultModelSaving = true;
@@ -252,16 +253,9 @@
                 }
                 await startAndSelectLocalModel(choice.id, localRunning);
                 window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
-            } else if (tab === 'api' && apiPage) {
-                await apiPage.selectDefault(modelId);
-                await loadModelChoices();
-                if (selectEl) selectEl.value = activeDefaultModel?.id ?? '';
-                return;
             } else {
-                await api('/api/models/config', {
-                    method: 'POST',
-                    body: JSON.stringify({ connection_id: choice.endpointId || 'default', model: choice.modelName || choice.id }),
-                });
+                // The same step as a switch: it never brings back a model that was removed elsewhere.
+                await switchModels(api, { connection_id: choice.endpointId || 'default', model_ids: [choice.modelName || choice.id], enabled: true, default_model_id: choice.modelName || choice.id });
             }
             await loadModelChoices();
             if (tab === 'local') void refresh();
@@ -761,7 +755,7 @@
                     <span class="muted">{t($locale, 'settings.models.defaultChat')}</span>
                     <select
                         value={activeDefaultModel?.id ?? ''}
-                        disabled={defaultModelSaving || apiPage?.defaultSelectionBlocked()}
+                        disabled={defaultModelSaving}
                         onchange={e => void selectDefaultChatModel(e.currentTarget.value, e.currentTarget)}
                     >
                         {#each modelChoices as choice (choice.id)}
@@ -839,7 +833,7 @@
                                     ].filter(Boolean)}
                                     <div class="download-task-metrics tabular">
                                         <span role="status">
-                                            {downloadPhaseText(dl.status)}{#if (dl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}
+                                            {downloadPhaseText(dl.status)}{#if (dl.totalBytes ?? 0) > 0 || pct > 0}{' · '}{pct}%{/if}
                                         </span>
                                         {#if metricParts.length}
                                             <span class="muted">{metricParts.join(' · ')}</span>
@@ -1245,7 +1239,7 @@
         max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
         gap: 4px; min-height: 34px; font-size: var(--text-panel);
     }
-    .default-model-picker span { flex: none; max-width: 55%; color: var(--content); overflow-wrap: anywhere; }
+    .default-model-picker span { flex: none; color: var(--content); white-space: nowrap; }
     .default-model-picker select {
         width: auto; max-width: 236px; min-width: 0; min-height: 34px; padding-block: 4px; padding-inline: 8px 28px;
         text-overflow: ellipsis; border-color: transparent; box-shadow: none; background-color: transparent; font-weight: 550;
@@ -1340,7 +1334,7 @@
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
-    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .models-toolbar-actions { width: 100%; } .default-model-picker { flex: 1 1 200px; padding-inline: 0; } .models-toolbar-actions:has(> :global(:nth-child(3))) .default-model-picker { flex-basis: 100%; } .models-toolbar-actions:has(> :global(:nth-child(3))) > :global(.page-action) { flex: 1 1 auto; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
+    @media (max-width: 760px) { .default-model-picker span { max-width: 55%; white-space: normal; overflow-wrap: anywhere; } .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .models-toolbar-actions { width: 100%; } .default-model-picker { flex: 1 1 200px; padding-inline: 0; } .models-toolbar-actions:has(> :global(:nth-child(3))) .default-model-picker { flex-basis: 100%; } .models-toolbar-actions:has(> :global(:nth-child(3))) > :global(.page-action) { flex: 1 1 auto; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
     @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     .models-content.mobile-section {
         padding-inline: var(--mobile-gutter, 16px); gap: 16px;

@@ -377,7 +377,7 @@
                                 ].filter(Boolean)}
                                 <div class="candidate-progress" aria-live="polite">
                                     <div class="candidate-progress-meta tabular">
-                                        <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}</span>
+                                        <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0}{' · '}{pct}%{/if}</span>
                                         {#if metricParts.length}
                                             <span class="muted">{metricParts.join(' · ')}</span>
                                         {/if}
@@ -440,7 +440,7 @@
             </ul>
         {:else}<p class="muted" role="status">{noMatchReason || t($locale, 'local.noMatches', { engine: engineName(engine) })}</p>{/if}
         {#if recommendationSource === 'modelfit' || recommendationSource === 'mixed'}
-            <p class="attribution"><a href="https://modelfit.io/data/" rel="noopener noreferrer" target="_blank">ModelFit</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a>{#if recommendationSource === 'mixed'} · <a href={source === 'modelscope' ? 'https://modelscope.cn/models' : 'https://huggingface.co/models'} rel="noopener noreferrer" target="_blank">{sourceName(source)}</a>{/if}</p>
+            <p class="attribution"><a href="https://modelfit.io/data/" rel="noopener noreferrer" target="_blank">ModelFit</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer" target="_blank">CC BY 4.0</a>{#if recommendationSource === 'mixed'}{' · '}<a href={source === 'modelscope' ? 'https://modelscope.cn/models' : 'https://huggingface.co/models'} rel="noopener noreferrer" target="_blank">{sourceName(source)}</a>{/if}</p>
         {:else if recommendationSource === 'hub'}
             <p class="attribution">{t($locale, 'local.catalogFallback', { source: sourceName(source) })}</p>
         {/if}

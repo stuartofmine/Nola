@@ -75,7 +75,6 @@
 {:else if node && Component}
     <Component {...node.props} {slots} {bindings} {actions} {validation}
         disabled={presentationOnly() || context.disabled() || node.props.disabled === true
-            || Object.keys(node.actions).length > 0 && context.actionsDisabled?.() === true
             || ['TextField', 'CheckBox', 'ChoicePicker', 'Slider', 'DateTimeInput'].includes(node.component) && !node.bindings.value} a2ui={{ id: domId }} />
 {:else if node}
     <p role="status">{unsupportedComponentMessage(node.component)}</p>

@@ -1,6 +1,7 @@
 <script lang="ts">
     import { connectionHref, connectionSection, requestedConnection, windowsDesktop as desktop, withConnectionRoute, type ConnectionRoute } from '../lib/connectionRoutes';
-    import { onDestroy, tick } from 'svelte';
+    import { onDestroy, tick, untrack } from 'svelte';
+    import { accountLinkResult, accountPortalOrigin, completeAccountLink } from '../lib/accountLink';
     import { locale, t } from '../lib/i18n';
     import { api as request } from '../lib/api';
     import { isLoopbackHostname } from '../lib/login';
@@ -9,7 +10,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import { settingsSession, logoutConfirmed, type SettingsSession } from '../lib/settingsSession';
-    import { DEFAULT_PUBLIC_RELAYS, disconnectRelayTransport, isRelayInvitationFragment, isRelayTransportActive } from '../lib/relayTransport';
+    import { disconnectRelayTransport, isRelayInvitationFragment, isRelayTransportActive } from '../lib/relayTransport';
     import { pollWhileVisible, type VisiblePoll } from '../lib/visiblePoll';
     import { refreshVerifyNodes, verifyOsName, type WorkerPairing } from '../lib/verifyNodes';
     import {
@@ -83,10 +84,7 @@
         {key: 'remoteHost', label: 'remoteHost', short: 'remoteShort', icon: 'out'},
         {key: 'workerPairing', label: 'workerPairing', short: 'workerShort', icon: 'tasks'},
     ] as const;
-    let pendingAccountNonce = $state('');
-    let returnedAccountLink = $state.raw<{nonce: string; label: string}>();
-    let completingLink = false;
-    const accountPortalOrigin = 'https://account.nola.top';
+    let returnedCallback = $state('');
 
     function formatTrafficBytes(bytes: number): string {
         const value = Math.max(0, Number(bytes) || 0);
@@ -242,7 +240,7 @@
     }
 
     function isStatusOfficial(value: RelayStatus): boolean {
-        return value.using_official_relays ?? value.relays.every(host => DEFAULT_PUBLIC_RELAYS.includes(host));
+        return value.using_official_relays;
     }
 
     function applyRelayStatus(next: RelayStatus) {
@@ -346,76 +344,35 @@
         return () => clearTimeout(timer);
     });
 
-    async function completeAccountLink(nonce: string, label?: string) {
-        if (!manageable || !page.active() || completingLink || !/^[\w-]{43}$/.test(nonce)
-            || (pendingAccountNonce && nonce !== pendingAccountNonce)) return;
-        const room = status?.room_id;
-        completingLink = true;
-        try {
-            const next = relaySnapshot(await api<RelayStatus>('/api/relay/account-link/complete', {
-                method: 'POST',
-                body: JSON.stringify({nonce, ...(label ? {account_label: label} : {})}),
-                cache: 'no-store',
-            }));
-            if (!alive || (room && status?.room_id !== room)) return;
-            if (!next.account?.linked || next.account.room_id !== next.room_id || (room && next.room_id !== room)) throw new Error();
-            applyRelayStatus(next);
-            notice = 'settings.connections.share.accountLinked';
-            pendingAccountNonce = '';
-        } catch {
-            if (alive) {
-                failure = 'settings.relay.actionFailed';
-                void poll?.refresh(true);
-            }
-        } finally {
-            completingLink = false;
-        }
-    }
-
-    function handleAccountCallback(event: Event) {
-        const raw = (event as CustomEvent<string>).detail ?? '';
-        const match = /^nola-account:\/\/(linked|cancel)\/([\w-]{43})(?:\?([^#]*))?$/.exec(raw);
-        if (!match || (pendingAccountNonce && match[2] !== pendingAccountNonce)) return;
-        if (match[1] === 'cancel') pendingAccountNonce = '';
-        else void completeAccountLink(match[2], new URLSearchParams(match[3]).get('label') ?? '');
-    }
-
-    function handleAccountPostMessage(event: MessageEvent) {
-        if (event.origin !== accountPortalOrigin || !pendingAccountNonce) return;
-        const data = event.data as {type?: string; ok?: boolean; nonce?: string; accountLabel?: string} | null;
-        if (data?.type !== 'nola:account-linked' || data.nonce !== pendingAccountNonce) return;
-        if (data.ok === true) void completeAccountLink(data.nonce, data.accountLabel);
-        else if (data.ok === false) pendingAccountNonce = '';
-    }
+    // The account page may come back while another page is open, so the app takes its answer. This page shows it.
+    $effect(() => {
+        const result = $accountLinkResult;
+        if (!result || !page.active()) return;
+        accountLinkResult.set('');
+        untrack(() => {
+            failure = notice = '';
+            if (result === 'linked') notice = 'settings.connections.share.accountLinked';
+            else failure = 'settings.relay.actionFailed';
+            void poll?.refresh(true);
+        });
+    });
 
     $effect(() => {
-        if (typeof window === 'undefined') return;
-        window.addEventListener('nola:account-callback', handleAccountCallback);
-        window.addEventListener('message', handleAccountPostMessage);
-        if (url.searchParams.get('account_linked') === '1') {
-            const nonce = url.searchParams.get('account_nonce') ?? '';
-            const label = url.searchParams.get('account_label') ?? '';
-            const cleaned = new URL(url);
-            cleaned.searchParams.delete('account_linked');
-            cleaned.searchParams.delete('account_nonce');
-            cleaned.searchParams.delete('account_label');
-            page.replace(cleaned);
-            if (/^[\w-]{43}$/.test(nonce)) returnedAccountLink = {nonce, label};
-        }
-        return () => {
-            window.removeEventListener('nola:account-callback', handleAccountCallback);
-            window.removeEventListener('message', handleAccountPostMessage);
-        };
+        if (typeof window === 'undefined' || url.searchParams.get('account_linked') !== '1') return;
+        if (url.searchParams.has('account_nonce')) returnedCallback = url.href;
+        const cleaned = new URL(url);
+        for (const name of ['account_linked', 'account_nonce', 'account_label']) cleaned.searchParams.delete(name);
+        page.replace(cleaned);
     });
 
     // A same-tab return starts a new document. Clean the URL immediately, but
     // consume the receipt only after this host's session and first status load.
     $effect(() => {
-        if (!returnedAccountLink || !page.active() || !manageable) return;
+        if (!returnedCallback || !page.active() || !manageable) return;
         if (needsHostStatus && !status && !relayFailed) return;
-        const {nonce, label} = returnedAccountLink;
-        returnedAccountLink = undefined;
-        void completeAccountLink(nonce, label);
+        const callback = returnedCallback;
+        returnedCallback = '';
+        void completeAccountLink({callback});
     });
 
     function linkAccount() {
@@ -439,7 +396,6 @@
                 const parsed = new URL(target);
                 if (parsed.origin !== accountPortalOrigin || parsed.pathname !== '/' || parsed.username || parsed.password
                     || parsed.hash !== '#' + mode + '=' + result.proof || result.nonce !== result.proof.split('.')[2]) throw new Error();
-                pendingAccountNonce = result.nonce;
                 if (popup) {
                     popup.location.replace(target);
                     const watch = setInterval(() => {
@@ -631,10 +587,12 @@
                                 {t($locale, 'settings.connections.share.account.manage')}
                             </a>
                         {/if}
-                    {:else if canLinkLocal}
+                    {/if}
+                    {#if canLinkLocal}
+                        <!-- Also when linked: for another account, or after this computer was removed on the account page. -->
                         <button type="button" class="compact-btn" disabled={!!busy} onclick={linkAccount}
                             data-testid="link-relay-account">
-                            {t($locale, 'settings.connections.share.linkAccount')}
+                            {t($locale, accountLinked ? 'settings.connections.share.account.relink' : 'settings.connections.share.linkAccount')}
                         </button>
                     {/if}
                 {/if}

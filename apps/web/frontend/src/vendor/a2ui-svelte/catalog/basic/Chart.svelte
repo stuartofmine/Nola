@@ -179,13 +179,12 @@
 	}
 
 	// Cartesian geometry (bar & line)
-	const VB_W = 640;
+	// Drawn in real pixels, so its words keep their size on a narrow screen.
+	let roomW = $state(0);
+	const VB_W = $derived(Math.max(220, roomW || 640));
 	const VB_H = $derived(Math.max(180, Math.min(360, Number(height) || 230)));
-	const PAD_L = 62;
-	const PAD_R = 20;
 	const PAD_T = 22;
 	const PAD_B = 30;
-	const plotW = $derived(VB_W - PAD_L - PAD_R);
 	const plotH = $derived(VB_H - PAD_T - PAD_B);
 
 	function niceCeilingStep(rawStep: number): number {
@@ -234,6 +233,14 @@
 		}
 		return ticks;
 	});
+
+	const wordW = (text: string) => [...text].reduce((w, c) => w + (c > '\u2e7f' ? 11 : 6.4), 0);
+	const PAD_R = 8;
+	const PAD_L = $derived(Math.min(VB_W / 3, Math.max(...yTicks.map((tick) => wordW(formatValue(tick.value)))) + 12));
+	const plotW = $derived(VB_W - PAD_L - PAD_R);
+	const shortName = (name: string) => (name.length > 10 ? `${name.slice(0, 9)}…` : name);
+	// When the names do not fit side by side, only every second or third is written.
+	const nameStep = $derived(Math.max(1, Math.ceil(Math.max(0, ...categories.map((c) => wordW(shortName(c)) + 8)) * categories.length / plotW)));
 
 	// Pie & Donut geometry
 	const piePoints = $derived(normalizedSeries[0]?.points ?? []);
@@ -376,6 +383,7 @@
 			{/if}
 		</div>
 	{:else}
+		<div class="cartesian" bind:clientWidth={roomW}>
 		<svg
 			class="cartesian-svg"
 			viewBox={`0 0 ${VB_W} ${VB_H}`}
@@ -424,7 +432,7 @@
 				)}
 				{@const totalBarsW = barW * seriesCount + barGap * (seriesCount - 1)}
 				{@const baselineY = yPos(0)}
-				{@const showBarValueLabels = seriesCount === 1 && catCount <= 10}
+				{@const showBarValueLabels = seriesCount === 1 && normalizedSeries[0].points.every((p) => wordW(formatValue(p.value)) < groupW)}
 
 				{#each categories as cat, ci (ci)}
 					{@const gx = PAD_L + ci * groupW}
@@ -487,7 +495,7 @@
 						text-anchor="middle"
 						class="axis-label"
 					>
-						{cat.length > 10 ? `${cat.slice(0, 9)}…` : cat}
+						{ci % nameStep ? '' : shortName(cat)}
 					</text>
 				{/each}
 			{:else}
@@ -551,12 +559,13 @@
 
 				{#each categories as cat, ci (ci)}
 					{@const x = catCount > 1 ? PAD_L + ci * xStep : PAD_L + plotW / 2}
-					<text x={x} y={VB_H - 10} text-anchor="middle" class="axis-label">
-						{cat.length > 10 ? `${cat.slice(0, 9)}…` : cat}
+					<text x={x} y={VB_H - 10} text-anchor={catCount > 1 && ci === catCount - 1 ? 'end' : catCount > 1 && !ci ? 'start' : 'middle'} class="axis-label">
+						{ci % nameStep ? '' : shortName(cat)}
 					</text>
 				{/each}
 			{/if}
 		</svg>
+		</div>
 
 		{#if shouldShowLegend && normalizedSeries.length > 1}
 			<ul class="chart-legend horizontal">
@@ -623,6 +632,9 @@
 	.tooltip-label,
 	.tooltip-sub {
 		color: var(--a2ui-color-text-muted);
+	}
+	.cartesian {
+		min-width: 0;
 	}
 	.cartesian-svg {
 		width: 100%;

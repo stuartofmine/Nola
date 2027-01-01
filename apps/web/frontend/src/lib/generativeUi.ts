@@ -10,7 +10,8 @@ export interface UiSurfaceOwner {
     part_id: string;
 }
 export interface UiSurfaceIdentity { owner: UiSurfaceOwner; surface_id: string; generation: number }
-export interface UiActionRef { instance_id: string; action_id: string }
+/** A `local` action changes only what the interface shows. The model is not asked. */
+export interface UiActionRef { instance_id: string; action_id: string; local?: boolean }
 export interface UiNodeSnapshot {
     instance_id: string;
     component_id: string;
@@ -30,6 +31,8 @@ export interface UiSnapshot {
     root_instance_id: string | null;
     nodes: Record<string, UiNodeSnapshot>;
     summary: string;
+    /** Where in its reply it was written. Only on the copy that is kept with the reply. */
+    place?: { text_end_utf16: number; calls_before: number } | null;
 }
 export type UiEdit =
     | { type: 'set'; instance_id: string; binding: string; value: unknown }

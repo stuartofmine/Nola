@@ -45,7 +45,8 @@ export interface RelayStatus {
     room_id: string;
     relays: string[];
     default_relays?: string[];
-    using_official_relays?: boolean;
+    /** Core knows which relays are official. */
+    using_official_relays: boolean;
     app_url?: string;
     relay_health: {id: string; url: string; connected: boolean; last_error?: string | null}[];
     paired_devices: RelayDevice[];

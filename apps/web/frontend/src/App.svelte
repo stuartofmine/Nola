@@ -1,5 +1,6 @@
 <script lang="ts">
     import { connectionHref, isConnectionsPage, requestedConnection } from './lib/connectionRoutes';
+    import { followAccountLinks } from './lib/accountLink';
     import { subscribeChanges } from './lib/changes';
     import { followCorePreferences } from './lib/corePreferences';
     import PrototypeIcon from './components/PrototypeIcon.svelte';
@@ -117,6 +118,7 @@
     import { dismissKeyboardOnBackgroundTap } from './lib/touchKeyboard';
     onMount(initializeAppearance);
     onMount(dismissKeyboardOnBackgroundTap);
+    onMount(followAccountLinks);
     const primaryRoot = $derived(['/conversations', '/activity', '/settings', '/data-sources'].includes(path)
         || (viewportWidth <= 760 && connectionRoot));
     const initialPage = getCachedPage(initialLocation.pathname);

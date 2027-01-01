@@ -4,7 +4,6 @@ const KEY = Symbol('nola.ui.projection');
 export interface ProjectionContext {
     snapshot(): UiSnapshot;
     disabled(): boolean;
-    actionsDisabled?(): boolean;
     value(instance: string, binding: string, committed: unknown): unknown;
     edit(instance: string, binding: string, value: unknown): void;
     dispatch(action: UiActionRef): void;

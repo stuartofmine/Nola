@@ -47,15 +47,17 @@
 		{#if unit}
 			<span class="metric-unit">{unit}</span>
 		{/if}
-		{#if formattedDelta}
-			<span class="metric-delta" data-trend={normalizedTrend}>
-				<span class="trend-arrow" aria-hidden="true">{trendSymbol}</span>
-				<span>{formattedDelta}</span>
-			</span>
-		{/if}
 	</div>
-	{#if caption}
-		<div class="metric-caption">{caption}</div>
+	{#if formattedDelta || caption}
+		<div class="metric-note-row">
+			{#if formattedDelta}
+				<span class="metric-delta" data-trend={normalizedTrend}>
+					<span class="trend-arrow" aria-hidden="true">{trendSymbol}</span>
+					<span>{formattedDelta}</span>
+				</span>
+			{/if}
+			{#if caption}<span class="metric-caption">{caption}</span>{/if}
+		</div>
 	{/if}
 </div>
 
@@ -80,11 +82,13 @@
 		line-height: 1.3;
 		overflow-wrap: anywhere;
 	}
-	.metric-value-row {
+	/* The change stands beside what it is compared with, on every width. */
+	.metric-value-row,
+	.metric-note-row {
 		display: flex;
 		align-items: baseline;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		gap: 0.25rem 0.5rem;
 		font-variant-numeric: tabular-nums;
 	}
 	.metric-value {

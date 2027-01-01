@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 use tauri::{
-    webview::{DownloadEvent, NewWindowResponse},
+    webview::{DownloadEvent, NewWindowResponse, PageLoadEvent},
     AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_window_state::{StateFlags, WindowExt};
@@ -30,6 +30,8 @@ struct Desktop {
     pending_window_state_restore: AtomicBool,
     background_notice_shown: AtomicBool,
     hide_after_notice: AtomicBool,
+    /// An answer of the account page that no page of Nola could take yet.
+    account_callback: Mutex<Option<String>>,
 }
 
 impl Desktop {
@@ -46,6 +48,7 @@ impl Desktop {
             pending_window_state_restore: AtomicBool::new(background),
             background_notice_shown: AtomicBool::new(false),
             hide_after_notice: AtomicBool::new(false),
+            account_callback: Mutex::new(None),
         }
     }
 }
@@ -457,12 +460,20 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
     Err(message)
 }
 
+fn account_callback(args: &[String]) -> Option<&String> {
+    args.iter().find(|arg| arg.starts_with("nola-account://"))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let background = has_background_flag(&args);
+    let desktop = Desktop::new(background);
+    // Windows starts Nola for the answer when it was closed meanwhile.
+    *lock_unpoisoned(&desktop.account_callback) = account_callback(&args).cloned();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if let Some(callback_url) = args.iter().find(|a| a.starts_with("nola-account://")) {
+            if let Some(callback_url) = account_callback(&args) {
+                native::show(app);
                 native::dispatch_account_callback_url(app, callback_url);
             } else if !has_background_flag(&args) {
                 native::show(app);
@@ -481,7 +492,7 @@ fn main() {
                 .skip_initial_state("main")
                 .build(),
         )
-        .manage(Desktop::new(background))
+        .manage(desktop)
         .invoke_handler(tauri::generate_handler![
             startup_status,
             retry_startup,
@@ -518,6 +529,11 @@ fn main() {
                 .visible(false)
                 .disable_drag_drop_handler()
                 .initialization_script(include_str!("desktop-bridge.js"))
+                .on_page_load(|window, page| {
+                    if !matches!(page.event(), PageLoadEvent::Finished) { return; }
+                    let waiting = lock_unpoisoned(&window.state::<Desktop>().account_callback).take();
+                    if let Some(callback_url) = waiting { native::dispatch_account_callback_url(window.app_handle(), &callback_url); }
+                })
                 .inner_size(1160., 780.)
                 .min_inner_size(480., 520.)
                 .on_navigation(move |url| {

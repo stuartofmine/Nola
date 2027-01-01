@@ -1080,15 +1080,9 @@ async function run() {
         await createDialog.locator('details.disclosure summary').click();
         await createDialog.locator('.advanced-fields input').first().fill('Mock Geo Model');
         // Enable reasoning capability checkbox
-        await createDialog.locator('.switch-rows').getByRole('switch').nth(2).check();
+        await createDialog.locator('[data-ability=reasoning]').check();
         await createDialog.locator('button.primary').click();
         await createDialog.waitFor({ state: 'hidden' });
-
-        const saveCatalogBtn = page.locator('.catalog-actions button.primary');
-        if (await saveCatalogBtn.isVisible()) {
-            await saveCatalogBtn.click();
-            await saveCatalogBtn.waitFor({ state: 'hidden' });
-        }
 
         if (process.argv.includes('--tools-only')) {
             await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
