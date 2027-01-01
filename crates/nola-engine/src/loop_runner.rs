@@ -803,12 +803,17 @@ impl SessionStatePersister {
 
     #[allow(clippy::too_many_arguments)]
     fn save_with_partial(
-        &mut self, store: &Store, history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str,
+        &mut self, store: &Store, history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str, continuing: bool,
         policy: &EffectivePolicy, activated_tools: &[String], usage: &TokenUsage,
         token_calibration: f64, learned: Option<LearnedWindow>, model: &str,
     ) -> Result<(), AgentError> {
         let has_partial = !text.is_empty() || !reasoning.is_empty();
-        if has_partial {
+        let mut restored = None;
+        if has_partial && continuing && matches!(history.last(), Some(HistoryMessage::Assistant { tool_calls, .. }) if tool_calls.is_empty()) {
+            // Recovery reads this checkpoint directly, including mid-line truncations.
+            restored = history.last().cloned();
+            push_or_merge_assistant_history(history, text.to_owned(), (!reasoning.is_empty()).then(|| reasoning.to_owned()), Vec::new(), None, true);
+        } else if has_partial {
             history.push(HistoryMessage::Assistant {
                 content: text.to_owned(), reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
                 tool_calls: Vec::new(), continuation: None,
@@ -816,6 +821,7 @@ impl SessionStatePersister {
         }
         let res = self.save(store, history, policy, activated_tools, usage, token_calibration, learned, model);
         if has_partial { history.pop(); }
+        if let Some(previous) = restored { history.push(previous); }
         res
     }
 }
@@ -1372,10 +1378,20 @@ impl AgentEngine {
             let calibrated_est_input = ((components.total() as f64) * token_calibration).ceil() as usize;
             request.max_output_tokens = budget.clamp_output_limit_for_input(calibrated_est_input);
 
+            // Only a length-limited text response continues the same paragraph.
+            // A new user message, a tool boundary and schema replies keep their own rules.
+            let prior = accumulated_text_segments.last().map(String::as_str).filter(|previous| {
+                consecutive_output_limits > 0 && cfg.json_schema.is_none()
+                    && matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. })
+                        if tool_calls.is_empty() && content.ends_with(*previous))
+            });
+            let continuing = prior.is_some();
+            let spacing = if continuing { None } else { prior_step_trailing_newlines };
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
             let (mut step_streamed_text, mut step_streamed_trailing_newlines, mut overflow_halvings) = (false, 0usize, 0usize);
             let (mut retried_output_clamp, mut retried_image_fallback, mut retried_sampling_fallback) = (false, false, false);
-            let resp = loop {
+            let (resp, replayed_prefix) = loop {
+                let mut replay = OutputReplay::new(prior);
                 let (mut partial_text, mut partial_reasoning) = (String::new(), String::new());
                 let (mut last_checkpoint, mut last_checkpoint_bytes, mut checkpoint_error) = (None::<std::time::Instant>, 0usize, None);
                 let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
@@ -1400,12 +1416,13 @@ impl AgentEngine {
                     })
                 };
                 let mut checkpoint = |hist: &mut Vec<HistoryMessage>, txt: &str, rsn: &str| {
-                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)
+                    persister.save_with_partial(&self.store, hist, txt, rsn, continuing, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)
                 };
                 let response = self.caller.call_cancellable(&active_route, &request, &call_params, cfg.stream, &mut |delta| {
                     if checkpoint_error.is_some() { return; }
                     if stream_reset_flag.swap(false, Ordering::SeqCst) {
                         partial_text.clear(); partial_reasoning.clear(); last_checkpoint_bytes = 0;
+                        replay = OutputReplay::new(prior);
                         step_streamed_text = false; step_streamed_trailing_newlines = 0;
                         if last_checkpoint.take().is_some() {
                             if let Err(err) = checkpoint(&mut history, "", "") {
@@ -1416,8 +1433,9 @@ impl AgentEngine {
                     }
                     match delta {
                         ModelStreamDelta::Text(t) if !t.is_empty() => {
+                            let Some(t) = replay.next(t) else { return };
                             partial_text.push_str(&t);
-                            emit_step_text_delta(t, prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
+                            emit_step_text_delta(t, spacing, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                         }
                         ModelStreamDelta::Reasoning(r) if !r.is_empty() => {
                             partial_reasoning.push_str(&r);
@@ -1445,7 +1463,20 @@ impl AgentEngine {
                     on_event(AgentEvent::StreamReset);
                 }
                 match response {
-                    Ok(r) => break r,
+                    Ok(mut r) => {
+                        if r.stop_reason == ModelStopReason::OutputLimit {
+                            r.content.truncate(r.content.trim_end_matches(char::REPLACEMENT_CHARACTER).len());
+                        }
+                        let overlap = prior.and_then(|previous| OutputReplay::overlap(previous, &r.content, true)).unwrap_or(0);
+                        r.content.drain(..overlap);
+                        // A real U+FFFD at a normal stop still belongs to the answer.
+                        if step_streamed_text && !replay.pending.is_empty() {
+                            if let Some(tail) = r.content.strip_prefix(&partial_text) {
+                                emit_step_text_delta(tail.into(), spacing, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
+                            }
+                        }
+                        break (r, overlap > 0);
+                    }
                     Err(error) if overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS && is_context_overflow_error(&error) => {
                         drop(checkpoint);
                         let prev_max_output = request.max_output_tokens;
@@ -1492,7 +1523,7 @@ impl AgentEngine {
                             if effective_context_window == prev_window && !same_win { break; }
                         }
                         if !made_progress {
-                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?;
+                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, continuing, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?;
                             return Err(AgentError::Llm(error));
                         }
                         if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
@@ -1533,7 +1564,7 @@ impl AgentEngine {
                     Err(error) => {
                         checkpoint(&mut history, &partial_text, &partial_reasoning)?;
                         if matches!(error, LlmError::Cancelled) {
-                            if !partial_text.is_empty() { accumulated_text_segments.push(partial_text); }
+                            if !partial_text.is_empty() { append_reply(&mut accumulated_text_segments, partial_text, continuing); }
                             cancelled = true; break 'turn;
                         }
                         return Err(AgentError::Llm(error));
@@ -1544,9 +1575,9 @@ impl AgentEngine {
             let prior_spacing = prior_step_trailing_newlines;
             if !resp.content.trim().is_empty() {
                 if cfg.stream && !step_streamed_text {
-                    emit_step_text_delta(resp.content.clone(), prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
+                    emit_step_text_delta(resp.content.clone(), spacing, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                 }
-                accumulated_text_segments.push(resp.content.clone());
+                append_reply(&mut accumulated_text_segments, resp.content.clone(), continuing);
                 prior_step_trailing_newlines = Some(resp.content.chars().rev().take_while(|&c| c == '\n').count());
             } else if step_streamed_text {
                 prior_step_trailing_newlines = Some(step_streamed_trailing_newlines);
@@ -1583,7 +1614,7 @@ impl AgentEngine {
                     &resp.content, resp.reasoning.as_deref(), &resp.tool_calls, &step_usage, active_route.protocol, extra)
             });
 
-            push_or_merge_assistant_history(&mut history, resp.content.clone(), resp.reasoning.clone(), resp.tool_calls.clone(), resp.continuation.clone());
+            push_or_merge_assistant_history(&mut history, resp.content.clone(), resp.reasoning.clone(), resp.tool_calls.clone(), resp.continuation.clone(), continuing);
 
             if resp.stop_reason == ModelStopReason::OutputLimit {
                 consecutive_output_limits += 1;
@@ -1593,7 +1624,15 @@ impl AgentEngine {
                 } else {
                     pending_reminders.push(RuntimeReminder {
                         tag: "output_limit".into(),
-                        text: "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
+                        text: if cfg.json_schema.is_none() && (continuing || !resp.content.trim().is_empty()) {
+                            if accumulated_text_segments.last().is_some_and(|part| OutputReplay::last_line(part).is_some()) {
+                                "Your previous reply was cut off. Resume that exact reply. Start by copying ONLY its last unfinished line verbatim from the start of the line (including indentation), then finish it and continue. The repeated prefix is removed automatically. Do not restart the answer, table or code block. Do not add any wrapper or preface. If a tool call was cut off, issue the complete call."
+                            } else {
+                                "Your previous reply was cut off. Its text is already visible. Resume at the next missing character, including any necessary spaces or line breaks. Do not restart the answer, table or code block. Do not add any wrapper or preface. If a tool call was cut off, issue the complete call."
+                            }
+                        } else {
+                            "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits."
+                        }.into(),
                     });
                 }
                 save_state!();
@@ -1603,7 +1642,9 @@ impl AgentEngine {
             consecutive_output_limits = 0;
 
             if resp.tool_calls.is_empty() {
-                if resp.content.trim().is_empty() {
+                // The last chunk can consist solely of the closing fence already
+                // shown. Retrying it as an empty answer restarts the entire block.
+                if !replayed_prefix && resp.content.trim().is_empty() {
                     consecutive_empty_responses += 1;
                     if consecutive_empty_responses <= MAX_CONSECUTIVE_EMPTY_RESPONSES {
                         if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if content.trim().is_empty() && tool_calls.is_empty()) {
@@ -2227,9 +2268,68 @@ fn emit_step_text_delta(delta: String, prior_trailing: Option<usize>, step_strea
     on_event(AgentEvent::TextDelta { delta });
 }
 
+fn append_reply(parts: &mut Vec<String>, delta: String, continuing: bool) {
+    if let Some(last) = parts.last_mut().filter(|_| continuing) {
+        last.push_str(&delta);
+    } else {
+        parts.push(delta);
+    }
+}
+
+// Some providers repeat the unfinished line or even the entire response
+// after hitting their output limit. Only hold bytes that could be a replay.
+// TODO: Verify the 256-token closing-fence case on both mobile runtimes.
+// Whitespace-only indentation and altered lines remain ambiguous. Preserve
+// unmatched bytes: guessing at spaces can silently change source code.
+// Test these with actual streamed code, tables and cancellation across a
+// continuation before extending the exact-match rule to other boundaries.
+struct OutputReplay<'a> {
+    previous: Option<&'a str>,
+    pending: String,
+}
+
+impl<'a> OutputReplay<'a> {
+    fn new(previous: Option<&'a str>) -> Self {
+        Self { previous, pending: String::new() }
+    }
+
+    fn last_line(previous: &str) -> Option<&str> {
+        let line = previous.rsplit('\n').next()?;
+        (line.len() <= 160 && !line.trim().is_empty()).then_some(line)
+    }
+
+    fn overlap(previous: &str, next: &str, finished: bool) -> Option<usize> {
+        let restart = (previous.len() <= 8_192 && previous.contains('\n')).then_some(previous);
+        for prefix in restart.into_iter().chain(Self::last_line(previous)) {
+            if next.starts_with(prefix) { return Some(prefix.len()); }
+            if !finished && prefix.starts_with(next) { return None; }
+        }
+        Some(0)
+    }
+
+    fn next(&mut self, mut text: String) -> Option<String> {
+        if let Some(previous) = self.previous {
+            self.pending.push_str(&text);
+            let count = Self::overlap(previous, &self.pending, false)?;
+            self.previous = None;
+            self.pending.drain(..count);
+            text = std::mem::take(&mut self.pending);
+        } else if !self.pending.is_empty() {
+            text.insert_str(0, &self.pending);
+            self.pending.clear();
+        }
+        // A token limit can split a multibyte character. Keep a trailing
+        // replacement pending until another delta or the actual finish reason.
+        if text.ends_with(char::REPLACEMENT_CHARACTER) {
+            self.pending = text.split_off(text.trim_end_matches(char::REPLACEMENT_CHARACTER).len());
+        }
+        (!text.is_empty()).then_some(text)
+    }
+}
+
 fn push_or_merge_assistant_history(
     history: &mut Vec<HistoryMessage>, content: String, reasoning: Option<String>,
-    tool_calls: Vec<nola_types::ModelToolCall>, continuation: Option<nola_types::ProviderContinuation>,
+    tool_calls: Vec<nola_types::ModelToolCall>, continuation: Option<nola_types::ProviderContinuation>, continuing: bool,
 ) {
     if let Some(HistoryMessage::Assistant { content: pc, reasoning: pr, tool_calls: ptc, continuation: pcont }) = history.last_mut() {
         if ptc.is_empty() {
@@ -2254,7 +2354,8 @@ fn push_or_merge_assistant_history(
                 }
                 _ => None,
             };
-            if !content.trim().is_empty() { *pc = join_assistant_segments(&[prev_snap, content]); }
+            if continuing { pc.push_str(&content); }
+            else if !content.trim().is_empty() { *pc = join_assistant_segments(&[prev_snap, content]); }
             if let Some(new_r) = reasoning.filter(|s| !s.trim().is_empty()) {
                 match pr {
                     Some(ex) if !ex.trim().is_empty() => *ex = join_assistant_segments(&[ex.clone(), new_r]),
