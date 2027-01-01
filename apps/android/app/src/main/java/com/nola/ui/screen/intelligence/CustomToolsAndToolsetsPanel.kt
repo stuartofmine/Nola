@@ -42,7 +42,7 @@ fun CustomToolsAndToolsetsPanel(
     onShowMessage: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    OnCoreChange("capabilities") { if (!state.isBusy) viewModel.refresh() }
+    OnCoreChange("capabilities") { viewModel.follow() }
     val clipboard = LocalClipboardManager.current
     var subTab by rememberSaveable { mutableStateOf(CustomToolsSubTab.TOOLSETS) }
     var original by remember { mutableStateOf<ToolsetDef?>(null) }

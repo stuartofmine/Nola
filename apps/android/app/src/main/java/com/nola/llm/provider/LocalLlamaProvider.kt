@@ -4,6 +4,9 @@ import com.nola.core.NolaJson
 import android.content.Context
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
+import com.arm.aichat.UnsupportedArchitectureException
+import com.arm.aichat.UnsupportedDeviceException
+import com.nola.R
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelOutput
 import com.nola.domain.model.ModelParameters
@@ -45,7 +48,7 @@ sealed interface LocalModelRuntimeState {
 
 @Singleton
 class LocalLlamaProvider @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     private val modelStore: DeviceModelStore,
 ) : LlmClient {
     private val engine: InferenceEngine = AiChat.getInferenceEngine(context)
@@ -91,8 +94,13 @@ class LocalLlamaProvider @Inject constructor(
                     throw error
                 }
                 stopLocked()
-                _state.value = LocalModelRuntimeState.Failed(model.id, error.message ?: error::class.java.simpleName)
-                throw error
+                val reason = when (error) {
+                    is UnsupportedDeviceException -> context.getString(R.string.models_local_unsupported_device)
+                    is UnsupportedArchitectureException -> context.getString(R.string.models_local_unsupported_model)
+                    else -> null
+                }
+                _state.value = LocalModelRuntimeState.Failed(model.id, reason ?: error.message ?: error::class.java.simpleName)
+                throw reason?.let { IllegalStateException(it, error) } ?: error
             }
         } finally { engineOperation.unlock() }
     }

@@ -98,9 +98,6 @@ class ChatContextPreparer @Inject constructor(
         val components = assembleChatContextComponents(
             systemPrompt = systemPrompt,
             builtComponents = builtContext,
-            conversation = conversation,
-            knowledgeTitle = context.getString(R.string.chat_conversation_knowledge),
-            wikiTitle = context.getString(R.string.chat_conversation_wiki),
             personalContext = personalContext,
             uploadedSkills = request.uploadedSkills,
             uploadedDocuments = if ("document" in request.access.blockedContextKinds) emptyList() else request.uploadedDocuments,
@@ -168,9 +165,6 @@ internal fun extractConversationPayload(messages: List<ConversationMessage>): Co
 internal fun assembleChatContextComponents(
     systemPrompt: String?,
     builtComponents: List<AgentCoreContextComponent>,
-    conversation: Conversation,
-    knowledgeTitle: String,
-    wikiTitle: String,
     personalContext: String?,
     uploadedSkills: List<UploadedContent>,
     uploadedDocuments: List<UploadedContent>,
@@ -180,32 +174,6 @@ internal fun assembleChatContextComponents(
         add(contextComponent("system", "android-chat-system", prompt))
     }
     addAll(builtComponents)
-    conversation.knowledgePoints.takeIf(String::isNotBlank)?.let { knowledge ->
-        add(
-            contextComponent(
-                "document",
-                "conversation-knowledge-${conversation.id}",
-                knowledge,
-                AgentCoreContextComponentSource(
-                    platform = "android",
-                    title = knowledgeTitle,
-                ),
-            )
-        )
-    }
-    conversation.wiki.takeIf(String::isNotBlank)?.let { wiki ->
-        add(
-            contextComponent(
-                "document",
-                "conversation-wiki-${conversation.id}",
-                wiki,
-                AgentCoreContextComponentSource(
-                    platform = "android",
-                    title = wikiTitle,
-                ),
-            )
-        )
-    }
     personalContext?.takeIf(String::isNotBlank)?.let { memory ->
         add(contextComponent("personal_intelligence", "personal-recall", memory))
     }

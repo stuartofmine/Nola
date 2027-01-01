@@ -138,6 +138,9 @@
     <string name="chat_conversation_wiki">Wiki della conversazione</string>
     <string name="chat_conversation_wiki_placeholder">Scrivi un riferimento strutturato e modificabile per questa conversazione. Markdown supportato.</string>
     <string name="chat_conversation_knowledge_saved">Conoscenza della conversazione salvata automaticamente.</string>
+    <string name="chat_notes_changed_elsewhere">Questo testo è stato modificato anche altrove. La tua versione è ancora qui.</string>
+    <string name="chat_notes_use_mine">Usa la mia</string>
+    <string name="chat_notes_see_other">Vedi l’altra versione</string>
     <string name="chat_long_term_memory_global">Memoria a lungo termine (globale)</string>
     <string name="chat_long_term_memory_placeholder">Persiste tra le conversazioni per fatti stabili, convenzioni di progetto e contesto a lungo termine.</string>
     <string name="chat_user_preferences_global">Preferenze utente (globali)</string>
@@ -307,6 +310,8 @@
     <string name="models_error_configure_endpoint_before_cloud">Configura un endpoint compatibile con OpenAI prima di selezionare un modello cloud</string>
     <string name="models_error_web_host_config_required">Inserisci sia l\'URL Host che il token di accesso prima di connettere il Web Host</string>
     <string name="models_test_failed_format">Non riuscito: %1$s</string>
+    <string name="models_local_unsupported_device">Questo dispositivo non può eseguire modelli in locale. Scegli un altro modello.</string>
+    <string name="models_local_unsupported_model">Impossibile caricare il modello. Il file potrebbe essere danneggiato oppure il modello è troppo grande o troppo recente per questo dispositivo.</string>
     <string name="settings_title">Impostazioni</string>
     <string name="settings_notification_permissions">Permessi notifiche</string>
     <string name="settings_notification_permissions_allowed">Consentito da Android</string>

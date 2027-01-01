@@ -247,24 +247,29 @@ class SettingsViewModel @Inject constructor(
 
     fun loadBots() = loadBots(silent = false)
 
+    /** [silent]: a change elsewhere. What became of the person's last action stays on the page. */
     private fun loadBots(silent: Boolean) {
         botLoad?.cancel()
         botLoad = viewModelScope.launch {
-            _uiState.update { it.copy(botsLoading = !silent, botsError = null) }
+            val readFailed = BotEditorStrings(context)("loadFailed")
+            if (!silent) _uiState.update { it.copy(botsLoading = true, botsError = null) }
             val local = try {
                 bots.device()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _uiState.update { it.copy(botsError = BotEditorStrings(context)("loadFailed")) }
-                emptyList()
+                null
             }
             ensureActive()
             // The Bots of this phone are ready at once. Those of the computer stay until it answers.
-            _uiState.update { it.copy(bots = local + it.bots.filter { row -> row.hostId != null }, botsLoading = false) }
+            // A list that could not be read again stays as it was.
+            _uiState.update { it.copy(
+                bots = (local ?: it.bots.filter { row -> row.hostId == null }) + it.bots.filter { row -> row.hostId != null }, botsLoading = false,
+                botsError = if (local == null) it.botsError ?: readFailed else it.botsError.takeUnless { error -> error == readFailed },
+            ) }
             val paired = bots.paired()
             ensureActive()
-            _uiState.update { it.copy(bots = local + paired) }
+            _uiState.update { it.copy(bots = it.bots.filter { row -> row.hostId == null } + paired) }
         }
     }
 

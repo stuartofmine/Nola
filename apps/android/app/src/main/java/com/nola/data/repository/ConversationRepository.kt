@@ -24,6 +24,14 @@ import kotlinx.serialization.json.*
 
 internal fun hostSessionKey(localId: String) = "web_host_chat_session/$localId"
 
+/** The two texts that a person keeps with a chat. */
+data class ConversationNotes(val knowledgePoints: String = "", val wiki: String = "") {
+    fun toJson() = buildJsonObject { put("keyPointsMarkdown", knowledgePoints); put("wikiMarkdown", wiki) }
+}
+
+/** What Core holds after a save. [refused]: an edited text had also changed elsewhere, and the edit was not saved. */
+class SavedConversationNotes(val notes: ConversationNotes, val refused: Boolean = false, val configurationRevision: Long = 0)
+
 interface ConversationRepository {
     suspend fun attachHostBot(
         hostId: String, binding: ExecutionHostBinding, receipt: BotConversationReceipt, parameters: ModelParameters,
@@ -55,7 +63,8 @@ interface ConversationRepository {
     suspend fun deleteConversation(id: String)
     suspend fun updateTitle(id: String, title: String)
     suspend fun updateSessionMemory(id: String, memory: String)
-    suspend fun updateKnowledge(id: String, knowledgePoints: String, wiki: String): Long
+    /** Save the notes of a chat that were edited from [base]. Core refuses an edit of a text that changed elsewhere since. */
+    suspend fun updateNotes(id: String, notes: ConversationNotes, base: ConversationNotes): SavedConversationNotes
     suspend fun selectModel(id: String, model: ModelInfo, parameters: ModelParameters, expectedRevision: Long): Conversation
     suspend fun selectHost(id: String, binding: ExecutionHostBinding, parameters: ModelParameters, expectedRevision: Long): Conversation
     /** The model settings of a chat; [inherited] fills what the chat does not say. */
@@ -214,7 +223,16 @@ class ConversationRepositoryImpl @Inject constructor(
     override suspend fun deleteConversation(id: String) = io { applicationRuntime.deleteConversation(id) }
     override suspend fun updateTitle(id: String, title: String) = io { applicationRuntime.renameConversation(id, title, System.currentTimeMillis()) }
     override suspend fun updateSessionMemory(id: String, memory: String) = io { applicationRuntime.replaceContextSummary(applicationRuntime.prepareContextCompaction(id), memory) }
-    override suspend fun updateKnowledge(id: String, knowledgePoints: String, wiki: String): Long = io { updateSettings(id) { copy(knowledgePoints = knowledgePoints, wiki = wiki) } }
+    override suspend fun updateNotes(id: String, notes: ConversationNotes, base: ConversationNotes) = io {
+        val patch = buildJsonObject { put("knowledge", JsonObject(notes.toJson() + ("base" to base.toJson()))) }
+        val refused = when (applicationRuntime.patchConversationConfiguration(id, null, patch.toString())) {
+            is ConfigurationCommitResult.Committed -> false
+            is ConfigurationCommitResult.Conflict -> true
+            is ConfigurationCommitResult.NotFound -> error("Conversation is missing: $id")
+        }
+        val now = requireNotNull(getConversation(id)) { "Conversation is missing: $id" }
+        SavedConversationNotes(ConversationNotes(now.knowledgePoints, now.wiki), refused, now.configurationRevision)
+    }
 
     override suspend fun selectModel(id: String, model: ModelInfo, parameters: ModelParameters, expectedRevision: Long): Conversation = io {
         requireNotNull(resolveModel(conversationModelIdentity(model))) { "Selected model is unavailable" }

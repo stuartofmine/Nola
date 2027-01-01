@@ -138,6 +138,9 @@
     <string name="chat_conversation_wiki">ويكي المحادثة</string>
     <string name="chat_conversation_wiki_placeholder">اكتب مرجعًا منظمًا وقابلًا للتعديل لهذه المحادثة. يدعم Markdown.</string>
     <string name="chat_conversation_knowledge_saved">تم حفظ معرفة المحادثة تلقائيًا.</string>
+    <string name="chat_notes_changed_elsewhere">تغيّر هذا النص في مكان آخر أيضًا. نسختك لا تزال هنا.</string>
+    <string name="chat_notes_use_mine">استخدام نسختي</string>
+    <string name="chat_notes_see_other">عرض النسخة الأخرى</string>
     <string name="chat_long_term_memory_global">الذاكرة طويلة المدى (عامة)</string>
     <string name="chat_long_term_memory_placeholder">يستمر عبر المحادثات لحفظ الحقائق الثابتة وأعراف المشروع والسياق طويل المدى.</string>
     <string name="chat_user_preferences_global">تفضيلات المستخدم (عامة)</string>
@@ -307,6 +310,8 @@
     <string name="models_error_configure_endpoint_before_cloud">قم بإعداد نقطة نهاية متوافقة مع OpenAI قبل اختيار نموذج سحابي</string>
     <string name="models_error_web_host_config_required">أدخل عنوان URL للمضيف ورمز الوصول قبل توصيل Web Host</string>
     <string name="models_test_failed_format">فشل: %1$s</string>
+    <string name="models_local_unsupported_device">لا يمكن لهذا الجهاز تشغيل النماذج بنفسه. اختر نموذجًا آخر.</string>
+    <string name="models_local_unsupported_model">تعذّر تحميل النموذج. قد يكون الملف تالفًا، أو أن النموذج كبير جدًا أو حديث جدًا بالنسبة إلى هذا الجهاز.</string>
     <string name="settings_title">الإعدادات</string>
     <string name="settings_notification_permissions">أذونات الإشعارات</string>
     <string name="settings_notification_permissions_allowed">مسموح به من Android</string>

@@ -76,7 +76,9 @@ import com.nola.data.local.datastore.reportedNameFor
 import com.nola.data.repository.ChatRepository
 import com.nola.data.repository.AgentTraceRepository
 import com.nola.data.repository.ContextRepository
+import com.nola.data.repository.ConversationNotes
 import com.nola.data.repository.ConversationRepository
+import com.nola.data.repository.SavedConversationNotes
 import com.nola.data.repository.AndroidConversationSettings
 import com.nola.data.repository.hostSessionKey
 import com.nola.data.repository.ModelRepository
@@ -3722,20 +3724,14 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    suspend fun updateConversationKnowledge(knowledgePoints: String, wiki: String) {
-        val prevK = _uiState.value.knowledgePoints; val prevW = _uiState.value.conversationWiki
-        updateChat { it.copy(knowledgePoints = knowledgePoints, conversationWiki = wiki) }
-        val convId = _uiState.value.conversationId ?: return
-        runCancellable {
-            val rev = conversationRepo.updateKnowledge(convId, knowledgePoints, wiki)
-            updateConversationState(convId) { it.copy(configurationRevision = maxOf(it.configurationRevision, rev)) }
-        }.onFailure { e ->
-            updateConversationState(convId) { c ->
-                c.copy(knowledgePoints = if (c.knowledgePoints == knowledgePoints) prevK else c.knowledgePoints,
-                    conversationWiki = if (c.conversationWiki == wiki) prevW else c.conversationWiki, error = e.userMessage(R.string.chat_save_failed))
-            }
-            throw e
-        }
+    /** [base] is the text that the edit began from. What is shown then is what Core holds. */
+    suspend fun updateConversationNotes(notes: ConversationNotes, base: ConversationNotes): SavedConversationNotes {
+        val convId = _uiState.value.conversationId
+        val saved = if (convId == null) SavedConversationNotes(notes) else runCancellable { conversationRepo.updateNotes(convId, notes, base) }
+            .onFailure { e -> updateConversationState(convId) { it.copy(error = e.userMessage(R.string.chat_save_failed)) } }.getOrThrow()
+        updateConversationState(convId) { it.copy(knowledgePoints = saved.notes.knowledgePoints, conversationWiki = saved.notes.wiki,
+            configurationRevision = maxOf(it.configurationRevision, saved.configurationRevision)) }
+        return saved
     }
 
     fun updateLongTermMemory(memory: String) { updateChat { it.copy(longTermMemory = memory) } }

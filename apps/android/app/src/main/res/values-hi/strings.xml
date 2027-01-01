@@ -138,6 +138,9 @@
     <string name="chat_conversation_wiki">बातचीत विकी</string>
     <string name="chat_conversation_wiki_placeholder">इस बातचीत के लिए एक संरचित, संपादन योग्य संदर्भ लिखें। Markdown समर्थित है।</string>
     <string name="chat_conversation_knowledge_saved">बातचीत का ज्ञान अपने-आप सेव हो गया।</string>
+    <string name="chat_notes_changed_elsewhere">यह पाठ कहीं और भी बदला गया है। आपका संस्करण अभी यहीं है।</string>
+    <string name="chat_notes_use_mine">मेरा संस्करण रखें</string>
+    <string name="chat_notes_see_other">दूसरा संस्करण देखें</string>
     <string name="chat_long_term_memory_global">दीर्घकालिक मेमोरी (वैश्विक)</string>
     <string name="chat_long_term_memory_placeholder">स्थिर तथ्यों, प्रोजेक्ट नियमों और दीर्घकालिक संदर्भ के लिए सभी बातचीत में बना रहता है।</string>
     <string name="chat_user_preferences_global">उपयोगकर्ता प्राथमिकताएँ (ग्लोबल)</string>
@@ -307,6 +310,8 @@
     <string name="models_error_configure_endpoint_before_cloud">क्लाउड मॉडल चुनने से पहले OpenAI-संगत एंडपॉइंट कॉन्फ़िगर करें</string>
     <string name="models_error_web_host_config_required">Web Host कनेक्ट करने से पहले Host URL और Access Token दोनों दर्ज करें</string>
     <string name="models_test_failed_format">विफल: %1$s</string>
+    <string name="models_local_unsupported_device">यह डिवाइस अपने आप मॉडल नहीं चला सकता। कोई दूसरा मॉडल चुनें।</string>
+    <string name="models_local_unsupported_model">मॉडल लोड नहीं हो सका। फ़ाइल ख़राब हो सकती है, या मॉडल इस डिवाइस के लिए बहुत बड़ा या बहुत नया है।</string>
     <string name="settings_title">सेटिंग्स</string>
     <string name="settings_notification_permissions">सूचना अनुमतियां</string>
     <string name="settings_notification_permissions_allowed">Android द्वारा अनुमत</string>

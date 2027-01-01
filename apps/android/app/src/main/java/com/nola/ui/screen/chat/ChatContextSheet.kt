@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -73,6 +74,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.data.repository.ConversationNotes
+import com.nola.data.repository.SavedConversationNotes
 import com.nola.domain.model.ContextUsage
 import com.nola.domain.model.DataSourceAccessPolicy
 import com.nola.domain.model.McpServerConfig
@@ -97,6 +100,8 @@ import com.nola.ui.components.rememberNolaHaptics
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class ContextDisplayMode { Context, Skills, Sources }
 private enum class ContextPane { Overview, Knowledge, Tools }
@@ -132,7 +137,7 @@ fun ChatContextScreen(
     onDataSourceEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
     onDataSourceRestoreDefault: (String) -> Unit = {},
     onSessionMemoryChange: (String) -> Unit,
-    onConversationKnowledgeChange: suspend (String, String) -> Unit,
+    onSaveNotes: suspend (ConversationNotes, ConversationNotes) -> SavedConversationNotes,
     onLongTermMemoryChange: (String) -> Unit,
     onUserPreferencesChange: (String) -> Unit,
     onSkillToggle: (UploadedContent, Boolean) -> Unit,
@@ -142,7 +147,6 @@ fun ChatContextScreen(
     onDocumentDelete: (UploadedContent) -> Unit,
     onSaveMemoryProfile: suspend () -> Unit,
     onCompact: suspend () -> Unit,
-    onReload: () -> Unit,
     onSearchMemory: suspend (String) -> List<MemorySearchHit>,
     onDismissGuardStateChange: (saving: Boolean, dirty: Boolean) -> Unit = { _, _ -> },
     dismissAttemptTick: Int = 0,
@@ -157,16 +161,15 @@ fun ChatContextScreen(
     var localLongTermMemory by rememberSaveable(longTermMemory) { mutableStateOf(longTermMemory) }
     var localUserPreferences by rememberSaveable(userPreferences) { mutableStateOf(userPreferences) }
     LaunchedEffect(conversationId, knowledgePoints) {
+        // An edit keeps the text it began from: Core compares that one when it is saved.
         if (localKnowledgePoints == syncedKnowledgePoints) {
-            localKnowledgePoints = knowledgePoints
+            localKnowledgePoints = knowledgePoints; syncedKnowledgePoints = knowledgePoints
         }
-        syncedKnowledgePoints = knowledgePoints
     }
     LaunchedEffect(conversationId, conversationWiki) {
         if (localConversationWiki == syncedConversationWiki) {
-            localConversationWiki = conversationWiki
+            localConversationWiki = conversationWiki; syncedConversationWiki = conversationWiki
         }
-        syncedConversationWiki = conversationWiki
     }
     var searchQuery by rememberSaveable(conversationId) { mutableStateOf("") }
     var lastSearchedQuery by remember(conversationId) { mutableStateOf<String?>(null) }
@@ -199,21 +202,42 @@ fun ChatContextScreen(
             finally { setBusy(false) }
         }
     }
+    // Saving was refused because the text also changed elsewhere. Now only the person decides which one stays.
+    var notesConflict by remember(conversationId) { mutableStateOf(false) }
+    val notesSaves = remember(conversationId) { kotlinx.coroutines.sync.Mutex() }
+    fun notesEdited() = localKnowledgePoints != syncedKnowledgePoints || localConversationWiki != syncedConversationWiki
+    suspend fun saveNotes() = withContext(kotlinx.coroutines.NonCancellable) {
+        notesSaves.withLock {
+            val sent = ConversationNotes(localKnowledgePoints, localConversationWiki)
+            val base = ConversationNotes(syncedKnowledgePoints, syncedConversationWiki)
+            if (sent == base) return@withLock
+            val saved = onSaveNotes(sent, base)
+            // What was not edited here follows Core. A refused edit stays as it was typed.
+            if (localKnowledgePoints == sent.knowledgePoints && (!saved.refused || sent.knowledgePoints == base.knowledgePoints)) localKnowledgePoints = saved.notes.knowledgePoints
+            if (localConversationWiki == sent.wiki && (!saved.refused || sent.wiki == base.wiki)) localConversationWiki = saved.notes.wiki
+            syncedKnowledgePoints = saved.notes.knowledgePoints; syncedConversationWiki = saved.notes.wiki
+            notesConflict = saved.refused
+            if (saved.refused) throw IllegalStateException(context.getString(R.string.chat_notes_changed_elsewhere))
+        }
+    }
+    fun useMyNotes() = runGuarded(R.string.chat_save_failed, { isSaving = it }) { saveNotes(); noticeMessage = context.getString(R.string.chat_conversation_knowledge_saved) }
+    fun seeOtherNotes() {
+        localKnowledgePoints = syncedKnowledgePoints; localConversationWiki = syncedConversationWiki
+        notesConflict = false; errorMessage = null
+    }
     var discard by rememberSaveable(conversationId) { mutableStateOf(false) }
     val memoryDirty = localSessionMemory != sessionMemory || localLongTermMemory != longTermMemory || localUserPreferences != userPreferences
     val leave: () -> Unit = {
-        if (localKnowledgePoints != knowledgePoints || localConversationWiki != conversationWiki) {
-            if (!isSaving) runGuarded(R.string.chat_save_failed, { isSaving = it }) {
-                onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki); onBack()
-            }
+        if (notesEdited()) {
+            if (!isSaving) runGuarded(R.string.chat_save_failed, { isSaving = it }) { saveNotes(); onBack() }
         } else onBack()
     }
-    val requestBack = { if (!isSaving && !isCompacting) { if (memoryDirty) discard = true else leave() } }
-    LaunchedEffect(isSaving, isCompacting, memoryDirty) { onDismissGuardStateChange(isSaving || isCompacting, memoryDirty) }
+    val requestBack = { if (!isSaving && !isCompacting) { if (memoryDirty || notesConflict) discard = true else leave() } }
+    LaunchedEffect(isSaving, isCompacting, memoryDirty, notesConflict) { onDismissGuardStateChange(isSaving || isCompacting, memoryDirty || notesConflict) }
     DisposableEffect(Unit) { onDispose { onDismissGuardStateChange(false, false) } }
     LaunchedEffect(dismissAttemptTick) { if (dismissAttemptTick > 0) requestBack() }
     BackHandler { requestBack() }
-    if (discard) DiscardChangesDialog(onDiscard = { discard = false; leave() }, onKeepEditing = { discard = false })
+    if (discard) DiscardChangesDialog(onDiscard = { discard = false; if (notesConflict) seeOtherNotes(); leave() }, onKeepEditing = { discard = false })
     if (showSkillEditor) ChatSkillEditorDialog(skillEditorOriginal, onSaveSkill) { showSkillEditor = false; skillEditorOriginalKey = null }
     pendingSkillDeletion?.let { skill ->
         ContextDeleteConfirmDialog(
@@ -232,10 +256,10 @@ fun ChatContextScreen(
         )
     }
     LaunchedEffect(localKnowledgePoints, localConversationWiki, conversationId) {
-        if (localKnowledgePoints == knowledgePoints && localConversationWiki == conversationWiki) return@LaunchedEffect
+        if (notesConflict || !notesEdited()) return@LaunchedEffect
         delay(700)
         try {
-            onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+            saveNotes()
             noticeMessage = context.getString(R.string.chat_conversation_knowledge_saved)
         } catch (c: kotlinx.coroutines.CancellationException) { throw c }
         catch (e: Exception) { errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_save_failed) }
@@ -298,8 +322,18 @@ fun ChatContextScreen(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     Icon(if (isErr) NolaIcons.Error else NolaIcons.Check, null, tint = if (isErr) MaterialTheme.colorScheme.error else NolaColors.success, modifier = Modifier.size(17.dp))
-                    Text(statusMessage.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                        color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)
+                    Column(Modifier.weight(1f)) {
+                        Text(statusMessage.orEmpty(), style = MaterialTheme.typography.bodySmall,
+                            color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)
+                        if (notesConflict && isErr) Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            TextButton(onClick = ::useMyNotes, enabled = !isSaving, contentPadding = PaddingValues(0.dp), modifier = Modifier.testTag("chat.context.notes.mine")) {
+                                Text(stringResource(R.string.chat_notes_use_mine), style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(onClick = ::seeOtherNotes, enabled = !isSaving, contentPadding = PaddingValues(0.dp), modifier = Modifier.testTag("chat.context.notes.other")) {
+                                Text(stringResource(R.string.chat_notes_see_other), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -476,7 +510,7 @@ fun ChatContextScreen(
                                 runGuarded(R.string.chat_save_failed, { isSaving = it }) {
                                     onSessionMemoryChange(localSessionMemory); onLongTermMemoryChange(localLongTermMemory)
                                     onUserPreferencesChange(localUserPreferences)
-                                    onConversationKnowledgeChange(localKnowledgePoints, localConversationWiki)
+                                    saveNotes()
                                     onSaveMemoryProfile(); noticeMessage = context.getString(R.string.chat_memory_saved)
                                 }
                             },

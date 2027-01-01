@@ -138,6 +138,9 @@
     <string name="chat_conversation_wiki">대화 Wiki</string>
     <string name="chat_conversation_wiki_placeholder">이 대화에 사용할 구조화되고 편집 가능한 참고 문서를 작성하세요. Markdown을 지원합니다.</string>
     <string name="chat_conversation_knowledge_saved">대화 지식이 자동으로 저장되었습니다.</string>
+    <string name="chat_notes_changed_elsewhere">이 텍스트는 다른 곳에서도 변경되었습니다. 내 버전은 여기에 그대로 있습니다.</string>
+    <string name="chat_notes_use_mine">내 버전 사용</string>
+    <string name="chat_notes_see_other">다른 버전 보기</string>
     <string name="chat_long_term_memory_global">장기 메모리 (전역)</string>
     <string name="chat_long_term_memory_placeholder">대화 간에 유지되며 변하지 않는 사실, 프로젝트 규칙, 장기 컨텍스트를 저장합니다.</string>
     <string name="chat_user_preferences_global">사용자 선호 설정(전역)</string>
@@ -307,6 +310,8 @@
     <string name="models_error_configure_endpoint_before_cloud">클라우드 모델을 선택하기 전에 OpenAI 호환 엔드포인트를 구성하세요</string>
     <string name="models_error_web_host_config_required">웹 호스트에 연결하기 전에 호스트 URL과 액세스 토큰을 모두 입력하세요</string>
     <string name="models_test_failed_format">실패: %1$s</string>
+    <string name="models_local_unsupported_device">이 기기에서는 모델을 직접 실행할 수 없습니다. 다른 모델을 선택하세요.</string>
+    <string name="models_local_unsupported_model">모델을 불러올 수 없습니다. 파일이 손상되었거나, 이 기기에 비해 모델이 너무 크거나 너무 최신일 수 있습니다.</string>
     <string name="settings_title">설정</string>
     <string name="settings_notification_permissions">알림 권한</string>
     <string name="settings_notification_permissions_allowed">Android에서 허용됨</string>

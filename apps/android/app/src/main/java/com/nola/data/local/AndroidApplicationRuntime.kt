@@ -1052,10 +1052,10 @@ class AndroidApplicationRuntime(
         put("profile", profile); put("updated_at_ms", System.currentTimeMillis())
     })
 
-    fun patchConversationConfiguration(id: String, expectedRevision: Long, patchJson: String): ConfigurationCommitResult =
+    fun patchConversationConfiguration(id: String, expectedRevision: Long?, patchJson: String): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("patch_conversation_configuration") {
             put("input", buildJsonObject {
-                put("conversation_id", id); put("expected_revision", expectedRevision); put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); expectedRevision?.let { put("expected_revision", it) }; put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
             })
         })
 

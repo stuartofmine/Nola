@@ -110,6 +110,9 @@
     <string name="chat_conversation_wiki">会話 Wiki</string>
     <string name="chat_conversation_wiki_placeholder">この会話のための構造化された編集可能なリファレンスを作成します。Markdown に対応しています。</string>
     <string name="chat_conversation_knowledge_saved">会話のナレッジを自動保存しました。</string>
+    <string name="chat_notes_changed_elsewhere">このテキストは別の場所でも変更されました。あなたの内容はここに残っています。</string>
+    <string name="chat_notes_use_mine">自分の内容を使う</string>
+    <string name="chat_notes_see_other">もう一方の内容を見る</string>
     <string name="chat_long_term_memory_global">長期メモリ（グローバル）</string>
     <string name="chat_long_term_memory_placeholder">安定した事実、プロジェクト規約、長期コンテキストとして会話をまたいで保持されます。</string>
     <string name="chat_user_preferences_global">ユーザー設定（グローバル）</string>
@@ -255,6 +258,8 @@
     <string name="models_error_configure_endpoint_before_cloud">クラウドモデルを選択する前に OpenAI 互換エンドポイントを設定してください</string>
     <string name="models_error_web_host_config_required">Web Host に接続する前にホスト URL とアクセストークンを入力してください</string>
     <string name="models_test_failed_format">失敗：%1$s</string>
+    <string name="models_local_unsupported_device">このデバイスではモデルを実行できません。別のモデルを選んでください。</string>
+    <string name="models_local_unsupported_model">モデルを読み込めませんでした。ファイルが壊れているか、このデバイスには大きすぎるか新しすぎる可能性があります。</string>
     <string name="settings_title">設定</string>
     <string name="settings_notification_permissions">通知の権限</string>
     <string name="settings_notification_permissions_allowed">Android で許可済み</string>

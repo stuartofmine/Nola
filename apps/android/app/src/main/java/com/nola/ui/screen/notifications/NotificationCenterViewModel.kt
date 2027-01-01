@@ -87,8 +87,9 @@ class NotificationCenterViewModel @Inject constructor(
     fun follow() { if (!_uiState.value.isSaving) loadPreferences() }
 
     fun loadPreferences() {
+        val generation = patchGeneration
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = !it.hasLoaded, hasError = false) }
+            _uiState.update { it.copy(isLoading = !it.hasLoaded, hasError = it.hasError && it.hasLoaded) }
             try {
                 val res = withContext(Dispatchers.IO) {
                     runtime.executeQuery(buildJsonObject { put("type", "notifications_preferences_get") })
@@ -99,12 +100,15 @@ class NotificationCenterViewModel @Inject constructor(
                 } else {
                     CoreNotificationPrefs()
                 }
-                _uiState.update { it.copy(prefs = decoded, isLoading = false, hasLoaded = true, hasError = false) }
+                // A save that began since then brings a newer answer.
+                if (generation != patchGeneration) return@launch
+                _uiState.update { it.copy(prefs = decoded, isLoading = false, hasLoaded = true) }
                 NotificationCenterSwrCache.store(_uiState.value)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                _uiState.update { it.copy(isLoading = false, hasError = true) }
+                // What was read before is still right. The next change reads again.
+                _uiState.update { it.copy(isLoading = false, hasError = it.hasError || !it.hasLoaded) }
             }
         }
     }
