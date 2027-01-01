@@ -21,6 +21,7 @@ pub mod middleware;
 pub mod planning;
 pub mod policy;
 pub mod project_instructions;
+mod resume;
 pub mod runtime;
 pub mod subagents;
 pub mod tool_policy;

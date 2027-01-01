@@ -29,6 +29,8 @@ mod tool_activity;
 mod dispatch;
 #[path = "real_runtime_e2e/agent_programs.rs"]
 mod agent_programs;
+#[path = "real_runtime_e2e/cut_replies.rs"]
+mod cut_replies;
 #[path = "real_runtime_e2e/failed_replies.rs"]
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
@@ -12672,10 +12674,10 @@ fn real_plugin_bundle_lifecycle() {
     assert!(vault.get_secret(&key).unwrap().is_none());
     assert!(servers().is_empty());
     assert_eq!(connection_ids(), original);
-    assert!(store
-        .get_module_record::<serde_json::Value>("data_source", "plugin:guide:docs")
-        .unwrap()
-        .is_none());
+    // The ID stays retired, without anything that the source held.
+    let retired = store.get_module_record::<serde_json::Value>("data_source", "plugin:guide:docs").unwrap().unwrap();
+    assert!(retired["deleted_at_ms"].is_i64() && retired["location"].is_null() && retired["name"].is_null(), "{retired}");
+    assert!(store.source_documents("plugin:guide:docs").unwrap().is_none_or(|left| left.is_empty()));
     dispatch_command(&store,&suite,"plugin_configuration_save",&json!({"plugin_id":"guide","revision":read()["revision"],"values":{"token":"updated-grant"}})).unwrap();
     let key = cfg()["connection_extras"]["plugin:guide:ai"]["credential_ref"]
         .as_str()
