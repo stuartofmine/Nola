@@ -118,6 +118,16 @@ nonisolated protocol ConversationPermissionStore: AnyObject {
     func setConversationPermission(_ command: SetConversationPermissionCommand) throws
 }
 
+/// The two texts that a person keeps with a chat.
+nonisolated public struct ConversationNotes: Equatable, Sendable {
+    public var points, wiki: String
+    public init(points: String, wiki: String) { self.points = points; self.wiki = wiki }
+    var fields: [String: Any] { ["keyPointsMarkdown": points, "wikiMarkdown": wiki] }
+}
+
+/// What Core holds after a save. `refused`: an edited text had also changed elsewhere, and the edit was not saved.
+nonisolated public struct SavedConversationNotes: Equatable, Sendable { public let notes: ConversationNotes; public let refused: Bool }
+
 nonisolated public protocol ConversationStore: AnyObject {
     func getMessages(conversationId: UUID, limit: Int) throws -> [ConversationMessage]
     func getConversation(conversationId: UUID) throws -> Conversation?
@@ -129,6 +139,8 @@ nonisolated public protocol ConversationStore: AnyObject {
     func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws
     func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws
     func updateConversationConfiguration(_ conversation: Conversation) throws
+    /// Saves notes that were edited from `base`. Core refuses an edit of a text that changed elsewhere since.
+    func saveConversationNotes(conversationId: UUID, _ notes: ConversationNotes, from base: ConversationNotes) throws -> SavedConversationNotes
     func upsertMessages(conversationId: UUID, messages: [ConversationMessage]) throws
     func importMessages(conversationId: UUID, messages: [ConversationMessage], source: ConversationMessageImportSource) throws
 }
@@ -493,6 +505,22 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         }
     }
 
+    public func saveConversationNotes(conversationId: UUID, _ notes: ConversationNotes, from base: ConversationNotes) throws -> SavedConversationNotes {
+        try queue.sync {
+            let patch: [String: Any] = ["knowledge": notes.fields.merging(["base": base.fields]) { $1 }]
+            let result = try applicationRuntime.patchConversationConfiguration(
+                id: conversationId.uuidString, expectedRevision: nil,
+                patchJSON: String(decoding: JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self),
+                updatedAtMs: Date().millisecondsSince1970)
+            if result.status != .conflict { try result.requireCommitted() }
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
+                throw IOSApplicationRuntimeError.rejected("Conversation is unavailable.")
+            }
+            let now = try domainConversation(stored)
+            return .init(notes: .init(points: now.knowledgePoints, wiki: now.wiki), refused: result.status == .conflict)
+        }
+    }
+
     public func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws {
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
@@ -572,8 +600,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
                 "selectedPromptTemplateID": value.selectedPromptTemplateID?.uuidString as Any? ?? NSNull(),
                 "dataSourceOverrides": value.dataSourceOverrides.filter { !canonicalSourceIDs.contains($0.key) },
                 "executionBackend": value.executionBackend, "externalExecutionSessions": value.externalExecutionSessions,
-                "persistenceEnabled": value.persistenceEnabled, "promptResponseStyle": value.promptResponseStyle?.rawValue as Any? ?? NSNull(),
-                "knowledge": ["keyPointsMarkdown": value.knowledgePoints, "wikiMarkdown": value.wiki]
+                "persistenceEnabled": value.persistenceEnabled, "promptResponseStyle": value.promptResponseStyle?.rawValue as Any? ?? NSNull()
             ]
         }
         let before = fields(current), after = fields(conversation)

@@ -958,7 +958,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         ])))
     }
 
-    func patchConversationConfiguration(id: String, expectedRevision: Int64, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
+    func patchConversationConfiguration(id: String, expectedRevision: Int64?, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
         try executeMutation(AppleInputCommand(type: "patch_conversation_configuration", input: AppleDynamicRPCCommand([
             "conversation_id": id, "expected_revision": expectedRevision, "patch_json": patchJSON, "updated_at_ms": updatedAtMs
         ])))

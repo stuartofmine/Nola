@@ -10,6 +10,9 @@
 "common.discard" = "放棄更改";
 "health.dashboard.day" = "日期";
 "chat.context.partial_save" = "部分更改已保存，其餘編輯仍保留。請重試保存以完成。";
+"chat.context.notes_changed_elsewhere" = "這段文字在別處也改過。你的版本還在這裡。";
+"chat.context.notes_use_mine" = "用我的版本";
+"chat.context.notes_see_other" = "查看對方的版本";
 "chat.more_settings.immediate_changes" = "本頁修改立即生效。模型參數編輯頁有獨立的保存按鈕。";
 "chat.context.knowledge.draft_footer" = "整理當前會話的事實、決定、約束和未完成事項；點擊保存後生效。";
 "scheduled_actions.history.unavailable" = "暫時無法讀取執行歷史，請在本地存儲就緒後重試。";

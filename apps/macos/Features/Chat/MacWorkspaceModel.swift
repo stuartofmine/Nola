@@ -682,7 +682,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return URL(fileURLWithPath: root)
     }
     var knowledgeByConversation: [String: MacConversationKnowledge]
+    /// The notes in Core that the shown ones began from. Core compares them on a save.
+    private var savedKnowledge: [String: MacConversationKnowledge] = [:]
     private(set) var knowledgeSavePendingConversationIDs: Set<String> = []
+    /// Notes that were also changed elsewhere. Only the person decides which text stays.
+    private(set) var knowledgeConflictConversationIDs: Set<String> = []
     private(set) var knowledgeSaveFailedConversationIDs: Set<String> = []
     var isRunning = false
     private(set) var remoteHostIsConfigured = false
@@ -1260,6 +1264,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return (archive.conversation.id, knowledge)
             }
         )
+        savedKnowledge = knowledgeByConversation
         if initial.isPersisted,
            !archives.contains(where: { $0.conversation.id == initial.id }) {
             if let revision = try? self.canonicalRepository?.ensureConversation(initial),
@@ -2728,6 +2733,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         return knowledgeSaveFailedConversationIDs.contains(selectedConversationID)
     }
 
+    var selectedKnowledgeChangedElsewhere: Bool {
+        guard let selectedConversationID else { return false }
+        return knowledgeConflictConversationIDs.contains(selectedConversationID)
+    }
+
     var selectedKnowledgeHasPendingChanges: Bool {
         guard let selectedConversationID else { return false }
         return knowledgeSavePendingConversationIDs.contains(selectedConversationID)
@@ -2736,6 +2746,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     func retrySelectedKnowledgeSave() {
         guard let selectedConversationID, selectedKnowledgeSaveFailed else { return }
         knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
+        knowledgeConflictConversationIDs.remove(selectedConversationID)
         knowledgeSavePendingConversationIDs.insert(selectedConversationID)
         persistArchiveNow(conversationID: selectedConversationID, configurationEdit: false)
     }
@@ -2746,12 +2757,61 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     }
 
     func flushPendingKnowledgeSave(conversationID: String) {
-        guard knowledgeSavePendingConversationIDs.contains(conversationID) else { return }
+        guard savesKnowledge(conversationID) else { return }
         persistArchiveNow(conversationID: conversationID, configurationEdit: false)
     }
 
+    private func savesKnowledge(_ conversationID: String) -> Bool {
+        knowledgeSavePendingConversationIDs.contains(conversationID) && !knowledgeConflictConversationIDs.contains(conversationID)
+    }
+
+    /// A later edit begins from the text being saved now, not from the one before.
+    private func beginKnowledgeSave(_ conversationID: String) -> MacKnowledgeEdit {
+        let edit = MacKnowledgeEdit(knowledge: knowledgeByConversation[conversationID] ?? .empty, base: savedKnowledge[conversationID] ?? .empty)
+        savedKnowledge[conversationID] = edit.knowledge
+        return edit
+    }
+
+    /// Shows a change from elsewhere. A text that was edited here keeps the edit and its base.
+    /// A save in progress brings the stored notes with its answer.
+    private func followKnowledge(_ stored: MacConversationKnowledge, conversationID: String) {
+        guard !savesKnowledge(conversationID) else { return }
+        var edit = knowledgeByConversation[conversationID] ?? .empty, base = savedKnowledge[conversationID] ?? .empty
+        let shown = edit
+        for text in MacConversationKnowledge.texts where edit[keyPath: text] == base[keyPath: text] {
+            edit[keyPath: text] = stored[keyPath: text]
+            base[keyPath: text] = stored[keyPath: text]
+        }
+        savedKnowledge[conversationID] = base
+        if edit != shown { knowledgeByConversation[conversationID] = edit }
+    }
+
+    /// Edits that arrived while `sent` was being saved stay, and so does a refused edit.
+    private func finishKnowledgeSave(_ sent: MacKnowledgeEdit, receipt: MacConversationSaveReceipt?, conversationID: String) {
+        // The answer of a newer save counts.
+        guard savedKnowledge[conversationID] == sent.knowledge else { return }
+        guard let receipt, let stored = receipt.knowledge else { savedKnowledge[conversationID] = sent.base; return }
+        var current = knowledgeByConversation[conversationID] ?? .empty
+        for text in MacConversationKnowledge.texts where current[keyPath: text] == sent.knowledge[keyPath: text]
+            && (!receipt.refused || sent.knowledge[keyPath: text] == sent.base[keyPath: text]) {
+            current[keyPath: text] = stored[keyPath: text]
+        }
+        if !receipt.refused { current.updatedAt = .now }
+        savedKnowledge[conversationID] = stored
+        knowledgeByConversation[conversationID] = current
+        if receipt.refused {
+            knowledgeConflictConversationIDs.insert(conversationID)
+            knowledgeSaveFailedConversationIDs.insert(conversationID)
+        } else {
+            knowledgeSaveFailedConversationIDs.remove(conversationID)
+            if MacConversationKnowledge.texts.allSatisfy({ current[keyPath: $0] == stored[keyPath: $0] }) {
+                knowledgeSavePendingConversationIDs.remove(conversationID)
+            }
+        }
+    }
+
     private func flushKnowledgeSynchronouslyIfNeeded(conversationID: String) {
-        guard knowledgeSavePendingConversationIDs.contains(conversationID) else { return }
+        guard savesKnowledge(conversationID) else { return }
         archiveScheduler.cancelPending(conversationID: conversationID)
         guard var conversation = conversations.first(where: { $0.id == conversationID }) else { return }
         guard let canonicalRepository else {
@@ -2772,25 +2832,19 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return
             }
         }
-        var knowledgeToSave = knowledgeByConversation[conversationID] ?? .empty
-        knowledgeToSave.updatedAt = .now
+        let edit = beginKnowledgeSave(conversationID)
         _ = archiveScheduler.invalidate(conversationID: conversationID)
         do {
-            try canonicalRepository.saveMetadata(conversation: conversation, knowledge: knowledgeToSave)
+            let receipt = try canonicalRepository.saveMetadata(conversation: conversation, knowledge: edit)
             if let reloaded = try? canonicalRepository.loadSidebar(eagerConversationID: conversationID)
                 .first(where: { $0.conversation.id == conversationID })?.conversation.configurationRevision,
                let index = conversations.firstIndex(where: { $0.id == conversationID }) {
                 conversations[index].configurationRevision = reloaded
             }
-            if var current = knowledgeByConversation[conversationID],
-               current.keyPointsMarkdown == knowledgeToSave.keyPointsMarkdown,
-               current.wikiMarkdown == knowledgeToSave.wikiMarkdown {
-                current.updatedAt = knowledgeToSave.updatedAt
-                knowledgeByConversation[conversationID] = current
-            }
-            knowledgeSaveFailedConversationIDs.remove(conversationID)
-            knowledgeSavePendingConversationIDs.remove(conversationID)
+            finishKnowledgeSave(edit, receipt: receipt, conversationID: conversationID)
+            if scheduledConfigurationOwners.contains(conversationID), let error = receipt.settingsError { modelConfigurationErrors[conversationID] = error }
         } catch {
+            finishKnowledgeSave(edit, receipt: nil, conversationID: conversationID)
             knowledgeSaveFailedConversationIDs.insert(conversationID)
             logger.log("Synchronous knowledge flush failed before send", level: .error,
                 category: "MacConversationStore", metadata: [
@@ -2804,9 +2858,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard let conversationID = selectedConversationID else { return }
         archiveScheduler.invalidate(conversationID: conversationID)
         scheduledConfigurationOwners.remove(conversationID)
-        let savedKnowledge = (try? canonicalRepository?.loadSidebar(eagerConversationID: conversationID))?
+        let stored = (try? canonicalRepository?.loadSidebar(eagerConversationID: conversationID))?
             .first(where: { $0.conversation.id == conversationID })?.knowledge
-        knowledgeByConversation[conversationID] = savedKnowledge
+        knowledgeByConversation[conversationID] = stored
+        savedKnowledge[conversationID] = stored
+        knowledgeConflictConversationIDs.remove(conversationID)
         knowledgeSavePendingConversationIDs.remove(conversationID)
         knowledgeSaveFailedConversationIDs.remove(conversationID)
         resumeConfigurationWaitersIfSettled(conversationID)
@@ -2941,8 +2997,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         guard changed else { return }
         knowledgeByConversation[selectedConversationID] = knowledge
-        knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
         knowledgeSavePendingConversationIDs.insert(selectedConversationID)
+        guard !knowledgeConflictConversationIDs.contains(selectedConversationID) else { return }
+        knowledgeSaveFailedConversationIDs.remove(selectedConversationID)
         scheduleArchiveSave(conversationID: selectedConversationID, refreshContext: false, configurationEdit: false)
     }
 
@@ -3737,12 +3794,11 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 archive.knowledge.map { (archive.conversation.id, $0) }
             }
         )
-        for conversationID in knowledgeSavePendingConversationIDs {
-            if let pendingKnowledge = knowledgeByConversation[conversationID] {
-                restoredKnowledge[conversationID] = pendingKnowledge
-            }
-        }
+        let storedKnowledge = restoredKnowledge
+        for conversationID in knowledgeSavePendingConversationIDs { restoredKnowledge[conversationID] = knowledgeByConversation[conversationID] }
         knowledgeByConversation = restoredKnowledge
+        // Unsaved notes keep the text they began from.
+        savedKnowledge = storedKnowledge.merging(savedKnowledge.filter { knowledgeSavePendingConversationIDs.contains($0.key) }) { $1 }
         if let selectedConversationID,
            conversations.contains(where: { $0.id == selectedConversationID }) {
             let wasAlreadySelected = self.selectedConversationID == selectedConversationID
@@ -3774,7 +3830,9 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let listed = Set(conversations.filter(\.isPersisted).map(\.id))
         guard let update = try? await canonicalRepository.sidebarChanges(), !Task.isCancelled else { return }
         var rows = conversations, reconfigured = false
-        for row in update.changed where !deletingConversationIDs.contains(row.id) {
+        for stored in update.changed where !deletingConversationIDs.contains(stored.conversation.id) {
+            let row = stored.conversation
+            if let knowledge = stored.knowledge { followKnowledge(knowledge, conversationID: row.id) }
             if let index = rows.firstIndex(where: { $0.id == row.id }) {
                 // A rename in progress types into its own draft.
                 rows[index].title = row.title
@@ -3930,6 +3988,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         draftRepository?.delete(conversation.id) { _ in }
         terminalTranscriptRevisions[conversation.id] = nil
         knowledgeByConversation[conversation.id] = nil
+        savedKnowledge[conversation.id] = nil
+        knowledgeConflictConversationIDs.remove(conversation.id)
         knowledgeSavePendingConversationIDs.remove(conversation.id)
         knowledgeSaveFailedConversationIDs.remove(conversation.id)
         permissionResolutionErrors[conversation.id] = nil
@@ -7579,7 +7639,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         // makes long tool runs increasingly expensive. Terminal events call
         // this again after `isRunning` clears, producing one coherent commit.
         if isActiveRun, !configurationEdit,
-           !knowledgeSavePendingConversationIDs.contains(conversationID) { return }
+           !savesKnowledge(conversationID) { return }
         if refreshContext { refreshEstimatedContextSnapshot(conversationID: conversationID) }
         if configurationEdit,
            conversations.first(where: { $0.id == conversationID })?.isPersisted == true {
@@ -7603,7 +7663,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let hadScheduledConfiguration = scheduledConfigurationOwners.remove(conversationID) != nil
         defer { resumeConfigurationWaitersIfSettled(conversationID) }
         guard var conversation = conversations.first(where: { $0.id == conversationID }) else { return }
-        let savesKnowledge = knowledgeSavePendingConversationIDs.contains(conversationID)
+        let savesKnowledge = self.savesKnowledge(conversationID)
         let tracksConfigWrite = configurationEdit || hadScheduledConfiguration || !savesKnowledge
         if savesKnowledge { knowledgeSaveFailedConversationIDs.remove(conversationID) }
         // A composer draft is transient UI state until Core commits the first
@@ -7632,11 +7692,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 return
             }
         }
-        // A candidate timestamp belongs to the write. Do not display it as a
-        // saved timestamp until this exact edit receives its commit receipt.
-        var knowledgeToSave = savesKnowledge ? knowledgeByConversation[conversationID] : nil
-        knowledgeToSave?.updatedAt = .now
-        let submittedKnowledge = knowledgeToSave
+        let submittedKnowledge = savesKnowledge ? beginKnowledgeSave(conversationID) : nil
         let submittedConfigurationRevision = conversation.configurationRevision
         let saveRevision = archiveScheduler.invalidate(conversationID: conversationID)
         if let canonicalRepository {
@@ -7655,7 +7711,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 ) { [weak self] result in
                     guard let self else { return }
                     self.metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
-                    if tracksConfigWrite, case .failure(let error) = result { self.modelConfigurationErrors[conversationID] = error }
+                    if tracksConfigWrite, let error = result.settingsError { self.modelConfigurationErrors[conversationID] = error }
+                    if let submittedKnowledge { self.finishKnowledgeSave(submittedKnowledge, receipt: try? result.get(), conversationID: conversationID) }
                     defer { self.resumeConfigurationWaitersIfSettled(conversationID) }
                     guard self.archiveScheduler.isCurrent(conversationID: conversationID, revision: saveRevision),
                           self.conversations.contains(where: { $0.id == conversationID }) else { return }
@@ -7664,18 +7721,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                         self.logger.log("Canonical conversation commit failed", level: .error,
                             category: "MacConversationStore", metadata: ["conversation": String(conversationID.prefix(12)),
                                        "error": error.localizedDescription])
-                        return
-                    }
-                    if savesKnowledge {
-                        // Never overwrite newer user edits that arrived while this save was in flight.
-                        if var current = self.knowledgeByConversation[conversationID],
-                           current.keyPointsMarkdown == submittedKnowledge?.keyPointsMarkdown,
-                           current.wikiMarkdown == submittedKnowledge?.wikiMarkdown {
-                            current.updatedAt = submittedKnowledge?.updatedAt
-                            self.knowledgeByConversation[conversationID] = current
-                            self.knowledgeSaveFailedConversationIDs.remove(conversationID)
-                            self.knowledgeSavePendingConversationIDs.remove(conversationID)
-                        }
                     }
                 }
             } catch {
@@ -7685,7 +7730,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 logger.log("Canonical conversation commit failed", level: .error, category: "MacConversationStore",
                     metadata: [
                         "conversation": String(conversationID.prefix(12)), "error": error.localizedDescription, ])
-                if savesKnowledge { knowledgeSaveFailedConversationIDs.insert(conversationID) }
+                if let submittedKnowledge {
+                    finishKnowledgeSave(submittedKnowledge, receipt: nil, conversationID: conversationID)
+                    knowledgeSaveFailedConversationIDs.insert(conversationID)
+                }
             }
         } else if savesKnowledge { knowledgeSaveFailedConversationIDs.insert(conversationID) }
     }

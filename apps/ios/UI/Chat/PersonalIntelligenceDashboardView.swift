@@ -93,6 +93,8 @@ struct PersonalIntelligenceDashboardView: View {
         .navigationBarTitleDisplayMode(.inline).toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { if showsCloseButton { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } } }
         .onAppear { reload() }
+        // A chat can learn something while this page stands beside it.
+        .onCoreChange([.memory, .capabilities]) { reload() }
         .confirmationDialog(text("personal.intelligence.clear.confirm.title", "Clear all learned data?"), isPresented: $showClearConfirmation, titleVisibility: .visible) {
             Button(text("common.clear", "Clear"), role: .destructive) {
                 if container.applicationRuntime.clearIntelligence() { reload() }

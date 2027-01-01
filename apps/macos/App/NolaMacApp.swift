@@ -2418,6 +2418,7 @@ private struct MacMessagingChannelsSettingsPage: View {
     @State private var isLoadingAccess = false
     @State private var isSavingAccess = false
     @State private var draftAllowedUsers = ""
+    @State private var loadedAllowedUsers = ""
     @State private var draftEnabled = true
     @State private var pendingPairings: [MacMessagingPairingCode] = []
 
@@ -2490,6 +2491,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             }
         }
         .task { if isServerAvailable { await loadChannels() } }
+        .onCoreChange([.channels]) { Task { await followChannels() } }
         .onChange(of: managedServer.state.isRunning) { _, running in if running { Task { await loadChannels() } } }
         .onChange(of: detailTab) { _, nextTab in if nextTab == .history, let cid = selectedChannelId { scheduleLoadConversations(for: cid) } }
         .onChange(of: draftBlockUnknownDm) { _, newValue in
@@ -2958,6 +2960,18 @@ private struct MacMessagingChannelsSettingsPage: View {
         } catch { errorMessage = macRemoteHostUserFacingError(error) }
     }
 
+    /// A pairing code appears as soon as somebody writes to the bot. The form keeps what is being typed.
+    private func followChannels() async {
+        guard isServerAvailable, !isSaving, let loaded = try? await MacRemoteHostService.shared.fetchMessagingChannels(), !isSaving else { return }
+        channels = loaded
+        guard let id = selectedChannelId, loaded.contains(where: { $0.id == id }),
+              let access = try? await MacRemoteHostService.shared.fetchMessagingChannelAccess(id: id), selectedChannelId == id, !isSaving else { return }
+        pendingPairings = access.pendingPairings
+        let allowed = access.allowedUsers.joined(separator: ", ")
+        if draftAllowedUsers == loadedAllowedUsers { draftAllowedUsers = allowed }
+        loadedAllowedUsers = allowed
+    }
+
     private func loadAccess(for channelId: String) async {
         isLoadingAccess = true
         defer { if selectedChannelId == channelId && !Task.isCancelled { isLoadingAccess = false } }
@@ -2966,7 +2980,7 @@ private struct MacMessagingChannelsSettingsPage: View {
             guard selectedChannelId == channelId && !Task.isCancelled else { return }
             let blockUnknown = !access.openDm
             lastLoadedBlockUnknownDm = blockUnknown; draftBlockUnknownDm = blockUnknown
-            draftAllowedUsers = access.allowedUsers.joined(separator: ", ")
+            draftAllowedUsers = access.allowedUsers.joined(separator: ", "); loadedAllowedUsers = draftAllowedUsers
             draftFeishuAppId = access.feishuAppId ?? ""
             draftFeishuDomain = access.feishuDomain ?? (draftKind == "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn")
             draftWeixinBaseUrl = access.weixinBaseUrl ?? "https://ilinkai.weixin.qq.com"

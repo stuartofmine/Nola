@@ -1415,6 +1415,9 @@
 "common.discard" = "Verwerfen";
 "health.dashboard.day" = "Tag";
 "chat.context.partial_save" = "Einige Änderungen wurden gespeichert. Die übrigen bleiben erhalten; wählen Sie erneut Speichern.";
+"chat.context.notes_changed_elsewhere" = "Dieser Text wurde auch anderswo geändert. Ihre Fassung ist noch hier.";
+"chat.context.notes_use_mine" = "Meine verwenden";
+"chat.context.notes_see_other" = "Andere Fassung ansehen";
 "chat.more_settings.immediate_changes" = "Änderungen auf dieser Seite gelten sofort. Modellparameter werden separat gespeichert.";
 "chat.context.knowledge.draft_footer" = "Bewahren Sie Fakten, Entscheidungen, Einschränkungen und offene Punkte dieser Unterhaltung. Wählen Sie Speichern, um Änderungen zu übernehmen.";
 "scheduled_actions.history.unavailable" = "Der Ausführungsverlauf ist nicht verfügbar. Versuchen Sie es erneut, sobald der lokale Speicher bereit ist.";

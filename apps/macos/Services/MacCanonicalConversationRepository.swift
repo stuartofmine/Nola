@@ -673,7 +673,7 @@ final class MacCanonicalConversationRepository {
 
     /// Rows that differ from the last read, and the ids Core still lists. The ids
     /// are nil when the list is full and a missing row may just be an old one.
-    func sidebarChanges() async throws -> (changed: [MacConversation], present: Set<String>?) {
+    func sidebarChanges() async throws -> (changed: [MacStoredConversation], present: Set<String>?) {
         let known = sidebarStamps
         let (summaries, metadata) = try await readAsync(priority: .utility) { store in
             let summaries = try store.listConversations(rootsOnly: true)
@@ -694,7 +694,8 @@ final class MacCanonicalConversationRepository {
                object["agentRoomOwner"] != nil { continue }
             if let row = try? buildStoredConversation(id: summary.id, title: summary.title, summary: summary,
                                                       configuration: configuration, messages: [], contextUsage: nil) {
-                changed.append(row.conversation)
+                changed.append(MacStoredConversation(conversation: row.conversation, messages: [],
+                                                     knowledge: configuration == nil ? nil : row.knowledge ?? .empty))
             }
         }
         return (changed, summaries.count < Self.sidebarLimit ? Set(summaries.map(\.id)) : nil)
@@ -826,15 +827,12 @@ final class MacCanonicalConversationRepository {
         }
     }
 
-    /// A nil knowledge argument means this operation does not own a knowledge
-    /// edit. Use an explicit `.empty` document to clear knowledge.
-    func saveMetadata(
-        conversation: MacConversation,
-        knowledge: MacConversationKnowledge?
-    ) throws {
-        let data = try encoder.encode(StoredMetadata(conversation: conversation, knowledge: knowledge))
-        try metadataQueue.sync {
-            _ = try Self.writeMetadata(data, conversationID: conversation.id,
+    /// Without a knowledge edit this operation leaves the notes alone. Use an
+    /// edit with an `.empty` document to clear them.
+    func saveMetadata(conversation: MacConversation, knowledge: MacKnowledgeEdit?) throws -> MacConversationSaveReceipt {
+        let data = try encoder.encode(StoredMetadata(conversation: conversation, knowledge: nil))
+        return try metadataQueue.sync {
+            try Self.writeMetadata(data, knowledge: knowledge, conversationID: conversation.id,
                 expectedRevision: conversation.configurationRevision, store: store)
         }
     }
@@ -843,17 +841,17 @@ final class MacCanonicalConversationRepository {
     /// without waiting for service I/O. Submission order is also shared with
     /// synchronous imports and deletion; callbacks never mutate another save.
     func enqueueMetadataSave(
-        conversation: MacConversation, knowledge: MacConversationKnowledge?,
+        conversation: MacConversation, knowledge: MacKnowledgeEdit?,
         configurationCommitted: @escaping @MainActor @Sendable (Int64) -> Void = { _ in },
-        completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void
+        completion: @escaping @MainActor @Sendable (Result<MacConversationSaveReceipt, Error>) -> Void
     ) throws {
-        let data = try encoder.encode(StoredMetadata(conversation: conversation, knowledge: knowledge))
+        let data = try encoder.encode(StoredMetadata(conversation: conversation, knowledge: nil))
         let conversationID = conversation.id, expectedRevision = conversation.configurationRevision
         enqueueOnMetadataQueue({
-            try Self.writeMetadata(data, conversationID: conversationID, expectedRevision: expectedRevision, store: $0)
+            try Self.writeMetadata(data, knowledge: knowledge, conversationID: conversationID, expectedRevision: expectedRevision, store: $0)
         }, completion: { result in
-            if case .success(let receipt) = result, receipt.previous == expectedRevision { configurationCommitted(receipt.current) }
-            completion(result.map { _ in () })
+            if case .success(let receipt) = result, let previous = receipt.previousRevision, previous == expectedRevision { configurationCommitted(receipt.revision) }
+            completion(result)
         })
     }
 
@@ -862,15 +860,40 @@ final class MacCanonicalConversationRepository {
         "executionBackend": "executionBackendRawValue", "permissionProfile": "permissionModeRawValue"
     ]
 
-    nonisolated private static func writeMetadata(_ data: Data, conversationID: String, expectedRevision: Int64?,
-                                                  store: MacApplicationPort) throws -> (previous: Int64, current: Int64) {
+    /// The notes go last and on their own: they do not depend on any setting,
+    /// so a setting that changed elsewhere must not hold them back.
+    nonisolated private static func writeMetadata(_ data: Data, knowledge: MacKnowledgeEdit?, conversationID: String, expectedRevision: Int64?,
+                                                  store: MacApplicationPort) throws -> MacConversationSaveReceipt {
+        func configure() throws -> MacConversationSaveReceipt {
+            try writeConfiguration(data, conversationID: conversationID, expectedRevision: expectedRevision, store: store)
+        }
+        guard let knowledge else { return try configure() }
+        var settings: MacConversationSaveReceipt?, settingsError: (any Error)?
+        do { settings = try configure() } catch { settingsError = error }
+        let patch: [String: Any] = ["knowledge": knowledge.knowledge.fields.merging(["base": knowledge.base.fields]) { $1 }]
+        let result = try store.patchConversationConfiguration(MacCanonicalPatchConversationMetadataInput(
+            conversationID: conversationID, expectedRevision: nil,
+            patchJSON: String(decoding: try JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self),
+            updatedAtMs: Self.milliseconds(.now)))
+        let refused = result.status == .conflict
+        let committed = refused ? nil : try result.committedSnapshot()["configurationRevision"]?.journalInt64
+        struct Stored: Decodable { let knowledge: MacConversationKnowledge? }
+        guard let now = try store.loadConversationMetadata(conversationID) else {
+            throw MacApplicationPortError.rejected("Conversation is unavailable for metadata editing.")
+        }
+        let stored = try now.settingsJSON.map { try JSONDecoder().decode(Stored.self, from: Data($0.utf8)).knowledge } ?? nil
+        // A gap in the revisions is someone else's change. The list still has to take it over.
+        let own = settings.map { $0.revision + 1 } == committed ? committed : settings?.revision
+        return MacConversationSaveReceipt(previousRevision: settings?.previousRevision, revision: own ?? 0, knowledge: stored ?? .empty,
+                                          refused: refused, settingsError: settingsError)
+    }
+
+    nonisolated private static func writeConfiguration(_ data: Data, conversationID: String, expectedRevision: Int64?,
+                                                       store: MacApplicationPort) throws -> MacConversationSaveReceipt {
         guard let owned = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MacApplicationPortError.rejected("Invalid Mac conversation metadata.")
         }
         var fields = owned
-        if let knowledge = fields["knowledge"] as? [String: Any] {
-            fields["knowledge"] = knowledge.filter { ["keyPointsMarkdown", "wikiMarkdown"].contains($0.key) }
-        }
         fields.removeValue(forKey: "modelSelectionID")
         fields.removeValue(forKey: "modelOverrides")
         fields.removeValue(forKey: "executionHostRawValue")
@@ -883,13 +906,10 @@ final class MacCanonicalConversationRepository {
         fields.removeValue(forKey: "isPinned")
         // Browser snapshots are a device presentation, never configuration.
         fields.removeValue(forKey: "browserSnapshot")
-        // Knowledge is shared with other clients. A metadata-only save must
-        // not replace it with a cached document or interpret omission as clear.
-        // Other absent optional Mac fields retain their explicit reset meaning.
+        // Absent optional Mac fields retain their explicit reset meaning.
         for key in StoredMetadata.CodingKeys.allCases {
             if key == .modelSelectionID || key == .modelOverrides || key == .executionHostRawValue || key == .permissionModeRawValue { continue }
-            if key == .version || key == .browserSnapshot || key == .isPinned { continue }
-            if key == .knowledge && owned[key.rawValue] == nil { continue }
+            if key == .version || key == .browserSnapshot || key == .isPinned || key == .knowledge { continue }
             if owned[key.rawValue] == nil { fields[key.rawValue] = NSNull() }
         }
         guard let expectedRevision, let conversation = try store.loadConversationMetadata(conversationID),
@@ -908,7 +928,7 @@ final class MacCanonicalConversationRepository {
         }
         // A second window can have already committed the same values. A no-op
         // acknowledges its newer revision without overwriting a concurrent edit.
-        guard !fields.isEmpty else { return (expectedRevision, currentRevision) }
+        guard !fields.isEmpty else { return .init(previousRevision: expectedRevision, revision: currentRevision) }
         guard currentRevision == expectedRevision else {
             throw MacApplicationPortError.rejected("Conversation is unavailable for metadata editing.")
         }
@@ -925,7 +945,7 @@ final class MacCanonicalConversationRepository {
         guard let revisionValue = snapshot["configurationRevision"],
               let revision = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["v": revisionValue])) as? [String: NSNumber],
               let current = revision["v"]?.int64Value else { throw MacApplicationPortError.invalidResponse }
-        return (expectedRevision, current)
+        return .init(previousRevision: expectedRevision, revision: current)
     }
 
     /// Pin or archive a conversation. Resolves to its shelf and revision in Core.

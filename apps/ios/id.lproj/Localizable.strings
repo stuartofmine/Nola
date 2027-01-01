@@ -10,6 +10,9 @@
 "common.discard" = "Buang";
 "health.dashboard.day" = "Hari";
 "chat.context.partial_save" = "Sebagian perubahan telah disimpan. Suntingan Anda yang tersisa tetap dipertahankan; coba Simpan lagi untuk menyelesaikan.";
+"chat.context.notes_changed_elsewhere" = "Teks ini juga diubah di tempat lain. Versi Anda masih ada di sini.";
+"chat.context.notes_use_mine" = "Gunakan versi saya";
+"chat.context.notes_see_other" = "Lihat versi lainnya";
 "chat.more_settings.immediate_changes" = "Perubahan di halaman ini langsung berlaku. Editor parameter model memiliki tindakan Simpan tersendiri.";
 "chat.context.knowledge.draft_footer" = "Simpan fakta, keputusan, batasan, dan item yang belum terselesaikan dari percakapan ini. Pilih Simpan untuk menerapkan perubahan.";
 "scheduled_actions.history.unavailable" = "Riwayat eksekusi tidak tersedia. Coba lagi saat penyimpanan lokal siap.";

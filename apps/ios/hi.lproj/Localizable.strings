@@ -10,6 +10,9 @@
 "common.discard" = "छोड़ें";
 "health.dashboard.day" = "दिन";
 "chat.context.partial_save" = "कुछ बदलाव सहेजे गए। आपके शेष संपादन सुरक्षित हैं; पूरा करने के लिए फिर से सहेजें।";
+"chat.context.notes_changed_elsewhere" = "यह पाठ कहीं और भी बदला गया है। आपका संस्करण अभी यहीं है।";
+"chat.context.notes_use_mine" = "मेरा संस्करण रखें";
+"chat.context.notes_see_other" = "दूसरा संस्करण देखें";
 "chat.more_settings.immediate_changes" = "इस पृष्ठ पर बदलाव तुरंत प्रभावी होते हैं। मॉडल पैरामीटर संपादकों की अपनी सहेजें क्रिया होती है।";
 "chat.context.knowledge.draft_footer" = "इस बातचीत के तथ्य, निर्णय, सीमाएं और अनसुलझे आइटम रखें। बदलाव लागू करने के लिए सेव चुनें।";
 "scheduled_actions.history.unavailable" = "निष्पादन इतिहास अनुपलब्ध है। स्थानीय स्टोरेज तैयार होने पर पुनः प्रयास करें।";

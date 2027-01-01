@@ -10,6 +10,9 @@
 "common.discard" = "تجاهل";
 "health.dashboard.day" = "يوم";
 "chat.context.partial_save" = "تم حفظ بعض التغييرات. تم الاحتفاظ ببقية تعديلاتك؛ أعد محاولة الحفظ للإنهاء.";
+"chat.context.notes_changed_elsewhere" = "تغيّر هذا النص في مكان آخر أيضًا. نسختك لا تزال هنا.";
+"chat.context.notes_use_mine" = "استخدام نسختي";
+"chat.context.notes_see_other" = "عرض النسخة الأخرى";
 "chat.more_settings.immediate_changes" = "تسري التغييرات في هذه الصفحة فورًا. تملك محررات معلمات النموذج إجراء حفظ خاصًا بها.";
 "chat.context.knowledge.draft_footer" = "احتفظ بحقائق هذه المحادثة وقراراتها وقيودها والعناصر غير المحلولة. اختر حفظ لتطبيق التغييرات.";
 "scheduled_actions.history.unavailable" = "سجل التشغيل غير متوفر. أعد المحاولة عندما يصبح التخزين المحلي جاهزًا.";

@@ -10,6 +10,9 @@
 "common.discard" = "Discard";
 "health.dashboard.day" = "Day";
 "chat.context.partial_save" = "Some changes were saved. Your remaining edits are retained; retry Save to finish.";
+"chat.context.notes_changed_elsewhere" = "This text was also changed elsewhere. Your version is still here.";
+"chat.context.notes_use_mine" = "Use mine";
+"chat.context.notes_see_other" = "See the other version";
 "chat.more_settings.immediate_changes" = "Changes on this page take effect immediately. Model parameter editors have their own Save action.";
 "chat.context.knowledge.draft_footer" = "Keep this conversation’s facts, decisions, constraints, and unresolved items. Choose Save to apply changes.";
 "scheduled_actions.history.unavailable" = "Run history is unavailable. Retry when local storage is ready.";

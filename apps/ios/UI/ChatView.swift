@@ -2490,15 +2490,15 @@ struct ChatView: View {
                 memoryEditorBaseline = saved
                 return saved.uploadedDocuments
             },
-            onSaveConversationKnowledge: { snapshot in
-                let conversationId = try container.chatManager.updateConversationKnowledge(
-                    knowledgePoints: snapshot.knowledgePoints,
-                    wiki: snapshot.wiki,
-                    for: snapshot.conversationID
-                )
-                if conversationId == container.chatManager.currentConversationId {
-                    loadConversationState(for: conversationId)
-                }
+            onReadNotes: {
+                guard let id = container.chatManager.currentConversationId,
+                      let now = try container.conversationStore?.getConversation(conversationId: id) else { return nil }
+                return ConversationNotes(points: now.knowledgePoints, wiki: now.wiki)
+            },
+            onSaveNotes: { notes, base, owner in
+                let (id, saved) = try container.chatManager.saveConversationNotes(notes, from: base, for: owner)
+                if id == container.chatManager.currentConversationId { loadConversationState(for: id) }
+                return saved
             },
             onCompact: {
                 let result = try await container.chatManager.compactConversationContext()

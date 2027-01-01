@@ -216,13 +216,14 @@ struct MacInspectorKnowledgeView: View {
             }
             syncDraftsFromModel(force: true)
         }
-        .onChange(of: model.selectedKnowledgePointsText) { _, newValue in
-            if !isEditorFocused && pointsDraft != newValue {
+        // A change from elsewhere also reaches an open editor that has no edit of its own.
+        .onChange(of: model.selectedKnowledgePointsText) { oldValue, newValue in
+            if pointsDraft != newValue, !isEditorFocused || pointsDraft == oldValue {
                 pointsDraft = newValue
             }
         }
-        .onChange(of: model.selectedWikiText) { _, newValue in
-            if !isEditorFocused && wikiDraft != newValue {
+        .onChange(of: model.selectedWikiText) { oldValue, newValue in
+            if wikiDraft != newValue, !isEditorFocused || wikiDraft == oldValue {
                 wikiDraft = newValue
             }
         }
@@ -235,7 +236,9 @@ struct MacInspectorKnowledgeView: View {
                 if model.selectedKnowledgeSaveFailed {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(MacDesignColor.warning)
-                    Text(String(localized: "Knowledge save was not confirmed. Your draft is retained.", table: "Chat"))
+                    Text(model.selectedKnowledgeChangedElsewhere
+                        ? String(localized: "This text was also changed elsewhere. Your version is still here. Save again to replace the other one.", table: "Chat")
+                        : String(localized: "Knowledge save was not confirmed. Your draft is retained.", table: "Chat"))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if model.selectedKnowledgeIsSaving {
                     ProgressView()

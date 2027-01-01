@@ -40,6 +40,7 @@ struct SettingsView: View {
             }
         }
         .task { await archiveDays.refresh(from: container.applicationRuntime) }
+        .onCoreChange([.settings]) { Task { await archiveDays.refresh(from: container.applicationRuntime) } }
         .task { await refreshNotificationAuthorization() }
         .onChange(of: enableNotifications) { _, enabled in Task { await updateNotificationPreference(enabled: enabled) } }
         .onChange(of: scenePhase) { _, phase in

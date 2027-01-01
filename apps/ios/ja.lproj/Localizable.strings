@@ -1415,6 +1415,9 @@
 "common.discard" = "破棄";
 "health.dashboard.day" = "日";
 "chat.context.partial_save" = "一部の変更を保存しました。残りの編集内容は保持されています。もう一度保存してください。";
+"chat.context.notes_changed_elsewhere" = "このテキストは別の場所でも変更されました。あなたの内容はここに残っています。";
+"chat.context.notes_use_mine" = "自分の内容を使う";
+"chat.context.notes_see_other" = "もう一方の内容を見る";
 "chat.more_settings.immediate_changes" = "このページの変更はすぐに反映されます。モデルのパラメータは専用の保存操作で保存します。";
 "chat.context.knowledge.draft_footer" = "この会話の事実、決定、制約、未解決事項を保持します。保存を選んで変更を適用してください。";
 "scheduled_actions.history.unavailable" = "実行履歴を利用できません。ローカルストレージの準備ができたら再試行してください。";

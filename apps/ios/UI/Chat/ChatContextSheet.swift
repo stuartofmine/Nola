@@ -64,10 +64,6 @@ enum IOSContextFileImportPolicy {
     }
 }
 
-struct ConversationKnowledgeSaveSnapshot: Equatable, Sendable {
-    let conversationID: UUID?; let knowledgePoints: String; let wiki: String
-}
-
 nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
     enum Tier: Equatable, Sendable { case high, medium, low, empty }
     let hitRatePercent: Double?; let cachedInputTokens, totalInputTokens: Int?; let tier: Tier
@@ -155,7 +151,8 @@ struct ChatContextSheet: View {
     let accessSheet: () -> AnyView
     let onSaveMemoryProfile: () async throws -> Void
     var onSaveUploadedDocuments: (([UserUploadedContextItem]) throws -> [UserUploadedContextItem])? = nil
-    let onSaveConversationKnowledge: (ConversationKnowledgeSaveSnapshot) async throws -> Void
+    let onReadNotes: () throws -> ConversationNotes?
+    let onSaveNotes: (_ notes: ConversationNotes, _ base: ConversationNotes, _ owner: UUID?) async throws -> SavedConversationNotes
     let onCompact: () async throws -> String
     let onReload: () async throws -> String?
     let onDiscard: () -> Void
@@ -184,7 +181,10 @@ struct ChatContextSheet: View {
     @State private var pendingSkillDeletionID: UUID?
     @State private var initialDocuments: [UserUploadedContextItem]?
     @State private var initialMemoryText: [String]?
-    @State private var initialKnowledgeText: [String]?
+    /// The text the edits began from. Core compares it when they are saved.
+    @State private var initialNotes: ConversationNotes
+    /// Saving was refused because the text also changed elsewhere. Saving again replaces it.
+    @State private var notesConflict = false
     @State private var initialSkills: [UserUploadedContextItem]?
     @State private var confirmsDiscard = false
     @State private var showContextDiagnostics = false
@@ -205,7 +205,8 @@ struct ChatContextSheet: View {
         documentsReadable: Bool = true, accessSheet: @escaping () -> AnyView,
         onSaveMemoryProfile: @escaping () async throws -> Void,
         onSaveUploadedDocuments: (([UserUploadedContextItem]) throws -> [UserUploadedContextItem])? = nil,
-        onSaveConversationKnowledge: @escaping (ConversationKnowledgeSaveSnapshot) async throws -> Void,
+        onReadNotes: @escaping () throws -> ConversationNotes?,
+        onSaveNotes: @escaping (ConversationNotes, ConversationNotes, UUID?) async throws -> SavedConversationNotes,
         onCompact: @escaping () async throws -> String, onReload: @escaping () async throws -> String?,
         onDiscard: @escaping () -> Void, onUseSkill: @escaping (String) -> Void,
         onSearchMemory: @escaping (String) async throws -> [ContextMemorySearchHit],
@@ -220,28 +221,64 @@ struct ChatContextSheet: View {
         self.hostUploadedDocuments = hostUploadedDocuments; self.hostMCPServers = hostMCPServers
         _uploadedDocuments = uploadedDocuments; self.documentsReadable = documentsReadable; self.accessSheet = accessSheet
         self.onSaveMemoryProfile = onSaveMemoryProfile; self.onSaveUploadedDocuments = onSaveUploadedDocuments
-        self.onSaveConversationKnowledge = onSaveConversationKnowledge; self.onCompact = onCompact
+        self.onReadNotes = onReadNotes; self.onSaveNotes = onSaveNotes; self.onCompact = onCompact
         self.onReload = onReload; self.onDiscard = onDiscard; self.onUseSkill = onUseSkill
         self.onSearchMemory = onSearchMemory; self.initialContextPane = initialContextPane
         self.embeddedInNavigationStack = embeddedInNavigationStack
         _selectedContextPane = State(initialValue: initialContextPane)
         _initialDocuments = State(initialValue: uploadedDocuments.wrappedValue)
         _initialMemoryText = State(initialValue: [sessionMemory.wrappedValue, longTermMemory.wrappedValue, userPreferences.wrappedValue])
-        _initialKnowledgeText = State(initialValue: [knowledgePoints.wrappedValue, conversationWiki.wrappedValue])
+        _initialNotes = State(initialValue: ConversationNotes(points: knowledgePoints.wrappedValue, wiki: conversationWiki.wrappedValue))
         _initialSkills = State(initialValue: uploadedSkills.wrappedValue)
     }
 
     private var hasUnsavedChanges: Bool {
         (initialMemoryText.map { $0 != [sessionMemory, longTermMemory, userPreferences] } ?? false)
-            || (initialKnowledgeText.map { $0 != [knowledgePoints, conversationWiki] } ?? false)
+            || initialNotes != notes
             || (initialDocuments.map { $0 != uploadedDocuments } ?? false)
             || (initialSkills.map { $0 != uploadedSkills } ?? false)
+    }
+
+    private var notes: ConversationNotes { ConversationNotes(points: knowledgePoints, wiki: conversationWiki) }
+
+    /// Shows a change from elsewhere. A text that was edited here keeps the edit and its base.
+    private func followNotes() {
+        guard !isSavingMemoryProfile, let now = try? onReadNotes() else { return }
+        if knowledgePoints == initialNotes.points { knowledgePoints = now.points; initialNotes.points = now.points }
+        if conversationWiki == initialNotes.wiki { conversationWiki = now.wiki; initialNotes.wiki = now.wiki }
+    }
+
+    private func saveNotes() async throws {
+        let sent = notes, base = initialNotes
+        guard sent != base else { return }
+        let saved = try await onSaveNotes(sent, base, conversationID)
+        // What was not edited here follows Core. A refused edit stays as it was typed.
+        if knowledgePoints == sent.points, !saved.refused || sent.points == base.points { knowledgePoints = saved.notes.points }
+        if conversationWiki == sent.wiki, !saved.refused || sent.wiki == base.wiki { conversationWiki = saved.notes.wiki }
+        initialNotes = saved.notes
+        notesConflict = saved.refused
+        if saved.refused { throw IOSApplicationRuntimeError.rejected(String(localized: "chat.context.notes_changed_elsewhere")) }
+    }
+
+    @ViewBuilder private var notesChoice: some View {
+        if notesConflict {
+            HStack(spacing: 20) {
+                Button("chat.context.notes_use_mine") { saveChanges(dismissAfterSaving: false) }
+                    .accessibilityIdentifier("chat.context.notes.mine")
+                Button("chat.context.notes_see_other") {
+                    knowledgePoints = initialNotes.points; conversationWiki = initialNotes.wiki
+                    notesConflict = false; errorMessage = nil
+                }
+                .accessibilityIdentifier("chat.context.notes.other")
+            }
+            .buttonStyle(.borderless).font(.footnote.weight(.medium))
+        }
     }
 
     private func captureCleanBaselines() {
         initialDocuments = uploadedDocuments
         initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
-        initialKnowledgeText = [knowledgePoints, conversationWiki]
+        initialNotes = notes; notesConflict = false
         initialSkills = uploadedSkills
     }
 
@@ -283,7 +320,9 @@ struct ChatContextSheet: View {
                 if displayMode == .context && selectedContextPane == .tools { toolsPaneSections }
                 if displayMode == .skills { skillsModeSections }
                 if !(displayMode == .context && selectedContextPane == .overview) {
-                    if let errorMessage, !errorMessage.isEmpty { Section { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) } }
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Section { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor); notesChoice }
+                    }
                     if let noticeMessage, !noticeMessage.isEmpty { Section { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) } }
                 }
             }
@@ -339,6 +378,7 @@ struct ChatContextSheet: View {
             if isSearchingMemory { resetMemorySearch() }
         }
         .onChange(of: memorySearchQuery) { _, _ in resetMemorySearch() }
+        .onCoreChange([.conversationState]) { followNotes() }
         .onChange(of: conversationID) { _, _ in
             documentImportTask?.cancel(); documentImportTask = nil; contextImportOwner = nil; showContextFileImporter = false
             selectedContextPane = .overview
@@ -394,6 +434,7 @@ struct ChatContextSheet: View {
         Section {
             if let errorMessage, !errorMessage.isEmpty {
                 Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor).accessibilityIdentifier("chat.context.maintenance.error")
+                notesChoice
             }
             if let noticeMessage, !noticeMessage.isEmpty {
                 Text(noticeMessage).font(.footnote).foregroundColor(.secondary).accessibilityIdentifier("chat.context.maintenance.notice")
@@ -561,7 +602,6 @@ struct ChatContextSheet: View {
         isSavingMemoryProfile = true; errorMessage = nil
         switch displayMode {
         case .context:
-            let snapshot = ConversationKnowledgeSaveSnapshot(conversationID: conversationID, knowledgePoints: knowledgePoints, wiki: conversationWiki)
             Task { @MainActor in
                 defer { isSavingMemoryProfile = false }
                 var savedAnyPart = false
@@ -576,10 +616,7 @@ struct ChatContextSheet: View {
                         uploadedDocuments = try onSaveUploadedDocuments(uploadedDocuments)
                         self.initialDocuments = uploadedDocuments; savedAnyPart = true
                     }
-                    if initialKnowledgeText != [snapshot.knowledgePoints, snapshot.wiki] {
-                        try await onSaveConversationKnowledge(snapshot)
-                        initialKnowledgeText = [snapshot.knowledgePoints, snapshot.wiki]
-                    }
+                    try await saveNotes()
                     if dismissAfterSaving { dismiss() }
                 } catch {
                     let partialNotice = savedAnyPart

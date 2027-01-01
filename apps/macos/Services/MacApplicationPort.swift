@@ -588,7 +588,8 @@ nonisolated struct MacCanonicalTranscriptImportResult: Codable, Equatable, Senda
 
 nonisolated struct MacCanonicalPatchConversationMetadataInput: Codable, Equatable, Sendable {
     let conversationID: String
-    let expectedRevision: Int64
+    /// Notes need none: Core compares the text they were edited from.
+    let expectedRevision: Int64?
     let patchJSON: String
     let updatedAtMs: Int64
 }

@@ -198,6 +198,10 @@ struct MacModelTestView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in
             runtimeStatus = MacMLXOpenAIService.shared.status
         }
+        .onCoreChange([.models]) {
+            scheduleProviderSummaryRefresh()
+            Task { await refreshLocalProfiles() }
+        }
         .onDisappear {
             providerRefreshTask?.cancel()
             providerRefreshTask = nil

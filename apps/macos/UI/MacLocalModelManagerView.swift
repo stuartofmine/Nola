@@ -127,6 +127,8 @@ struct MacLocalModelManagerView: View {
             downloader.preferredSource = hubSource == "modelscope" ? .modelscope : .huggingface
             Task { installedProfiles = await MacLocalModelProfile.loadInstalledAsync() }
         }
+        // A browser or a terminal on this Mac can install and delete models too.
+        .onCoreChange([.models]) { Task { installedProfiles = await MacLocalModelProfile.loadInstalledAsync() } }
         .onChange(of: hubSource) { _, value in downloader.preferredSource = value == "modelscope" ? .modelscope : .huggingface }
         .onChange(of: downloader.downloadedModels) { _, _ in preference.scheduleReload() }
         .sheet(isPresented: Binding(get: { parameterRoute != nil }, set: { if !$0 { parameterRoute = nil } })) {

@@ -10,6 +10,9 @@
 "common.discard" = "Scarta";
 "health.dashboard.day" = "Giorno";
 "chat.context.partial_save" = "Alcune modifiche sono state salvate. Le modifiche rimanenti sono state mantenute; riprova a salvare per completare.";
+"chat.context.notes_changed_elsewhere" = "Questo testo è stato modificato anche altrove. La tua versione è ancora qui.";
+"chat.context.notes_use_mine" = "Usa la mia";
+"chat.context.notes_see_other" = "Vedi l’altra versione";
 "chat.more_settings.immediate_changes" = "Le modifiche in questa pagina hanno effetto immediato. Gli editor dei parametri del modello hanno un proprio pulsante Salva.";
 "chat.context.knowledge.draft_footer" = "Mantieni fatti, decisioni, vincoli e punti irrisolti di questa conversazione. Scegli Salva per applicare le modifiche.";
 "scheduled_actions.history.unavailable" = "Cronologia esecuzioni non disponibile. Riprova quando l'archiviazione locale è pronta.";

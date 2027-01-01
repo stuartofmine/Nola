@@ -441,26 +441,16 @@ extension ChatManager {
         try container.chatMemoryProfileStore.saveUploadedDocuments(items, expected: expected)
     }
 
-    @discardableResult
-    public func updateConversationKnowledge(
-        knowledgePoints: String,
-        wiki: String,
-        for conversationId: UUID? = nil
-    ) throws -> UUID {
+    public func saveConversationNotes(
+        _ notes: ConversationNotes, from base: ConversationNotes, for conversationId: UUID?
+    ) throws -> (conversationID: UUID, saved: SavedConversationNotes) {
         guard let store = container.conversationStore else {
             throw ChatManagerError.failedToCreateConversation("conversation store unavailable")
         }
-        guard let convId = conversationId ?? ensureCurrentConversation() else {
+        guard let id = conversationId ?? ensureCurrentConversation() else {
             throw ChatManagerError.failedToCreateConversation("failed to initialize conversation")
         }
-        guard var conversation = try store.getConversation(conversationId: convId) else {
-            throw ChatManagerError.failedToCreateConversation("conversation not found")
-        }
-        conversation.knowledgePoints = knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines)
-        conversation.wiki = wiki.trimmingCharacters(in: .whitespacesAndNewlines)
-        conversation.lastActiveAt = Date()
-        try store.updateConversationConfiguration(conversation)
-        return convId
+        return (id, try store.saveConversationNotes(conversationId: id, notes, from: base))
     }
 
     @discardableResult
