@@ -4,16 +4,19 @@
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import WorkspaceActivityList from '../components/WorkspaceActivityList.svelte';
-    import NotificationInboxPanel from '../components/NotificationInboxPanel.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import MobileSections from '../components/MobileSections.svelte';
     const page = workspacePageLocation();
     const hostedInWorkspace = Boolean(page.key);
-    let inbox: NotificationInboxPanel;
     let width = $state(window.innerWidth);
     const title = $derived(t($locale, !hostedInWorkspace && width <= 760 ? 'shell.mobileWorkspace' : 'chatInspector.list.activity'));
     const requestedOwner = $derived(activityOwner(page.read()));
+    // The history of one automation.
+    const task = $derived.by(() => {
+        const query = page.read().searchParams, id = query.get('automation');
+        return id ? { id, name: query.get('name') || id } : undefined;
+    });
     function openAutomations(event: MouseEvent) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -32,8 +35,7 @@
 {#if width <= 760}<MobileSections page="activity" />{/if}
 {/if}
 <div class="content management-content activity-content" class:hosted-in-workspace={hostedInWorkspace}>
-    <NotificationInboxPanel bind:this={inbox} onopen={navigateWorkspace} />
-    <WorkspaceActivityList full {requestedOwner} onopen={navigateWorkspace} onrefresh={() => inbox.refresh()} />
+    <WorkspaceActivityList {task} onclear={() => page.replace(new URL('/activity', page.read()))} {requestedOwner} onopen={navigateWorkspace} />
 </div>
 <style>
     .hosted-in-workspace { padding-top: 16px; }

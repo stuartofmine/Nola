@@ -17,7 +17,6 @@ const entries: Record<string, Translations> = {
     "modelTest.firstToken": ["首字延迟","First token","Erstes Token","Primer token","Premier jeton","最初のトークン","Первый токен","首字延遲","첫 토큰","Primeiro token","أول رمز","Primo token","पहला टोकन","Token pertama"],
     "modelTest.totalTime": ["总耗时","Total time","Gesamtdauer","Tiempo total","Durée totale","合計時間","Общее время","總耗時","총 소요 시간","Tempo total","الوقت الإجمالي","Tempo totale","कुल समय","Total waktu"],
     "modelTest.characters": ["字符数","Characters","Zeichen","Caracteres","Caractères","文字数","Символы","字元數","글자 수","Caracteres","الأحرف","Caratteri","वर्ण","Karakter"],
-    "modelTest.run": ["运行","Run","Starten","Ejecutar","Exécuter","実行","Запустить","執行","실행","Executar","تشغيل","Esegui","चलाएँ","Jalankan"],
     "modelTest.stop": ["停止","Stop","Stoppen","Detener","Arrêter","停止","Остановить","停止","중지","Parar","إيقاف","Interrompi","रोकें","Hentikan"],
     "modelTest.clear": ["清空","Clear","Leeren","Borrar","Effacer","クリア","Очистить","清除","지우기","Limpar","مسح","Cancella","साफ़ करें","Bersihkan"],
     "modelTest.running": ["正在运行测试…","Running test…","Test läuft…","Ejecutando prueba…","Test en cours…","テストを実行中…","Идёт проверка…","正在執行測試…","테스트 실행 중…","Executando teste…","جارٍ تشغيل الاختبار…","Esecuzione test…","परीक्षण चल रहा है…","Menjalankan tes…"],

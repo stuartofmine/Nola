@@ -12,7 +12,15 @@ export type ActivityEntry = ActivityOwner & {
     created_at_ms: number;
     completed_at_ms: number | null;
     status: string;
+    /** How it stands, worded by Core. */
+    status_text: string;
     needs_response: boolean;
+    /** The unread notice about it. */
+    notification_id?: string;
+    /** How many notices it stands for. */
+    count?: number;
+    /** What Core offers to do, in the language of the reader. */
+    actions?: { id: string; label: string }[];
     /** Shown on the review page of its conversation. */
     opens?: 'conversation' | 'review';
     is_current: boolean;

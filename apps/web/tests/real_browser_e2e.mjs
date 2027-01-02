@@ -940,13 +940,62 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
     });
 });
 
+test('Real Chrome E2E for what came of a task, on its card and in its history', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, click, viewport } = pageActions(cdp);
+        const post = async (path, body) => (await fetch(baseUrl + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(body) })).json();
+        const define = async (name, script) => {
+            const { action } = await post('/api/scheduled-actions', { name, format: 'script', script, frequency: 'daily', time: '09:00', enabled: true,
+                workspaceRoot: wsDir, approvedCapabilities: ['shell'], executionSpec: { kind: 'script', spec: { script, cwd: wsDir } } });
+            await post(`/api/scheduled-actions/${action.id}/approve-script`, { approvedCapabilities: ['shell'], confirmSafety: true });
+            return action.id;
+        };
+        const report = await define('Weekly report', 'sleep 2; echo The report is ready.');
+        const backup = await define('Nightly backup', 'echo The disk is full.; exit 3');
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson("localStorage.setItem('nola.web.locale','en');true");
+        await viewport(1180, 813);
+        await cdp.navigate(baseUrl + '/automations');
+        const card = name => `[...document.querySelectorAll('.automation-row')].find(row => row.querySelector('h2').textContent === '${name}')`;
+        const last = name => `${card(name)}?.querySelector('.last-run')`;
+        await ready(`${card('Weekly report')} && ${card('Nightly backup')} && !document.querySelector('.last-run')`);
+
+        // Another client starts it. The open page follows: it runs, then it is done.
+        const running = post(`/api/scheduled-actions/${report}/run-now`, {});
+        await ready(`${last('Weekly report')}?.textContent.includes('Running')`);
+        await running;
+        await ready(`${last('Weekly report')}?.textContent.includes('Completed')`);
+        await post(`/api/scheduled-actions/${backup}/run-now`, {});
+        await ready(`${last('Nightly backup')}?.dataset.status === 'failed' && ${card('Nightly backup')}.querySelector('.last-run-why').textContent.includes('The disk is full.')`);
+        await screenshot(cdp, 'automation-results');
+
+        // The history of this task holds its run and no other. Its words are read there, so it asks for nobody any more.
+        await cdp.evalJson(`${card('Nightly backup')}.querySelector('a[href^="/activity?"]').click(); true`);
+        const rows = "[...document.querySelectorAll('.act-row')].map(row => row.querySelector('.act-card-title').textContent)";
+        await ready(`${query('.act-task')}?.textContent.includes('Nightly backup') && JSON.stringify(${rows}) === '["Nightly backup"]'`);
+        await ready(`${query('.act-row.unread .act-card-meta .is-failed')}?.textContent === 'Failed'`);
+        await click('.act-row .act-card-main');
+        await ready(`${query('dialog[open] .detail')}?.textContent.includes('The disk is full.') && ${query('dialog[open] .status-pill')}?.textContent === 'Failed'`);
+        await click('dialog[open] .detail-close-btn');
+        await ready("document.querySelectorAll('.act-row').length === 1 && !document.querySelector('.act-row.unread')");
+        await click('.act-task');
+        await ready(`!document.querySelector('.act-task') && ${rows}.sort().join() === 'Nightly backup,Weekly report'`);
+
+        // One row for each run, and one press for all that is new.
+        await ready("document.querySelectorAll('.act-row.unread').length === 1");
+        await click('.act-read-all');
+        await ready("!document.querySelector('.act-row.unread, .act-read-all, [data-testid=notification-unread-badge]')");
+        await screenshot(cdp, 'activity-results');
+    });
+});
+
 test('Real Chrome E2E for empty activity guidance, filtering and opening automations', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, pageTarget, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
-        const guide = '.activity-list.full .act-empty';
+        const guide = '.activity-list .act-empty';
         const jump = guide + ' a[href="/automations"]';
         const reset = guide + ' button';
-        const loaded = query('.activity-list.full') + "?.getAttribute('aria-busy') === 'false'";
+        const loaded = query('.activity-list') + "?.getAttribute('aria-busy') === 'false'";
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         for (const [width, theme] of [[1180, 'light'], [375, 'dark']]) {
@@ -955,19 +1004,10 @@ test('Real Chrome E2E for empty activity guidance, filtering and opening automat
             await appearance(theme);
             await ready(loaded + ' && ' + query(jump));
             assert.equal(await cdp.evalJson(query(jump) + '.textContent.trim()'), '查看自动化');
-            const inbox = '.notif-inbox';
-            const summary = inbox + ' > summary';
-            await ready(query(inbox + ' .inbox-body') + "?.getAttribute('aria-busy') === 'false'");
-            assert.equal(await cdp.evalJson(query(inbox) + '.open'), false);
-            assert.equal(await cdp.evalJson("document.querySelectorAll('.notif-inbox button, .activity-list .refresh-button').length"), 1);
-            await click(summary);
-            await ready(query(inbox) + '.open && ' + query(inbox + ' .inbox-body p'));
             await click('.activity-list .refresh-button');
-            await ready(loaded + ' && ' + query(inbox) + '.open');
-            await click(summary);
-            await ready('!' + query(inbox) + '.open');
+            await ready(loaded + ' && !document.querySelector(".act-read-all")');
             await screenshot(cdp, 'activity-start-' + theme);
-            const tabs = query('.activity-list.full .act-tabs');
+            const tabs = query('.activity-list .act-tabs');
             await cdp.evalJson(tabs + ".querySelector('button').focus(); true");
             for (const type of ['keyDown', 'keyUp']) {
                 await cdp.send('Input.dispatchKeyEvent', { type, key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
@@ -980,15 +1020,15 @@ test('Real Chrome E2E for empty activity guidance, filtering and opening automat
                 "Math.abs(parseFloat(style.width) - selected.offsetWidth) < 1; })()");
             await click(reset);
             await ready(loaded + ' && ' + query(jump));
-            await click('.activity-list.full .act-tabs button:last-child');
+            await click('.activity-list .act-tabs button:last-child');
             await ready(loaded + ' && ' + query(reset) + ' && ' + query(jump));
             assert.ok(await cdp.evalJson(query(guide) + '.scrollWidth <= ' + query(guide) + '.clientWidth'));
             await screenshot(cdp, 'activity-background-' + theme);
-            await fill('.activity-list.full .act-search', '项目周报');
+            await fill('.activity-list .act-search', '项目周报');
             await ready(loaded + ' && ' + query(reset) + ' && !' + query(jump));
             await click(reset);
             await ready(loaded + ' && ' + query(jump) + ' && !' + query(reset));
-            assert.equal(await cdp.evalJson(query('.activity-list.full .act-search') + '.value'), '');
+            assert.equal(await cdp.evalJson(query('.activity-list .act-search') + '.value'), '');
             await click(jump);
             await ready(query('.automation-content .information-empty'));
             await click('.automation-content .information-empty button.primary');
@@ -5984,7 +6024,7 @@ test('Web phone connections and workspace tabs retain sections, searches and pro
         const active = '[aria-current=page]';
         const section = name => '[data-mobile-section=' + name + ']';
         const modelSetup = '[data-testid="model-new-endpoint"]';
-        const activitySearch = '.activity-list.full .act-search';
+        const activitySearch = '.activity-list .act-search';
         const librarySearch = '.mobile-overview .search-field input';
         const rootHeading = async () => {
             await ready(query('.mobile-root-heading h1'));
@@ -6139,9 +6179,8 @@ test('Web phone connections and workspace tabs retain sections, searches and pro
         await ready(query(section('activity') + active) + ' && ' + query(workspace + active));
         await ready(query('.activity-mobile-auto-btn[href="/automations"]'));
         await checkHeading('Workspace activity');
-        assert.equal(await groupFill('.notif-inbox'), pairedCard);
         await capturePage('phone-workspace-activity');
-        await tap('.activity-list.full .act-tabs button:last-child');
+        await tap('.activity-list .act-tabs button:last-child');
         await fill(activitySearch, '项目验收');
         // Activity and Library have independent route lifetimes. Observe the
         // actual indicator after each navigation, including the return trip.
@@ -10392,7 +10431,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         // =========================================================================
         // Journey 3: In-App Notifications without OS Notification permission
         //            Seed unread Core notification -> in-app banner & badge render ->
-        //            NotificationInboxPanel marks read -> unread_count === 0
+        //            the activity list marks it read -> unread_count === 0
         // =========================================================================
         const notifNow = Date.now();
         const notifRecord = JSON.stringify({
@@ -10430,24 +10469,23 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         await cdp.navigate(`${baseUrl}/activity`);
         const notifUi = await cdp.waitFor(
             `(() => {
-                const badge = document.querySelector('.notif-inbox .badge.accent');
-                const unreadItems = document.querySelectorAll('.notif-inbox .inbox-item.unread').length;
+                const unreadItems = document.querySelectorAll('.act-row.unread').length;
                 return {
-                    badgeText: badge ? badge.textContent.match(/\\d+/)?.[0] ?? '' : '',
+                    readAll: !!document.querySelector('.act-read-all'),
                     unreadItems,
                     osPermission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
                 };
             })()`,
-            (v) => v && v.unreadItems >= 1,
+            (v) => v && v.unreadItems >= 1 && v.readAll,
             15000,
             250,
         );
         assert.equal(await cdp.evalJson(banner), false, 'The page that lists the notifications needs no banner');
-        assert.ok(notifUi.unreadItems >= 1, 'NotificationInboxPanel must render the unread Core notification');
-        assert.ok(Number(notifUi.badgeText) >= 1, `Expected unread badge count >= 1, got "${notifUi.badgeText}"`);
+        assert.ok(notifUi.unreadItems >= 1, 'The activity list must hold the unread Core notification');
+        assert.ok(notifUi.readAll, 'What is new can be marked read with one press');
 
         // A new activity filter cannot expose the previous query's clickable cards.
-        const rows = "document.querySelectorAll('.activity-list.full .act-card-main, .activity-list.full .act-briefing-row').length";
+        const rows = "document.querySelectorAll('.activity-list .act-card-main').length";
         assert.ok(await cdp.waitFor(rows, count => count > 0, 10000) > 0, "Core notification should populate the activity list");
         let paused = 0;
         const watchActivity = ev => {
@@ -10456,21 +10494,21 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         cdp.ws.addEventListener('message', watchActivity);
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/activity', requestStage: 'Response' }] });
         try {
-            await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:last-child').click(); true");
+            await cdp.evalJson("document.querySelector('.activity-list .act-tabs button:last-child').click(); true");
             assert.equal(await cdp.waitFor(rows, count => paused === 1 && count === 0, 6000), 0);
-            await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:first-child').click(); true");
+            await cdp.evalJson("document.querySelector('.activity-list .act-tabs button:first-child').click(); true");
             // Chrome never answers a request that is on its way to being held when the holding ends.
             assert.ok(await cdp.waitFor(rows, count => paused === 2 && count > 0, 3000) > 0);
         } finally {
             await cdp.send('Fetch.disable');
             cdp.ws.removeEventListener('message', watchActivity);
         }
-        await cdp.waitFor("document.querySelector('.activity-list.full')?.getAttribute('aria-busy')", v => v === 'false', 6000);
+        await cdp.waitFor("document.querySelector('.activity-list')?.getAttribute('aria-busy')", v => v === 'false', 6000);
         assert.ok(await cdp.evalJson(rows) > 0);
 
-        // Opening a row inside NotificationInboxPanel marks it as read; verify unread_count === 0
+        // Its tick marks it as read; verify unread_count === 0
         await cdp.evalJson(`(() => {
-            const btn = document.querySelector('.notif-inbox .inbox-item.unread .inbox-open');
+            const btn = document.querySelector('.act-row.unread .act-read');
             if (btn) btn.click();
             return !!btn;
         })()`);
@@ -10480,13 +10518,13 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const data = await res.json();
                 return {
                     unreadCount: data.unread_count,
-                    hasBadge: !!document.querySelector('.notif-inbox .badge.accent'),
+                    hasBadge: !!document.querySelector('.act-row.unread, .act-read-all'),
                 };
             })()`,
             (v) => v && v.unreadCount === 0 && !v.hasBadge,
             8000,
         );
-        assert.equal(afterMarkRead.unreadCount, 0, 'Marking notification read in NotificationInboxPanel must set unread_count === 0');
+        assert.equal(afterMarkRead.unreadCount, 0, 'The tick of a notification must set unread_count === 0');
         assert.equal(afterMarkRead.hasBadge, false, 'Unread badge must disappear once unread_count === 0');
 
         // =========================================================================

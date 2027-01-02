@@ -502,7 +502,7 @@
         </section>
     {/if}
     {#if msg.outcome && !(cancelled && hasProcess && !msg.outcome.error)}
-        <p class="turn-outcome" data-status={msg.outcome.status}>{msg.outcome.status === 'incomplete' ? replyEnding($locale, msg.outcome.stopReason) : t($locale, `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
+        <p class="turn-outcome" data-status={msg.outcome.status}>{msg.outcome.status === 'incomplete' ? replyEnding($locale, msg.outcome.stopReason) : t($locale, `runStatus.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
     {/if}
     <div class="message-actions" hidden={!!interactionLabel} class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
         {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}

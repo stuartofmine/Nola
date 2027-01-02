@@ -44,26 +44,6 @@ export interface CoreNotificationPreferences {
     };
 }
 
-export interface CoreNotificationsPayload {
-    locale: string;
-    unread_count: number;
-    items: CoreNotificationItem[];
-    preferences: CoreNotificationPreferences;
-}
-
-export async function fetchCoreNotifications(
-    params: { locale?: string; unreadOnly?: boolean; tier?: CoreNotificationTier; limit?: number } = {},
-    signal?: AbortSignal,
-): Promise<CoreNotificationsPayload> {
-    const qs = new URLSearchParams();
-    if (params.locale) qs.set('locale', params.locale);
-    if (params.unreadOnly) qs.set('unread_only', '1');
-    if (params.tier) qs.set('tier', params.tier);
-    if (params.limit) qs.set('limit', String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return api<CoreNotificationsPayload>(`/api/notifications${suffix}`, { signal });
-}
-
 /** What to show now and what to take back. Core decides both. */
 export interface CoreNotificationNews {
     alerts: CoreNotificationItem[];
@@ -106,18 +86,6 @@ export async function markCoreNotificationsRead(
             ...(input.conversationId ? { conversation_id: input.conversationId } : {}),
             ...(input.all ? { all: true } : {}),
         }),
-        signal,
-    });
-}
-
-export async function deleteCoreNotification(id: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-    return api<{ ok: boolean }>(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
-}
-
-export async function clearCoreNotifications(signal?: AbortSignal): Promise<{ ok: boolean; deleted: number }> {
-    return api<{ ok: boolean; deleted: number }>('/api/notifications/clear', {
-        method: 'POST',
-        body: JSON.stringify({}),
         signal,
     });
 }

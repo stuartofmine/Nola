@@ -141,7 +141,7 @@
     <header class="auto-session-header">
         <div class="auto-session-title">
             <h1>{title || t($locale, 'settings.connections.automationReadOnly')}</h1>
-            {#if title}<span>{t($locale, 'settings.connections.automationReadOnly')}{#if liveActive}{' · '}{t($locale, 'activity.status.running')}{/if}</span>{/if}
+            {#if title}<span>{t($locale, 'settings.connections.automationReadOnly')}{#if liveActive}{' · '}{t($locale, 'runStatus.running')}{/if}</span>{/if}
         </div>
         <div class="auto-session-actions">
             <button type="button" onclick={() => navigateWorkspace('/automations')}>

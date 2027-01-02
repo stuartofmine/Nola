@@ -39,7 +39,7 @@
                 {#if reply.role}<span class="expert-reply-meta">{reply.role}</span>{/if}
                 {#if attr.model_id}<code class="expert-reply-model">{attr.model_id}</code>{/if}
                 {#if reply.status && ['completed', 'failed', 'cancelled', 'incomplete'].includes(reply.status)}
-                    <span class="expert-reply-status">{t($locale, reply.status === 'completed' ? 'activity.status.action_completed' : `activity.status.${reply.status}`)}</span>
+                    <span class="expert-reply-status">{t($locale, `runStatus.${reply.status}`)}</span>
                 {/if}
             </header>
             <div class="expert-reply-body">

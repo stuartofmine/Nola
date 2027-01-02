@@ -60,10 +60,13 @@ export interface Automation {
     nextScheduledAt?: string | null;
     oneShot?: boolean;
     enabled: boolean; updatedAt: string; scriptApproved: boolean | null;
-    scriptCwd: string | null; latestResult: { resultId: string; status: string; createdAt: string; conversationId?: string; runId?: string } | null;
+    scriptCwd: string | null; latestResult: LastRun | null;
     approvedCapabilities?: AutomationCapabilityDomain[];
     authorizationApproved?: boolean;
 }
+/** The run that goes on now, or the last one. Core words how it went. */
+export interface LastRun { status: string; statusText: string; createdAt: string; previewText?: string; conversationId?: string | null; runId?: string }
+export const runWentWrong = (status: string | undefined) => status === 'failed' || status === 'blocked' || status === 'incomplete';
 export interface AutomationDraft {
     skillIds: string[];
     workspaceRoot: string; permissionProfile: string;
@@ -247,7 +250,7 @@ export function automationExecutionSpec(action: Automation): { prompt: string; r
 export function automationKnown(action: Automation): boolean { return automationFormats.includes(action.format as AutomationFormat); }
 export function automationNeedsAuthorization(action: Automation): boolean { return action.authorizationApproved === false || (action.format === 'script' && action.scriptApproved !== true); }
 export function automationCanRun(action: Automation): boolean { return automationKnown(action) && !automationNeedsAuthorization(action); }
-export function automationHistoryLink(_action: Automation): string { return '/activity'; }
+export function automationHistoryLink(action: Automation): string { return `/activity?${new URLSearchParams({ automation: action.id, name: action.name })}`; }
 export function automationWeekday(day: number, locale: string): string {
     if (!Number.isInteger(day) || day < 1 || day > 7) return String(day);
     // Host contract follows chrono Sunday=1, not ISO Monday=1.

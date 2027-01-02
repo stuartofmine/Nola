@@ -14,12 +14,13 @@
         automationCapabilityDomains, defaultApprovedCapabilitiesForFormat, automationFormatKnown, parseAutomations,
         newAutomationDraft, automationCreateRequest, automationScript, sameAutomationRevision, automationKnown,
         automationNeedsAuthorization, automationCanRun, automationHistoryLink, automationWeekday, automationRunIntent,
-        parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink,
+        parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink, runWentWrong,
         type AutomationCapabilityDomain, type AutomationRunIntent, type AutomationSkill,
     } from '../lib/automations';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { parseSources, type DataSource } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
+    import { relativeTime } from '../lib/relativeTime';
     import { locale, t } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
     import { pushToast } from '../lib/toast';
@@ -294,7 +295,8 @@
         } catch (cause) {
             if (disposed) return;
             const code = cause instanceof ApiError ? cause.code : '';
-            error = code === 'automation_revision_conflict' || code === 'revision_conflict' ? 'automation.approvalChanged' : code === 'approval_required' || code === 'script_not_approved' ? 'automation.permissionRequired' : 'automation.requestFailed';
+            // Core says this one in the language of the reader.
+            error = code === 'schedule_in_past' ? (cause as ApiError).message : code === 'automation_revision_conflict' || code === 'revision_conflict' ? 'automation.approvalChanged' : code === 'approval_required' || code === 'script_not_approved' ? 'automation.permissionRequired' : 'automation.requestFailed';
         } finally { if (!disposed) busy = false; }
     }
     async function loadHostDefaultWorkspace() {
@@ -313,7 +315,8 @@
         } catch {}
     }
     function formatScheduledTime(action: Automation, currentLocale: string): string {
-        if (!action.enabled) return '';
+        // A task for one time says when, also after it ran.
+        if (!action.enabled && action.frequency !== 'once') return '';
         let date: Date | null = null;
         if (typeof action.runAtMs === 'number' && Number.isFinite(action.runAtMs) && action.runAtMs > 0) {
             date = new Date(action.runAtMs);
@@ -505,9 +508,9 @@
         {@const script = automationScript(action)}
         {@const statusKind = automationNeedsAuthorization(action) ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
         {@const scheduledDisplay = formatScheduledTime(action, $locale)}
-        {@const latestConvId = action.latestResult?.conversationId?.trim()}
-        {@const latestRunId = action.latestResult?.runId?.trim()}
-        {@const latestSessionHref = latestConvId ? `/automation-session?${new URLSearchParams({ conversation: latestConvId, ...(latestRunId ? { run: latestRunId } : {}) })}` : ''}
+        {@const last = action.latestResult}
+        {@const latestConvId = last?.conversationId?.trim()}
+        {@const latestSessionHref = latestConvId ? `/automation-session?${new URLSearchParams({ conversation: latestConvId, ...(last?.runId ? { run: last.runId } : {}) })}` : ''}
         <article class="automation-row">
             <div class="heading">
                 <span class="icon-tile"><PrototypeIcon name="automation" size={18} /></span>
@@ -521,7 +524,9 @@
             {#if executionSpec}<p class="task-prompt"><span dir="auto">{executionSpec.prompt}</span></p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd><bdi dir="ltr">{executionSpec.root}</bdi></dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt"><span dir="auto">{action.userPrompt}</span></p>{/if}
             {#if action.approvedCapabilities?.length}<div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>{#each action.approvedCapabilities as capability (capability)}<span class="nola-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>{/each}</div>{/if}
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary class="disclosure-toggle">{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
+            {#if last && runWentWrong(last.status) && last.previewText}<p class="last-run-why" dir="auto">{last.previewText}</p>{/if}
             <div class="buttons">
+                {#if last}<span class="last-run" data-status={last.status}><span class="run-mark" aria-hidden="true">{#if last.status === 'completed'}<PrototypeIcon name="check-circle" size={15} />{:else if runWentWrong(last.status)}<PrototypeIcon name="warning" size={15} />{/if}</span>{last.statusText}<time datetime={last.createdAt}>{relativeTime(Date.parse(last.createdAt), $locale)}</time></span>{/if}
                 {#if latestSessionHref}<a href={latestSessionHref} data-testid={`automation-latest-session-${action.id}`}>{t($locale, 'modelTest.openConversation')}</a>{/if}
                 <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
                     <button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={event => openEditor(action, undefined, menuOpener(event.currentTarget))}>{t($locale, 'automation.edit')}</button>
@@ -590,6 +595,11 @@
     .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: var(--text-detail); }
     .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 16px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
+    .last-run { display: inline-flex; align-items: center; gap: 6px; margin-inline-end: auto; font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .last-run time { font-weight: 400; color: var(--muted); } .run-mark { display: inline-flex; } .run-mark:empty { width: 7px; height: 7px; margin-inline: 4px; border-radius: 50%; background: currentColor; }
+    .last-run[data-status="completed"] { color: var(--success); } .last-run:is([data-status="failed"], [data-status="blocked"], [data-status="incomplete"]) { color: var(--warning); }
+    .last-run[data-status="running"] { color: var(--accent); } .last-run[data-status="running"] .run-mark { animation: run-breath 1.6s ease-in-out infinite; } @keyframes run-breath { 50% { opacity: .35; } }
+    .last-run-why { margin: 0; font-size: var(--text-detail); line-height: 1.5; color: var(--muted); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {

@@ -23,13 +23,15 @@
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
-    import { executionConversationRoute, resultStatus } from '../lib/results';
+    import { executionConversationRoute } from '../lib/results';
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
     import {
-        activityExecutionTarget, activityPath, activitySourcePath, activitySummaryText,
+        activityExecutionTarget, activitySourcePath, activitySummaryText,
         type ActivityPage, type ActivityDetail, type ActivityOwner,
     } from '../lib/activity';
+    import { runWentWrong } from '../lib/automations';
+    import { markCoreNotificationsRead, unreadNotificationCount } from '../lib/notifications';
     import { workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
@@ -43,13 +45,15 @@
     const ownDialog = workspaceDialog();
     const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
 
-    let { onopen, onrefresh, full = false, requestedOwner }: {
+    let { onopen, onclear, task, requestedOwner }: {
         onopen: (path: string) => void;
-        onrefresh?: () => void;
-        full?: boolean;
+        /** Back to everything. */
+        onclear: () => void;
+        /** Show the runs of this automation only. */
+        task?: { id: string; name: string };
         requestedOwner?: ActivityOwner;
     } = $props();
-    const filters = mobileWorkspaceFilters(untrack(() => full) && !workspacePageLocation().key);
+    const filters = mobileWorkspaceFilters(untrack(() => !task) && !workspacePageLocation().key);
     let error = $state(''), loading = $state(false), visibleRefresh = $state(false), query = $state(filters?.activityQuery ?? '');
     let activeTab = $state<'all' | 'attention' | 'background'>(filters?.activityTab ?? 'all');
     onDestroy(() => {
@@ -57,7 +61,7 @@
     });
     const source = $derived(activeTab === 'background' ? 'background' : '');
     const needsResponse = $derived(activeTab === 'attention');
-    const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query)]);
+    const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query, task?.id)]);
     const initialKey = untrack(() => queryKey());
     const initialCached = activityCache.get(initialKey);
     let entries = $state<ActivityEntry[]>(initialCached?.entries ?? []), cursor = $state<ActivityCursor | null>(initialCached?.cursor ?? null);
@@ -65,7 +69,7 @@
     let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false), retryMore = $state(false);
     let searchInput = $state<HTMLInputElement>();
     let selected = $state<ActivityOwner | null>(null), dialog = $state<HTMLDialogElement>();
-    const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
+    const filtered = $derived(Boolean(task || activeTab !== 'all' || query.trim()));
     const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
     const runningEntries = $derived(entries.filter(e => e.section === 'running'));
     const outcomeEntries = $derived(entries.filter(e => e.section === 'outcome'));
@@ -76,11 +80,6 @@
     let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
     let requestedQuery: string | undefined, lastRequestedOwner: ActivityOwner | undefined;
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    function briefingTagKey(entry: ActivityEntry): string {
-        if (entry.source === 'automation') return 'activity.briefings.tag.digest';
-        if (entry.source === 'goal' || entry.source === 'agent') return 'activity.briefings.tag.report';
-        return 'activity.briefings.tag.focus';
-    }
     function openAutomations(event: MouseEvent) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -90,6 +89,7 @@
         const wasSearching = Boolean(query.trim());
         activeTab = 'all';
         query = '';
+        if (task) onclear();
         if (wasSearching) searchInput?.focus({ preventScroll: true });
     };
 
@@ -104,12 +104,12 @@
         try {
             const response = await api<ActivityPage>('/api/activity', {
                 method: 'POST', signal: request.signal,
-                body: JSON.stringify({ locale: $locale, source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40 }),
+                body: JSON.stringify({ locale: $locale, automation_id: task?.id ?? null, source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40 }),
             });
             if (!disposed && !request.signal.aborted && queryKey() === key) {
                 const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(e => [e.run_id, e])).values()) : response.entries;
                 entries = nextEntries;
-                const nextAttentionCount = (activeTab === 'all' || activeTab === 'attention') && !query.trim()
+                const nextAttentionCount = !task && (activeTab === 'all' || activeTab === 'attention') && !query.trim()
                     ? nextEntries.filter(e => e.section === 'attention').length : undefined;
                 if (nextAttentionCount !== undefined) attentionCount = nextAttentionCount;
                 cursor = response.next_cursor; snapshotQuery = key; hasCached = true;
@@ -153,7 +153,6 @@
     });
 
     async function showDetail(owner: ActivityOwner) {
-        if (!full) { onopen(activityPath(owner)); return; }
         detailController?.abort(); const request = new AbortController(); detailController = request;
         selected = owner; detail = null; detailError = ''; detailLoading = true;
         await tick();
@@ -167,6 +166,11 @@
             }
         } catch (cause) { if (!disposed && !request.signal.aborted) detailError = activityErrorKey(cause); }
         finally { if (!disposed && !request.signal.aborted) detailLoading = false; }
+    }
+
+    async function markRead(which: { id?: string; all?: boolean }) {
+        try { await markCoreNotificationsRead(which); await load(); }
+        catch (cause) { if (!disposed) error = activityErrorKey(cause); }
     }
 
     const close = () => { detailController?.abort(); dialog?.close(); detail = null; selected = null; detailLoading = false; };
@@ -197,8 +201,13 @@
     onMount(() => () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); });
 </script>
 
-<div class="activity-list" class:full class:is-refreshing={visibleRefresh && loading && entries.length > 0} aria-busy={loading}>
+<div class="activity-list" class:is-refreshing={visibleRefresh && loading && entries.length > 0} aria-busy={loading}>
     <div class="act-toolbar">
+        {#if task}
+            <button type="button" class="act-task" aria-label={`${t($locale, 'activity.clear_filters')}: ${task.name}`} title={t($locale, 'activity.clear_filters')} onclick={clearFilters}>
+                <PrototypeIcon name={conceptIcons.automations} size={14} /><span dir="auto">{task.name}</span><PrototypeIcon name="close" size={12} />
+            </button>
+        {:else}
         <div class="tabs act-tabs fill-phone" use:slideTabs={activeTab} role="tablist" aria-label={t($locale, 'activity.source')}>
             {#each TABS as [tabId, labelKey] (tabId)}
                 <button type="button" role="tab" aria-selected={activeTab === tabId} class:selected={activeTab === tabId}
@@ -207,35 +216,36 @@
                 </button>
             {/each}
         </div>
+        {/if}
         <div class="act-search-wrap">
             <SearchField class="act-search" bind:input={searchInput} bind:value={query} maxlength={512} title={t($locale, 'activity.canonicalSearch')} label={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
-            <RefreshButton {loading} label={t($locale, 'activity.refresh')} refresh={() => { onrefresh?.(); void load(false, true); }} />
+            <RefreshButton {loading} label={t($locale, 'activity.refresh')} refresh={() => { void load(false, true); }} />
+            {#if !task && $unreadNotificationCount > 0}<button type="button" class="act-read-all" onclick={() => markRead({ all: true })}>{t($locale, 'notice.readAll')}</button>{/if}
         </div>
     </div>
     {#if showLoader && loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
     {#if error}<div class="act-glass-card is-failed" role="alert"><p class="error">{t($locale, error)}</p><button type="button" onclick={() => load(retryMore)}>{t($locale, 'activity.retry')}</button></div>{/if}
 
-    {#snippet sectionGroup(titleKey: string, dotClass: string, list: ActivityEntry[])}
+    {#snippet sectionGroup(titleKey: string, list: ActivityEntry[])}
         {#if list.length > 0}
             <section class="act-section">
-                <div class="act-section-bar">
-                    <h2 class="act-section-head">{t($locale, titleKey)}</h2>
-                    <span class="act-section-count">{t($locale, 'activity.count_items', { count: list.length })}</span>
-                </div>
+                <h2 class="act-section-head">{t($locale, titleKey)}</h2>
                 <div class="act-rows">
                     {#each list as entry (entry.run_id)}
-                        {@const sec = entry.section}
-                        {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
+                        {@const isFailed = runWentWrong(entry.status)}
                         {@const summary = activitySummaryText(entry)}
                         {@const target = activityExecutionTarget(entry)}
-                        <article class="act-row">
+                        {@const said = isFailed || entry.status === 'skipped' || entry.status === 'cancelled' || task && entry.section === 'outcome'}
+                        {@const read = entry.actions?.find(action => action.id === 'mark_read')}
+                        <article class="act-row" class:unread={!!entry.notification_id}>
                             <button type="button" class="act-card-main" onclick={() => showDetail(entry)}>
-                                <span class="act-dot {isFailed ? 'is-danger' : dotClass}" aria-hidden="true"></span>
+                                <span class="act-dot" data-section={isFailed ? 'failed' : entry.section} aria-hidden="true"></span>
                                 <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
                                 {#if summary}<span class="act-card-summary">{summary}</span>{/if}
-                                <span class="act-card-meta">{#if target}<span title={target}>{target}</span>{' · '}{/if}<time>{relativeTime(entry.created_at_ms, $locale)}</time></span>
-                                {#if sec === 'running'}<span class="act-progress"><span class="act-progress-bar"></span></span>{/if}
+                                <span class="act-card-meta">{#if said}<span class:is-failed={isFailed}>{entry.status_text}</span>{' · '}{/if}{#if target}<span title={target}>{target}</span>{' · '}{/if}{#if (entry.count ?? 1) > 1}{`×${entry.count} · `}{/if}<time>{relativeTime(entry.created_at_ms, $locale)}</time></span>
+                                {#if entry.section === 'running'}<span class="act-progress"><span class="act-progress-bar"></span></span>{/if}
                             </button>
+                            {#if read}<button type="button" class="act-read" aria-label={`${read.label}: ${entry.title}`} title={read.label} onclick={() => markRead({ id: entry.notification_id })}><PrototypeIcon name="check" size={16} /></button>{/if}
                             <button type="button" class="act-pill-btn" title={entry.conversation_id ? t($locale, 'activity.openSource') : undefined} onclick={e => quickOpen(entry, e)}>
                                 {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : 'activity.action.open')}
                             </button>
@@ -246,44 +256,19 @@
         {/if}
     {/snippet}
 
-    {@render sectionGroup('activity.section.attention', 'is-warn', attentionEntries)}
-    {@render sectionGroup('activity.section.running', 'is-running', runningEntries)}
-    {#if outcomeEntries.length > 0}
-        <section class="act-section act-briefings-section">
-            <div class="act-section-bar">
-                <h2 class="act-section-head">{t($locale, 'activity.section.briefings')}</h2>
-                <a class="act-manage-rules" href="/automations" onclick={openAutomations}>
-                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
-                </a>
-            </div>
-            <div class="act-glass-card act-briefing-list">
-                {#each outcomeEntries as entry (entry.run_id)}
-                    {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
-                    {@const summary = activitySummaryText(entry)}
-                    <button type="button" class="act-briefing-row" class:is-failed={isFailed} onclick={() => showDetail(entry)}>
-                        <span class="act-briefing-tag" class:is-failed={isFailed}>{t($locale, briefingTagKey(entry))}</span>
-                        <span class="act-briefing-body">
-                            <span class="act-briefing-top">
-                                <strong class="act-briefing-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
-                                <span class="act-briefing-time">{relativeTime(entry.created_at_ms, $locale)}</span>
-                                <span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
-                            </span>
-                            {#if summary}<span class="act-briefing-summary">{summary}</span>{/if}
-                        </span>
-                    </button>
-                {/each}
-            </div>
-        </section>
-    {/if}
+    {@render sectionGroup('activity.section.attention', attentionEntries)}
+    {@render sectionGroup('activity.section.running', runningEntries)}
+    {@render sectionGroup('activity.section.outcomes', outcomeEntries)}
 
     {#if hasCached && !error && !entries.length}
         {@const searching = Boolean(query.trim())}
         {@const titleKey = searching ? 'activity.no_matches'
+            : task ? 'activity.guide.background'
             : activeTab === 'attention' ? 'activity.emptyResponse'
             : activeTab === 'background' ? 'activity.guide.background' : 'chatInspector.noActivity'}
         <section class="act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
             <InformationEmpty icon={searching ? 'search' : conceptIcons.activity} title={t($locale, titleKey)} detail={filtered ? undefined : t($locale, 'activity.guide.detail')}>
-                {#if !searching && activeTab !== 'attention'}
+                {#if !searching && !task && activeTab !== 'attention'}
                     <PageAction primary labelled icon={conceptIcons.automations} href="/automations" onclick={openAutomations} label={t($locale, 'activity.guide.automations')} />
                 {/if}
                 {#if filtered}<button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>{/if}
@@ -291,9 +276,8 @@
         </section>
     {/if}
     {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
-    {#if !full}<button type="button" class="act-pill-btn" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
 </div>
-{#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
+<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
         <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><PrototypeIcon name="close" size={14} /></button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
@@ -301,7 +285,7 @@
         {#if detail}
             {@const detailTargetBadge = activityExecutionTarget(detail.entry)}
             <div class="detail-meta">
-                <span class="status-pill" data-status={detail.entry.status}>{resultStatus(detail.entry.status, $locale)}</span>
+                <span class="status-pill" data-status={detail.entry.status}>{detail.entry.status_text}</span>
                 {#if detail.entry.needs_response}<span class="status-pill attention-pill" role="status">{t($locale, 'chatInspector.needsResponse')}</span>{/if}
                 {#if detailTargetBadge}<span class="act-target-badge" title={detailTargetBadge}>{detailTargetBadge}</span>{/if}
                 <span class="muted">{time(detail.entry.created_at_ms)}</span>
@@ -322,44 +306,33 @@
             {#if detail.source_conversation_id}<button type="button" class="act-pill-btn is-primary" onclick={openSource}>{t($locale, 'activity.openSource')}</button>{:else}<p>{t($locale, 'activity.sourceUnavailable')}</p>{/if}
         {/if}
     </div>
-</dialog>{/if}
+</dialog>
 
 <style>
     .activity-list { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
-    .full { width: 100%; }
+    .act-task { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; min-height: 34px; padding: 0 11px; border-radius: 999px; font-size: var(--text-button); font-weight: 550; }
+    .act-task > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
-    .full .act-search-wrap { flex-basis: 100%; }
+    .act-tabs + .act-search-wrap { flex-basis: 100%; }
     .act-section { display: grid; gap: 10px; }
-    .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
-    .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--muted); }
-    .act-section-count { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
-    .act-manage-rules { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-detail); font-weight: 500; color: var(--muted); white-space: nowrap; }
-    .act-manage-rules:hover { color: var(--content); }
-    .act-chevron { display: inline-flex; color: var(--ink-muted); flex: none; }
+    .act-section-head { margin: 0; padding-inline: 2px; font-size: var(--text-detail); font-weight: 600; color: var(--muted); }
     .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
-    .act-dot.is-warn { background: var(--warning); }
-    .act-dot.is-danger { background: var(--danger); }
-    .act-dot.is-running { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 24%, transparent); }
-    .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
-    .act-dot.is-success { background: var(--success); }
-    .act-briefing-row { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 13px 16px; border: 0; border-radius: 0; background: transparent; color: var(--content); text-align: start; box-shadow: none; min-width: 0; }
-    .act-briefing-row + .act-briefing-row::before { content: ''; position: absolute; inset: 0 16px auto 16px; height: 1px; background: var(--row-divider); }
-    .act-briefing-row:hover:not(:disabled) { background: var(--row-hover); border-color: transparent; }
-    .act-briefing-tag { flex: none; margin-top: 2px; padding: 2px 7px; border-radius: 6px; font-size: var(--text-micro); font-weight: 600; background: color-mix(in srgb, var(--content) 7%, transparent); color: var(--muted); white-space: nowrap; }
-    .act-briefing-tag.is-failed { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
-    .act-briefing-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
-    .act-briefing-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .act-briefing-title { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .act-briefing-time { flex: none; font-size: var(--text-caption); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .act-briefing-summary { font-size: var(--text-detail); line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .act-dot[data-section="outcome"] { background: color-mix(in srgb, var(--content) 20%, transparent); }
+    .unread .act-dot { background: var(--info); }
+    .act-dot[data-section="attention"] { background: var(--warning); }
+    .act-dot[data-section="running"] { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 24%, transparent); }
+    .act-dot[data-section="failed"] { background: color-mix(in srgb, var(--danger) 55%, transparent); }
+    .unread .act-dot[data-section="failed"] { background: var(--danger); }
+    .act-read { flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; min-height: 34px; margin-inline-end: -8px; padding: 0; border-radius: 999px; border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+    .act-read-all { flex: none; min-height: 34px; padding: 0 10px; border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-detail); font-weight: 500; white-space: nowrap; }
+    @media (hover: hover) { :is(.act-read, .act-read-all):hover { background: var(--row-hover); border-color: transparent; color: var(--content); } }
     .act-rows { overflow: hidden; border-radius: var(--panel-radius); background: var(--surface); }
     .act-row { display: flex; align-items: center; gap: 14px; padding-inline-end: 16px; }
     .act-row + .act-row { border-top: 1px solid var(--row-divider); }
     .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; min-width: 0; border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--row-divider); transition: background-color var(--motion-fast) ease; }
-    .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main {
         flex: 1; min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 3px 10px; padding-block: 13px; padding-inline: 16px 0;
@@ -372,6 +345,7 @@
     .act-card-title { grid-row: 1; font-size: var(--text-section); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-card-summary { font-size: var(--text-detail); font-weight: 400; line-height: 1.5; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
     .act-card-meta { font-size: var(--text-caption); font-weight: 400; line-height: 1.5; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .act-card-meta .is-failed { color: var(--danger); font-weight: 550; }
     .act-target-badge { padding: 2px 8px; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
     .act-progress { display: block; margin-top: 4px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
     .act-progress-bar { display: block; width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
@@ -384,9 +358,9 @@
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
     .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .status-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 500; background: var(--panel); color: var(--muted); white-space: nowrap; }
-    .status-pill[data-status="completed"], .status-pill[data-status="answered"], .status-pill[data-status="succeeded"] { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
-    .status-pill[data-status="failed"], .status-pill[data-status="error"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
-    .status-pill[data-status="running"], .status-pill[data-status="pending"] { color: var(--accent); background: var(--accent-subtle); }
+    .status-pill[data-status="completed"] { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+    .status-pill:is([data-status="failed"], [data-status="blocked"], [data-status="incomplete"]) { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .status-pill[data-status="running"] { color: var(--accent); background: var(--accent-subtle); }
     .attention-pill { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); font-weight: 600; }
     .execution-details { display: grid; gap: 12px; padding-top: 10px; }
     .scope { color: var(--muted); font-size: var(--text-detail); margin: 0; }
@@ -397,5 +371,5 @@
     .detail-close-btn:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
-    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-read-all { min-height: 44px; } .act-read { width: 44px; height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
 </style>

@@ -6,6 +6,6 @@ export function sameActivityOwner(left: ActivityOwner, right: ActivityOwner): bo
 }
 
 /** A cursor belongs to the exact normalized filter that produced it. */
-export function activityQueryKey(source: string, needsResponse: boolean, query: string): string {
-    return JSON.stringify([source || null, needsResponse, query.trim()]);
+export function activityQueryKey(source: string, needsResponse: boolean, query: string, task = ''): string {
+    return JSON.stringify([source || null, needsResponse, query.trim(), task]);
 }
