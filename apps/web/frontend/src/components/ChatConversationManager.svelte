@@ -37,10 +37,10 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
-    interface Props { oncommands?: () => void; onhandoff?: () => void; hostName?: string; activeLocked?: boolean; creationPermissionProfile?: ChatConversation['permissionProfile']; activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation, created?: boolean) => void; onchange?: (event: Change) => void }
+    interface Props { oncommands?: () => void; onhandoff?: () => void; hostName?: string; activeLocked?: boolean; creationPermissionProfile?: ChatConversation['permissionProfile']; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation, created?: boolean) => void; onchange?: (event: Change) => void }
 
     const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
-    let { oncommands, onhandoff, hostName, activeLocked, creationPermissionProfile, activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
+    let { oncommands, onhandoff, hostName, activeLocked, creationPermissionProfile, layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
 
     let createButton = $state<HTMLButtonElement>();
     let listElement: HTMLDivElement;
@@ -567,7 +567,7 @@
                             {#if rowTitle.toLowerCase() !== botDisplayName.toLowerCase()}
                                 <span class="bot-topic" dir="auto" title={rowTitle}>{rowTitle}</span>
                             {:else}
-                                {@const botTopic = protectedRow ? t($locale, 'chatConversations.locked') : conversation.preview || (activeId === conversation.conversationId ? activePreview : '') || t($locale, 'shell.conversations.new')}
+                                {@const botTopic = protectedRow ? t($locale, 'chatConversations.locked') : conversation.preview || t($locale, 'shell.conversations.new')}
                                 <span class="bot-topic muted" dir="auto" title={botTopic}>{botTopic}</span>
                             {/if}
                         {:else}
@@ -577,7 +577,7 @@
                     </span>
                     {#if !protectedRow}
                         {@const live = $liveChats[conversation.conversationId]}
-                        {@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}
+                        {@const rowPreview = conversation.preview}
                         {#if live}
                             <span class="row-preview live" class:waiting={live.waiting}><span class="live-dot" class:waiting={live.waiting} aria-hidden="true"></span>{live.text}</span>
                         {:else if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview" dir="auto">{rowPreview}</span>{/if}

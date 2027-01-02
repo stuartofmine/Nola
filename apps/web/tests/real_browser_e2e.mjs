@@ -10302,6 +10302,14 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         await cdp.navigate(`${baseUrl}/settings`);
         const banner = `!!document.querySelector('[data-testid="in-app-notification-banner"][data-tier="critical"]')`;
         assert.equal(await cdp.waitFor(banner, v => v === true, 15000, 250), true, 'In-app notification banner must render without OS permission');
+        // Closing the sidebar takes the banner out of the list, never out of sight.
+        const seen = `(() => {
+            const banner = document.querySelector('[data-testid="in-app-notification-banner"]'), box = banner?.getBoundingClientRect();
+            return !!box && !!banner.closest('.chat-main') && box.width > 200 && box.left >= 0 && banner.checkVisibility({ visibilityProperty: true });
+        })()`;
+        await cdp.evalJson(`document.querySelector('.sidebar-top .sidebar-toggle').click(); true`);
+        assert.equal(await cdp.waitFor(seen, v => v === true, 5000), true, 'The banner must stay visible while the sidebar is closed');
+        await cdp.evalJson(`document.querySelector('.chat-main .sidebar-toggle').click(); true`);
         await cdp.navigate(`${baseUrl}/activity`);
         const notifUi = await cdp.waitFor(
             `(() => {

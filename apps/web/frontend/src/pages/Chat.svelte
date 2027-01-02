@@ -2115,34 +2115,9 @@
             : [...existing, surface];
     }
 
-    function findLastNonEmptyMessageContent(list: readonly V2Message[]): string {
-        for (let i = list.length - 1; i >= 0; i--) {
-            const content = list[i].content;
-            if (content && content.trim()) return content;
-        }
-        return '';
-    }
-    function formatSidebarPreview(raw: string): string {
-        if (!raw) return '';
-        return raw
-            .slice(0, 320)
-            .replace(/```[\s\S]*?```/g, ' ')
-            .replace(/```[\s\S]*$/g, ' ')
-            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-            .replace(/[*_`#>~]+/g, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 160);
-    }
-    let frozenSidebarPreview = $state('');
-    $effect(() => {
-        if (!sidebarOpen) frozenSidebarPreview = '';
-        else if (!streaming) frozenSidebarPreview = formatSidebarPreview(findLastNonEmptyMessageContent(messages));
-    });
     /** Another chat needs the person while the list is out of sight. */
     const waitingElsewhere = $derived(Object.entries($liveChats).find(([id, chat]) => chat.waiting && id !== active?.conversationId)?.[1].text ?? '');
     const withWaiting = (label: string) => waitingElsewhere ? `${label} · ${waitingElsewhere}` : label;
-    const activeSidebarPreview = $derived(sidebarOpen ? frozenSidebarPreview : '');
 
     function interruptedReply(msg: V2Message): V2Message {
         // Until canonical history supplies the outcome, keep all partial text
@@ -4725,7 +4700,7 @@
 {/snippet}
 
 <div class="chat-shell" class:sidebar-collapsed={!sidebarOpen} style:--sidebar-width="{panelLayout.sidebar}px">
-    <aside id="chat-sidebar-panel" class="chat-sidebar" aria-label={t($locale, 'chatInspector.list.conversations')}>
+    <aside id="chat-sidebar-panel" class="chat-sidebar" inert={!sidebarOpen} aria-label={t($locale, 'chatInspector.list.conversations')}>
         <div class="sidebar-top">
             <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = !sidebarOpen)}>
                 <PrototypeIcon name="sidebar" size={16} />
@@ -4737,7 +4712,6 @@
 
         <DesktopPluginNavigation
             selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
-            compact={!sidebarOpen}
             onopen={openManagementTab}
             onpages={(pages, removed) => {
                 desktopPluginPages = pages;
@@ -4756,11 +4730,10 @@
 
         <WorkspacePrimaryQuickNav
             selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
-            compact={!sidebarOpen}
             onopen={openManagementTab}
         />
 
-        <div class="sidebar-body" hidden={!sidebarOpen}>
+        <div class="sidebar-body">
             {#if !pickerEntry || active || !pickingHandoff || viewportWidth > 760}
             <ChatConversationManager
                     bind:this={conversationManager}
@@ -4769,7 +4742,6 @@
                     oncommands={() => palette?.toggle()}
                     onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
                     hostName={hostDisplayName}
-                    activePreview={shielded ? '' : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
                     highlightSelection={!managementContentSelected}
@@ -4802,8 +4774,8 @@
             {/if}
         </div>
 
-        {#if notices().length}
-            <div class="sidebar-notices">{#each notices() as notice (notice)}{@render notice(!sidebarOpen)}{/each}</div>
+        {#if sidebarOpen && notices().length}
+            <div class="sidebar-notices">{#each notices() as notice (notice)}{@render notice(true)}{/each}</div>
         {/if}
         <footer class="sidebar-footer">
             <button type="button" class="sidebar-action sidebar-footer-item"
@@ -4812,14 +4784,14 @@
                 data-testid="sidebar-connections"
                 onclick={() => openManagementTab(connectionHref())}>
                 <PrototypeIcon name={utilityDestinations.connections.icon} size={16} />
-                {#if sidebarOpen}<span>{t($locale, 'settings.connections.tabTitle')}</span>{/if}
+                <span>{t($locale, 'settings.connections.tabTitle')}</span>
             </button>
             <button type="button" class="sidebar-action sidebar-footer-item"
                 class:active={selectedContentTab?.kind === 'page' && selectedContentTab.path.startsWith('/settings')}
                 title={t($locale, 'shell.settings')} aria-label={t($locale, 'shell.settings')}
                 onclick={() => openManagementTab('/settings?section=general')}>
                 <PrototypeIcon name="settings" size={16} />
-                {#if sidebarOpen}<span>{t($locale, 'shell.settings')}</span>{/if}
+                <span>{t($locale, 'shell.settings')}</span>
             </button>
         </footer>
         {#if sidebarOpen && viewportWidth > 760}
@@ -4830,6 +4802,7 @@
     </aside>
 
     <main id="page-main" tabindex="-1" class="chat-main">
+        {#if !sidebarOpen}{#each notices() as notice (notice)}{@render notice(false)}{/each}{/if}
         <header class="workspace-topbar">
             {#if viewportWidth <= 760 && isConversationTabActive}
                 <button type="button" class="icon-btn" aria-label={withWaiting(t($locale, 'chatPage.openConversations'))} onclick={() => navigateWorkspace('/conversations')}>
@@ -5443,8 +5416,9 @@
 <style>
     .chat-shell { --topbar-height: 54px; display: grid; grid-template-columns: var(--sidebar-width, 260px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100dvh; min-height: 0; overflow: hidden; background: var(--canvas); color: var(--content); transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1); }
     .chat-shell.sidebar-collapsed { grid-template-columns: 0px minmax(0, 1fr); }
-    .chat-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; border-inline-end: 1px solid var(--hairline); background: var(--sidebar-bg); padding: 0 10px 12px; gap: 10px; transition: opacity 140ms ease; }
-    .chat-shell.sidebar-collapsed .chat-sidebar { overflow: hidden; padding: 0; border-inline-end-width: 0; opacity: 0; pointer-events: none; }
+    .chat-sidebar { position: relative; display: flex; flex-direction: column; justify-self: end; width: var(--sidebar-width, 260px); min-height: 0; overflow: visible; border-inline-end: 1px solid var(--hairline); background: var(--sidebar-bg); padding: 0 10px 12px; gap: 10px; }
+    /* It slides out as a whole, at its full width. */
+    .chat-shell.sidebar-collapsed .chat-sidebar { visibility: hidden; transition: visibility 0s 180ms; }
     .chat-sidebar :global(:is(button, a[href], summary)) {
         -webkit-user-select: none;
         user-select: none;
@@ -5457,13 +5431,8 @@
     .topbar-leading-tools .icon-btn { width: 30px; height: 30px; background: transparent; border-color: transparent; box-shadow: none; }
     .topbar-leading-tools .icon-btn:hover { background: var(--composer-pill-hover-bg); }
     .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; contain: layout style; }
-    .sidebar-body[hidden] { display: none; }
     .management-panel[hidden] { display: none; }
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
-    .chat-shell.sidebar-collapsed .sidebar-footer { width: 100%; align-items: center; }
-    .chat-shell.sidebar-collapsed :is(.sidebar-notices, .sidebar-footer) { margin-top: auto; }
-    .chat-shell.sidebar-collapsed .sidebar-notices + .sidebar-footer { margin-top: 0; }
-    .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
     .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: var(--text-panel); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
     .sidebar-footer-item.active :global(svg), .sidebar-footer-item.active:hover:not(:disabled) :global(svg) { color: var(--accent, var(--primary)); }
@@ -5834,7 +5803,11 @@
         .composer-toolbar { padding-bottom: 0; }
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .workspace-topbar { height: auto; min-height: 52px; }
+        .workspace-topbar { height: auto; min-height: var(--topbar-height); }
+        .sidebar-top .icon-btn { width: 44px; height: 44px; }
+        .sidebar-footer-item { min-height: 44px; }
+        .topbar-inspector-segments { height: 44px; }
+        .topbar-inspector-seg { height: 38px; min-width: 42px; }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-pill,
         .composer-send-btn,

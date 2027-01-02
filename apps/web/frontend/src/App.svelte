@@ -482,7 +482,6 @@
         ...(showUpdateBanner && availableUpdate ? [updateNotice] : []),
         ...(path !== '/login' && inAppBanner ? [inboxNotice] : []),
     ]);
-    const noticeLayout = (compact: boolean) => !inSidebar ? 'bar' : compact ? 'icon' : 'card';
     provideSidebarNotices(() => inSidebar ? notices : []);
 </script>
 
@@ -504,16 +503,16 @@
     {/key}
 {/snippet}
 
-{#snippet updateNotice(compact: boolean)}
+{#snippet updateNotice(inList: boolean)}
     {#if availableUpdate}
-        <AppBanner layout={noticeLayout(compact)} icon="download" title={t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}
+        <AppBanner layout={inList ? 'card' : 'bar'} icon="download" title={t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}
             action={t($locale, 'softwareUpdate.bannerView')} onaction={openUpdateSettings} ondismiss={dismissUpdateBanner} data-testid="software-update-banner" />
     {/if}
 {/snippet}
-{#snippet inboxNotice(compact: boolean)}
+{#snippet inboxNotice(inList: boolean)}
     {#if inAppBanner}
         {@const item = inAppBanner}
-        <AppBanner layout={noticeLayout(compact)} icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
+        <AppBanner layout={inList ? 'card' : 'bar'} icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
             title={item.title} body={item.body} action={t($locale, notificationActionKey(item))}
             onaction={() => openInAppNotification(item)} ondismiss={dismissInAppBanner} data-testid="in-app-notification-banner" data-tier={item.tier} />
     {/if}
