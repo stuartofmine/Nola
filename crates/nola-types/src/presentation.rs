@@ -657,3 +657,13 @@ pub fn summarize_completed_stages(stages: &[&str], max_stages: usize) -> Vec<Com
     }
     ordered
 }
+
+/// How every client writes the size of a context window: 200000 is 200K, 131072 is 128K, 1048576 is 1M.
+/// The apps follow the same rule: round thousands count in thousands, other powers of two in 1024s.
+pub fn context_size(tokens: usize) -> String {
+    let base = if tokens % 1000 != 0 && tokens % 1024 == 0 { 1024 } else { 1000 };
+    if tokens < base { return tokens.to_string(); }
+    if tokens < base * base { return format!("{}K", (tokens + base / 2) / base); }
+    let tenths = (tokens * 10 + base * base / 2) / (base * base);
+    if tenths % 10 == 0 { format!("{}M", tenths / 10) } else { format!("{}.{}M", tenths / 10, tenths % 10) }
+}

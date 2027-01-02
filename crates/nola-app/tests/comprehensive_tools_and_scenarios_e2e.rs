@@ -606,6 +606,8 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         assert!(repos["repositories"].as_array().unwrap().iter().any(|r| r["repo"] == "anthropics/skills"));
         let search = invoke_ok("web_search", json!({"query":"Rust programming language rust-lang.org"})).payload.to_model_value();
         assert!(search["results"].as_array().unwrap().iter().any(|r| r["url"].as_str().is_some_and(|url| url.starts_with("https://"))));
+        let pictures = invoke_ok("web_search", json!({"query":"Eiffel Tower", "kind": "images", "max_results": 3})).payload.to_model_value();
+        assert!(pictures["results"].as_array().unwrap().iter().any(|r| r["image"].as_str().is_some_and(|url| url.starts_with("https://")) && r["credit"].is_string()), "{pictures:#}");
     }
     let successful = successful.into_inner();
     let rejected = rejected.into_inner();

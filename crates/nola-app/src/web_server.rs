@@ -4323,7 +4323,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok((rooms, experts)) => {
                     response["rooms"] = json!(rooms);
                     response["experts"] = Value::Array(experts);
-                    response["roleTemplates"] = json!(nola_modules::rooms_peers::built_in_role_templates());
+                    response["roleTemplates"] = json!(nola_modules::built_in_role_templates());
                     reply(req, 200, &response);
                 }
                 Err((code, err)) => reply(req, 500, &json!({"ok":false,"code":code,"error":err})),

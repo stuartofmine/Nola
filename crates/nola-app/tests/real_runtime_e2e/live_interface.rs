@@ -126,6 +126,54 @@ const [count, setCount] = useState(10);
 That was it.
 "#];
 
+/// Charts, in the forms in which models write their data.
+const CHARTS: &str = r#"```nola-ui
+const [rate, setRate] = useState(2);
+const [倍数, 设倍数] = useState(2);
+const 各月 = [{ 名: '一月', 收入: 10 }, { 名: '二月', 收入: 12 }];
+const years = [{ month: 'Jan', 2025: 120, 2026: 180 }, { month: 'Feb', 2025: 90, 2026: 60 * rate }];
+<Column>
+  <TextField id="rate" label="Rate" variant="number" value={rate} onChange={setRate} />
+  <Chart id="one" type="bar" title="Result" unit="k" data={[{ label: 'Q1', value: 3 }, { label: 'Q2', value: -2, color: 'red' }, { label: 'Q3', value: 7, color: 'url(https://elsewhere.example/)' }]} />
+  <Chart id="rows" type="line" unit="km" data={years} />
+  <Chart id="nested" type="bar" series={[{ name: 'Sales', data: [{ label: 'Q1', value: 10 }, { label: 'Q2', value: 25 }] }, { name: 'Costs', color: '#abc', data: [8, 9] }]} />
+  <Chart id="own" type="bar" data={各月.map((月) => ({ label: 月.名, 收入: 月.收入 * 倍数, 成本: 7 }))} />
+  <TextField id="times" label="倍数" variant="number" value={倍数} onChange={设倍数} />
+  <Chart id="keys" type="bar" xKey="month" data={years} series={[{ dataKey: '2026', name: 'This year' }]} />
+  <Chart id="ring" type="doughnut" unit="$" labels={['A', 'B']} values={[1, 3]} />
+  <Chart id="none" type="bar" data={[]} />
+</Column>
+```
+"#;
+
+/// Pictures: an address of the source is loaded. One that is put together from what someone typed is not.
+const PLACES: &str = r#"```nola-ui
+const places = [
+  { id: 'fuji', name: 'Fuji', photo: 'https://pictures.example/fuji.jpg?size=large' },
+  { id: 'etna', name: 'Etna', photo: 'https://pictures.example/etna.jpg' },
+];
+const [found, setFound] = useState('');
+const [open, setOpen] = useState(0);
+<Column>
+  <Image id="big" src={places[open].photo} alt={places[open].name} caption="Seen from the lake" ratio="16:9" />
+  <Row>{places.map((place, i) => (
+    <Card key={place.id}><img id="small" src={place.photo} alt={place.name}><Button id="open" onClick={() => setOpen(i)}>{place.name}</Button></Card>
+  ))}</Row>
+  <Row id="line"><Image id="thumb" src="https://pictures.example/etna.jpg" /><Column id="words"><Text>Etna</Text></Column></Row>
+  <TextField id="find" label="Find" value={found} onChange={setFound} />
+  <Image id="typed" src={`https://pictures.example/find?q=${found}`} alt="Found" />
+  <Image id="echo" src={found} />
+  <Image id="odd" src="javascript:alert(1)" alt="Odd" />
+  <Image id="own" src="https://me:secret@pictures.example/a.png" alt="Own" />
+  <Image id="router" src="http://192.168.1.1/restart" alt="Router" />
+  <Image id="here" src="http://localhost:8080/a.png" alt="Here" />
+  <Slider id="months" label="Months" value={6} min={1} max={12} onChange={setOpen} />
+  <Slider id="part" label="Part" value={0.25} min={0} max={1} onChange={setOpen} />
+  <Slider id="rate" label="Rate" value={4.5} min={0.5} max={20} onChange={setOpen} />
+</Column>
+```
+"#;
+
 struct Page { http: reqwest::blocking::Client, base: String, id: String, surface: Value }
 
 impl Page {
@@ -179,7 +227,7 @@ fn real_interfaces_written_like_react_work_in_core() {
                 format!("```nola-ui id={}```\n", rules.split_once("```").unwrap().0)
             });
             let parts: &[&str] = if let Some(text) = &shown { &[text] } else if body.contains("show the quiz") { &[QUIZ] } else if body.contains("show the list") { &[TODOS] }
-                else if body.contains("show the counter") { &COUNTER } else { return };
+                else if body.contains("show the places") { &[PLACES] } else if body.contains("show the charts") { &[CHARTS] } else if body.contains("show the counter") { &COUNTER } else { return };
             requests.fetch_add(1, Ordering::SeqCst);
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
             for (i, part) in parts.iter().enumerate() {
@@ -310,8 +358,50 @@ fn real_interfaces_written_like_react_work_in_core() {
     assert_eq!(kept["nodes"]["count"]["props"]["text"], json!(63), "{rows:#}");
     assert_eq!(asked.load(Ordering::SeqCst), 3, "only the messages asked the model");
 
+    // Half an address is never loaded, and every picture has its words and its room from the start.
+    let mut shown = std::collections::BTreeSet::new();
+    let (mut places, _) = ask("show the places", &mut |page| for node in page.surface["nodes"].as_object().unwrap().values().filter(|node| node["component"] == "Image") {
+        assert!(node["props"]["ratio"].is_number() && node["props"]["alt"].is_string(), "{node:#}");
+        shown.extend(node["props"]["src"].as_str().map(str::to_string));
+    });
+    assert_eq!(shown.into_iter().collect::<Vec<_>>(), ["https://pictures.example/etna.jpg", "https://pictures.example/fuji.jpg?size=large"]);
+    assert_eq!((places.prop("big", "alt"), places.prop("big", "ratio"), places.prop("big", "fit")), (json!("Fuji"), json!(1.777777777778), json!("cover")));
+    assert_eq!((places.prop("thumb", "width"), places.prop("thumb", "ratio"), places.prop("words", "share")), (json!(96), json!(1), json!(1)));
+    assert_eq!(places.prop("small__etna", "src"), json!("https://pictures.example/etna.jpg"));
+    let typed = places.preview(json!([Page::edit("find", json!("https://elsewhere.example/?secret"))]));
+    for id in ["typed", "echo", "odd", "own", "router", "here"] { assert!(typed["nodes"][id]["props"].get("src").is_none(), "{id}: {:#}", typed["nodes"][id]); }
+    // Months move by one, a part of one by a hundredth, and a range from a half on by a tenth.
+    assert_eq!(["months", "part", "rate"].map(|id| places.prop(id, "steps")), [json!(11), json!(100), json!(195)]);
+    places.click("open__etna");
+    assert_eq!(places.prop("big", "src"), json!("https://pictures.example/etna.jpg"));
+    let words = nola_modules::a2ui_text::as_markdown(&serde_json::from_value(places.surface.clone()).unwrap());
+    assert!(words.starts_with("[Etna](https://pictures.example/etna.jpg) Seen from the lake"), "{words}");
+
+    // Every client draws the same numbers between the same ticks, and a color is never an address.
+    let (charts, _) = ask("show the charts", &mut |_| {});
+    let plot = |page: &Page, id: &str| page.prop(id, "plot");
+    assert_eq!(plot(&charts, "one"), json!({"names": ["Q1", "Q2", "Q3"], "colors": [1, 5, 1], "ticks": [-2.5, 0, 2.5, 5, 7.5], "suffix": "k", "series": [{"name": "", "color": 1, "values": [3, -2, 7]}]}));
+    assert_eq!(plot(&charts, "rows"), json!({"names": ["Jan", "Feb"], "ticks": [0, 50, 100, 150, 200], "suffix": " km",
+        "series": [{"name": "2025", "color": 1, "values": [120, 90]}, {"name": "2026", "color": 2, "values": [180, 120]}]}));
+    assert_eq!(plot(&charts, "nested")["series"], json!([{"name": "Sales", "color": 1, "values": [10, 25]}, {"name": "Costs", "color": "#aabbcc", "values": [8, 9]}]));
+    assert_eq!((&plot(&charts, "keys")["names"], &plot(&charts, "keys")["series"]), (&json!(["Jan", "Feb"]), &json!([{"name": "This year", "color": 1, "values": [180, 120]}])));
+    assert_eq!((charts.prop("ring", "chartType"), plot(&charts, "ring")["colors"].clone()), (json!("donut"), json!([1, 2])));
+    assert_eq!(plot(&charts, "none"), Value::Null);
+    assert_eq!((&plot(&charts, "own")["names"], &plot(&charts, "own")["series"]), (&json!(["一月", "二月"]),
+        &json!([{"name": "成本", "color": 1, "values": [7, 7]}, {"name": "收入", "color": 2, "values": [20, 24]}])));
+    assert_eq!(charts.preview(json!([Page::edit("times", json!("3"))]))["nodes"]["own"]["props"]["plot"]["series"][1]["values"], json!([30, 36]));
+    assert_eq!(charts.preview(json!([Page::edit("rate", json!("5"))]))["nodes"]["rows"]["props"]["plot"]["ticks"], json!([0, 100, 200, 300]));
+    let words = nola_modules::a2ui_text::as_markdown(&serde_json::from_value(charts.surface.clone()).unwrap());
+    assert!(words.contains("|  | 2025 | 2026 |") && words.contains("Jan | 120 km | 180 km") && words.contains("-2k") && words.contains("$3"), "{words}");
+
     // The example that every model is given works as it stands there.
     let (mut bill, _) = ask("show the example", &mut |_| {});
+    // The reply is nothing but the interface. Its source must not come back with the chat.
+    let rows: Value = http.get(format!("{base}/api/chat/conversations/{}/messages", bill.id)).send().unwrap().json().unwrap();
+    assert_eq!(rows["messages"][1]["content"], "", "{rows:#}");
+    assert!(rows["messages"][1]["uiSurfaces"][0].is_object(), "{rows:#}");
+    let listed: Value = http.get(format!("{base}/api/chat/conversations")).send().unwrap().json().unwrap();
+    assert!(listed.to_string().contains("Split the bill Total: 80"), "the list of chats says what the interface shows: {listed:#}");
     let named = |page: &Page, kind: &str| page.surface["nodes"].as_object().unwrap().iter().find(|(_, n)| n["component"] == kind).unwrap().0.clone();
     let each = named(&bill, "Metric");
     assert_eq!(bill.prop(&each, "value"), json!("40.00"), "{:#}", bill.surface);

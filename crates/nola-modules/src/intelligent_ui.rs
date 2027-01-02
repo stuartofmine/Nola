@@ -846,8 +846,8 @@ impl A2uiEmitter {
             self.components.push(json!({ "id": id, "component": "Column", "children": ids }));
             return Some(id);
         }
-        // Nothing to show: pictures have no component, and a spacer is what the gap is for.
-        if matches!(tag.as_str(), "br" | "spacer" | "script" | "style" | "img" | "image") { return None; }
+        // Nothing to show: a spacer is what the gap is for.
+        if matches!(tag.as_str(), "br" | "spacer" | "script" | "style") { return None; }
 
         let component = match tag.as_str() {
             "input" => html_input(el.props.get("type").and_then(Value::as_str).unwrap_or("text")).to_string(),
@@ -892,6 +892,7 @@ impl A2uiEmitter {
             "CheckBox" => &[("value", &["checked"])],
             "Accordion" => &[("title", &["label", "summary"])],
             "Badge" => &[("tone", &["color"])],
+            "Image" => &[("fit", &["objectFit"])],
             "Button" if !el.props.contains_key("action_id") => &[("action", &["onClick", "onPress", "onSubmit"])],
             _ => &[],
         };

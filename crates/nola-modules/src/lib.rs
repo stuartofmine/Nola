@@ -13,12 +13,14 @@
 //! - LocalModels / Acquisition & Plugins
 
 pub mod a2ui;
+mod a2ui_chart;
 pub mod a2ui_text;
 pub mod automations_messaging;
 pub mod bots;
 pub mod code_memory;
 pub mod command_lists;
 pub mod custom_tools;
+pub mod expert_roles;
 pub mod data_sources;
 pub mod imap_source;
 pub mod intelligent_ui;
@@ -85,8 +87,9 @@ pub use notifications::{
     NotificationDispatchDecision, NotificationKind, NotificationPreferences, NotificationRecord,
     NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
 };
+pub use expert_roles::built_in_role_templates;
 pub use rooms_peers::{
-    attach_conversation, built_in_role_templates, deactivate_participant,
+    attach_conversation, deactivate_participant,
     join_room, list_active_room_experts, parse_expert_mentions,
     rejoin_room, RoomRuntime,
 };

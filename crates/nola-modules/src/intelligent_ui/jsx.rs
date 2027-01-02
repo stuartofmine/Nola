@@ -68,7 +68,7 @@ impl<'a> JsxParser<'a> {
             }
             if self.sc.eat_word("function") {
                 self.sc.skip_ws();
-                let name = self.sc.take_while(|c| c.is_ascii_alphanumeric() || c == '_').to_string();
+                let name = self.sc.take_while(|c| c.is_alphanumeric() || c == '_').to_string();
                 let params = self.sc.eat("(").then(|| self.sc.skip_to_close()).flatten();
                 let Some(params) = params.filter(|_| self.sc.eat("{")) else { return roots };
                 // A component is where the elements are. Any other function is called later.
@@ -325,6 +325,11 @@ impl<'a> JsxParser<'a> {
                     }
                 }
             }
+        }
+        // `<img src="…">` has no end of its own, as in HTML.
+        if matches!(tag.as_str(), "img" | "br" | "hr" | "input") {
+            if self.sc.rest().trim_start().starts_with(&format!("</{tag}")) { self.sc.skip_ws(); self.consume_closing_tag(); }
+            return Some(JsxElement { tag, props, handlers, children: Vec::new() });
         }
         let children = if tag.eq_ignore_ascii_case("State") {
             // Its text is data, not elements.

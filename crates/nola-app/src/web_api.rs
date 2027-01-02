@@ -610,7 +610,10 @@ fn preview_row(rows: Vec<Value>, locale: Option<crate::tui::i18n::TuiLocale>) ->
             // question when there is no answer, never a cached diagnostic.
             return None;
         }
-        let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"]))?;
+        // A reply that is only an interface is known by what the interface says.
+        let shown = m["uiSurfaces"].as_array().and_then(|shown| shown.first()).filter(|_| m.str_non_empty(&["content"]).is_none())
+            .and_then(|surface| serde_json::from_value(surface.clone()).ok()).map(|surface| nola_modules::a2ui_text::as_markdown(&surface).replace("\\\n", "\n")).unwrap_or_default();
+        let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"])).or(Some(shown.as_str()).filter(|words| !words.is_empty()))?;
         Some(json!({"id": m["id"], "role": m["role"], "content": text.trim().chars().take(640).collect::<String>()}))
     })
 }
@@ -1204,7 +1207,8 @@ fn project_events(
                             && prev.str_any(&["content"]) == Some(text) && prev.str_or(&["reasoning"], "").is_empty()));
                     if should_replace_prev {
                         if let Some(last) = messages.last_mut() {
-                            if text.is_empty() {
+                            // A reply that is only an interface has no words. The step before it holds the source.
+                            if text.is_empty() && !has_surfaces {
                                 if let Some(prev_text) = last.str_any(&["content"]).filter(|s| !s.is_empty()) {
                                     entry["content"] = json!(prev_text);
                                 }
@@ -1214,8 +1218,10 @@ fn project_events(
                                 entry["status"] = last["status"].clone();
                                 entry["stop_reason"] = last["stop_reason"].clone();
                             }
-                            if entry.get("run_id").is_none() {
-                                if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) { entry["run_id"] = prev_run.clone(); }
+                            for key in ["run_id", "model_id"] {
+                                if entry.get(key).is_none() {
+                                    if let Some(known) = last.get(key).filter(|v| v.is_string()) { entry[key] = known.clone(); }
+                                }
                             }
                             if !has_attachments {
                                 if let Some(prev_atts) = last.get("attachments").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {

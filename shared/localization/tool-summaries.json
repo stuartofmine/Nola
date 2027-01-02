@@ -75,6 +75,25 @@
         "hi": "कमांड शुरू होने से पहले रद्द किया गया",
         "id": "Dibatalkan sebelum perintah dimulai"
       }
+    },
+    {
+      "pattern": "^Started background shell [^\\s]+ \\([^\\r\\n]*\\)$",
+      "labels": {
+        "en": "Running in the background",
+        "zh-Hans": "已在后台运行",
+        "zh-Hant": "已在背景執行",
+        "ja": "バックグラウンドで実行中",
+        "ko": "백그라운드에서 실행 중",
+        "de": "Läuft im Hintergrund",
+        "es": "En ejecución en segundo plano",
+        "fr": "En cours en arrière-plan",
+        "ru": "Выполняется в фоне",
+        "pt-BR": "Em execução em segundo plano",
+        "ar": "يعمل في الخلفية",
+        "it": "In esecuzione in background",
+        "hi": "बैकग्राउंड में चल रहा है",
+        "id": "Berjalan di latar belakang"
+      }
     }
   ],
   "request_user_input": [
@@ -320,6 +339,273 @@
         "it": "“{1}” scartato",
         "hi": "“{1}” हटा दिया गया",
         "id": "“{1}” dibuang"
+      }
+    }
+  ],
+  "list_dir": [
+    {
+      "pattern": "^Listed ([0-9]{1,20}) entries in [^\\r\\n]+$",
+      "labels": {
+        "en": "Entries: {1}",
+        "zh-Hans": "{1} 项",
+        "zh-Hant": "{1} 個項目",
+        "ja": "{1} 件",
+        "ko": "{1}개 항목",
+        "de": "Einträge: {1}",
+        "es": "Elementos: {1}",
+        "fr": "Éléments : {1}",
+        "ru": "Элементов: {1}",
+        "pt-BR": "Itens: {1}",
+        "ar": "العناصر: {1}",
+        "it": "Elementi: {1}",
+        "hi": "प्रविष्टियाँ: {1}",
+        "id": "Entri: {1}"
+      }
+    }
+  ],
+  "glob": [
+    {
+      "pattern": "^Found ([0-9]{1,20}) file\\(s\\) matching '[^\\r\\n]*'$",
+      "labels": {
+        "en": "Files found: {1}",
+        "zh-Hans": "找到 {1} 个文件",
+        "zh-Hant": "找到 {1} 個檔案",
+        "ja": "{1} 件のファイル",
+        "ko": "파일 {1}개 찾음",
+        "de": "Gefundene Dateien: {1}",
+        "es": "Archivos encontrados: {1}",
+        "fr": "Fichiers trouvés : {1}",
+        "ru": "Найдено файлов: {1}",
+        "pt-BR": "Arquivos encontrados: {1}",
+        "ar": "الملفات التي عُثر عليها: {1}",
+        "it": "File trovati: {1}",
+        "hi": "मिली फ़ाइलें: {1}",
+        "id": "Berkas ditemukan: {1}"
+      }
+    }
+  ],
+  "grep": [
+    {
+      "pattern": "^Found ([0-9]{1,20}) file\\(s\\) matching '[^\\r\\n]*'$",
+      "labels": {
+        "en": "Files found: {1}",
+        "zh-Hans": "找到 {1} 个文件",
+        "zh-Hant": "找到 {1} 個檔案",
+        "ja": "{1} 件のファイル",
+        "ko": "파일 {1}개 찾음",
+        "de": "Gefundene Dateien: {1}",
+        "es": "Archivos encontrados: {1}",
+        "fr": "Fichiers trouvés : {1}",
+        "ru": "Найдено файлов: {1}",
+        "pt-BR": "Arquivos encontrados: {1}",
+        "ar": "الملفات التي عُثر عليها: {1}",
+        "it": "File trovati: {1}",
+        "hi": "मिली फ़ाइलें: {1}",
+        "id": "Berkas ditemukan: {1}"
+      }
+    },
+    {
+      "pattern": "^Found ([0-9]{1,20}) grep match\\(es\\) for '[^\\r\\n]*'$",
+      "labels": {
+        "en": "Matches: {1}",
+        "zh-Hans": "找到 {1} 处",
+        "zh-Hant": "找到 {1} 處",
+        "ja": "{1} 件一致",
+        "ko": "{1}건 일치",
+        "de": "Treffer: {1}",
+        "es": "Coincidencias: {1}",
+        "fr": "Résultats : {1}",
+        "ru": "Совпадений: {1}",
+        "pt-BR": "Ocorrências: {1}",
+        "ar": "التطابقات: {1}",
+        "it": "Corrispondenze: {1}",
+        "hi": "मिलान: {1}",
+        "id": "Kecocokan: {1}"
+      }
+    }
+  ],
+  "edit_file": [
+    {
+      "pattern": "^Edited [^\\r\\n]+ \\(([0-9]{1,20}) replacement\\(s\\), [^\\r\\n()]+\\)$",
+      "labels": {
+        "en": "Changes: {1}",
+        "zh-Hans": "改动 {1} 处",
+        "zh-Hant": "改動 {1} 處",
+        "ja": "{1} か所を変更",
+        "ko": "{1}곳 변경",
+        "de": "Änderungen: {1}",
+        "es": "Cambios: {1}",
+        "fr": "Modifications : {1}",
+        "ru": "Изменений: {1}",
+        "pt-BR": "Alterações: {1}",
+        "ar": "التغييرات: {1}",
+        "it": "Modifiche: {1}",
+        "hi": "बदलाव: {1}",
+        "id": "Perubahan: {1}"
+      }
+    }
+  ],
+  "multi_edit_file": [
+    {
+      "pattern": "^Applied ([0-9]{1,20}) atomic edits to [^\\r\\n]+$",
+      "labels": {
+        "en": "Changes: {1}",
+        "zh-Hans": "改动 {1} 处",
+        "zh-Hant": "改動 {1} 處",
+        "ja": "{1} か所を変更",
+        "ko": "{1}곳 변경",
+        "de": "Änderungen: {1}",
+        "es": "Cambios: {1}",
+        "fr": "Modifications : {1}",
+        "ru": "Изменений: {1}",
+        "pt-BR": "Alterações: {1}",
+        "ar": "التغييرات: {1}",
+        "it": "Modifiche: {1}",
+        "hi": "बदलाव: {1}",
+        "id": "Perubahan: {1}"
+      }
+    }
+  ],
+  "apply_patch": [
+    {
+      "pattern": "^Applied patch to ([0-9]{1,20}) file\\(s\\)$",
+      "labels": {
+        "en": "{1} files changed",
+        "zh-Hans": "{1} 个文件有改动",
+        "zh-Hant": "{1} 個檔案有變更",
+        "ja": "{1} ファイルを変更",
+        "ko": "파일 {1}개 변경",
+        "de": "{1} Dateien geändert",
+        "es": "{1} archivos modificados",
+        "fr": "{1} fichiers modifiés",
+        "ru": "Изменено файлов: {1}",
+        "pt-BR": "{1} arquivos alterados",
+        "ar": "تم تغيير {1} ملفات",
+        "it": "{1} file modificati",
+        "hi": "{1} फ़ाइलें बदली गईं",
+        "id": "{1} file diubah"
+      }
+    }
+  ],
+  "web_fetch": [
+    {
+      "pattern": "^Fetched [^\\r\\n]+ \\(HTTP 2[0-9]{2}\\)$",
+      "labels": {
+        "en": "Page read",
+        "zh-Hans": "已读取网页",
+        "zh-Hant": "已讀取網頁",
+        "ja": "ページを読み取りました",
+        "ko": "페이지를 읽음",
+        "de": "Seite gelesen",
+        "es": "Página leída",
+        "fr": "Page lue",
+        "ru": "Страница прочитана",
+        "pt-BR": "Página lida",
+        "ar": "تمت قراءة الصفحة",
+        "it": "Pagina letta",
+        "hi": "पेज पढ़ा गया",
+        "id": "Halaman dibaca"
+      }
+    }
+  ],
+  "web_search": [
+    {
+      "pattern": "^Web search returned ([0-9]{1,20}) result\\(s\\)(?: via [^\\r\\n]{1,80})?$",
+      "labels": {
+        "en": "Results: {1}",
+        "zh-Hans": "{1} 条结果",
+        "zh-Hant": "{1} 筆結果",
+        "ja": "結果 {1} 件",
+        "ko": "결과 {1}건",
+        "de": "Ergebnisse: {1}",
+        "es": "Resultados: {1}",
+        "fr": "Résultats : {1}",
+        "ru": "Результатов: {1}",
+        "pt-BR": "Resultados: {1}",
+        "ar": "النتائج: {1}",
+        "it": "Risultati: {1}",
+        "hi": "परिणाम: {1}",
+        "id": "Hasil: {1}"
+      }
+    },
+    {
+      "pattern": "^Picture search returned ([0-9]{1,20}) result\\(s\\)(?: via [^\\r\\n]{1,80})?$",
+      "labels": {
+        "en": "Pictures: {1}",
+        "zh-Hans": "{1} 张图片",
+        "zh-Hant": "{1} 張圖片",
+        "ja": "画像 {1} 件",
+        "ko": "이미지 {1}개",
+        "de": "Bilder: {1}",
+        "es": "Imágenes: {1}",
+        "fr": "Images : {1}",
+        "ru": "Изображений: {1}",
+        "pt-BR": "Imagens: {1}",
+        "ar": "الصور: {1}",
+        "it": "Immagini: {1}",
+        "hi": "चित्र: {1}",
+        "id": "Gambar: {1}"
+      }
+    }
+  ],
+  "bash_control": [
+    {
+      "pattern": "^Job [^\\s]+ \\([a-z_]+, running=true, health=[^\\r\\n)]+\\)$",
+      "labels": {
+        "en": "Still running",
+        "zh-Hans": "仍在运行",
+        "zh-Hant": "仍在執行",
+        "ja": "実行中",
+        "ko": "실행 중",
+        "de": "Läuft noch",
+        "es": "Sigue en ejecución",
+        "fr": "Toujours en cours",
+        "ru": "Ещё выполняется",
+        "pt-BR": "Ainda em execução",
+        "ar": "لا يزال قيد التشغيل",
+        "it": "Ancora in esecuzione",
+        "hi": "अब भी चल रहा है",
+        "id": "Masih berjalan"
+      }
+    },
+    {
+      "pattern": "^Job [^\\s]+ \\([a-z_]+, running=false, health=[^\\r\\n)]+\\)$",
+      "labels": {
+        "en": "Finished",
+        "zh-Hans": "已结束",
+        "zh-Hant": "已結束",
+        "ja": "終了",
+        "ko": "종료됨",
+        "de": "Beendet",
+        "es": "Terminado",
+        "fr": "Terminé",
+        "ru": "Завершено",
+        "pt-BR": "Concluído",
+        "ar": "انتهى",
+        "it": "Terminato",
+        "hi": "समाप्त",
+        "id": "Selesai"
+      }
+    }
+  ],
+  "update_agent_todos": [
+    {
+      "pattern": "^Updated ([0-9]{1,20}) todo item\\(s\\)$",
+      "labels": {
+        "en": "Steps: {1}",
+        "zh-Hans": "共 {1} 步",
+        "zh-Hant": "共 {1} 步",
+        "ja": "{1} ステップ",
+        "ko": "{1}단계",
+        "de": "Schritte: {1}",
+        "es": "Pasos: {1}",
+        "fr": "Étapes : {1}",
+        "ru": "Шагов: {1}",
+        "pt-BR": "Etapas: {1}",
+        "ar": "الخطوات: {1}",
+        "it": "Passaggi: {1}",
+        "hi": "चरण: {1}",
+        "id": "Langkah: {1}"
       }
     }
   ],

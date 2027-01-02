@@ -56,7 +56,7 @@ const EVENT_NAME: &str = "$event";
 
 pub const SUPPORTED_COMPONENTS: &[&str] = &[
     "Text", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider",
-    "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput", "Icon",
+    "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput", "Icon", "Image",
     "Table", "Chart", "Metric", "Badge", "Progress", "Accordion", "Callout",
 ];
 
@@ -159,6 +159,8 @@ pub struct StoredUiSurface {
     #[serde(default)] pub kept: BTreeSet<String>,
     /// The revision of the last local click. The next one replaces it in the history.
     #[serde(default)] pub local_revision: Option<u64>,
+    /// The addresses that the reply wrote in full. Only these are loaded as pictures.
+    #[serde(default)] pub pictures: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -526,7 +528,7 @@ fn is_truthy(val: &Value) -> bool {
     }
 }
 
-fn coerce_f64(val: &Value) -> Option<f64> {
+pub(crate) fn coerce_f64(val: &Value) -> Option<f64> {
     match val {
         Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
         Value::String(s) => s.trim().parse::<f64>().ok().filter(|x| x.is_finite()),
@@ -535,7 +537,7 @@ fn coerce_f64(val: &Value) -> Option<f64> {
     }
 }
 
-fn num_to_json(num: f64) -> Value {
+pub(crate) fn num_to_json(num: f64) -> Value {
     if !num.is_finite() { return json!(0); }
     if num.fract() == 0.0 && num >= (i64::MIN as f64) && num <= (i64::MAX as f64) { return json!(num as i64); }
     // 0.1 + 0.2 is 0.3 for a person.
@@ -866,6 +868,24 @@ fn evaluate_pure_function(name: &str, args: &Map<String, Value>, data: &Value, s
     }
 }
 
+/// A slider without a step moves the way a person would count: by one, or by a hundredth of a small range.
+/// Without this a phone gives 6.37 months, and a browser only knows 0 and 1 between 0 and 1.
+fn settle_slider(props: &mut Map<String, Value>) {
+    let number = |props: &Map<String, Value>, key: &str| props.get(key).and_then(coerce_f64).filter(|n| n.is_finite());
+    let (min, max) = (number(props, "min").unwrap_or(0.0), number(props, "max").unwrap_or(100.0));
+    if max <= min || number(props, "steps").is_some_and(|steps| steps >= 1.0) { return; }
+    let span = max - min;
+    // Only the ends count. The present value would change the step while someone moves the slider.
+    let even = |step: f64| [span, min].iter().all(|n| ((n / step) - (n / step).round()).abs() < 1e-6);
+    let step = number(props, "step").filter(|step| *step > 0.0).unwrap_or_else(|| {
+        let size = 10f64.powf(span.log10().ceil());
+        // From coarse to fine, until both ends are steps too.
+        let steps = if span > 2.0 { [(size / 1000.0).max(1.0), (size / 10_000.0).max(1.0), 1.0, 0.1, 0.01] } else { [0.01, 0.005, 0.001, 0.0005, 0.0001].map(|part| part * size) };
+        steps.into_iter().find(|step| even(*step)).unwrap_or(steps[0])
+    });
+    props.insert("steps".into(), json!((span / step).round().clamp(1.0, 100_000.0) as u64));
+}
+
 fn project_single_node(
     node: &UiNodeSnapshot, data_model: &Value, at: &Scope, budget: &Rc<Cell<usize>>, read_only: bool,
 ) -> Result<UiNodeSnapshot, String> {
@@ -915,7 +935,10 @@ fn project_single_node(
         "Badge" if !projected.props.contains_key("tone") => {
             if let Some(c) = projected.props.remove("color") { projected.props.insert("tone".into(), c); }
         }
-        "Chart" => normalize_chart_series_props(&mut projected.props),
+        "Chart" => {
+            normalize_chart_series_props(&mut projected.props);
+            crate::a2ui_chart::settle(&mut projected.props);
+        }
         "ChoicePicker" => normalize_options(&mut projected.props),
         "Progress" => {
             let safe_max = projected.props.get("max").and_then(coerce_f64).filter(|m| m.is_finite() && *m > 0.0).map_or(100.0, |m| m.max(1.0));
@@ -924,6 +947,7 @@ fn project_single_node(
                 projected.props.insert("value".into(), num_to_json(coerce_f64(raw_v).filter(|v| v.is_finite()).unwrap_or(0.0)));
             }
         }
+        "Slider" => settle_slider(&mut projected.props),
         "Table" => {
             if !projected.props.get("rows").is_some_and(Value::is_array) {
                 projected.props.insert("rows".into(), Value::Array(Vec::new()));
@@ -1148,6 +1172,156 @@ fn nested_instance_key(outer: &str, key: &str) -> String {
 /// & `ImmutableListIdentity`, evaluates pure-function expressions and `CheckRule`s under the shared
 /// 10,000-op budget, and checks node count limits. `acting` is the node whose handler runs, and its new value.
 fn project_surface_nodes(
+    root_id: Option<&str>, base_nodes: &BTreeMap<String, UiNodeSnapshot>, pictures: &BTreeSet<String>, data_model: &Value, acting: Option<(&str, &Value)>,
+) -> Result<Projection, String> {
+    let mut shown = expand_surface_nodes(root_id, base_nodes, data_model, acting)?;
+    settle_rows(&mut shown.nodes);
+    settle_pictures(&mut shown.nodes, pictures);
+    Ok(shown)
+}
+
+/// A surface from an earlier version has no widths for its rows yet, no plot for its charts and no steps for its sliders.
+fn settle_older(nodes: &mut BTreeMap<String, UiNodeSnapshot>) {
+    settle_rows(nodes);
+    for node in nodes.values_mut() {
+        match node.component.as_str() {
+            "Chart" if !node.props.contains_key("plot") => crate::a2ui_chart::settle(&mut node.props),
+            "Slider" => settle_slider(&mut node.props),
+            _ => {}
+        }
+    }
+}
+
+/// `96`, `"96"` or `"96px"`.
+fn length(value: Option<&Value>) -> Option<f64> {
+    value.and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().trim_end_matches("px").parse().ok())).filter(|n| n.is_finite() && *n > 0.0)
+}
+
+/// Who gets the width of a row, the same on every screen. `share` is a part of what is left and `minWidth` the
+/// least that is useful: what does not fit moves to the next line. `hug` stops at the width of the words.
+/// A child without these keeps its own size. Done twice, it gives the same.
+fn settle_rows(nodes: &mut BTreeMap<String, UiNodeSnapshot>) {
+    let rows: Vec<String> = nodes.iter()
+        .filter(|(_, node)| node.component == "Row" || node.component == "List" && node.props.get("direction").and_then(Value::as_str) == Some("horizontal"))
+        .map(|(id, _)| id.clone()).collect();
+    for row in rows {
+        let Some(children) = nodes[&row].slots.get("children").map(|ids| ids.iter().filter(|id| nodes.contains_key(*id)).cloned().collect::<Vec<_>>()) else { continue };
+        let kinds: Vec<&str> = children.iter().map(|id| nodes[id].component.as_str()).collect();
+        let among = |kind: &str, set: &[&str]| set.contains(&kind);
+        let boxes = ["Metric", "Card", "Image", "Chart", "Table", "Callout", "Accordion", "Tabs"];
+        let align = if kinds.iter().all(|kind| among(kind, &boxes)) { "stretch" }
+            else if kinds.iter().any(|kind| among(kind, &["TextField", "ChoicePicker", "DateTimeInput"])) { "end" }
+            else if kinds.iter().filter(|kind| among(kind, &["Column", "List"])).count() > 1 { "start" }
+            else { "center" };
+        let pictures = kinds.iter().filter(|kind| **kind == "Image").count();
+        let beside = pictures > 0 && pictures < kinds.len();
+        // Groups that are pushed apart keep their own width.
+        let apart = nodes[&row].props.get("justify").and_then(Value::as_str).is_some_and(|how| !matches!(how, "start" | "stretch"));
+        for id in &children {
+            let Some(node) = nodes.get_mut(id) else { continue };
+            let props = &mut node.props;
+            if node.component == "Image" && beside && length(props.get("width")).is_none() {
+                // One beside other things is a small picture.
+                props.insert("width".into(), json!(96));
+                if !["ratio", "aspectRatio", "aspect", "height"].iter().any(|key| props.contains_key(*key)) { props.insert("ratio".into(), json!(1)); }
+            }
+            // A number is a share of the row. A word such as "bold" is the weight of a text.
+            let asked = length(props.get("weight"));
+            let (least, hug) = match node.component.as_str() {
+                "Image" if length(props.get("width")).is_some() => continue,
+                "Column" | "List" | "Row" if apart && asked.is_none() => continue,
+                "Text" | "CheckBox" => (120, asked.is_none()),
+                // Three fit side by side on a phone. Four make two lines of two.
+                "Image" => (if pictures == 4 { 140 } else { 96 }, false),
+                "Column" | "List" | "Row" if beside => (120, false),
+                "Metric" => (140, false),
+                "TextField" | "ChoicePicker" | "DateTimeInput" | "Slider" | "Progress" => (150, false),
+                "Column" | "List" | "Row" => (160, false),
+                "Card" | "Callout" | "Accordion" => (200, false),
+                "Chart" | "Table" | "Tabs" => (260, false),
+                _ if asked.is_some() => (80, false),
+                _ => continue,
+            };
+            props.insert("share".into(), num_to_json(asked.unwrap_or(1.0)));
+            props.insert("minWidth".into(), json!(least));
+            if hug { props.insert("hug".into(), json!(true)); }
+        }
+        if let Some(row) = nodes.get_mut(&row) { row.props.entry("align").or_insert(json!(align)); }
+    }
+}
+
+/// The address of a picture: a public one without sign-in data, or a file of this app's chats.
+fn picture_address(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.is_empty() || text.contains(|c: char| c.is_ascii_control() || c.is_whitespace()) { return None; }
+    if text.starts_with("/api/chat/") { return (!text.contains("..") && !text.contains('\\')).then(|| text.to_string()); }
+    let url = url::Url::parse(text).ok()?;
+    // It is loaded without a click, so it may not reach this computer or the local network.
+    let public = match url.host()? {
+        url::Host::Ipv4(ip) => !nola_types::net::is_forbidden_ip(ip.into()),
+        url::Host::Ipv6(ip) => !nola_types::net::is_forbidden_ip(ip.into()),
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            name.contains('.') && !["localhost", "local", "internal", "lan", "home.arpa"].iter().any(|end| name == *end || name.strip_suffix(end).is_some_and(|rest| rest.ends_with('.')))
+        }
+    };
+    (public && nola_types::presentation::EXTERNAL_WEB_SCHEMES.contains(&url.scheme()) && url.username().is_empty() && url.password().is_none()).then(|| url.to_string())
+}
+
+fn collect_picture_addresses(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => out.extend(picture_address(text)),
+        Value::Array(items) => items.iter().for_each(|item| collect_picture_addresses(item, out)),
+        // The parts of a text that is put together are no addresses.
+        Value::Object(fields) if matches!(fields.get("call").and_then(Value::as_str), Some("concat" | "add")) => {
+            let parts = fields.get("args").into_iter().flat_map(|args| args.as_object().into_iter().flat_map(|args| args.values())).flat_map(|part| part.as_array().map_or(std::slice::from_ref(part), Vec::as_slice));
+            parts.filter(|part| !part.is_string()).for_each(|part| collect_picture_addresses(part, out));
+        }
+        Value::Object(fields) => fields.values().for_each(|field| collect_picture_addresses(field, out)),
+        _ => {}
+    }
+}
+
+/// `1.5`, `"16:9"`, `"16/9"` or a word for it.
+fn picture_ratio(value: &Value) -> Option<f64> {
+    let ratio = match value.as_str().map(|text| text.trim().to_ascii_lowercase()) {
+        Some(text) => match text.as_str() {
+            "square" => 1.0,
+            "portrait" => 0.75,
+            "landscape" => 1.5,
+            "wide" | "video" => 16.0 / 9.0,
+            _ => match text.split_once([':', '/']) {
+                Some((across, down)) => across.trim().parse::<f64>().ok()? / down.trim().parse::<f64>().ok()?,
+                None => text.parse().ok()?,
+            },
+        },
+        None => value.as_f64()?,
+    };
+    (ratio.is_finite() && ratio > 0.0).then(|| ratio.clamp(0.4, 4.0))
+}
+
+/// Every client gets the same few facts about a picture: where it is, its words, and the room it takes
+/// before it has arrived. An address that the source puts together is left out, because loading it would
+/// send what someone typed to another server without a click.
+fn settle_pictures(nodes: &mut BTreeMap<String, UiNodeSnapshot>, known: &BTreeSet<String>) {
+    for node in nodes.values_mut().filter(|node| node.component == "Image") {
+        let mut props = std::mem::take(&mut node.props);
+        let words = |props: &Map<String, Value>, keys: &[&str]| keys.iter().filter_map(|key| props.get(*key)).map(value_to_display_string).map(|text| text.trim().to_string()).find(|text| !text.is_empty());
+        let src = ["src", "url", "source", "uri"].iter().find_map(|key| props.get(*key)?.as_str()).and_then(picture_address).filter(|src| known.contains(src));
+        let (width, height) = (length(props.get("width")), length(props.get("height")));
+        let ratio = ["ratio", "aspectRatio", "aspect"].iter().find_map(|key| picture_ratio(props.get(*key)?))
+            .or_else(|| picture_ratio(&json!(width? / height?))).unwrap_or(1.5);
+        if let Some(src) = src { node.props.insert("src".into(), json!(src)); }
+        node.props.insert("alt".into(), json!(words(&props, &["alt", "ariaLabel", "description", "label", "title"]).unwrap_or_default()));
+        if let Some(caption) = words(&props, &["caption"]) { node.props.insert("caption".into(), json!(caption)); }
+        node.props.insert("ratio".into(), num_to_json(ratio));
+        node.props.insert("fit".into(), json!(if props.get("fit").and_then(Value::as_str) == Some("contain") { "contain" } else { "cover" }));
+        if let Some(width) = width { node.props.insert("width".into(), num_to_json(width.clamp(24.0, 1200.0))); }
+        for key in ["share", "minWidth"] { if let Some(part) = props.remove(key) { node.props.insert(key.into(), part); } }
+    }
+}
+
+fn expand_surface_nodes(
     root_id: Option<&str>, base_nodes: &BTreeMap<String, UiNodeSnapshot>, data_model: &Value, acting: Option<(&str, &Value)>,
 ) -> Result<Projection, String> {
     validate_component_graph(base_nodes)?;
@@ -1354,7 +1528,7 @@ fn apply_known_edits<'e>(stored: &StoredUiSurface, nodes: &BTreeMap<String, UiNo
         let handled = stored.source_nodes().get(&node.component_id).is_some_and(|base| base.props.contains_key(INTERNAL_SET_PROP));
         if !handled { json_pointer_set(data_model, pointer, effective); continue; }
         if json_pointer_get(data_model, pointer) == Some(&effective) { continue; }
-        let shown = project_surface_nodes(stored.source_root(), stored.source_nodes(), data_model, Some((instance_id, &effective)))?;
+        let shown = stored.shown(data_model, Some((instance_id, &effective)))?;
         for (pointer, value) in shown.sets { json_pointer_set(data_model, &pointer, value); }
     }
     Ok(waiting)
@@ -1364,7 +1538,7 @@ fn apply_edits_to_model(stored: &StoredUiSurface, data_model: &mut Value, edits:
     let mut waiting = apply_known_edits(stored, &stored.current.nodes, data_model, edits.iter().collect())?;
     while !waiting.is_empty() {
         let before = waiting.len();
-        let nodes = project_surface_nodes(stored.source_root(), stored.source_nodes(), data_model, None)?.nodes;
+        let nodes = stored.shown(data_model, None)?.nodes;
         waiting = apply_known_edits(stored, &nodes, data_model, waiting)?;
         if waiting.len() < before { continue; }
         for edit in waiting {
@@ -1421,6 +1595,7 @@ fn normalize_component_name(raw: &str) -> String {
         "chart" | "graph" | "barchart" | "bar_chart" | "linechart" | "line_chart" | "piechart" | "pie_chart" | "donutchart" | "donut_chart" => "Chart",
         "metric" | "kpi" | "stat" | "statcard" | "stat_card" => "Metric",
         "badge" | "tag" | "pill" | "chip" => "Badge",
+        "image" | "img" | "picture" | "photo" => "Image",
         "progress" | "progressbar" | "progress_bar" => "Progress",
         "accordion" | "collapsible" | "disclosure" | "details" => "Accordion",
         "callout" | "alert" | "banner" | "notice" => "Callout",
@@ -1473,6 +1648,7 @@ const KNOWN_COMPONENT_PROPS: &[&str] = &[
     "columns", "rows", "sortable", "searchable", "compact", "caption",
     "chartType", "title", "series", "labels", "values", "xKey", "yKey", "unit", "showLegend",
     "delta", "trend", "tone", "showPercent", "subtitle", "defaultExpanded",
+    "src", "url", "alt", "ratio", "aspectRatio", "fit", "width", "height",
 ];
 
 fn normalize_chart_series_props(props: &mut Map<String, Value>) {
@@ -1589,6 +1765,8 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
                     props.insert("chartType".into(), t);
                 }
             }
+            // A list of series may name the fields of rows which stand beside it.
+            if let Some(rows) = obj.get("data").filter(|_| props.contains_key("series")) { props.entry("data").or_insert_with(|| rows.clone()); }
             alias_prop(&mut props, obj, "series", &["data", "points"]);
             normalize_chart_series_props(&mut props);
             props.entry("chartType").or_insert_with(|| json!("bar"));
@@ -1849,6 +2027,10 @@ impl StoredUiSurface {
         self.base_root_id.as_deref().or(self.current.root_instance_id.as_deref())
     }
 
+    fn shown(&self, data_model: &Value, acting: Option<(&str, &Value)>) -> Result<Projection, String> {
+        project_surface_nodes(self.source_root(), self.source_nodes(), &self.pictures, data_model, acting)
+    }
+
     fn record_revision(&mut self, rev: u64, snap: &UiSnapshot) {
         push_revision(&mut self.revisions, &mut self.live_revisions, rev, snap);
     }
@@ -1856,7 +2038,10 @@ impl StoredUiSurface {
 
 fn load_surface_record(store: &Store, conversation_id: &str, surface_id: &str) -> Result<(String, Option<StoredUiSurface>), String> {
     let key = surface_storage_key(conversation_id, surface_id);
-    let rec = store.get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key).map_err(|e| e.to_string())?;
+    let mut rec = store.get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key).map_err(|e| e.to_string())?;
+    if let Some(stored) = &mut rec {
+        for shown in std::iter::once(&mut stored.current).chain(stored.revisions.values_mut()).chain(stored.live_revisions.values_mut()) { settle_older(&mut shown.nodes); }
+    }
     Ok((key, rec))
 }
 
@@ -1922,7 +2107,7 @@ fn push_revision(
 fn upsert_ui_surface_with_options(
     store: &Store, owner: UiSurfaceOwner, surface_id: &str, summary: &str,
     root_instance_id: Option<String>, mut raw_nodes: BTreeMap<String, UiNodeSnapshot>,
-    mut data_model: Value, send_data_model: bool, read: Option<Option<SurfaceVersion>>,
+    mut data_model: Value, send_data_model: bool, pictures: BTreeSet<String>, read: Option<Option<SurfaceVersion>>,
 ) -> Result<UiSnapshot, String> {
     if summary.len() > MAX_SUMMARY_BYTES {
         return Err(format!("UI surface summary exceeds {} byte budget ({} bytes)", MAX_SUMMARY_BYTES, summary.len()));
@@ -1975,7 +2160,7 @@ fn upsert_ui_surface_with_options(
     };
 
     auto_bind_unbound_input_nodes(&mut raw_nodes, &mut data_model);
-    let Projection { root: projected_root, nodes: projected, .. } = project_surface_nodes(root_instance_id.as_deref(), &raw_nodes, &data_model, None)?;
+    let Projection { root: projected_root, nodes: projected, .. } = project_surface_nodes(root_instance_id.as_deref(), &raw_nodes, &pictures, &data_model, None)?;
     let snapshot = UiSnapshot {
         identity: UiSurfaceIdentity { owner: owner.clone(), surface_id: surface_id.to_string(), generation },
         revision, catalog_id: DEFAULT_CATALOG_ID.into(), catalog_digest: catalog_digest(),
@@ -2000,10 +2185,31 @@ fn upsert_ui_surface_with_options(
     let stored = StoredUiSurface {
         storage_key: key.clone(), conversation_id: owner.conversation_id, surface_id: surface_id.to_string(),
         current: snapshot.clone(), data_model, revisions, updated_at_ms: now_ms(),
-        base_nodes: raw_nodes, base_root_id: root_instance_id, send_data_model, live_revisions, kept, local_revision: None,
+        base_nodes: raw_nodes, base_root_id: root_instance_id, send_data_model, live_revisions, kept, local_revision: None, pictures,
     };
     store.with_write_tx(|tx| put_surface(tx, &key, version.as_ref(), &stored)).map_err(|e| e.to_string())?;
     Ok(snapshot)
+}
+
+/// An interface that is only looked at and never saved.
+pub(crate) fn draw_unsaved(spec: &Value) -> Result<UiSnapshot, String> {
+    let (root, mut nodes) = build_nodes_from_spec(spec)?;
+    let mut data_model = spec.get("data_model").cloned().unwrap_or_else(|| json!({}));
+    let mut pictures = BTreeSet::new();
+    collect_picture_addresses(spec, &mut pictures);
+    auto_bind_unbound_input_nodes(&mut nodes, &mut data_model);
+    let Projection { root, nodes, .. } = project_surface_nodes(root.as_deref(), &nodes, &pictures, &data_model, None)?;
+    Ok(UiSnapshot {
+        identity: UiSurfaceIdentity {
+            owner: UiSurfaceOwner {
+                authority_id: String::new(), conversation_id: String::new(), participant_id: String::new(), context_id: String::new(),
+                originating_run_id: String::new(), message_id: String::new(), part_id: String::new(),
+            },
+            surface_id: String::new(), generation: 1,
+        },
+        revision: 1, catalog_id: DEFAULT_CATALOG_ID.into(), catalog_digest: catalog_digest(),
+        phase: "ready".into(), root_instance_id: root, nodes, summary: String::new(),
+    })
 }
 
 pub fn apply_a2ui_messages(store: &Store, owner: UiSurfaceOwner, messages: &[Value]) -> Result<Option<UiSnapshot>, String> {
@@ -2022,6 +2228,7 @@ fn try_apply_a2ui_messages(store: &Store, mut owner: UiSurfaceOwner, messages: &
         deleted: bool,
         loaded: bool,
         read: Option<Option<SurfaceVersion>>,
+        pictures: BTreeSet<String>,
     }
     impl Batch {
         fn check_sid(&mut self, sid: &str) -> Result<(), String> {
@@ -2048,6 +2255,7 @@ fn try_apply_a2ui_messages(store: &Store, mut owner: UiSurfaceOwner, messages: &
                 self.data_model = prev.data_model;
                 self.send_data_model = prev.send_data_model;
                 self.summary = prev.current.summary;
+                self.pictures.extend(prev.pictures);
             }
             self.loaded = true;
             Ok(())
@@ -2055,10 +2263,11 @@ fn try_apply_a2ui_messages(store: &Store, mut owner: UiSurfaceOwner, messages: &
     }
     let mut b = Batch {
         sid: None, base_nodes: BTreeMap::new(), root_id: None, data_model: json!({}),
-        send_data_model: false, summary: "Interactive UI Surface".into(), deleted: false, loaded: false, read: None,
+        send_data_model: false, summary: "Interactive UI Surface".into(), deleted: false, loaded: false, read: None, pictures: BTreeSet::new(),
     };
 
     for msg in messages {
+        collect_picture_addresses(msg, &mut b.pictures);
         let raw_obj = msg.as_object().ok_or_else(|| "each A2UI message must be a JSON object".to_string())?;
         let normalized = normalize_a2ui_message_envelope(raw_obj);
         let obj = normalized.as_ref().unwrap_or(raw_obj);
@@ -2108,7 +2317,7 @@ fn try_apply_a2ui_messages(store: &Store, mut owner: UiSurfaceOwner, messages: &
     let sid = b.sid.ok_or_else(|| "A2UI messages did not identify a surfaceId".to_string())?;
     owner.part_id = format!("part-{sid}");
     if b.deleted { return delete_ui_surface(store, &owner.conversation_id, &sid); }
-    Ok(Some(upsert_ui_surface_with_options(store, owner, &sid, &b.summary, b.root_id, b.base_nodes, b.data_model, b.send_data_model, b.read)?))
+    Ok(Some(upsert_ui_surface_with_options(store, owner, &sid, &b.summary, b.root_id, b.base_nodes, b.data_model, b.send_data_model, b.pictures, b.read)?))
 }
 
 pub fn list_conversation_surfaces(store: &Store, conversation_id: &str) -> Vec<UiSnapshot> {
@@ -2118,7 +2327,7 @@ pub fn list_conversation_surfaces(store: &Store, conversation_id: &str) -> Vec<U
         .unwrap_or_default()
         .into_iter()
         .filter(|s| s.conversation_id == conversation_id)
-        .map(|s| s.current)
+        .map(|mut s| { settle_older(&mut s.current.nodes); s.current })
         .collect()
 }
 
@@ -2171,7 +2380,7 @@ pub fn preview_ui_surface(store: &Store, input: &UiDraftPreviewInput) -> Result<
     let (_, stored) = load_active_surface(store, &input.identity, Some(input.expected_surface_revision), "cannot preview a deleted UI surface", false)?;
     let mut draft_model = stored.data_model.clone();
     apply_edits_to_model(&stored, &mut draft_model, &input.edits)?;
-    let shown = project_surface_nodes(stored.source_root(), stored.source_nodes(), &draft_model, None)?;
+    let shown = stored.shown(&draft_model, None)?;
     let mut snapshot = stored.current.clone();
     snapshot.root_instance_id = shown.root;
     snapshot.nodes = shown.nodes;
@@ -2216,7 +2425,7 @@ fn try_commit_ui_submission(
 
     let acting = interaction.action.as_ref().map(|a| (a.instance_id.as_str(), &Value::Null));
     let Projection { root: mut projected_root, nodes: mut projected_nodes, sets } =
-        project_surface_nodes(stored.source_root(), stored.source_nodes(), &next_model, acting)?;
+        stored.shown(&next_model, acting)?;
     let mut local = false;
     if let Some(ref act) = interaction.action {
         let target_node = projected_nodes.get(&act.instance_id)
@@ -2243,7 +2452,7 @@ fn try_commit_ui_submission(
     let clicked_nodes = (!local && !sets.is_empty()).then(|| projected_nodes.clone());
     if !sets.is_empty() {
         for (pointer, value) in sets { json_pointer_set(&mut next_model, &pointer, value); }
-        let shown = project_surface_nodes(stored.source_root(), stored.source_nodes(), &next_model, None)?;
+        let shown = stored.shown(&next_model, None)?;
         (projected_root, projected_nodes) = (shown.root, shown.nodes);
     }
     let payload_size = serde_json::to_vec(&json!({ "nodes": &projected_nodes, "data_model": &next_model })).map_or(0, |v| v.len());
@@ -2368,8 +2577,10 @@ pub fn render_ui_surface_for_owner(store: &Store, mut owner: UiSurfaceOwner, arg
     owner.part_id = format!("part-{surface_id}");
     let data_model = args.get("data_model").or_else(|| args.get("dataModel")).or_else(|| args.get("data")).cloned().unwrap_or_else(|| json!({}));
     let (root_id, nodes) = build_nodes_from_spec(args)?;
+    let mut pictures = BTreeSet::new();
+    collect_picture_addresses(args, &mut pictures);
     until_written(|| upsert_ui_surface_with_options(
         store, owner.clone(), &surface_id, a.str_or("summary", "Interactive UI Surface"), root_id.clone(), nodes.clone(), data_model.clone(),
-        a.bool_any(&["sendDataModel", "send_data_model"], false), None,
+        a.bool_any(&["sendDataModel", "send_data_model"], false), pictures.clone(), None,
     )).map(Some)
 }

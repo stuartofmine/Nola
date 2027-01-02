@@ -186,8 +186,9 @@ impl<'a> Scanner<'a> {
     }
 }
 
+/// As in JavaScript, a name may be written in any script: `{ 收入: 120 }`.
 fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$')
+    c.is_alphanumeric() || matches!(c, '_' | '$')
 }
 
 fn push_escape(out: &mut String, esc: char, is_template: bool) {
@@ -629,7 +630,7 @@ impl<'a> ExprParser<'a> {
             '`' => self.parse_template_literal(depth + 1),
             '0'..='9' => self.parse_number(),
             '/' => {
-                let path = self.sc.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+                let path = self.sc.take_while(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
                 Ok(json!({ "path": path }))
             }
             c if is_name_char(c) => self.parse_name(depth),

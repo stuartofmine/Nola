@@ -4,6 +4,8 @@ use serde_json::Value;
 
 const MAX_ROWS: usize = 40;
 const BAR: usize = 20;
+/// A line with more points than this is shown as one course.
+const MAX_POINTS: usize = 12;
 
 /// What the interface shows right now: its words, numbers and tables, and what is filled in or chosen.
 pub fn as_markdown(snapshot: &UiSnapshot) -> String {
@@ -20,7 +22,16 @@ pub fn as_markdown(snapshot: &UiSnapshot) -> String {
     out
 }
 
-fn is_title(block: &str) -> bool { block.starts_with("**") }
+/// The same for what a model writes between its fences, also while it is still writing.
+pub fn source_as_markdown(source: &str) -> String {
+    crate::intelligent_ui::compile_inline_jsx_to_a2ui_spec("shown", source, false)
+        .and_then(|spec| crate::a2ui::draw_unsaved(&spec)).map(|snapshot| as_markdown(&snapshot)).unwrap_or_default()
+}
+
+fn is_title(block: &str) -> bool { block.starts_with("**") || block.starts_with("#### ") }
+
+/// The name of a table or chart. It stands right above it.
+fn caption(text: &str) -> String { if text.is_empty() { String::new() } else { format!("#### {text}") } }
 
 fn plain(text: &str) -> String {
     let mut out = String::new();
@@ -65,9 +76,22 @@ fn labelled(label: String, value: String) -> String {
     if label.is_empty() { value } else if value.is_empty() { label } else { format!("{label}: {value}") }
 }
 
-fn table(header: &[String], rows: impl Iterator<Item = Vec<String>>, hidden: usize) -> String {
+/// `▂▃▅█`: how a number went, between its lowest and its highest value. A long way is drawn from averages.
+fn course(values: &[Option<f64>], low: f64, high: f64) -> String {
+    let average = |part: &[Option<f64>]| {
+        let known: Vec<f64> = part.iter().flatten().copied().collect();
+        (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64)
+    };
+    let values = values.chunks(values.len().div_ceil(MAX_ROWS)).map(average);
+    const STEPS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    values.map(|n| n.map_or(' ', |n| STEPS[if high > low { ((n - low) / (high - low) * 7.0).round() as usize } else { 3 }])).collect()
+}
+
+/// `right` says which columns hold numbers.
+fn table(header: &[String], right: &[bool], rows: impl Iterator<Item = Vec<String>>, hidden: usize) -> String {
     let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
-    let mut lines = vec![line(header), line(&vec!["---".to_string(); header.len()])];
+    let rule: Vec<String> = (0..header.len()).map(|at| if right.get(at) == Some(&true) { "---:" } else { "---" }.to_string()).collect();
+    let mut lines = vec![line(header), line(&rule)];
     lines.extend(rows.map(|cells| line(&cells)));
     if hidden > 0 { lines.push(format!("\n… +{hidden}")); }
     lines.join("\n")
@@ -136,6 +160,13 @@ fn walk(snapshot: &UiSnapshot, id: &str, depth: usize, out: &mut Vec<String>) {
             let trend = match node.props.get("trend").and_then(Value::as_str) { Some("up") => "↑", Some("down") => "↓", _ => "" };
             words([labelled(prop(node, &["label", "title"]), bold(&words([value(), prop(node, &["unit"])]))), trend.into(), prop(node, &["delta"]), prop(node, &["caption"])])
         }
+        "Image" => {
+            let address = node.props.get("src").and_then(Value::as_str).unwrap_or("").replace('(', "%28").replace(')', "%29");
+            let (name, caption) = (prop(node, &["alt"]), prop(node, &["caption"]));
+            let name = if name.is_empty() { caption.clone() } else { name };
+            let shown = if address.is_empty() { name.clone() } else { format!("[{}]({address})", if name.is_empty() { &address } else { &name }) };
+            words([shown, if caption == name { String::new() } else { caption }])
+        }
         "Badge" => prop(node, &["text"]),
         "Progress" => {
             let number = |name: &str| node.props.get(name).and_then(Value::as_f64);
@@ -155,24 +186,44 @@ fn walk(snapshot: &UiSnapshot, id: &str, depth: usize, out: &mut Vec<String>) {
                 columns = rows.first().and_then(Value::as_object).map(|row| row.keys().map(|key| (key.clone(), plain(key))).collect()).unwrap_or_default();
             }
             let header: Vec<String> = columns.iter().map(|(_, name)| name.clone()).collect();
+            let asked = ["columns", "headers", "header", "cols"].iter().map(|name| list(node, name)).find(|c| !c.is_empty()).unwrap_or(&[]);
+            let right: Vec<bool> = asked.iter().map(|column| column["align"] == "right").collect();
             let cells = rows.iter().take(MAX_ROWS).map(|row| columns.iter().enumerate()
                 .map(|(index, (key, _))| row.get(key).or_else(|| row.get(index)).map(|cell| field(cell, &["label", "text", "value"])).unwrap_or_default()).collect());
-            out.push(bold(&prop(node, &["caption", "title"])));
-            if header.is_empty() { String::new() } else { table(&header, cells, rows.len().saturating_sub(MAX_ROWS)) }
+            out.push(caption(&prop(node, &["caption", "title"])));
+            if header.is_empty() { String::new() } else { table(&header, &right, cells, rows.len().saturating_sub(MAX_ROWS)) }
         }
         "Chart" => {
-            let unit = prop(node, &["unit"]);
-            let mut points: Vec<(String, f64)> = list(node, "series").iter()
-                .filter_map(|point| Some((field(point, &["label"]), point.get("value")?.as_f64()?))).collect();
-            if points.is_empty() {
-                let names = list(node, "labels");
-                points = list(node, "values").iter().enumerate()
-                    .filter_map(|(index, v)| Some((names.get(index).map(|name| field(name, &["label"])).unwrap_or_default(), v.as_f64()?))).collect();
+            let plot = node.props.get("plot").unwrap_or(&Value::Null);
+            let part = |key: &str| plot.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let (names, series) = (part("names"), part("series"));
+            let number = |one: &Value, at: usize| one["values"].get(at).and_then(Value::as_f64);
+            let amount = |n: Option<f64>| n.map(|n| plain(&crate::a2ui_chart::amount(plot, n))).unwrap_or_default();
+            let name = |at: usize| plain(names[at].as_str().unwrap_or(""));
+            let (rows, more) = (0..names.len().min(MAX_ROWS), names.len().saturating_sub(MAX_ROWS));
+            out.push(caption(&prop(node, &["title"])));
+            let called = |one: &Value| plain(one["name"].as_str().unwrap_or(""));
+            match series {
+                [] => String::new(),
+                // Many points say more as a course than as a long list.
+                _ if names.len() > MAX_POINTS && node.props.get("chartType").and_then(Value::as_str) == Some("line") => {
+                    let period = format!("{} – {}", name(0), name(names.len() - 1));
+                    let courses = series.iter().map(|one| {
+                        let (low, high) = (0..names.len()).filter_map(|at| number(one, at)).fold((f64::MAX, f64::MIN), |(low, high), n| (low.min(n), high.max(n)));
+                        vec![course(&(0..names.len()).map(|at| number(one, at)).collect::<Vec<_>>(), low, high), format!("{} – {}", amount(Some(low)), amount(Some(high))), called(one)]
+                    });
+                    table(&[period, String::new(), String::new()], &[false, true], courses, 0)
+                }
+                [one] => {
+                    let most = (0..names.len()).filter_map(|at| number(one, at)).map(f64::abs).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+                    table(&[const { String::new() }; 3], &[false, false, true], rows.map(|at| vec![name(at), number(one, at).map(|n| bar(n.abs() / most)).unwrap_or_default(), amount(number(one, at))]), more)
+                }
+                several => {
+                    let header: Vec<String> = std::iter::once(String::new()).chain(several.iter().map(called)).collect();
+                    let right: Vec<bool> = (0..header.len()).map(|at| at > 0).collect();
+                    table(&header, &right, rows.map(|at| std::iter::once(name(at)).chain(several.iter().map(|one| amount(number(one, at)))).collect()), more)
+                }
             }
-            let most = points.iter().map(|(_, v)| v.abs()).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
-            let rows = points.iter().take(MAX_ROWS).map(|(name, v)| vec![name.clone(), bar(v.abs() / most), words([v.to_string(), unit.clone()])]);
-            if points.is_empty() { bold(&prop(node, &["title"])) }
-            else { table(&[prop(node, &["title"]), String::new(), String::new()], rows, points.len().saturating_sub(MAX_ROWS)) }
         }
         _ => String::new(),
     };
