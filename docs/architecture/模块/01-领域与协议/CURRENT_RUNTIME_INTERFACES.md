@@ -123,7 +123,7 @@ Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响�
 ## 会话里的专家
 
 - 专家由主对话委派执行。用户在输入框选择或提及专家时，请求携带 `expert_mentions`，Core 在组装这一轮的指令时加入专家说明，客户端不准备专家正文，也不单独发起专家运行。
-- `agent_room.role_templates` 返回内置角色目录，`agent_room.readable_templates` 返回自定义模板的 `{revision, templates: [{id, name}]}`，不含正文。
+- `agent_room.role_templates` 返回内置角色目录（唯一来源：`crates/nola-modules/src/expert_roles.rs`，含 14 种语言的名称和说明），`agent_room.readable_templates` 返回自定义模板的 `{revision, templates: [{id, name}]}`，不含正文。
 - 专家通过 `selectedPromptTemplateID` 引用角色。Core 自行解析内置角色，自定义模板不能使用内置角色的 UUID。
 - `expertReasoningEffort` 为可选项，缺省表示继承。
 - `agent_room.rejoin` 更新一位旧成员。它核对 Room 与专家的版本，在同一事务建立新上下文并替换当前成员，旧记录保留为只读历史。
