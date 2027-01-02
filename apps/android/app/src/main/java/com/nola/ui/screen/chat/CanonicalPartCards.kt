@@ -378,7 +378,7 @@ private fun CanonicalActivityRow(
                 .minimumInteractiveComponentSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(if (preview == null) hostToolIcon(facts.capabilityId) else NolaIcons.Execution,
+            Icon(if (preview == null) hostToolIcon(facts.capabilityId, part.executionStage) else NolaIcons.Execution,
                 contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(preview ?: part.activityLabel(),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,

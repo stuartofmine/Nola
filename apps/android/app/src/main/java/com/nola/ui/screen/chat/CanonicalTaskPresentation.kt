@@ -70,6 +70,8 @@ internal enum class AndroidExecutionStage {
             row.substringBefore(' ') to stages[index]
         }.toMap() + mapOf("working" to WORKING, "inspecting_device" to COMMAND)
 
+        fun of(capabilityId: String, stage: String? = null): AndroidExecutionStage = canonicalStages[stage] ?: classifyTool(capabilityId)
+
         // Core can refine a shell call to Git without changing its actual capability.
         fun isCommand(capabilityId: String, stage: String? = null): Boolean =
             canonicalStages[stage] == COMMAND || classifyTool(capabilityId) == COMMAND

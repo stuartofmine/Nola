@@ -719,15 +719,12 @@ pub enum TurnActivityStage {
 impl TurnActivityStage {
     /// Derive the authoritative activity stage strictly from Core's tool presentation category.
     pub fn from_tool_name(tool_name: &str) -> Self {
-        let lower = tool_name.trim().to_ascii_lowercase();
-        if lower == "computer" || lower.starts_with("computer_") {
-            return Self::ControllingDesktop;
-        }
         match nola_types::tool_presentation_meta(tool_name).display_category {
             "read_file" | "workspace" | "changes" | "search_tools" | "read_output" => Self::Exploring,
             "edit_file" => Self::Editing,
             "shell" => Self::RunningCommand,
-            "web_search" | "web_read" => Self::SearchingWeb,
+            "web_search" | "web_read" | "browser" => Self::SearchingWeb,
+            "computer" => Self::ControllingDesktop,
             "memory" | "skill" | "sop" => Self::ConsultingMemory,
             "subtask" => Self::Delegating,
             "ask_user" => Self::WaitingForUser,

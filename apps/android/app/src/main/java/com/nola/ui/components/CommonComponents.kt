@@ -46,6 +46,7 @@ import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
 import com.nola.core.approvalWords
+import com.nola.ui.screen.chat.AndroidExecutionStage
 import com.nola.ui.screen.chat.MessageCopyAction
 import com.nola.ui.screen.chat.reviewedCommand
 import com.nola.ui.theme.NolaIcons
@@ -113,24 +114,22 @@ private val HOST_TOOL_FILE_PATH_PATTERNS = listOf(
 internal fun hostToolDisplayNameStringRes(toolName: String): Int? {
     val normalized = toolName.trim().lowercase().replace(HOST_TOOL_NAME_SEPARATOR_REGEX, "_")
     val cached = hostToolDisplayNameResCache.getOrPut(normalized) {
-        when {
-            normalized.startsWith("chrome_") || normalized.startsWith("browser_") -> R.string.chat_host_tool_name_browser
-            normalized.startsWith("computer_") -> R.string.chat_host_tool_name_computer
-            normalized.startsWith("skill_") -> R.string.chat_host_tool_name_skill
-            normalized.startsWith("mcp_") -> R.string.chat_host_tool_name_mcp
-            normalized.startsWith("background_") -> R.string.chat_host_tool_name_background
-            else -> when (runCatching {
-                AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
-                    ?.let { (Json.parseToJsonElement(it) as? JsonObject)?.get("display_category") as? JsonPrimitive }?.content
-            }.getOrNull()) {
-                "read_output" -> R.string.chat_host_tool_name_read_output
-                "search_tools" -> R.string.chat_host_tool_name_search_tools
-                "web_search" -> R.string.chat_host_tool_name_web_search
-                "web_read" -> R.string.chat_host_tool_name_web_read
-                "memory" -> R.string.chat_host_tool_name_memory
-                "subtask" -> R.string.chat_host_tool_name_subtask
-                else -> HOST_TOOL_DISPLAY_NAME_NONE
-            }
+        when (runCatching {
+            AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+                ?.let { (Json.parseToJsonElement(it) as? JsonObject)?.get("display_category") as? JsonPrimitive }?.content
+        }.getOrNull()) {
+            "browser" -> R.string.chat_host_tool_name_browser
+            "computer" -> R.string.chat_host_tool_name_computer
+            "skill" -> R.string.chat_host_tool_name_skill
+            "mcp" -> R.string.chat_host_tool_name_mcp
+            "background" -> R.string.chat_host_tool_name_background
+            "read_output" -> R.string.chat_host_tool_name_read_output
+            "search_tools" -> R.string.chat_host_tool_name_search_tools
+            "web_search" -> R.string.chat_host_tool_name_web_search
+            "web_read" -> R.string.chat_host_tool_name_web_read
+            "memory" -> R.string.chat_host_tool_name_memory
+            "subtask" -> R.string.chat_host_tool_name_subtask
+            else -> HOST_TOOL_DISPLAY_NAME_NONE
         }
     }
     return cached.takeIf { it != HOST_TOOL_DISPLAY_NAME_NONE }
@@ -146,7 +145,6 @@ internal fun hostToolDisplayName(toolName: String, title: String? = null): Strin
         else stringResource(R.string.chat_host_tool_name_unknown_format, normalized)
 }
 
-internal fun hostToolIsBrowserTool(toolName: String): Boolean = toolName.trim().startsWith("chrome_native_")
 internal fun hostToolIsComputerTool(toolName: String): Boolean = toolName.trim().startsWith("computer_")
 internal fun hostToolShouldShowComputerScreenshotHint(toolName: String, containsSensitiveData: Boolean, screenshotUri: String?): Boolean =
     !containsSensitiveData && screenshotUri != null && hostToolIsComputerTool(toolName)
@@ -441,15 +439,20 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
     }
 }
 
-internal fun hostToolIcon(toolName: String): ImageVector {
-    val n = toolName.trim().lowercase().replace(HOST_TOOL_NAME_SEPARATOR_REGEX, "_")
-    return when {
-        n == "pty_screenshot" -> NolaIcons.Camera
-        n.startsWith("pty_") -> NolaIcons.Execution
-        hostToolIsBrowserTool(toolName) || n.contains("search") || n.contains("web") -> NolaIcons.Globe
-        n.contains("file") || n.contains("read") || n.contains("write") -> NolaIcons.File
-        else -> NolaIcons.Host
-    }
+/** The icon of what the tool does, as Core classes it. The Mac shows the same ones. */
+internal fun hostToolIcon(toolName: String, stage: String? = null): ImageVector = when (AndroidExecutionStage.of(toolName, stage)) {
+    AndroidExecutionStage.READING -> NolaIcons.File
+    AndroidExecutionStage.SEARCHING -> NolaIcons.Search
+    AndroidExecutionStage.EDITING -> NolaIcons.Edit
+    AndroidExecutionStage.GIT -> NolaIcons.Review
+    AndroidExecutionStage.COMMAND -> NolaIcons.Execution
+    AndroidExecutionStage.WEB -> NolaIcons.Globe
+    AndroidExecutionStage.SKILL -> NolaIcons.Puzzle
+    AndroidExecutionStage.DESKTOP -> NolaIcons.Host
+    AndroidExecutionStage.MEMORY, AndroidExecutionStage.SAVING_MEMORY -> NolaIcons.Brain
+    AndroidExecutionStage.DELEGATING -> NolaIcons.Nodes
+    AndroidExecutionStage.ANALYZING -> NolaIcons.Sparkle
+    AndroidExecutionStage.COMPACTING, AndroidExecutionStage.WORKING -> NolaIcons.Wrench
 }
 
 private val hostToolGlyphSize = 16.dp
