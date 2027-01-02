@@ -992,6 +992,10 @@ class AndroidApplicationRuntime(
     })
 
     /** Core's one-line plain text for a conversation row. */
+    /** Any text as the lists of chats show it. */
+    fun previewText(text: String): String =
+        exec("conversation_preview") { put("text", text) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
     fun conversationPreview(id: String): String =
         exec("conversation_preview") { put("conversation_id", id) }.jsonObject["preview"]?.jsonPrimitive?.contentOrNull.orEmpty()
 

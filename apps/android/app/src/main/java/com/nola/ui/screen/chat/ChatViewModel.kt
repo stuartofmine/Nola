@@ -2348,7 +2348,7 @@ class ChatViewModel @Inject constructor(
             previous["host"] == JsonPrimitive(hostId) &&
             previous["session"] == JsonPrimitive(remoteId)
         val borrowed = handoff || sameMapping && previous?.get("handoff") == JsonPrimitive(true)
-        val preview = if (borrowed) null else messages.lastOrNull { it.text.isNotBlank() }?.text?.replace("\n", " ")?.take(240)
+        val preview = if (borrowed) null else messages.lastOrNull { it.text.isNotBlank() }?.let { applicationRuntime.previewText(it.text) }
         val reference = buildJsonObject {
             put("host", hostId)
             put("session", remoteId)

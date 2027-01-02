@@ -1976,21 +1976,19 @@ internal fun normalizeHtmlLineBreaks(text: String): String {
 internal fun normalizeLatexForMarkwon(
     markdown: String,
     streaming: Boolean = false,
-    previewLabel: String? = null,
 ): String {
     val source = normalizeHtmlLineBreaks(markdown)
     if ('$' !in source && '\\' !in source) return source
     val builder = StringBuilder(source.length)
     fun appendFormula(body: String) {
         when {
-            previewLabel != null -> builder.append(if (body.length <= 48 && body.none { it in "\\{}\n" }) body else previewLabel)
             containsCjkInLatex(body) -> builder.append(renderCjkLatexReadableFallback(body))
             else -> builder.append("$$").append(body).append("$$")
         }
     }
-    fun pending(start: Int): Boolean = (streaming || previewLabel != null) &&
+    fun pending(start: Int): Boolean = streaming &&
         source.length - start <= 512 && source.indexOf("\n\n", start) < 0
-    fun finishPending(): String = builder.append(previewLabel ?: "…").toString()
+    fun finishPending(): String = builder.append("…").toString()
 
     var i = 0
     var inFence = false

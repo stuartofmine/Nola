@@ -72,7 +72,6 @@
     <string name="chat_placeholder_ready">Nola の準備ができています。チャットを開始するには「モデル」で LLM エンドポイントを設定してください。</string>
     <string name="chat_placeholder_configure_model">チャットを有効にするには「モデル」で LLM エンドポイントを設定してください。</string>
     <string name="chat_thinking">考え中</string>
-    <string name="chat_formula_preview">[数式]</string>
     <string name="chat_attachment_default_name">添付ファイル</string>
     <string name="chat_attachment_importing">添付ファイルを読み込み中…</string>
     <string name="chat_attachment_import_failed">添付の読み込みに失敗しました。</string>

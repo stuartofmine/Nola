@@ -608,20 +608,20 @@ private fun ConversationListRow(
                         }
                     }
                 }
+                // Core says what a chat does. Only a chat on another computer is known to this app alone.
+                val working = coreLive.takeIf { draft.isBlank() }
                 val status = when {
                     draft.isNotBlank() -> stringResource(R.string.chat_draft)
                     live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
                     isBusy -> stringResource(R.string.conversations_running)
                     else -> null
                 }
-                val message = if (computer != null) "" else live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
-                val formulaLabel = stringResource(R.string.chat_formula_preview)
                 val preview = when {
                     draft.isNotBlank() -> draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-                    else -> remember(message, formulaLabel) { conversationExcerpt(message, formulaLabel) }
+                    computer != null -> ""
+                    else -> previewText
                 }
-                // This app follows the chat itself. Core knows the ones that go on elsewhere.
-                if (status == null && coreLive != null) LiveChatLine(coreLive)
+                if (working != null) LiveChatLine(working)
                 else if (status != null || computer == null) Text(
                     buildAnnotatedString {
                         if (status != null) {
@@ -655,16 +655,6 @@ internal fun LiveChatLine(chat: LiveChat) {
             color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
-
-private val headingMarker = Regex("""(?m)^[ \t]*(?:#{1,6}|>|[-+*]|\d+[.)])[ \t]+""")
-private val markdownLink = Regex(CorePresentationPolicy.excerptLinkPattern)
-private val pairedMarkers = Regex("""(\*\*|`+|~~)(.+?)\1""")
-private val excerptWhitespace = Regex("""\s+""")
-
-private fun conversationExcerpt(message: String, formulaLabel: String): String =
-    normalizeLatexForMarkwon(message.take(320), previewLabel = formulaLabel)
-        .replace(headingMarker, "").replace(markdownLink, "$1")
-        .replace(pairedMarkers, "$2").replace(excerptWhitespace, " ").trim()
 
 @Composable
 private fun HostConversationListRow(

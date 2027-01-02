@@ -98,7 +98,6 @@
     <string name="chat_placeholder_ready">Nola è pronta. Configura un endpoint LLM in Modelli per iniziare a chattare.</string>
     <string name="chat_placeholder_configure_model">Configura un endpoint LLM in Modelli per abilitare la chat.</string>
     <string name="chat_thinking">Ragionamento</string>
-    <string name="chat_formula_preview">[Formula]</string>
     <string name="chat_attachment_default_name">Allegato</string>
     <string name="chat_attachment_importing">Importazione degli allegati…</string>
     <string name="chat_attachment_import_failed">Importazione dell\'allegato non riuscita.</string>
