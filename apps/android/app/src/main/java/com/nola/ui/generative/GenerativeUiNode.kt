@@ -89,11 +89,14 @@ internal fun GenerativeUiNode(
                     "h1" -> MaterialTheme.typography.headlineLarge; "h2" -> MaterialTheme.typography.headlineMedium
                     "title" -> MaterialTheme.typography.titleLarge; "heading", "h3" -> MaterialTheme.typography.titleMedium
                     "subtitle", "h4", "h5", "h6" -> MaterialTheme.typography.titleSmall
-                    "caption" -> MaterialTheme.typography.bodySmall; else -> MaterialTheme.typography.bodyLarge
+                    "caption" -> MaterialTheme.typography.bodySmall
+                    // The words of a button have the size they have in every other button.
+                    else -> if (presentationOnly) LocalTextStyle.current else MaterialTheme.typography.bodyLarge
                 }
                 Text(if (presentationOnly) AnnotatedString(node.text("text")) else inlineMarkdown(node.text("text")), style = style, fontWeight = weight, color = if (v in setOf("subtitle", "caption", "h6")) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
             }
             "Icon" -> GenerativeUiIcon(node.props["name"], node.text("ariaLabel"))
+            "Image" -> GenerativeUiImage(node, presentationOnly)
             "Row", "Column", "List" -> GenerativeUiLayout(node, snapshot, child)
             "Card" -> Surface(shape = MaterialTheme.shapes.medium, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) { slot("child") }
@@ -140,9 +143,9 @@ internal fun GenerativeUiNode(
                     val v = ((current as? JsonPrimitive)?.floatOrNull ?: min).coerceIn(min, max)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (label.isNotEmpty()) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
-                        Text(if (v % 1f == 0f) v.toInt().toString() else "%.1f".format(v), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(java.math.BigDecimal(sliderNumber(v)).setScale(3, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Slider(v, { edit(id, "value", JsonPrimitive(it)) }, Modifier.semantics { contentDescription = label }, editable, min..max, (node.number("steps", 0.0).toInt() - 1).coerceIn(0, 10000))
+                    NolaSlider(v, { edit(id, "value", JsonPrimitive(sliderNumber(it))) }, Modifier.semantics { contentDescription = label }, editable, min..max, node.number("steps", 0.0).toInt())
                 }
             }
             "ChoicePicker" -> {
@@ -201,10 +204,13 @@ internal fun GenerativeUiNode(
         }
         node.validation_errors.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
-    // Cards that stand side by side are equally high.
-    if (node.component == "Metric" || node.component == "Card") Box(nodeModifier, propagateMinConstraints = true) { content() }
+    // Cards that stand side by side are equally high, and a button is as wide as its column.
+    if (node.component in setOf("Metric", "Card", "Button")) Box(nodeModifier, propagateMinConstraints = true) { content() }
     else Column(nodeModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
 }
+
+/** 0.35 is 0.35000002 as a Float. */
+private fun sliderNumber(value: Float): Double = Math.round(value * 1e4) / 1e4
 
 private fun UiNodeSnapshot.text(name: String): String = (props[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
 private fun UiNodeSnapshot.flag(name: String, default: Boolean): Boolean = (props[name] as? JsonPrimitive)?.booleanOrNull ?: default

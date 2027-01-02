@@ -256,7 +256,7 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
                 AvatarPreview(sourceBitmap, region, botCopy("preview"), Modifier.size(48.dp).clip(CircleShape))
                 Column(Modifier.weight(1f)) {
                     Text(botCopy("cropHint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Slider(
+                    NolaSlider(
                         value = crop.zoom,
                         onValueChange = { crop = crop.move(sourceBitmap, it / crop.zoom) },
                         modifier = Modifier.semantics { contentDescription = botCopy("zoom") },

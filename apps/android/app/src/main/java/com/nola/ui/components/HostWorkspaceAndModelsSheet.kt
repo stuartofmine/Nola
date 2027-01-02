@@ -30,6 +30,7 @@ import com.nola.data.remote.dto.ExecutionBackendAvailability
 import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.data.remote.dto.HostModelProfileDto
 import com.nola.domain.model.ExternalAgents
+import com.nola.domain.model.contextSize
 import com.nola.ui.screen.chat.reasoningEffortLabel
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.flow.collectLatest
@@ -379,7 +380,7 @@ private fun HostModelsTab(
                     ) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            m.contextWindow?.takeIf { it > 0 }?.let { ctx -> Text("${ctx / 1000}k", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            m.contextWindow?.takeIf { it > 0 }?.let { ctx -> Text(contextSize(ctx.toLong()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             if (isSelected) Icon(NolaIcons.Check, contentDescription = null, tint = runtimeAccent, modifier = Modifier.size(18.dp))
                         }
                     }

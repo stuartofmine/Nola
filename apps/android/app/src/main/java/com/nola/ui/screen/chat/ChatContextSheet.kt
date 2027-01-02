@@ -931,8 +931,8 @@ internal fun compactContextTokenCount(tokens: Int): String {
     val safe = tokens.coerceAtLeast(0)
     return when {
         safe >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", safe / 1_000_000.0)
-        safe >= 10_000 -> "${safe / 1_000}k"
-        safe >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", safe / 1_000.0)
+        safe >= 10_000 -> "${safe / 1_000}K"
+        safe >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", safe / 1_000.0)
         else -> safe.toString()
     }
 }

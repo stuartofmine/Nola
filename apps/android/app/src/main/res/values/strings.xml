@@ -53,6 +53,7 @@
     <string name="common_parameters">Parameters</string>
     <string name="common_refresh">Refresh</string>
     <string name="common_search">Search</string>
+    <string name="a2ui_chart_empty">No chart data</string>
     <string name="common_error">Error</string>
     <string name="common_unknown_error">Unknown error</string>
 

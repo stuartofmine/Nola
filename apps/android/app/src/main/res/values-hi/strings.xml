@@ -52,6 +52,7 @@
     <string name="common_parameters">पैरामीटर</string>
     <string name="common_refresh">रीफ़्रेश करें</string>
     <string name="common_search">खोजें</string>
+    <string name="a2ui_chart_empty">कोई चार्ट डेटा नहीं</string>
     <string name="common_error">त्रुटि</string>
     <string name="common_unknown_error">अज्ञात त्रुटि</string>
     <string name="tab_chat">चैट</string>

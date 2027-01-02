@@ -600,14 +600,15 @@ fun nolaChoiceChipBorder(enabled: Boolean = true, selected: Boolean = false) = F
 
 @Composable
 fun nolaCheckboxColors() = CheckboxDefaults.colors(
-    checkedColor = if (NolaColors.isDark) Color(0xFF3A3A3D) else Color(0xFF18181B),
-    checkmarkColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF),
+    // "On" is green, as in the switches and in the other apps.
+    checkedColor = NolaColors.success,
+    checkmarkColor = Color.White,
     uncheckedColor = MaterialTheme.colorScheme.outline,
 )
 
 @Composable
 fun nolaRadioButtonColors() = RadioButtonDefaults.colors(
-    selectedColor = if (NolaColors.isDark) Color(0xFFE5E5EA) else Color(0xFF18181B),
+    selectedColor = NolaColors.success,
     unselectedColor = MaterialTheme.colorScheme.outline,
 )
 

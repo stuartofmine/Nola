@@ -52,6 +52,7 @@
     <string name="common_parameters">Parameter</string>
     <string name="common_refresh">Segarkan</string>
     <string name="common_search">Cari</string>
+    <string name="a2ui_chart_empty">Tidak ada data grafik</string>
     <string name="common_error">Kesalahan</string>
     <string name="common_unknown_error">Kesalahan tidak dikenal</string>
     <string name="tab_chat">Chat</string>

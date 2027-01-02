@@ -73,6 +73,7 @@ import com.nola.data.local.CorePresentationPolicy
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.ApiModelCatalog
 import com.nola.data.local.parseModelNames
+import com.nola.domain.model.contextSize
 import com.nola.ui.screen.failureMessageWithDetail
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.remote.dto.HostModelProfileDto
@@ -830,7 +831,7 @@ private fun DeviceModelCatalogRow(
                 Text(entry.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 NolaBadge(text = fitLabel, tint = fitTint)
             }
-            Text("${DeviceModelCatalog.formatGb(entry.byteSize)} · ${entry.quantization} · ${entry.contextWindow / 1024}K",
+            Text("${DeviceModelCatalog.formatGb(entry.byteSize)} · ${entry.quantization} · ${contextSize(entry.contextWindow.toLong())}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (downloading) {
                 if (progress != null) {

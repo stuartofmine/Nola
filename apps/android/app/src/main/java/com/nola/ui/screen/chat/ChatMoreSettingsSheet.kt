@@ -32,12 +32,6 @@ import kotlinx.coroutines.*
 
 private val RESPONSE_STYLE_KEYS = listOf("professional", "casual", "playful")
 
-private fun compactChatTokenCount(value: Int): String = when {
-    value >= 1_000_000 -> "%.1fM".format(value / 1_000_000f)
-    value >= 1_000 -> "%.1fK".format(value / 1_000f)
-    else -> value.toString()
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PermissionModeSelector(
@@ -143,7 +137,7 @@ fun ChatMoreSettingsScreen(
     val enabledDocumentCount = hostUploadedDocuments.count { it.enabled }
     val measuredContextUsage = contextUsage?.takeIf { it.maxTokens > 0 }
     val contextUsageSummary = measuredContextUsage?.let {
-        "${compactChatTokenCount(it.totalTokens)} / ${compactChatTokenCount(it.maxTokens)} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
+        "${compactContextTokenCount(it.totalTokens)} / ${compactContextTokenCount(it.maxTokens)} · ${it.usagePercent.toInt().coerceIn(0, 100)}%"
     }
 
     fun <T> launchRollbackSave(

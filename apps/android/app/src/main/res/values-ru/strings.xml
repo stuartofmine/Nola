@@ -31,6 +31,7 @@
     <string name="common_parameters">Параметры</string>
     <string name="common_refresh">Обновить</string>
     <string name="common_search">Поиск</string>
+    <string name="a2ui_chart_empty">Нет данных для графика</string>
     <string name="common_error">Ошибка</string>
     <string name="common_unknown_error">Неизвестная ошибка</string>
     <string name="tab_chat">Чат</string>

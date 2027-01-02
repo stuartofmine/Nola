@@ -31,6 +31,7 @@
     <string name="common_parameters">Paramètres</string>
     <string name="common_refresh">Actualiser</string>
     <string name="common_search">Rechercher</string>
+    <string name="a2ui_chart_empty">Aucune donnée de graphique</string>
     <string name="common_error">Erreur</string>
     <string name="common_unknown_error">Erreur inconnue</string>
     <string name="tab_chat">Chat</string>

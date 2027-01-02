@@ -31,6 +31,7 @@
     <string name="common_parameters">パラメータ</string>
     <string name="common_refresh">更新</string>
     <string name="common_search">検索</string>
+    <string name="a2ui_chart_empty">グラフデータがありません</string>
     <string name="common_error">エラー</string>
     <string name="common_unknown_error">不明なエラー</string>
     <string name="tab_chat">チャット</string>

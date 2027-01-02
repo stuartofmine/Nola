@@ -52,6 +52,7 @@
     <string name="common_parameters">매개변수</string>
     <string name="common_refresh">새로고침</string>
     <string name="common_search">검색</string>
+    <string name="a2ui_chart_empty">차트 데이터가 없습니다</string>
     <string name="common_error">오류</string>
     <string name="common_unknown_error">알 수 없는 오류</string>
     <string name="tab_chat">대화</string>

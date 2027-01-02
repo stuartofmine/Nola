@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -800,6 +801,36 @@ fun NolaSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier
             uncheckedTrackColor = if (isDark) Color(0xFF2E2E35) else Color(0xFFE4E4E9),
             uncheckedBorderColor = if (isDark) Color(0xFF484852) else Color(0xFFC4C4CC),
         ),
+    )
+}
+
+/** The slider of the Mac: a thin line in the accent color and a round white knob. `steps` counts the parts of the range. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NolaSlider(
+    value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0,
+) {
+    val isDark = NolaColors.isDark
+    val line = (if (isDark) Color(0xFF7C9BFF) else Color(0xFF4F6BED)).copy(alpha = if (enabled) 1f else 0.4f)
+    val rest = if (isDark) Color(0xFF3A3A42) else Color(0xFFE4E4E9)
+    Slider(
+        value, onValueChange, modifier, enabled, valueRange = valueRange, steps = (steps - 1).coerceAtLeast(0),
+        thumb = {
+            Spacer(Modifier.size(22.dp).shadow(if (enabled) 2.dp else 0.dp, CircleShape).background(Color.White, CircleShape)
+                .border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape))
+        },
+        track = {
+            val share = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                // Material keeps half a knob free at both ends. The line goes up to the edge.
+                val edge = 9.dp.toPx(); val rtl = layoutDirection == LayoutDirection.Rtl
+                val y = size.height / 2; val split = size.width * (if (rtl) 1 - share else share)
+                val (start, end) = if (rtl) size.width + edge to -edge else -edge to size.width + edge
+                drawLine(rest, Offset(start, y), Offset(end, y), size.height, StrokeCap.Round)
+                if (share > 0f) drawLine(line, Offset(start, y), Offset(split, y), size.height, StrokeCap.Round)
+            }
+        },
     )
 }
 
