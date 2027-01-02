@@ -2581,7 +2581,6 @@
 "settings.navigation.about" = "Acerca de";
 "a2ui.table.search" = "Filtrar filas…";
 "a2ui.table.empty" = "No hay filas coincidentes";
-"a2ui.chart.total" = "Total";
 
 "bot_context_title" = "Último contexto del bot";
 "bot_context_trimmed" = "Abreviado";

@@ -19,6 +19,15 @@ nonisolated struct ApplePromptUsage: Equatable, Sendable {
 
     var ratio: String { "\(Self.tokens(used)) / \(Self.tokens(limit))" }
 
+    /// The size of a context window, as `nola_types::context_size` writes it: 200000 is 200K, 131072 is 128K, 1048576 is 1M.
+    static func contextSize(_ value: Int) -> String {
+        let base = value % 1_000 != 0 && value % 1_024 == 0 ? 1_024 : 1_000
+        if value < base { return String(max(0, value)) }
+        if value < base * base { return "\((value + base / 2) / base)K" }
+        let tenths = (value * 10 + base * base / 2) / (base * base)
+        return tenths % 10 == 0 ? "\(tenths / 10)M" : "\(tenths / 10).\(tenths % 10)M"
+    }
+
     static func tokens(_ value: Int) -> String {
         let safe = max(0, value)
         if safe >= 1_000_000 { return String(format: "%.1fM", locale: .current, Double(safe) / 1_000_000) }

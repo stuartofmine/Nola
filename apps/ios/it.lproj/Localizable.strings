@@ -2341,7 +2341,6 @@
 "settings.navigation.about" = "Informazioni";
 "a2ui.table.search" = "Filtra righe…";
 "a2ui.table.empty" = "Nessuna riga corrispondente";
-"a2ui.chart.total" = "Totale";
 "bot_context_title" = "Ultimo contesto del Bot";
 "bot_context_trimmed" = "Compatto";
 "bot_context_failed" = "Lettura non riuscita";

@@ -2360,7 +2360,6 @@
 "settings.navigation.about" = "정보";
 "a2ui.table.search" = "행 필터링…";
 "a2ui.table.empty" = "일치하는 행이 없습니다";
-"a2ui.chart.total" = "합계";
 
 "bot_context_title" = "최근 봇 컨텍스트";
 "bot_context_trimmed" = "요약됨";

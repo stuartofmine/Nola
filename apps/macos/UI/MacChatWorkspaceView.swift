@@ -2950,8 +2950,7 @@ struct MacRunningLocalModelIndicator: View {
                   let profile = MacLocalModelProfile.resolve(id) {
             tokens = profile.defaultParameters.maxContextLength
         } else { tokens = MacLocalModelProfile.defaultContextTokens }
-        if tokens >= 1_024 && tokens % 1_024 == 0 { return "\(tokens / 1_024)K" }
-        return tokens.formatted()
+        return ApplePromptUsage.contextSize(tokens)
     }
 
     var body: some View {

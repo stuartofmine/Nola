@@ -1685,7 +1685,7 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
                             if model.display_name != model.model_id {
                                 Text(model.model_id).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
-                            if let ctx = model.context_window, ctx > 0 { capabilityBadge(Self.formatContext(ctx)) }
+                            if let ctx = model.context_window, ctx > 0 { capabilityBadge(ApplePromptUsage.contextSize(Int(ctx))) }
                             if model.modalities.contains("image") { capabilityBadge("Vision") }
                             if !model.reasoning_levels.isEmpty { capabilityBadge("Reasoning") }
                         }
@@ -1709,10 +1709,6 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
     private func capabilityBadge(_ text: String) -> some View {
         Text(text).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             .padding(.horizontal, 6).padding(.vertical, 1.5).background(MacDesignColor.subtleFill, in: Capsule())
-    }
-    private static func formatContext(_ tokens: UInt64) -> String {
-        if tokens >= 1_000_000 { let m = Double(tokens) / 1_000_000.0; return m.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(m))M" : String(format: "%.1fM", m) }
-        return tokens >= 1_000 ? "\(tokens / 1_000)K" : "\(tokens)"
     }
 }
 

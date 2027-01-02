@@ -2341,7 +2341,6 @@
 "settings.navigation.about" = "حول";
 "a2ui.table.search" = "تصفية الصفوف…";
 "a2ui.table.empty" = "لا توجد صفوف مطابقة";
-"a2ui.chart.total" = "الإجمالي";
 "bot_context_title" = "أحدث سياق لـ Bot";
 "bot_context_trimmed" = "مكثّف";
 "bot_context_failed" = "فشلت القراءة";

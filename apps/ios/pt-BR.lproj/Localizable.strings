@@ -2341,7 +2341,6 @@
 "settings.navigation.about" = "Sobre";
 "a2ui.table.search" = "Filtrar linhas…";
 "a2ui.table.empty" = "Nenhuma linha correspondente";
-"a2ui.chart.total" = "Total";
 "bot_context_title" = "Contexto mais recente do Bot";
 "bot_context_trimmed" = "Condensado";
 "bot_context_failed" = "Falha na leitura";

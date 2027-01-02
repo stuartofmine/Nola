@@ -2569,7 +2569,6 @@
 "settings.navigation.about" = "このアプリについて";
 "a2ui.table.search" = "行を絞り込み…";
 "a2ui.table.empty" = "一致する行がありません";
-"a2ui.chart.total" = "合計";
 
 "bot_context_title" = "直近の Bot コンテキスト";
 "bot_context_trimmed" = "要約済み";

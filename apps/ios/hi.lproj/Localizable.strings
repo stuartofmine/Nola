@@ -2341,7 +2341,6 @@
 "settings.navigation.about" = "परिचय";
 "a2ui.table.search" = "पंक्तियाँ फ़िल्टर करें…";
 "a2ui.table.empty" = "कोई मेल खाने वाली पंक्ति नहीं";
-"a2ui.chart.total" = "कुल";
 "bot_context_title" = "नवीनतम Bot संदर्भ";
 "bot_context_trimmed" = "सघन";
 "bot_context_failed" = "पढ़ने में विफल";

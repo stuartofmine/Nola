@@ -5868,7 +5868,7 @@ struct IOSHostWorkspacePickerSheet: View {
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
                                 if let ctx = m.context_window, ctx > 0 {
-                                    Text("\(ctx / 1000)k").font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text(verbatim: ApplePromptUsage.contextSize(Int(ctx))).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
                                 if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(tone) }
                             }.contentShape(Rectangle())
@@ -6087,7 +6087,7 @@ private struct IOSRuntimePickerSheetView: View {
             HStack {
                 Text(m.display_name).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(primaryFg)
                 Spacer()
-                if let ctx = m.context_window, ctx > 0 { Text("\(ctx / 1000)k").font(.caption.monospaced()).foregroundStyle(secondaryFg) }
+                if let ctx = m.context_window, ctx > 0 { Text(verbatim: ApplePromptUsage.contextSize(Int(ctx))).font(.caption.monospaced()).foregroundStyle(secondaryFg) }
                 if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)

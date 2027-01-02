@@ -2583,7 +2583,6 @@
 "settings.navigation.about" = "О приложении";
 "a2ui.table.search" = "Фильтр строк…";
 "a2ui.table.empty" = "Нет подходящих строк";
-"a2ui.chart.total" = "Итого";
 
 "bot_context_title" = "Последний контекст бота";
 "bot_context_trimmed" = "Сокращено";

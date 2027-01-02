@@ -2360,7 +2360,6 @@
 "settings.navigation.about" = "關於";
 "a2ui.table.search" = "篩選列…";
 "a2ui.table.empty" = "沒有相符的列";
-"a2ui.chart.total" = "總計";
 
 "bot_context_title" = "最近一輪 Bot 上下文";
 "bot_context_trimmed" = "已精簡";

@@ -2341,7 +2341,6 @@
 "settings.navigation.about" = "Tentang";
 "a2ui.table.search" = "Filter baris…";
 "a2ui.table.empty" = "Tidak ada baris yang cocok";
-"a2ui.chart.total" = "Total";
 "bot_context_title" = "Konteks Bot terbaru";
 "bot_context_trimmed" = "Padat";
 "bot_context_failed" = "Gagal membaca";

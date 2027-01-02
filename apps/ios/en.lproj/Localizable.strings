@@ -2719,7 +2719,6 @@
 "settings.navigation.about" = "About";
 "a2ui.table.search" = "Filter rows…";
 "a2ui.table.empty" = "No matching rows";
-"a2ui.chart.total" = "Total";
 
 "bot_context_title" = "Latest Bot context";
 "bot_context_trimmed" = "Condensed";

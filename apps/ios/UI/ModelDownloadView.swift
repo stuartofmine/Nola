@@ -437,7 +437,7 @@ struct ModelRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                Label(String(format: NSLocalizedString("model.download.context_format", value: "%@ context", comment: "Local model context window"), model.contextWindowTokens.formatted(.number.notation(.compactName))), systemImage: "text.line.first.and.arrowtriangle.forward")
+                Label(String(format: NSLocalizedString("model.download.context_format", value: "%@ context", comment: "Local model context window"), ApplePromptUsage.contextSize(Int(model.contextWindowTokens))), systemImage: "text.line.first.and.arrowtriangle.forward")
                 Label(String(format: NSLocalizedString("model.download.runtime_memory_format", value: "~%@ at 64K", comment: "Estimated local model runtime memory at 64K context"), DisplayFormatters.gigabyteSize(model.estimatedRuntimeBytesAt64K)), systemImage: "memorychip").monospacedDigit()
                 if model.isRecommendedForCurrentDevice {
                     Label(NSLocalizedString("model.download.recommended", value: "Recommended", comment: "Local model recommendation badge"), systemImage: "checkmark.seal.fill").foregroundStyle(DesignTokens.successColor)

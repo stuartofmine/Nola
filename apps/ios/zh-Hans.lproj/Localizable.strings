@@ -2713,7 +2713,6 @@
 "settings.navigation.about" = "关于";
 "a2ui.table.search" = "筛选行…";
 "a2ui.table.empty" = "没有匹配的行";
-"a2ui.chart.total" = "总计";
 
 "bot_context_title" = "最近一轮 Bot 上下文";
 "bot_context_trimmed" = "已精简";
