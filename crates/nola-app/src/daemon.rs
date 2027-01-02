@@ -2718,6 +2718,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "changes_since" => crate::change_feed::command(store, suite, args),
         "conversation_preview" => {
+            // An app that keeps the last words of a chat on another computer asks with the text.
+            if let Some(text) = args.str_non_empty(&["text"]) { return Ok(json!({"preview": nola_types::strip_markdown_preview(text, 160)})); }
             let id = resolve_canonical_session_id(store, args.str_any(&["conversation_id"]).unwrap_or(""));
             Ok(json!({"preview": crate::web_api::conversation_preview_text(store, &id)}))
         },

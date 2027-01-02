@@ -28,6 +28,7 @@ pub mod modules;
 pub mod net;
 pub mod policy;
 pub mod presentation;
+pub mod tex;
 pub mod tool;
 
 pub use budget::*;

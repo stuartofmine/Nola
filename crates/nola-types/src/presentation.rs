@@ -286,6 +286,7 @@ pub struct CompletedStageCount {
 /// - Removes GFM table divider lines (`|---|---|`).
 /// - Replaces Markdown links `[label](url)` and images `![alt](url)` with `label`/`alt`
 ///   using a bounded linear scan (no regex / ReDoS).
+/// - Writes formulas as readable text.
 /// - Strips leading heading `#`, blockquote `>`, list bullets (`-`, `*`, `+`, `1.`, `1)`),
 ///   and emphasis/backtick markers (`**`, `__`, `` ` ``, `~~`).
 /// - Collapses whitespace to single spaces and truncates safely on a char boundary with `…`
@@ -295,6 +296,7 @@ pub fn strip_markdown_preview(raw: &str, max_chars: usize) -> String {
         return String::new();
     }
 
+    let raw = &*crate::tex::formulas_as_text(raw);
     let mut prose_lines: Vec<String> = Vec::new();
     let mut code_lines: Vec<String> = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;

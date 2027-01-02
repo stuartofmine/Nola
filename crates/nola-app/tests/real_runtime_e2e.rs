@@ -8014,6 +8014,8 @@ fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
         80,
     );
     assert!(!stripped.contains("**") && !stripped.contains("https://") && stripped.contains("macOS"));
+    // Lists of chats cannot draw a formula. A price is not one.
+    assert_eq!(nola_types::strip_markdown_preview("公式$E = mc^2$与 \\(\\alpha \\le \\frac{1}{2}\\)\n\n$$\n\\sum x_i\n$$\n共 $5 或 $6。", 80), "公式E = mc²与 α ≤ 1/2 ∑ xᵢ 共 $5 或 $6。");
 }
 
 #[test]

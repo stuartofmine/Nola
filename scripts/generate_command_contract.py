@@ -288,7 +288,6 @@ internal object CorePresentationPolicy {{
     val autoCompactPresets = listOf({literals(presets)})
     val commandPreviewPrograms = setOf({literals(values("COMMAND_PREVIEW_PROGRAMS"))})
     val toolStages = listOf({literals(values("TOOL_STAGES"))})
-    const val excerptLinkPattern = {excerpt}
     val externalWebSchemes = setOf({literals(schemes)})
     val genericLinkLabels = setOf({literals(labels)})
 }}
@@ -313,7 +312,6 @@ export const autoCompactDefault = {default_percent};
 export const autoCompactPresets: readonly number[] = {presets};
 export const autoCompactMin = {presets[0]};
 export const autoCompactMax = {presets[-1]};
-export const excerptLinkPattern = {excerpt};
 export const backendStages = [{literals(values("BACKEND_STAGES"))}] as const;
 export const commandPreviewPrograms: ReadonlySet<string> = new Set([{literals(values("COMMAND_PREVIEW_PROGRAMS"))}]);
 export const toolStages = [{literals(values("TOOL_STAGES"))}] as const;
