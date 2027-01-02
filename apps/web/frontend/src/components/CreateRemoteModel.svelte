@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
     import { api } from '../lib/api';
+    import { contextSize } from '../lib/contextSize';
     import { discoverRemoteCatalog } from '../lib/remoteCatalogDraft';
     import { inferReasoningFromModelId } from '../lib/corePresentationPolicy';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -378,7 +379,7 @@
                         <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
                             {#each filteredDiscovered.slice(0, catalogLimit) as item (item.model_id)}
                                 <button type="button" class="preset-chip" aria-pressed={modelName.trim() === item.model_id} onclick={() => selectDiscoveredModel(item)}>
-                                    {item.model_id}{#if item.context_window}{' · '}{Math.round(item.context_window / 1000)}k{/if}
+                                    {item.model_id}{#if item.context_window}{' · '}{contextSize(item.context_window)}{/if}
                                 </button>
                             {:else}
                                 <span role="status">{t($locale, 'remote.no_matches')}</span>

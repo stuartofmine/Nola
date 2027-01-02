@@ -48,6 +48,5 @@
 	input {
 		width: 1rem;
 		height: 1rem;
-		accent-color: var(--a2ui-color-primary);
 	}
 </style>

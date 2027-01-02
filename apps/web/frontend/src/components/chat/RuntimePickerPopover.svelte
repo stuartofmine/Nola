@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { contextSize } from '../../lib/contextSize';
     import { externalAgentTone, findExternalAgent } from '../../lib/externalAgents';
     import { tick } from 'svelte';
     import { trackPopoverPosition } from '../../lib/anchoredPopover';
@@ -146,7 +147,7 @@
                 selected: active && !externalModelId, run: () => pick(() => onSelectExternal(agent.id, '')) },
             ...listed.map(model => ({
                 ...base, quota: undefined, key: agent.id + ':' + model.id, label: `${agent.display_name} · ${model.display_name}`, title: model.id,
-                meta: formatContextK(model.context_window), selected: active && externalModelId === model.id, run: () => pick(() => onSelectExternal(agent.id, model.id)),
+                meta: contextSize(model.context_window), selected: active && externalModelId === model.id, run: () => pick(() => onSelectExternal(agent.id, model.id)),
             })),
         ];
     }));
@@ -204,10 +205,6 @@
             return defaultEffortHint ? `${base} (${localizedReasoningEffort($locale, defaultEffortHint)})` : base;
         }
         return localizedReasoningEffort($locale, level);
-    }
-
-    function formatContextK(tokens?: number | null) {
-        return !tokens || tokens <= 0 ? '' : tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M` : `${Math.round(tokens / 1000)}K`;
     }
 
     function dismissOutside(event: PointerEvent | FocusEvent) {

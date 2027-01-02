@@ -303,7 +303,7 @@ export interface V2Expert {
     color?: string; enabled?: boolean; executionBackend?: string; defaultWorkspaceMode?: 'inherit' | 'worktree'; defaultVerifyCmd?: string;
 }
 export interface V2AgentRoom { id: string; name: string; workspaceRoot?: string; participantExpertIds: string[]; sessionId?: string; createdAtMs?: number; updatedAtMs?: number; }
-export interface V2RoleTemplate { id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
+export interface V2RoleTemplate { localized?: Obj; id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
 export interface V2ExecutionBackendOption { id: string; displayName: string; kind: 'builtin' | 'external_cli'; installed: boolean; }
 export interface V2AgentRoomsDirectory { hostId: string; rooms: V2AgentRoom[]; experts: V2Expert[]; roleTemplates: V2RoleTemplate[]; executionBackends?: V2ExecutionBackendOption[]; }
 export interface V2ExpertReply {
@@ -1256,7 +1256,7 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
 }
 
 /** What to show for an expert. Core translates the texts of a built-in one; the saved name stays its handle. */
-export function expertDisplay(expert: V2Expert, language: string) {
+export function expertDisplay(expert: V2Expert | V2RoleTemplate, language: string) {
     const localized = (field: 'name' | 'description') => {
         const copy = expert.localized && pickObj(expert.localized, field);
         return (copy && pickStr(copy, language)) || expert[field];
@@ -1270,7 +1270,7 @@ function parseAgentDirectory(res: Obj): V2AgentRoomsDirectory {
         if (!id) return null;
         const tp = pickObj(t, 'tool_pack');
         return {
-            id, name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
+            id, localized: pickObj(t, 'localized'), name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
             systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
             suggestedTools: strList(pickArr(t, 'suggested_tools', 'suggestedTools') ?? (tp ? pickArr(tp, 'tools') : undefined)),
         };

@@ -2,6 +2,7 @@
     import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
     import { api, errorMessage } from '../lib/api';
+    import { contextSize } from '../lib/contextSize';
     import { locale, t } from '../lib/i18n';
     import { cleanModelName, formatUnifiedGb } from '../lib/modelAcquisition';
 
@@ -53,13 +54,7 @@
         return 'llama.cpp';
     });
 
-    const contextLabel = $derived.by(() => {
-        const tokens = activeModel?.parameters?.contextTokens ?? activeModel?.contextWindowTokens;
-        if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return '';
-        if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`;
-        if (tokens >= 1000) return `${Math.round(tokens / 1024)}K`;
-        return tokens.toLocaleString($locale);
-    });
+    const contextLabel = $derived(contextSize(activeModel?.parameters?.contextTokens ?? activeModel?.contextWindowTokens));
 
     const memoryLabel = $derived(
         activeModel?.estimatedRuntimeBytes && activeModel.estimatedRuntimeBytes > 0

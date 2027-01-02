@@ -128,19 +128,16 @@
         };
         formBaseline = expertFormSnapshot();
     }
-    function roleText(tpl: V2RoleTemplate, field: 'name' | 'desc') {
-        const key = 'customTools.role_' + tpl.id + '_' + field, translated = t($locale, key);
-        return translated && translated !== key ? translated : (field === 'name' ? tpl.name : tpl.description ?? '');
-    }
     async function applyStarterTemplate(templateId: string) {
         if (!(await confirmDiscardForm())) return;
         resetExpertForm(); editorOpen = true;
         const tpl = roleTemplates.find(i => i.id === templateId);
         if (!tpl) return;
-        form.name = roleText(tpl, 'name');
+        const shown = expertDisplay(tpl, $locale);
+        form.name = shown.name;
         if (tpl.color) form.color = tpl.color;
         if (tpl.role) form.role = tpl.role;
-        if (tpl.description) form.description = roleText(tpl, 'desc');
+        if (shown.description) form.description = shown.description;
         if (tpl.systemPrompt) form.prompt = tpl.systemPrompt;
         if (tpl.suggestedTools?.length) form.tools = [...tpl.suggestedTools];
     }
@@ -237,11 +234,12 @@
                     </summary>
                     <div class="starter-rail" aria-label={t($locale, 'rooms.experts')}>
                         {#each roleTemplates as tpl (tpl.id)}
+                            {@const shown = expertDisplay(tpl, $locale)}
                             <button type="button" class="starter-card" style:--expert-accent={identityAccent(tpl.color)} onclick={() => void applyStarterTemplate(tpl.id)}>
-                                <span class="starter-avatar tinted" aria-hidden="true">{roleText(tpl, 'name').slice(0, 1).toUpperCase()}</span>
+                                <span class="starter-avatar tinted" aria-hidden="true">{shown.name.slice(0, 1).toUpperCase()}</span>
                                 <span class="starter-copy">
-                                    <strong>{roleText(tpl, 'name')}</strong>
-                                    {#if tpl.description}<small>{roleText(tpl, 'desc')}</small>{/if}
+                                    <strong>{shown.name}</strong>
+                                    {#if shown.description}<small>{shown.description}</small>{/if}
                                 </span>
                             </button>
                         {/each}

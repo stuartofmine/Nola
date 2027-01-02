@@ -242,7 +242,7 @@
                 <a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer"
                     title={node.href} aria-label={t($locale, 'shell.markdown.image', { label })}>
                     {#if embedImages}
-                        <img class="markdown-image" src={node.href} alt={label} loading="lazy" />
+                        <img class="markdown-image" src={node.href} alt={label} loading="lazy" referrerpolicy="no-referrer" />
                     {:else}
                         {label} <PrototypeIcon name="external" size={13} />
                     {/if}

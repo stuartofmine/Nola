@@ -1,5 +1,6 @@
 <script lang="ts">
-	import Slot from '../../render/Slot.svelte';
+	import Node from '../../render/Node.svelte';
+	import { useProjection } from '../../render/context';
 	import type { SlotContent } from '../types.js';
 	import { ALIGN, gapOf, JUSTIFY } from './layout.js';
 
@@ -12,18 +13,29 @@
 		ariaLabel?: string;
 	}
 
-	let { slots, justify = 'start', align, gap, weight, ariaLabel }: Props = $props();
+	let { slots, justify = 'start', align = 'center', gap, weight, ariaLabel }: Props = $props();
+	const context = useProjection();
+	const children = $derived(slots.children?.kind === 'nodes' ? slots.children.nodes : []);
+
+	/** Core says which part of the row a child gets, and from which width on it takes a line of its own. */
+	function room(id: string): { flex?: string; hug?: boolean } {
+		const { share, minWidth, hug } = context.snapshot().nodes[id]?.props ?? {};
+		return typeof share === 'number' ? { flex: `${share} 1 min(100%, ${Number(minWidth) || 0}px)`, hug: hug === true } : {};
+	}
 </script>
 
 <div
 	class="a2ui-row"
 	style:justify-content={JUSTIFY[justify] ?? 'flex-start'}
-	style:align-items={align ? ALIGN[align] : undefined}
+	style:align-items={ALIGN[align] ?? 'center'}
 	style:gap={gapOf(gap)}
 	style:flex-grow={weight}
 	aria-label={ariaLabel}
 >
-	<Slot content={slots.children} />
+	{#each children as child (child.key)}
+		{@const { flex, hug } = room(child.id)}
+		<div class="cell" class:hug style:flex><Node id={child.id} /></div>
+	{/each}
 </div>
 
 <style>
@@ -31,14 +43,11 @@
 		display: flex;
 		flex-direction: row;
 		flex-wrap: wrap;
-		align-items: center;
 		min-width: 0;
 		margin: 0;
 		padding: 0;
 	}
-	.a2ui-row > :global(.a2ui-metric) {
-		flex: 1 1 0;
-		min-width: 140px;
-		align-self: stretch;
-	}
+	/* A grid, so that cards which stand side by side are equally high. */
+	.cell { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; min-width: 0; max-width: 100%; }
+	.cell.hug { max-width: max-content; }
 </style>

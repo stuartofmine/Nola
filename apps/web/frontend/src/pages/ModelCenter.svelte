@@ -1,4 +1,5 @@
 <script module lang="ts">
+    import { contextSize } from '../lib/contextSize';
     import { externalAgentTone } from '../lib/externalAgents';
     import type { EngineSetupState, LocalEngine, ModelDownload } from '../lib/modelAcquisition';
     import type { V2ExecutionBackendUsageItem, V2ModelChoice } from '../lib/v2Chat';
@@ -181,11 +182,6 @@
         if (remaining <= 15) return 'var(--danger)';
         if (remaining <= 35) return 'var(--warning)';
         return undefined;
-    }
-    function formatContextK(tokens?: number | null): string {
-        if (!tokens || tokens <= 0) return '';
-        if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
-        return `${Math.round(tokens / 1000)}k`;
     }
     function externalAgentSummary(item: { available?: boolean; usage_quota?: { summary?: string | null } | null }): string {
         const raw = item.usage_quota?.summary?.trim();
@@ -1074,8 +1070,8 @@
                                                                 {#if isModelSelected}<span class="external-model-check" aria-hidden="true">✓</span>{/if}
                                                                 <strong>{modelItem.display_name}</strong>
                                                             </span>
-                                                            {#if formatContextK(modelItem.context_window)}
-                                                                <span class="ctx-pill tabular">{formatContextK(modelItem.context_window)}</span>
+                                                            {#if contextSize(modelItem.context_window)}
+                                                                <span class="ctx-pill tabular">{contextSize(modelItem.context_window)}</span>
                                                             {/if}
                                                         </div>
                                                         {#if modelItem.reasoning_efforts?.length}

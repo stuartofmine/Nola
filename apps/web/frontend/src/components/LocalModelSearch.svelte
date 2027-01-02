@@ -1,4 +1,5 @@
 <script module lang="ts">
+    import { contextSize } from '../lib/contextSize';
     import type { LocalHardware, ModelCandidate } from '../lib/modelAcquisition';
     type Suggestions = { hardware: LocalHardware; candidates: ModelCandidate[]; recommendationSource: string; reason?: string };
     const cached = new Map<string, { received: number; value: Suggestions }>();
@@ -283,10 +284,6 @@
             }
         }
     }
-
-    function formatContextShort(tokens: number) {
-        return tokens >= 1024 && tokens % 1024 === 0 ? `${tokens / 1024}K` : tokens.toLocaleString($locale);
-    }
 </script>
 
 <section class="acquisition" aria-label={t($locale, 'local.find')}>
@@ -361,7 +358,7 @@
                             <a class="repository" href={repositoryUrl(source, candidate.repository)} target="_blank" rel="noopener noreferrer">{candidate.repository}</a>
                             <p class="candidate-meta muted tabular">
                                 <span>{t($locale, 'local.runtime')} · {formatUnifiedGb(candidate.estimatedMemoryBytes, $locale)}</span>
-                                <span>{t($locale, 'local.plannedContext')} · {formatContextShort(candidate.contextTokens)}</span>
+                                <span>{t($locale, 'local.plannedContext')} · {contextSize(candidate.contextTokens)}</span>
                             </p>
                             {#if activeDl}
                                 {@const pct = downloadPercentFor(activeDl)}

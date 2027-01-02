@@ -1,181 +1,38 @@
 <script lang="ts">
 	import { locale, t } from '../../../../lib/i18n';
 
-	type ChartType = 'bar' | 'line' | 'pie' | 'donut';
-
-	interface RawDatum {
-		label?: string;
-		name?: string;
-		x?: string;
-		value?: number;
-		y?: number;
-		color?: string;
-	}
-
-	interface RawSeries {
-		name?: string;
-		label?: string;
-		color?: string;
-		data?: Array<number | RawDatum>;
-	}
-
-	interface NormalizedPoint {
-		label: string;
-		value: number;
-		color?: string;
-	}
-
-	interface NormalizedSeries {
-		name: string;
-		color: string;
-		points: NormalizedPoint[];
+	/** What Core settled: names, series, colors and ticks. This file only draws them. */
+	interface Plot {
+		names: string[];
+		series: Array<{ name: string; color: number | string; values: Array<number | null> }>;
+		colors?: Array<number | string>;
+		ticks?: number[];
+		prefix?: string;
+		suffix?: string;
 	}
 
 	interface Props {
-		type?: ChartType;
-		chartType?: ChartType;
+		chartType?: 'bar' | 'line' | 'pie' | 'donut';
+		plot?: Plot;
 		title?: string;
 		caption?: string;
-		unit?: string;
-		data?: RawDatum[];
-		series?: RawSeries[];
-		labels?: string[];
-		values?: number[];
 		showLegend?: boolean;
 		height?: number;
 		weight?: number;
 		ariaLabel?: string;
 	}
 
-	let {
-		type,
-		chartType,
-		title = '',
-		caption = '',
-		unit = '',
-		data = [],
-		series = [],
-		labels = [],
-		values = [],
-		showLegend,
-		height = 220,
-		weight,
-		ariaLabel
-	}: Props = $props();
-
-	const PALETTE = [
-		'var(--a2ui-chart-1)',
-		'var(--a2ui-chart-2)',
-		'var(--a2ui-chart-3)',
-		'var(--a2ui-chart-4)',
-		'var(--a2ui-chart-5)',
-		'var(--a2ui-chart-6)'
-	];
+	let { chartType: kind = 'bar', plot, title = '', caption = '', showLegend, height = 220, weight, ariaLabel }: Props = $props();
 
 	const domId = $props.id();
-
-	const kind = $derived<ChartType>(
-		(() => {
-			const raw = type ?? chartType ?? 'bar';
-			return raw === 'line' || raw === 'pie' || raw === 'donut' ? raw : 'bar';
-		})()
-	);
-
-	const normalizedSeries = $derived.by<NormalizedSeries[]>(() => {
-		if (Array.isArray(series) && series.length > 0) {
-			const looksLikeFlatData = series.every(
-				(item) =>
-					typeof item === 'number' ||
-					(item &&
-						typeof item === 'object' &&
-						!Array.isArray((item as RawSeries).data) &&
-						('value' in item || 'y' in item))
-			);
-			if (looksLikeFlatData) {
-				const points: NormalizedPoint[] = (series as unknown as Array<number | RawDatum>).map((d, i) => {
-					if (typeof d === 'number') {
-						return {
-							label: labels[i] ?? String(i + 1),
-							value: Number.isFinite(d) ? d : 0
-						};
-					}
-					const val = Number(d?.value ?? d?.y ?? 0);
-					return {
-						label: String(d?.label ?? d?.name ?? d?.x ?? labels[i] ?? i + 1),
-						value: Number.isFinite(val) ? val : 0,
-						color: d?.color
-					};
-				});
-				return [{ name: title || 'Value', color: PALETTE[0], points }];
-			}
-			return series.map((s, si) => {
-				const rawPoints = Array.isArray(s.data) ? s.data : [];
-				const points: NormalizedPoint[] = rawPoints.map((pt, pi) => {
-					if (typeof pt === 'number') {
-						return {
-							label: labels[pi] ?? String(pi + 1),
-							value: Number.isFinite(pt) ? pt : 0
-						};
-					}
-					const val = Number(pt?.value ?? pt?.y ?? 0);
-					return {
-						label: String(pt?.label ?? pt?.name ?? pt?.x ?? labels[pi] ?? pi + 1),
-						value: Number.isFinite(val) ? val : 0,
-						color: pt?.color
-					};
-				});
-				return {
-					name: String(s.name ?? s.label ?? `Series ${si + 1}`),
-					color: s.color ?? PALETTE[si % PALETTE.length],
-					points
-				};
-			});
-		}
-
-		if (Array.isArray(data) && data.length > 0) {
-			const points: NormalizedPoint[] = data.map((d, i) => {
-				const val = Number(d?.value ?? d?.y ?? 0);
-				return {
-					label: String(d?.label ?? d?.name ?? d?.x ?? labels[i] ?? i + 1),
-					value: Number.isFinite(val) ? val : 0,
-					color: d?.color
-				};
-			});
-			return [{ name: title || 'Value', color: PALETTE[0], points }];
-		}
-
-		if (Array.isArray(values) && values.length > 0) {
-			const points: NormalizedPoint[] = values.map((v, i) => {
-				const val = Number(v ?? 0);
-				return {
-					label: String(labels[i] ?? i + 1),
-					value: Number.isFinite(val) ? val : 0
-				};
-			});
-			return [{ name: title || 'Value', color: PALETTE[0], points }];
-		}
-
-		return [];
-	});
-
-	const categories = $derived.by<string[]>(() => {
-		if (labels.length > 0) return labels;
-		const first = normalizedSeries[0];
-		return first ? first.points.map((p) => p.label) : [];
-	});
-
-	const hasData = $derived(
-		normalizedSeries.length > 0 && normalizedSeries.some((s) => s.points.length > 0)
-	);
-
-	const shouldShowLegend = $derived(
-		showLegend ?? (kind === 'pie' || kind === 'donut' || normalizedSeries.length > 1)
-	);
+	const paint = (color: number | string) => (typeof color === 'number' ? `var(--a2ui-chart-${color})` : color);
+	const categories = $derived(plot?.names ?? []);
+	const lines = $derived((plot?.series ?? []).map((one) => ({ ...one, color: paint(one.color) })));
+	const shouldShowLegend = $derived(showLegend ?? (kind === 'pie' || kind === 'donut' || lines.length > 1));
 
 	function formatValue(val: number): string {
-		const rounded = Math.abs(val) >= 100 ? Math.round(val * 10) / 10 : Math.round(val * 100) / 100;
-		const text = Number.isInteger(rounded) ? rounded.toLocaleString() : rounded.toLocaleString(undefined, { maximumFractionDigits: 2 });
-		return unit ? `${text}${unit}` : text;
+		const size = Math.abs(val);
+		return `${val < 0 ? '-' : ''}${plot?.prefix ?? ''}${size.toLocaleString($locale, { maximumFractionDigits: size >= 100 ? 1 : 2 })}${plot?.suffix ?? ''}`;
 	}
 
 	// Cartesian geometry (bar & line)
@@ -187,66 +44,30 @@
 	const PAD_B = 30;
 	const plotH = $derived(VB_H - PAD_T - PAD_B);
 
-	function niceCeilingStep(rawStep: number): number {
-		if (!Number.isFinite(rawStep) || rawStep <= 0) return 1;
-		const exponent = Math.floor(Math.log10(rawStep));
-		const fraction = rawStep / 10 ** exponent;
-		let niceFraction: number;
-		if (fraction <= 1) niceFraction = 1;
-		else if (fraction <= 2) niceFraction = 2;
-		else if (fraction <= 2.5) niceFraction = 2.5;
-		else if (fraction <= 5) niceFraction = 5;
-		else niceFraction = 10;
-		return niceFraction * 10 ** exponent;
-	}
-
-	const yBounds = $derived.by(() => {
-		let maxVal = 0;
-		let minVal = 0;
-		for (const s of normalizedSeries) {
-			for (const p of s.points) {
-				if (p.value > maxVal) maxVal = p.value;
-				if (p.value < minVal) minVal = p.value;
-			}
-		}
-		if (maxVal === minVal) maxVal = minVal + 1;
-		const tickCount = 4;
-		const rawSpan = Math.max(maxVal - minVal, 1e-6);
-		const step = niceCeilingStep((rawSpan * 1.05) / tickCount);
-		const top = maxVal > 0 ? Math.ceil(maxVal / step) * step : 0;
-		const bottom = minVal < 0 ? Math.floor(minVal / step) * step : 0;
-		const span = Math.max(top - bottom, step);
-		return { min: bottom, max: top, span, step };
-	});
-
-	function yPos(val: number): number {
-		return PAD_T + plotH * (1 - (val - yBounds.min) / yBounds.span);
-	}
-
-	const yTicks = $derived.by(() => {
-		const ticks: Array<{ value: number; y: number }> = [];
-		const step = yBounds.step;
-		const steps = Math.max(1, Math.min(8, Math.round(yBounds.span / step)));
-		for (let i = 0; i <= steps; i++) {
-			const val = yBounds.min + step * i;
-			ticks.push({ value: Math.abs(val) < 1e-9 ? 0 : val, y: yPos(val) });
-		}
-		return ticks;
-	});
+	const ticks = $derived(plot?.ticks ?? [0, 1]);
+	const yPos = (val: number) => PAD_T + plotH * (1 - (val - ticks[0]) / (ticks[ticks.length - 1] - ticks[0] || 1));
 
 	const wordW = (text: string) => [...text].reduce((w, c) => w + (c > '\u2e7f' ? 11 : 6.4), 0);
 	const PAD_R = 8;
-	const PAD_L = $derived(Math.min(VB_W / 3, Math.max(...yTicks.map((tick) => wordW(formatValue(tick.value)))) + 12));
+	const PAD_L = $derived(Math.min(VB_W / 3, Math.max(...ticks.map((tick) => wordW(formatValue(tick)))) + 12));
 	const plotW = $derived(VB_W - PAD_L - PAD_R);
 	const shortName = (name: string) => (name.length > 10 ? `${name.slice(0, 9)}…` : name);
-	// When the names do not fit side by side, only every second or third is written.
-	const nameStep = $derived(Math.max(1, Math.ceil(Math.max(0, ...categories.map((c) => wordW(shortName(c)) + 8)) * categories.length / plotW)));
+	const centre = (i: number) => kind === 'line' ? (categories.length > 1 ? PAD_L + 6 + ((plotW - 12) * i) / (categories.length - 1) : PAD_L + plotW / 2) : PAD_L + (plotW / Math.max(categories.length, 1)) * (i + 0.5);
+	// When the names do not fit side by side, only every second or third is written, and none leaves the picture.
+	const names = $derived.by(() => {
+		const shown = categories.map(shortName);
+		const step = Math.max(1, Math.ceil((Math.max(0, ...shown.map(wordW)) + 8) * shown.length / plotW));
+		let free = 0;
+		return shown.map((text, i) => ({ text, half: wordW(text) / 2, x: Math.min(Math.max(centre(i), wordW(text) / 2), VB_W - wordW(text) / 2) })).filter(({ x, half }, i) => {
+			if (i % step || x - half < free) return false;
+			free = x + half + 6;
+			return true;
+		});
+	});
 
 	// Pie & Donut geometry
-	const piePoints = $derived(normalizedSeries[0]?.points ?? []);
-	const pieTotal = $derived(
-		piePoints.reduce((acc, p) => acc + Math.max(0, p.value), 0)
-	);
+	const piePoints = $derived(categories.map((label, i) => ({ label, value: Math.max(0, lines[0]?.values[i] ?? 0), color: paint(plot?.colors?.[i] ?? 1) })));
+	const pieTotal = $derived(piePoints.reduce((acc, p) => acc + p.value, 0));
 	const pieSlices = $derived.by(() => {
 		if (!pieTotal) return [];
 		const cx = 100;
@@ -255,20 +76,17 @@
 		const innerR = kind === 'donut' ? 48 : 0;
 		let angle = -Math.PI / 2;
 		return piePoints.map((p, i) => {
-			const safeVal = Math.max(0, p.value);
-			const fraction = safeVal / pieTotal;
+			const fraction = p.value / pieTotal;
 			const sweep = fraction * Math.PI * 2;
 			const start = angle;
 			const end = angle + sweep;
 			angle = end;
-			const color = p.color ?? PALETTE[i % PALETTE.length];
-
 			if (fraction >= 0.9999) {
 				const d =
 					innerR > 0
 						? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z M ${cx} ${cy - innerR} A ${innerR} ${innerR} 0 1 0 ${cx - 0.01} ${cy - innerR} Z`
 						: `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`;
-				return { index: i, label: p.label, value: safeVal, fraction, color, path: d };
+				return { index: i, label: p.label, value: p.value, fraction, color: p.color, path: d };
 			}
 
 			const largeArc = sweep > Math.PI ? 1 : 0;
@@ -287,7 +105,7 @@
 			} else {
 				d = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
 			}
-			return { index: i, label: p.label, value: safeVal, fraction, color, path: d };
+			return { index: i, label: p.label, value: p.value, fraction, color: p.color, path: d };
 		});
 	});
 
@@ -319,7 +137,7 @@
 		</div>
 	{/if}
 
-	{#if !hasData}
+	{#if !lines.length || ((kind === 'pie' || kind === 'donut') && !pieTotal)}
 		<div class="chart-empty">{t($locale, 'a2ui.chartEmpty')}</div>
 	{:else if kind === 'pie' || kind === 'donut'}
 		<div class="pie-layout">
@@ -360,12 +178,7 @@
 					/>
 				{/each}
 				{#if kind === 'donut'}
-					<text x="100" y="96" text-anchor="middle" class="donut-total-value">
-						{formatValue(pieTotal)}
-					</text>
-					<text x="100" y="113" text-anchor="middle" class="donut-total-label">
-						{unit || 'Total'}
-					</text>
+					<text x="100" y="105" text-anchor="middle" class="donut-total-value">{formatValue(pieTotal)}</text>
 				{/if}
 			</svg>
 
@@ -392,34 +205,25 @@
 		>
 			<defs>
 				<linearGradient id={`${domId}-area`} x1="0" y1="0" x2="0" y2="1">
-					<stop offset="0%" stop-color={normalizedSeries[0]?.color ?? PALETTE[0]} stop-opacity="0.20" />
-					<stop offset="100%" stop-color={normalizedSeries[0]?.color ?? PALETTE[0]} stop-opacity="0.01" />
+					<stop offset="0%" stop-color={lines[0].color} stop-opacity="0.20" />
+					<stop offset="100%" stop-color={lines[0].color} stop-opacity="0.01" />
 				</linearGradient>
 				<linearGradient id={`${domId}-bar-grad`} x1="0" y1="0" x2="0" y2="1">
-					<stop offset="0%" stop-color={normalizedSeries[0]?.color ?? PALETTE[0]} stop-opacity="1" />
-					<stop offset="100%" stop-color={normalizedSeries[0]?.color ?? PALETTE[0]} stop-opacity="0.78" />
+					<stop offset="0%" stop-color={lines[0].color} stop-opacity="1" />
+					<stop offset="100%" stop-color={lines[0].color} stop-opacity="0.78" />
 				</linearGradient>
 			</defs>
 
 			<!-- Gridlines & Y axis -->
-			{#each yTicks as tick, ti (ti)}
-				<line
-					x1={PAD_L}
-					y1={tick.y}
-					x2={VB_W - PAD_R}
-					y2={tick.y}
-					class="grid-line"
-					class:baseline={tick.value === 0}
-				/>
-				<text x={PAD_L - 8} y={tick.y + 3.5} text-anchor="end" class="axis-label">
-					{formatValue(tick.value)}
-				</text>
+			{#each ticks as tick (tick)}
+				<line x1={PAD_L} y1={yPos(tick)} x2={VB_W - PAD_R} y2={yPos(tick)} class="grid-line" class:baseline={tick === 0} />
+				<text x={PAD_L - 8} y={yPos(tick) + 3.5} text-anchor="end" class="axis-label">{formatValue(tick)}</text>
 			{/each}
 
 			{#if kind === 'bar'}
 				{@const catCount = Math.max(categories.length, 1)}
 				{@const groupW = plotW / catCount}
-				{@const seriesCount = normalizedSeries.length}
+				{@const seriesCount = lines.length}
 				{@const innerPad = Math.min(groupW * 0.2, 16)}
 				{@const barGap = seriesCount > 1 ? 4 : 0}
 				{@const maxBarW = seriesCount === 1 ? 52 : 34}
@@ -432,21 +236,22 @@
 				)}
 				{@const totalBarsW = barW * seriesCount + barGap * (seriesCount - 1)}
 				{@const baselineY = yPos(0)}
-				{@const showBarValueLabels = seriesCount === 1 && normalizedSeries[0].points.every((p) => wordW(formatValue(p.value)) < groupW)}
+				{@const showBarValueLabels = seriesCount === 1 && lines[0].values.every((value) => wordW(formatValue(value ?? 0)) < groupW)}
 
 				{#each categories as cat, ci (ci)}
 					{@const gx = PAD_L + ci * groupW}
 					{@const startX = gx + (groupW - totalBarsW) / 2}
-					{#each normalizedSeries as s, si (si)}
-						{@const pt = s.points[ci]}
-						{#if pt}
-							{@const y = yPos(pt.value)}
+					{#each lines as s, si (si)}
+						{@const value = s.values[ci]}
+						{#if typeof value === 'number'}
+							{@const y = yPos(value)}
 							{@const barTop = Math.min(y, baselineY)}
 							{@const barH = Math.max(2, Math.abs(baselineY - y))}
 							{@const bx = startX + si * (barW + barGap)}
 							{@const barKey = `bar-${ci}-${si}`}
-							{@const baseColor = seriesCount === 1 ? (pt.color ?? s.color) : s.color}
-							{@const fill = seriesCount === 1 && !pt.color ? `url(#${domId}-bar-grad)` : baseColor}
+							{@const own = plot?.colors?.[ci]}
+							{@const baseColor = own === undefined ? s.color : paint(own)}
+							{@const fill = seriesCount === 1 && baseColor === s.color ? `url(#${domId}-bar-grad)` : baseColor}
 							<rect
 								x={bx}
 								y={barTop}
@@ -458,12 +263,12 @@
 								class:active={hovered?.key === barKey}
 								role="button"
 								tabindex="0"
-								aria-label={`${cat}${seriesCount > 1 ? ` (${s.name})` : ''}: ${formatValue(pt.value)}`}
+								aria-label={`${cat}${seriesCount > 1 ? ` (${s.name})` : ''}: ${formatValue(value)}`}
 								onpointerenter={() =>
 									(hovered = {
 										key: barKey,
 										title: seriesCount > 1 ? `${cat} · ${s.name}` : cat,
-										value: formatValue(pt.value),
+										value: formatValue(value),
 										color: baseColor
 									})}
 								onpointerleave={() => (hovered = null)}
@@ -471,7 +276,7 @@
 									(hovered = {
 										key: barKey,
 										title: seriesCount > 1 ? `${cat} · ${s.name}` : cat,
-										value: formatValue(pt.value),
+										value: formatValue(value),
 										color: baseColor
 									})}
 								onblur={() => (hovered = null)}
@@ -479,41 +284,31 @@
 							{#if showBarValueLabels}
 								<text
 									x={bx + barW / 2}
-									y={pt.value >= 0 ? barTop - 6 : barTop + barH + 12}
+									y={value >= 0 ? barTop - 6 : barTop + barH + 12}
 									text-anchor="middle"
 									class="bar-value-label"
 									class:active={hovered?.key === barKey}
 								>
-									{formatValue(pt.value)}
+									{formatValue(value)}
 								</text>
 							{/if}
 						{/if}
 					{/each}
-					<text
-						x={gx + groupW / 2}
-						y={VB_H - 10}
-						text-anchor="middle"
-						class="axis-label"
-					>
-						{ci % nameStep ? '' : shortName(cat)}
-					</text>
 				{/each}
 			{:else}
 				<!-- Line chart -->
-				{@const catCount = Math.max(categories.length, 1)}
-				{@const xStep = catCount > 1 ? plotW / (catCount - 1) : 0}
-
-				{#each normalizedSeries as s, si (si)}
-					{@const coords = s.points.map((pt, pi) => ({
-						x: catCount > 1 ? PAD_L + pi * xStep : PAD_L + plotW / 2,
-						y: yPos(pt.value),
-						pt
-					}))}
+				{#each lines as s, si (si)}
+					{@const coords = s.values.flatMap((value, pi) => value === null ? [] : [{
+						x: centre(pi),
+						y: yPos(value),
+						label: categories[pi],
+						value
+					}])}
 					{@const linePoints = coords.map((c) => `${c.x},${c.y}`).join(' ')}
 
-					{#if normalizedSeries.length === 1 && coords.length > 1}
+					{#if lines.length === 1 && coords.length > 1}
 						<polygon
-							points={`${coords[0].x},${PAD_T + plotH} ${linePoints} ${coords[coords.length - 1].x},${PAD_T + plotH}`}
+							points={`${coords[0].x},${yPos(0)} ${linePoints} ${coords[coords.length - 1].x},${yPos(0)}`}
 							fill={`url(#${domId}-area)`}
 						/>
 					{/if}
@@ -533,23 +328,23 @@
 						<circle
 							cx={c.x}
 							cy={c.y}
-							r="4"
+							r={categories.length > 24 ? 2.5 : 4}
 							fill={s.color}
 							class="line-dot"
 							role="button"
 							tabindex="0"
-							aria-label={`${c.pt.label}${normalizedSeries.length > 1 ? ` (${s.name})` : ''}: ${formatValue(c.pt.value)}`}
+							aria-label={`${c.label}${lines.length > 1 ? ` (${s.name})` : ''}: ${formatValue(c.value)}`}
 							onpointerenter={() =>
 								(hovered = {
-									title: normalizedSeries.length > 1 ? `${c.pt.label} · ${s.name}` : c.pt.label,
-									value: formatValue(c.pt.value),
+									title: lines.length > 1 ? `${c.label} · ${s.name}` : c.label,
+									value: formatValue(c.value),
 									color: s.color
 								})}
 							onpointerleave={() => (hovered = null)}
 							onfocus={() =>
 								(hovered = {
-									title: normalizedSeries.length > 1 ? `${c.pt.label} · ${s.name}` : c.pt.label,
-									value: formatValue(c.pt.value),
+									title: lines.length > 1 ? `${c.label} · ${s.name}` : c.label,
+									value: formatValue(c.value),
 									color: s.color
 								})}
 							onblur={() => (hovered = null)}
@@ -557,19 +352,16 @@
 					{/each}
 				{/each}
 
-				{#each categories as cat, ci (ci)}
-					{@const x = catCount > 1 ? PAD_L + ci * xStep : PAD_L + plotW / 2}
-					<text x={x} y={VB_H - 10} text-anchor={catCount > 1 && ci === catCount - 1 ? 'end' : catCount > 1 && !ci ? 'start' : 'middle'} class="axis-label">
-						{ci % nameStep ? '' : shortName(cat)}
-					</text>
-				{/each}
 			{/if}
+			{#each names as name, ni (ni)}
+				<text x={name.x} y={VB_H - 10} text-anchor="middle" class="axis-label">{name.text}</text>
+			{/each}
 		</svg>
 		</div>
 
-		{#if shouldShowLegend && normalizedSeries.length > 1}
+		{#if shouldShowLegend && lines.length > 1}
 			<ul class="chart-legend horizontal">
-				{#each normalizedSeries as s, si (si)}
+				{#each lines as s, si (si)}
 					<li>
 						<span class="legend-swatch" style:background={s.color}></span>
 						<span class="legend-name">{s.name}</span>
@@ -724,12 +516,6 @@
 		font-weight: 650;
 		letter-spacing: -0.025em;
 		font-variant-numeric: tabular-nums;
-	}
-	.donut-total-label {
-		fill: var(--a2ui-color-text-muted);
-		font-size: 10px;
-		font-weight: 500;
-		letter-spacing: 0.03em;
 	}
 	.chart-legend {
 		list-style: none;

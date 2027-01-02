@@ -1129,6 +1129,7 @@
                         max="4"
                         step="0.05"
                         value={cropZoom}
+                        style:--share={(cropZoom - 1) / 3}
                         oninput={(e) => onCropZoomChange(Number((e.currentTarget as HTMLInputElement).value))}
                     />
                 </label>
@@ -1274,7 +1275,6 @@
     .bot-crop-preview { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid var(--glass-rim); background: #0b0c10; display: flex; align-items: center; justify-content: center; }
     .bot-crop-preview img { flex: none; max-width: none; pointer-events: none; }
     .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: var(--text-caption); color: var(--muted); }
-    .bot-crop-slider input { width: 100%; }
     .bot-crop-actions { display: flex; justify-content: flex-end; gap: 8px; }
     .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: var(--text-detail); }
     .bot-conflict pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 12px; background: var(--canvas); border-radius: 10px; }
