@@ -16,7 +16,7 @@ use crate::json_args::{
     StorageErrExt,
 };
 use chrono::Utc;
-use nola_engine::{compact_session_now, load_session_plan, load_session_todos};
+use nola_engine::{load_session_plan, load_session_todos};
 use nola_modules::a2ui::{
     catalog_digest, commit_ui_submission, list_conversation_surfaces, preview_ui_surface,
     read_ui_surface_changes, read_ui_surface_revision, UiDraftPreviewInput, UiInteraction,
@@ -735,7 +735,8 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
             | "model_connection_probe"
             | "local_model_download_start"
             | "plugin_test"
-    ) || (cmd_type == "data_source" && extract_sub_command(&cmd_args).0 == "probe");
+    ) || (cmd_type == "data_source" && extract_sub_command(&cmd_args).0 == "probe")
+        || (cmd_type == "slash_command_execute" && crate::slash_commands::is_compaction(&cmd_args));
     let is_mutation = !ephemeral && is_mutating_command(cmd_type, &cmd_args);
     let _write_guard = if is_mutation && !skips_global_write_mutex {
         Some(WRITE_MUTEX.lock().unwrap_or_else(|e| e.into_inner()))
@@ -2759,8 +2760,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let expected = pick_u64(&[input, args], &["expected_revision"]);
             crate::product_settings::write(store, key, None, expected, false, now_ms())
         },
-        "assistant_defaults" => Ok(crate::product_settings::assistant_defaults(store)),
-        "assistant_defaults_set" => crate::product_settings::patch_assistant_defaults(store, args, now_ms()),
+        "assistant_defaults" => Ok(crate::product_settings::assistant_defaults(store, crate::continuity::locale(args["locale"].as_str()))),
+        "assistant_defaults_set" => crate::product_settings::patch_assistant_defaults(store, args, crate::continuity::locale(args["locale"].as_str()), now_ms()),
         "get_conversation_system_sources" | "set_conversation_system_source" => {
             conversation_access::system_sources(store, args, cmd_type == "set_conversation_system_source")
         },
@@ -2805,10 +2806,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }))
         },
         "compact_conversation" => {
-            let id = req_conv(args)?;
-            let session = store.get_session(id).storage_err()?;
-            let route = crate::conversation_model::context_route(store, None, session.as_ref());
-            compact_session_now(store, None, route.as_ref(), id).map_err(|e| ("compaction_error", e))
+            crate::turn_context::compact_now(store, req_conv(args)?)
         },
         "branch_conversation" => {
             let id = req_conv(args)?;

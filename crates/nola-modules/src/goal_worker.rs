@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
+    AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
 use nola_store::Store;
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext};
@@ -271,7 +271,7 @@ impl GoalWorker {
         }
         if policy.network_allowed { suite.add_server_tools(&mut registry, &policy, &session, &run_cancel); }
         execution.register(&mut registry);
-        let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
+        let engine = suite.unattended_engine(registry, caller);
 
         let mut ctx = ToolContext::new(goal_ws);
         ctx.permission_profile = policy.profile;

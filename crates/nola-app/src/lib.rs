@@ -2,6 +2,7 @@
 //! Unified Nola v2 Application layer: CLI, TUI, WebHost, UDS Daemon, and C-ABI FFI.
 
 mod agent_permissions;
+mod answering;
 mod auxiliary;
 mod bot_conversation;
 pub mod cli;

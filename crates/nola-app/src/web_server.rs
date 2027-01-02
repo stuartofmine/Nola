@@ -19,10 +19,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use nola_engine::{
-    compact_session_now, is_plan_mode, load_session_plan, load_session_todos, EffectivePolicy, ModelCaller,
+    is_plan_mode, load_session_plan, load_session_todos, EffectivePolicy, ModelCaller,
     SubagentManager,
 };
-use nola_llm::LlmClient;
 use nola_mcp::McpManager;
 use nola_modules::a2ui::{
     commit_ui_submission, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
@@ -2489,34 +2488,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/compact") => {
             let conv_id = conv_path_id(p, "/compact");
-            if conversation_runtime.is_conversation_active(&conv_id) {
-                return reply_err_msg(req, 409, "active_run_in_progress", "cannot compact while a run is active", crypto_tok);
-            }
-            let cfg = load_active_config(&store);
-            let llm = LlmClient::new(120).ok();
-            let sess = crate::runtime_state::get_session_case_insensitive(&store, &conv_id).ok().flatten();
-            let route = crate::conversation_model::stored_route(&store, &cfg, sess.as_ref())
-                .or_else(|_| resolve_model_route(&cfg))
-                .ok()
-                .map(|mut r| {
-                    crate::config::ensure_fresh_route_credentials(&store, &mut r);
-                    r
-                });
-            match compact_session_now(&store, llm.as_ref(), route.as_ref(), &conv_id) {
-                Ok(mut report) => {
-                    let before = report["before_messages"].as_u64().unwrap_or_default();
-                    let after = report["after_messages"].as_u64().unwrap_or_default();
-                    let ctx = crate::daemon::context::build_context_usage_json(
-                        &store, &conv_id, report["checkpoint_revision"].as_i64().unwrap_or_default(),
-                    );
-                    report["context"] = json!({
-                        "used_tokens": ctx["used_tokens"], "context_window_tokens": ctx["context_window_tokens"],
-                        "usage_percent": ctx["usage_percent"],
-                        "replaced_item_count": before.saturating_sub(after), "remaining_item_count": after,
-                    });
-                    reply_ok(req, &wrap_paired_result(&store, host_id, &body, report), crypto_tok);
-                }
-                Err(e) => reply(req, 500, &json!({"error": e})),
+            match crate::turn_context::compact_now(&store, &conv_id) {
+                Ok(report) => reply_ok(req, &wrap_paired_result(&store, host_id, &body, report), crypto_tok),
+                Err((code @ "active_run_in_progress", message)) => reply_err_msg(req, 409, code, message, crypto_tok),
+                Err((_, message)) => reply(req, 500, &json!({"error": message})),
             }
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/goal") => {
@@ -3650,8 +3625,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(_) => reply_err(req, 500, "storage_error", crypto_tok),
             }
         }
-        (Method::Get, "/api/settings/assistant") => core_command(req, "assistant_defaults", json!({})),
-        (Method::Patch, "/api/settings/assistant") => core_err_msg(req, "assistant_defaults_set", body),
+        (Method::Get, "/api/settings/assistant") => {
+            let args = json!({"locale": reader_locale(&req).code()});
+            core_command(req, "assistant_defaults", args)
+        }
+        (Method::Patch, "/api/settings/assistant") => {
+            let mut args = body;
+            args["locale"] = json!(reader_locale(&req).code());
+            core_err_msg(req, "assistant_defaults_set", args)
+        }
         (Method::Get, "/api/settings/hooks") => {
             let (user_hooks, unreadable) = match suite.user_home.as_deref().map(nola_engine::hooks::user_hooks_for_edit) {
                 Some(Err(_)) => (Vec::new(), true),

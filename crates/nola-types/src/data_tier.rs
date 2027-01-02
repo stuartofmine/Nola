@@ -48,7 +48,7 @@ pub const SUMMARY_OPENING: &str = "<compacted_history_summary>\n[lineage:";
 pub const SUMMARY_OF_CHAT: &str = " chat_text]";
 
 /// Instructions that Core wrote. Nothing in them belongs to the person.
-const OWN_INSTRUCTIONS: &[&str] = &["auxiliary", "compaction_summarizer_chat_text", "host_locale", "memory_extractor", "probe", "side-question"];
+const OWN_INSTRUCTIONS: &[&str] = &["auxiliary", "compaction_summarizer_chat_text", "host_locale", "memory_extractor", "probe", "response_style", "side-question"];
 
 /// Older mobile turns stored only the expanded model prompt. Recognize the
 /// complete generated suffix, never a bare marker in ordinary prose. This is a

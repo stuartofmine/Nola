@@ -77,9 +77,6 @@ pub(super) fn collect_conversation_context_blocks(
     store: &Store, suite: &ModulesSuite, conversation_id: &str, settings: &Value,
 ) -> Vec<FrozenSystemBlock> {
     let mut extra = Vec::new();
-    if let Some(p) = settings.str_non_empty(&["custom_system_prompt"]) {
-        extra.push(FrozenSystemBlock { id: "agent_custom_system_prompt".into(), text: p.to_string() });
-    }
     if settings.bool_any(&["enable_local_dev_tools"]) == Some(false) {
         extra.push(FrozenSystemBlock {
             id: "agent_local_dev_tools_disabled".into(),
@@ -87,9 +84,6 @@ pub(super) fn collect_conversation_context_blocks(
         });
     }
     if let Some(block) = crate::web_api::conversation_goal_block(store, conversation_id) {
-        extra.push(block);
-    }
-    if let Some(block) = crate::conversation_knowledge::block(store, conversation_id) {
         extra.push(block);
     }
     if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {

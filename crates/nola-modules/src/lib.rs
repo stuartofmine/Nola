@@ -129,6 +129,10 @@ pub struct FromApp {
     pub own_tools: fn(&Store, &mut ToolRegistry),
     /// What every chat in this folder is told.
     pub instructions: fn(&Store, &Path) -> Vec<FrozenSystemBlock>,
+    /// What it is told about the person.
+    pub standing_context: nola_engine::loop_runner::StandingContext,
+    /// Puts the older messages of a chat into a summary.
+    pub compact: fn(&Store, &str) -> Result<serde_json::Value, (&'static str, String)>,
     /// The default model. Its caller renews a sign-in when needed.
     pub model: fn(&Store) -> Option<(Arc<dyn ModelCaller>, ModelRouteConfig)>,
 }
@@ -136,6 +140,13 @@ static FROM_APP: OnceLock<FromApp> = OnceLock::new();
 
 /// The application calls this once.
 pub fn bring_from_app(parts: FromApp) { let _ = FROM_APP.set(parts); }
+
+pub(crate) fn compact(store: &Store, conversation: &str) -> Result<serde_json::Value, String> {
+    match FROM_APP.get() {
+        Some(app) => (app.compact)(store, conversation).map_err(|(_, message)| message),
+        None => nola_engine::compact_session_now(store, None, None, conversation),
+    }
+}
 
 pub(crate) fn default_model(store: &Store) -> Option<(Arc<dyn ModelCaller>, ModelRouteConfig)> {
     FROM_APP.get().and_then(|app| (app.model)(store))
@@ -193,6 +204,12 @@ impl ModulesSuite {
         let mut registry = self.tool_registry();
         if let Some(app) = FROM_APP.get() { (app.own_tools)(&self.store, &mut registry); }
         registry
+    }
+
+    /// The engine for work that the person asked for and nobody attends.
+    pub(crate) fn unattended_engine(&self, registry: ToolRegistry, caller: Arc<dyn ModelCaller>) -> nola_engine::AgentEngine {
+        let engine = nola_engine::AgentEngine::new(self.store.clone(), Arc::new(registry), caller);
+        match FROM_APP.get() { Some(app) => engine.with_standing_context(app.standing_context), None => engine }
     }
 
     pub(crate) fn instructions(&self, workspace: &Path) -> Vec<FrozenSystemBlock> {

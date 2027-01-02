@@ -359,7 +359,10 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
     let plan_mode = obj.bool_any(&["plan_mode", "planMode"]);
 
+    let (is_local_host_model, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
+    let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false);
     let mut frozen_system_blocks = Vec::new();
+    if mobile_safe_builtins { frozen_system_blocks.push(crate::config::phone_system_block(route.context_window)); }
     if let Some(sys) = obj.str_non_empty(&["system_prompt"]) {
         frozen_system_blocks.push(FrozenSystemBlock { id: "system_prompt".into(), text: sys.to_string() });
     }
@@ -380,21 +383,6 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             text: "You are Nola, a helpful, concise, and accurate AI assistant.".into(),
         });
     }
-    if obj.bool_any(&["supports_visual_diagrams"]).unwrap_or(true)
-        && !frozen_system_blocks.iter().any(|b| b.text.contains("Visual diagrams (priority:"))
-    {
-        frozen_system_blocks.push(FrozenSystemBlock {
-            id: "nola_visual_guidance".into(),
-            text: crate::config::VISUAL_DIAGRAM_GUIDANCE.trim_end().to_string(),
-        });
-    }
-    if !frozen_system_blocks.iter().any(|b| b.id == "conversation_knowledge") {
-        if let Some(block) = crate::conversation_knowledge::block(store, &conversation_id) {
-            frozen_system_blocks.push(block);
-        }
-    }
-
-    let (is_local_host_model, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
     // A bare endpoint and a device callback are execution details, not
     // persisted connection IDs. Only a named connection can seed a new row.
     let has_connection = obj.get("route").and_then(Value::as_object)
@@ -429,7 +417,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         question: crate::conversation_resources::NativeQuestion::read(req),
         attachments, plan_mode, prompt, media, frozen_system_blocks,
         is_local_host_model, has_connection, route, generation, device_tools, disable_builtin_tools,
-        mobile_safe_builtins: obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false),
+        mobile_safe_builtins,
         permission_profile: turn_policy.effective_permission_profile,
         auto_recall_memory: turn_policy.auto_recall_memory,
         network_allowed: turn_policy.network_allowed && obj.bool_any(&["network_allowed"]).unwrap_or(true),

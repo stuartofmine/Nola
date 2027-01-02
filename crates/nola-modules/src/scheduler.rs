@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
+    AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
 use nola_store::{Store, Vault};
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler};
@@ -1186,7 +1186,7 @@ fn execute_automation_turn(
     } else if let Some((caller, route)) = llm_route {
         let mut registry = suite.unattended_tools();
         if network_on && granted.iter().any(|c| c == "mcp") { suite.add_server_tools(&mut registry, &policy, &session_id, &cancel); }
-        let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
+        let engine = suite.unattended_engine(registry, Arc::clone(caller));
         let mut ctx = ToolContext::new(rec_ws);
         ctx.permission_profile = policy.profile;
         ctx.network_allowed = network_allowed;

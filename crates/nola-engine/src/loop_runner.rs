@@ -897,9 +897,13 @@ pub fn with_model_disclosure(
 
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
+/// What a run is told about the person and the chat. The number is the size of the model's window.
+pub type StandingContext = fn(&Store, &str, usize) -> Vec<FrozenSystemBlock>;
+
 pub struct AgentEngine {
     runtime: Option<Arc<crate::runtime::ConversationRuntime>>,
     bot_context: Option<BotContextResolver>,
+    standing_context: Option<StandingContext>,
     check_source: Option<SourceDeliveryCheck>,
     atif: Option<Arc<crate::atif::AtifRecorder>>,
     store: Store,
@@ -909,13 +913,14 @@ pub struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(store: Store, registry: Arc<ToolRegistry>, caller: Arc<dyn ModelCaller>) -> Self {
-        Self { store, registry, caller, runtime: None, bot_context: None, check_source: None, atif: None }
+        Self { store, registry, caller, runtime: None, bot_context: None, standing_context: None, check_source: None, atif: None }
     }
     pub fn with_conversation_runtime(mut self, runtime: Arc<crate::runtime::ConversationRuntime>) -> Self {
         self.runtime = Some(runtime);
         self
     }
     pub fn with_bot_context(mut self, resolve: BotContextResolver) -> Self { self.bot_context = Some(resolve); self }
+    pub fn with_standing_context(mut self, resolve: StandingContext) -> Self { self.standing_context = Some(resolve); self }
     pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self { self.check_source = Some(check); self }
     pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { self.atif = Some(recorder); self }
     pub fn registry(&self) -> &Arc<ToolRegistry> { &self.registry }
@@ -953,6 +958,10 @@ impl AgentEngine {
                 cfg.frozen_system_blocks.retain(|b| b.id != block.id);
                 cfg.frozen_system_blocks.push(block);
             }
+        }
+        for block in self.standing_context.map(|resolve| resolve(&self.store, &session_id, configured_window(&cfg.route))).unwrap_or_default() {
+            // The client that sent the message may have said it for this turn.
+            if !cfg.frozen_system_blocks.iter().any(|b| b.id == block.id) { cfg.frozen_system_blocks.push(block); }
         }
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
@@ -1177,12 +1186,10 @@ impl AgentEngine {
         }
         if cfg.auto_recall_memory && !cfg.route.receives_only_chat_text() && !nola_store::conversation_access::blocked(&self.store, &session_id)?.contains("memory") {
             let recall_query = extract_context_aware_recall_query(user_prompt, &history);
-            if !recall_query.is_empty() {
-                let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
-                let recalled = recall_scoped_memories(&self.store, &recall_query, &run_ctx.workspace_root, &session_id, 6, mem_budget, self.caller.discloses_externally(&cfg.route));
-                if !recalled.is_empty() {
-                    pending_reminders.push(RuntimeReminder { tag: "recalled_memory".into(), text: format!("Relevant persisted memories:\n{}", recalled.join("\n")) });
-                }
+            let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
+            let recalled = recall_scoped_memories(&self.store, &recall_query, &run_ctx.workspace_root, &session_id, 6, mem_budget, self.caller.discloses_externally(&cfg.route));
+            if !recalled.is_empty() {
+                pending_reminders.push(RuntimeReminder { tag: "recalled_memory".into(), text: format!("Relevant persisted memories:\n{}", recalled.join("\n")) });
             }
         }
 
@@ -2036,37 +2043,63 @@ fn extract_context_aware_recall_query(prompt: &str, history: &[HistoryMessage]) 
 fn recall_scoped_memories(
     store: &Store, query: &str, workspace_root: &Path, session_id: &str, limit: usize, max_tokens: usize, exclude_sensitive: bool,
 ) -> Vec<String> {
-    use nola_types::memory::{score_memory_record, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
+    use nola_types::memory::{score_memory_record, MemoryKind, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
+    const PREFERENCES: usize = 8;
     let (ws_ns, session_ns) = (workspace_memory_namespace(workspace_root), format!("session:{session_id}"));
-    let candidates = store.memory_recall_candidates(&[], query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default();
     let now = now_ms();
+    let usable = |item: &nola_types::MemoryItem, meta: &MemoryMetadata| {
+        item.namespace != "code_memory" && !item.namespace.starts_with("code_memory:")
+            && (!item.namespace.starts_with("ws:") || item.namespace == ws_ns)
+            && (!item.namespace.starts_with("session:") || item.namespace == session_ns)
+            && item.eligible_for_context_recall()
+            && !item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns))
+            && meta.scope.permits_recall(session_id, &ws_ns, workspace_root) && meta.is_active_at(now)
+            && meta.confidence >= 0.35 && !(exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive)
+    };
+    let (mut out, mut used) = (Vec::new(), 0usize);
+    let mut add = |item: &nola_types::MemoryItem, most: usize| {
+        let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
+        let tok = estimate_text_tokens(&line) + 1;
+        if used.saturating_add(tok) > most { return false; }
+        used = used.saturating_add(tok);
+        out.push(line);
+        true
+    };
+
+    // What the person prefers holds for every request, also for one that shares no word with it.
+    let mut preferences = store.memory_window(400).unwrap_or_default();
+    preferences.retain(|(item, meta)| {
+        let meta = meta.clone().unwrap_or_default();
+        (item.namespace == "user_preferences" || meta.kind == MemoryKind::Preference) && usable(item, &meta)
+    });
+    preferences.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at_ms));
+    let mut told = std::collections::HashSet::new();
+    for (item, _) in preferences.iter().take(PREFERENCES) {
+        if add(item, max_tokens / 2) { told.insert(item.id.as_str()); }
+    }
+
+    let candidates = if query.is_empty() { Vec::new() } else {
+        store.memory_recall_candidates(&[], query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default()
+    };
     let mut ranked = Vec::new();
     for (item, rel) in candidates {
-        if item.namespace == "code_memory" || item.namespace.starts_with("code_memory:")
-            || (item.namespace.starts_with("ws:") && item.namespace != ws_ns)
-            || (item.namespace.starts_with("session:") && item.namespace != session_ns)
-            || !item.eligible_for_context_recall() || rel < 0.20
-            || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns)) { continue; }
+        if rel < 0.20 || told.contains(item.id.as_str()) { continue; }
         let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else { continue; };
         let meta = metadata.unwrap_or_default();
-        if !meta.scope.permits_recall(session_id, &ws_ns, workspace_root) || !meta.is_active_at(now)
-            || meta.confidence < 0.35 || (exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive) { continue; }
+        if !usable(&item, &meta) { continue; }
         let boost = if item.namespace == ws_ns || item.namespace == session_ns { 1.15 } else { 1.0 };
         let score = score_memory_record(&item, &meta, rel, now) * boost;
         ranked.push((item, score));
     }
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms)));
-    let (mut out, mut used) = (Vec::new(), 0usize);
+    let mut found = 0;
     for (item, _) in ranked {
-        if out.len() >= limit { break; }
-        let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
-        let tok = estimate_text_tokens(&line) + 1;
-        if used.saturating_add(tok) > max_tokens { continue; }
-        used = used.saturating_add(tok);
+        if found >= limit { break; }
+        if !add(&item, max_tokens) { continue; }
+        found += 1;
         let _ = store.update_module_record(KIND_MEMORY_META, &item.id, |m: &mut MemoryMetadata| {
             m.access_count = m.access_count.saturating_add(1); m.last_accessed_ms = Some(now); true
         });
-        out.push(line);
     }
     out
 }

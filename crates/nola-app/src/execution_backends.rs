@@ -5396,6 +5396,8 @@ pub(crate) fn ensure_external_expert_runner_registered() {
             },
             own_tools: |store, registry| crate::register_media_generation_tools(registry, Arc::new(store.clone()), None),
             instructions: |store, workspace| crate::config::build_frozen_system_blocks(workspace, &crate::config::load_active_config(store)),
+            standing_context: crate::answering::blocks,
+            compact: crate::turn_context::compact_now,
             model: |store| {
                 let mut route = crate::config::resolve_model_route(&crate::config::load_active_config(store)).ok()?;
                 crate::config::ensure_fresh_route_credentials(store, &mut route);

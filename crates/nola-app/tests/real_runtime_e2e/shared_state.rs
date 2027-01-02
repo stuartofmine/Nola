@@ -2026,3 +2026,158 @@ fn real_phone_chat_uses_installed_skills_and_abilities_of_the_phone_e2e() {
     assert_eq!(offers(json!(["clipboard", "calendar", "data_sources"])),
         ["clipboard device_clipboard_read", "clipboard device_clipboard_write", "calendar device_create_calendar_event"]);
 }
+
+/// How Nola answers a person is one choice. Every client shows it, and every run follows it: on the Web, in an app on this
+/// computer, on a phone and when nobody attends. A phone's model also learns what it can show besides text.
+#[test]
+fn real_way_of_answering_is_one_choice_for_every_run_e2e() {
+    use std::io::Write;
+    let app = App::new();
+    let (address, seen) = curious_model();
+    app.models_at(&address, [32_000, 64_000]);
+    let assistant = |patch: Value| app.web(Method::PATCH, "/api/settings/assistant", patch);
+    let native = || app.native("assistant_defaults", json!({"locale": "zh-Hans"}));
+    let before = native();
+    assert_eq!((&before["response_style"], &before["custom_instructions"]), (&json!("balanced"), &json!("")), "{before}");
+    let names: Vec<_> = before["response_styles"].as_array().unwrap().iter().map(|style| style["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["平衡", "简洁", "详细", "专业", "自然", "活泼"]);
+    for wrong in [json!({"response_style": "loud"}), json!({"custom_instructions": 7})] {
+        let refused = app.http.patch(format!("{}/api/settings/assistant", app.base)).header("Origin", &app.base).json(&wrong).send().unwrap();
+        assert!(refused.status().is_client_error(), "{wrong}");
+    }
+
+    // What the model is told, apart from the messages of the chat.
+    let told = |text: &str| {
+        let bodies = seen.lock().unwrap();
+        let body = bodies.iter().find(|body| body["messages"].to_string().contains(text)).unwrap_or_else(|| panic!("{bodies:?}"));
+        body["messages"].as_array().unwrap().iter().filter(|row| row["role"] == "system" || row["role"] == "developer")
+            .map(|row| row["content"].as_str().map_or_else(|| row["content"].to_string(), str::to_owned)).collect::<Vec<_>>().join("\n")
+    };
+    let chat = |body: Value| app.web(Method::POST, "/api/chat/conversations", body)["conversationId"].as_str().unwrap().to_owned();
+    let web = |id: &str, text: &str, more: Value| {
+        let mut body = json!({"content": text, "stream": true});
+        for (key, value) in more.as_object().into_iter().flatten() { body[key] = value.clone(); }
+        app.http.post(format!("{}/api/chat/conversations/{id}/messages", app.base)).header("Origin", &app.base)
+            .header("Accept", "text/event-stream").json(&body).send().unwrap().text().unwrap_or_else(|error| panic!("{text}: {error}"));
+        told(text)
+    };
+    let hosted = |text: &str| {
+        let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["run", "--json", "--host-request-stdin", "--db"]).arg(app._root.path().canonicalize().unwrap().join("chat.db"))
+            .env("HOME", app._root.path()).current_dir(&app.suite.workspace_root)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        writeln!(process.stdin.take().unwrap(), "{}", json!({"prompt": text, "connection_id": "shared", "model_id": "model-a"})).unwrap();
+        process.wait().unwrap();
+        told(text)
+    };
+    let phone = |id: &str, text: &str, window: u64| {
+        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+            "conversation_id": id, "prompt": text, "mobile_safe_builtins": true,
+            "route": {"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k", "context_window": window},
+        })).unwrap();
+        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "turn_failed" | "error" | "eof")) {}
+        told(text)
+    };
+    let first = chat(json!({"title": "First"}));
+    let plain = web(&first, "Before any choice", Value::Null);
+    assert!(!plain.contains("Response style") && !plain.contains("Instructions from the user"), "{plain}");
+
+    let cursor = app.cursor();
+    let saved = assistant(json!({"response_style": "concise", "custom_instructions": " Measure in metres. "}));
+    assert_eq!((&saved["response_style"], &saved["custom_instructions"]), (&json!("concise"), &json!("Measure in metres.")), "{saved}");
+    assert!(app.topics(&cursor).contains("settings"), "{}", app.topics(&cursor));
+    assert_eq!(native()["custom_instructions"], "Measure in metres.");
+    assert_eq!(app.web(Method::GET, "/api/agent/settings", Value::Null)["custom_system_prompt"], "Measure in metres.");
+    let both = |told: &str| (told.matches("Response style: concise.").count(), told.matches("Measure in metres.").count());
+    assert_eq!(both(&web(&first, "On the Web", Value::Null)), (1, 1));
+    assert_eq!(both(&hosted("In the app of this computer")), (1, 1));
+    let pocket = phone("pocket", "On the phone", 64_000);
+    assert_eq!(both(&pocket), (1, 1), "{pocket}");
+    assert!(pocket.contains("user's phone") && pocket.contains("```nola-ui") && pocket.contains("`ChoicePicker`") && pocket.contains("mermaid"), "{pocket}");
+    let small = phone("pocket-small", "On a small model", 8_000);
+    assert!(both(&small) == (1, 1) && !small.contains("nola-ui"), "{small}");
+
+    // Work that nobody attends.
+    let route = nola_types::ModelRouteConfig {
+        data_tier: None, generation: Default::default(), connection_id: "shared".into(), endpoint: address.clone(), protocol: nola_types::ModelProtocol::OpenAiChat,
+        model: "model-a".into(), api_key: String::new(), context_window: 32_768, compact_threshold_tokens: None, max_output_tokens: None, temperature: None,
+        top_p: None, top_k: None, capabilities: Default::default(), reasoning_effort: None, prompt_cache_key: None, headers: Default::default(),
+    };
+    app.store.put_module_record("goal", "goal", &json!({"id": "goal", "title": "Tea", "objective": "Nobody is watching", "workspace_root": app.suite.workspace_root,
+        "status": "pending", "created_at_ms": 1, "updated_at_ms": 1})).unwrap();
+    let policy = nola_modules::tool_policy::unattended(&app.store, &app.suite.workspace_root, None);
+    nola_modules::goal_worker::GoalWorker::execute_goal(&app.suite, std::sync::Arc::new(nola_app::config::http_model_caller(30).unwrap()), route, policy, "goal", 3, Default::default()).unwrap();
+    assert_eq!(both(&told("Nobody is watching")), (1, 1));
+
+    // What an agent remembered as a preference is known in every chat, without a word in common and only once.
+    app.web(Method::POST, "/api/memory", json!({"title": "Seat", "content": "Prefers the window seat", "kind": "preference"}));
+    app.web(Method::POST, "/api/memory", json!({"title": "Garage", "content": "The garage code is 4711", "kind": "fact"}));
+    web(&first, "Good morning", Value::Null);
+    let asked = |text: &str| seen.lock().unwrap().iter().find(|body| body["messages"].to_string().contains(text)).unwrap()["messages"].to_string();
+    assert_eq!((asked("Good morning").matches("window seat").count(), asked("Good morning").contains("4711")), (1, false));
+    web(&first, "Which window seat do I like", Value::Null);
+    assert_eq!(asked("Which window seat do I like").matches("window seat").count(), 2);
+
+    // A chat can have its own style and its own memory. What it may not use is not sent.
+    app.native("patch_conversation_configuration", json!({"conversation_id": first, "patch_json": json!({
+        "promptResponseStyle": "playful", "sessionMemory": "The boat is called Heron",
+    }).to_string()}));
+    let own = web(&first, "With a style of its own", Value::Null);
+    assert!(own.contains("Response style: playful.") && !own.contains("concise.") && own.contains("The boat is called Heron"), "{own}");
+    app.native("set_conversation_access", json!({"conversation_id": first, "blocked": ["memory"]}));
+    let closed = web(&first, "Without memory", Value::Null);
+    assert!(closed.contains("playful") && !closed.contains("Heron") && !closed.contains("metres"), "{closed}");
+
+    // A Bot keeps its own way of speaking, and still knows what the person always wants.
+    let bot = app.web(Method::POST, "/api/bots", json!({"name": "Skipper", "persona": "Speaks like a sailor"}))["bot"]["id"].as_str().unwrap().to_owned();
+    let bot_chat = app.native("bot_conversation_create", json!({"bot_id": bot}))["conversation_id"].as_str().unwrap().to_owned();
+    // It reads a file of its own folder without a question, or this would never end.
+    assert_eq!(both(&web(&bot_chat, "To the Bot", Value::Null)), (0, 1));
+
+    // A paired app says what its person chose there.
+    let second = chat(json!({"title": "Second"}));
+    let paired = web(&second, "From a paired phone", json!({"answering": {"response_style": "detailed", "custom_instructions": "Write dates as 3 May."}}));
+    assert!(paired.contains("Response style: detailed.") && paired.contains("Write dates as 3 May.") && both(&paired) == (0, 0), "{paired}");
+
+    // The Mac kept the same two texts under other names.
+    assistant(json!({"response_style": "balanced", "custom_instructions": ""}));
+    assert_eq!(both(&web(&second, "Back to normal", Value::Null)), (0, 0));
+    app.store.delete_kv("product_setting:assistant.response_style").unwrap();
+    app.native("put_product_setting", json!({"key": "assistant.default_response_style", "value_json": "{\"schemaVersion\":1,\"value\":\"concise\"}"}));
+    app.native("put_product_setting", json!({"key": "assistant.user_preferences", "value_json": "{\"schemaVersion\":1,\"value\":\"Measure in metres.\"}"}));
+    assert_eq!(both(&web(&second, "With the old settings of a Mac", Value::Null)), (1, 1));
+}
+
+/// Shortening a chat by hand is the same work from every place: the model of the chat writes the summary.
+#[test]
+fn real_every_way_to_shorten_a_chat_asks_its_model_e2e() {
+    let app = App::new();
+    let (address, seen) = curious_model();
+    app.models_at(&address, [32_000, 64_000]);
+    let filled = |title: &str| {
+        let id = app.web(Method::POST, "/api/chat/conversations", json!({"title": title}))["conversationId"].as_str().unwrap().to_owned();
+        for turn in 0..6 {
+            app.http.post(format!("{}/api/chat/conversations/{id}/messages", app.base)).header("Origin", &app.base).header("Accept", "text/event-stream")
+                .json(&json!({"content": format!("Question {turn} of {title}. {}", "The harbour is quiet and the boat is ready. ".repeat(80)), "stream": true})).send().unwrap().text().unwrap();
+        }
+        id
+    };
+    let ways: [(&str, &dyn Fn(&str) -> Value); 3] = [
+        ("web", &|id| app.web(Method::POST, &format!("/api/chat/conversations/{id}/compact"), json!({}))),
+        ("apps", &|id| app.native("compact_conversation", json!({"conversation_id": id}))),
+        ("command", &|id| app.web(Method::POST, "/api/chat/slash-commands/execute", json!({"conversation_id": id, "input": "/compact"}))),
+    ];
+    for (way, shorten) in ways {
+        let id = filled(way);
+        seen.lock().unwrap().clear();
+        let report = shorten(&id);
+        let asked = seen.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{way}: {report}");
+        assert!(asked[0].to_string().contains(&format!("Question 0 of {way}")) && asked[0].get("tools").is_none(), "{way}: {}", asked[0]);
+        assert!(report.to_string().contains("All done."), "{way}: {report}");
+        if way != "command" {
+            assert!(report["compacted"] == true && report["context"]["replaced_item_count"].as_u64().unwrap() > 0, "{way}: {report}");
+            assert_eq!(report["context"]["context_window_tokens"], 32_000, "{way}: {report}");
+        }
+    }
+}

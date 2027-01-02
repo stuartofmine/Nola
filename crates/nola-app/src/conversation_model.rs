@@ -594,6 +594,28 @@ pub(crate) fn native_edit(store: &Store, id: &str, requested: Option<&str>, patc
     Ok(keep)
 }
 
+/// What a person wrote for the model of this chat. The chat's own words come before those of the model.
+pub(crate) fn own_presentation(store: &Store, id: &str) -> Value {
+    let settings = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().unwrap_or_default();
+    let settings = settings_value(&settings);
+    let empty = Map::new();
+    let fields = settings.as_object().unwrap_or(&empty);
+    let name = if fields.get("executionHostBinding").is_some_and(Value::is_object) { Some("execution-host".to_owned()) } else {
+        let meta = store.get_kv(&session_meta_key(id)).ok().flatten().unwrap_or_default();
+        let mut names = Selections::default();
+        store.get_session(id).ok().flatten()
+            .and_then(|session| names.selection(store, &session, &meta, fields, |id| bot_model(store, id)))
+            .or_else(|| names.default_name(store))
+    };
+    let Some(name) = name else { return Value::Null };
+    let model = name.strip_prefix(CONFIGURED).and_then(|id| store.get_module_record::<Value>("model", id).ok()?)
+        .and_then(|row| serde_json::from_str::<Value>(row["parameters_json"].as_str()?).ok()).unwrap_or_default();
+    let chat = &settings["clientModelPresentation"][&name];
+    ["customSystemPrompt", "responseStyle"].into_iter()
+        .filter_map(|field| Some((field.to_owned(), [chat, &model].into_iter().find(|row| row[field].is_string())?[field].clone())))
+        .collect::<Map<_, _>>().into()
+}
+
 pub(crate) fn drop_name(settings: &mut Map<String, Value>) { settings.remove(SELECTION); }
 
 /// A native client keeps the thinking level with its settings for one model. For

@@ -344,6 +344,7 @@ fn prepare_chat_turn(
     };
     let initial_profile = settings.get("permission_profile").and_then(Value::as_str)
         .and_then(|s| PermissionProfile::parse_strict(s).ok());
+    let answering = body["answering"].clone();
     let explicit_auto_recall = body.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]);
     let turn_policy = match crate::turn_context::resolve_session_turn_policy(
         &store, &cfg, &conversation_id, explicit_auto_recall, initial_profile, explicit_body_profile,
@@ -852,6 +853,9 @@ fn prepare_chat_turn(
 
         let mut frozen_blocks = build_frozen_system_blocks(&effective_workspace_root, &cfg);
         frozen_blocks.extend(collect_conversation_context_blocks(&store, &suite, &conversation_id, &settings));
+        if answering.is_object() {
+            frozen_blocks.extend(crate::answering::told(&store, &conversation_id, route.context_window, &answering));
+        }
         if !requested_experts.is_empty() {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(requested_experts)));
         }
