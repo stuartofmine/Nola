@@ -29,7 +29,7 @@ nonisolated struct IOSCanonicalAgentTurnIdentity: Equatable, Sendable {
         visibleAssistantMessageID = IOSCanonicalMessageIdentity.stableUUID(for: assistantMessageID)
     }
 
-    init(automation: IOSAutomationExecutionIdentity) {
+    init(automation: AppleAutomationExecutionIdentity) {
         submissionID = automation.submissionID
         userMessageID = automation.userMessageID
         assistantMessageID = automation.assistantMessageID

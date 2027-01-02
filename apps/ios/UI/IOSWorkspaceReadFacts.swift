@@ -127,18 +127,9 @@ nonisolated enum IOSWorkspaceReadFacts {
             "conversation_id": .string(entry.conversation_id), "run_id": .string(entry.run_id),
             "assistant_message_id": .string(entry.assistant_message_id)], as: AppleActivityDetail?.self)
     }
-    static func snapshot(runtime: IOSApplicationRuntime) throws -> AppleTodayFactsSnapshot<AgentCoreJSONValue> {
-        try Task.checkCancellation()
-        let value = try runtime.executeAgentCommand(.object([
-            "type": .string("load_today_facts"),
-            "input": .object([
-                "conversation_offset": .signedInteger(0),
-                "conversation_limit": .signedInteger(200),
-                "queued_limit": .signedInteger(5),
-            ]),
-        ]))
-        try Task.checkCancellation()
-        return try JSONDecoder().decode(AppleTodayFactsSnapshot<AgentCoreJSONValue>.self,
-            from: JSONEncoder().encode(value))
+    /// The chats that wait for the person.
+    static func waitingChats(runtime: IOSApplicationRuntime) throws -> Set<UUID> {
+        let page = try activity(runtime: runtime, query: AppleActivityQuery(source: "attention", needs_response: true, query: "", cursor: nil, limit: 200))
+        return Set(page.entries.compactMap { UUID(uuidString: $0.conversation_id) })
     }
 }

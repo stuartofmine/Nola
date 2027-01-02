@@ -11,18 +11,20 @@ nonisolated enum AppleActivityConversation {
     }
 }
 
-nonisolated struct AppleActivityCursor: Codable, Sendable {
+nonisolated struct AppleActivityCursor: Codable, Hashable, Sendable {
     let created_at_ms: Int64
     let run_id: String
 }
-nonisolated struct AppleActivityQuery: Encodable, Sendable {
+nonisolated struct AppleActivityQuery: Encodable, Hashable, Sendable {
     let source: String?
     let section: String?
     let needs_response: Bool
     let query: String
-    let cursor: AppleActivityCursor?
+    var cursor: AppleActivityCursor?
     let limit: Int
     let locale: String?
+    /// The history of one task.
+    let automation_id: String?
 
     init(
         source: String?,
@@ -31,7 +33,8 @@ nonisolated struct AppleActivityQuery: Encodable, Sendable {
         cursor: AppleActivityCursor?,
         limit: Int,
         section: String? = nil,
-        locale: String? = Locale.preferredLanguages.first
+        locale: String? = Locale.preferredLanguages.first,
+        automation_id: String? = nil
     ) {
         self.source = source
         self.section = section
@@ -40,6 +43,7 @@ nonisolated struct AppleActivityQuery: Encodable, Sendable {
         self.cursor = cursor
         self.limit = limit
         self.locale = locale
+        self.automation_id = automation_id
     }
 }
 /// Something the user can do with an entry or a delegated task. Core writes the
@@ -75,6 +79,7 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let created_at_ms: Int64
     let completed_at_ms: Int64?
     let status: String
+    let status_text: String?
     let needs_response: Bool
     let opens: String?
     let is_current: Bool
@@ -89,6 +94,8 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let tier: String?
     let actions: [AppleCoreAction]?
     var date: Date { Date(timeIntervalSince1970: Double(created_at_ms) / 1000) }
+    var wentWrong: Bool { Self.wentWrong(status) }
+    static func wentWrong(_ status: String) -> Bool { ["failed", "blocked", "incomplete"].contains(status) }
 
     var routingPillText: String? {
         appleTaskRoutingPillText(

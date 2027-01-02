@@ -26,16 +26,13 @@
 "model.parameters.anthropic_unsupported" = "Для Anthropic очистите поле начального значения в настройках модели. Установите штрафы за присутствие и частоту на 0.";
 "model.parameters.context" = "Длина контекста";
 "model.parameters.sampling" = "Параметры сэмплинга";
-"model.parameters.max_length" = "Максимальная длина";
 "model.parameters.top_k" = "Top K";
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "Температура";
 "model.parameters.save" = "Сохранить параметры";
-"chat.ai_thinking" = "ИИ думает...";
 "chat.thinking.process" = "Процесс мышления";
 "chat.title" = "Чат";
 "chat.conversation.default_title" = "Диалог";
-"chat.conversation.recovered_title" = "Диалог (восстановлен)";
 "chat.error.no_model_selected" = "Модель не выбрана";
 "chat.error.unknown" = "Неизвестная ошибка";
 "chat.error.failed_to_load_local_model_format" = "Не удалось загрузить локальную модель: %1$@";
@@ -69,7 +66,6 @@
 "datasource.calendars.subtitle" = "События и встречи";
 "datasource.contacts.subtitle" = "Дни рождения и важные контакты";
 "datasource.reminders.subtitle" = "Задачи";
-"error.no_data" = "Данные недоступны.";
 "error.parse_failed" = "Разбор не удался: %1$@";
 "history.details.title" = "Детали истории";
 "home.feature.health.subtitle" = "Агрегированные шаги, сон, пульс, тренировки";
@@ -77,8 +73,6 @@
 "home.refresh" = "Обновить";
 "model.action.download" = "Загрузить";
 "model.action.use" = "Использовать";
-"model.advanced_test.description" = "Тесты генерации и стриминга";
-"model.advanced_test.title" = "Расширенные тесты";
 "model.delete.cancel" = "Отмена";
 "model.delete.confirm" = "Удалить";
 "model.delete.confirm_all" = "Вы уверены, что хотите удалить все загруженные модели?";
@@ -94,34 +88,23 @@
 "model.download.size_format" = "Размер: %1$@";
 "model.download.speed_format" = "Скорость: %1$@";
 "model.downloaded.count" = "%d моделей загружено";
-"model.downloaded.status" = "%1$@ загружено";
-"model.inference.time" = "Время вывода: %.2fs";
-"model.local_test.description" = "Проверить загрузку модели и производительность вывода";
-"model.local_test.title" = "Тест локального вывода";
 
 "model.management.local.offline_note" = "Полностью офлайн после загрузки — плата не взимается.";
 "model.management.local.title" = "Локальные AI‑модели";
 "model.management.title" = "Управление моделями";
 "model.no_available.title" = "Как начать диалог?";
-"model.not_downloaded" = "Не загружено - пожалуйста, загрузите из Управления моделями";
 "model.not_selected" = "Модель не выбрана";
 "model.notes.delete_space" = "Вы можете удалить модели в любое время, чтобы освободить место";
 "model.notes.download_wifi" = "Размеры моделей различаются. Для больших загрузок используйте Wi-Fi.";
 "model.notes.saved" = "Загруженные модели сохраняются в кэше приложения";
 "model.notes.source_suggestion" = "Пользователи в Китае могут предпочесть источник ModelScope";
 "model.notes.title" = "Заметки";
-"model.priority.format" = "Приоритет: %.2f";
-"model.run.local" = "Запустить локальный вывод";
 "model.local" = "Локальный";
 "model.status.downloading" = "Загрузка файлов модели...";
 "model.status.failed" = "Загрузка не удалась";
 "model.status.not_downloaded" = "Не загружено";
 "model.status.paused" = "Приостановлено";
-"model.test.generated_items" = "Сгенерированные элементы:";
-"model.test.max_tokens" = "Максимум токенов";
-"model.test.result_title" = "Сгенерированный результат";
 "model.test.run" = "Запустить";
-"model.test.sample_instruction" = "Это создаст небольшой пример ввода и активирует локальный вывод модели для генерации предложений расписания.";
 "model.test.stop" = "Стоп";
 "model.test.title" = "Тест вывода";
 "model.test.default_prompt" = "Кратко опиши в трёх пунктах, что умеет Nola.";
@@ -133,19 +116,7 @@
 "model.test.output" = "Ответ";
 "model.test.empty" = "Запустите проверку модели, чтобы увидеть ответ здесь.";
 "model.test.close" = "Закрыть";
-"notification.cancelled" = "Уведомление отменено";
-"notification.content.removed" = "Это содержимое было удалено или временно недоступно";
-"notification.content.unavailable" = "Содержимое недоступно";
-"notification.details" = "Детали";
 "notification.loading" = "Загрузка...";
-"notification.mark.handled" = "Отметить как обработанное";
-"notification.marked.handled" = "Отмечено как обработанное";
-"notification.notes.title" = "Заметки";
-"notification.open.raw" = "Открыть сырое содержимое";
-"notification.pending.title" = "Ожидающее уведомление";
-"notification.scheduled.notice" = "Это уведомление запланировано и будет отправлено в назначенное время. Вы можете отметить его как обработанное заранее, чтобы отменить доставку.";
-"notification.undo" = "Отменить";
-"notification.view_in_browser" = "Просмотреть полное содержимое в браузере";
 "onboarding.complete" = "Все готово";
 "prompt.title" = "Шаблоны промптов";
 "prompt.use" = "Использовать";
@@ -158,9 +129,6 @@
 "settings.data_source.calendars" = "Календари";
 "settings.data_source.contacts" = "Контакты";
 "settings.data_source.reminders" = "Напоминания";
-"settings.enable_notifications" = "Включить уведомления";
-"settings.enable_step_reminders" = "Включить напоминания о шагах";
-"settings.calendar_notifications.aggregate.title" = "Объединять уведомления календаря в окне напоминаний";
 "settings.export_data" = "Экспортировать данные";
 "settings.local_data_size" = "Размер локальных данных";
 
@@ -168,12 +136,7 @@
 "settings.logs.reload" = "Обновить";
 "settings.logs.empty.title" = "Журналов пока нет";
 "settings.logs.empty.description" = "Журналы появятся здесь после выполнения действий в приложении.";
-"settings.notification.daily" = "Ежедневно";
-"settings.notification.immediate" = "Немедленно";
-"settings.notification.weekly" = "Еженедельно";
 "settings.section.data_management" = "Управление данными";
-"timeline.added_time" = "Время добавления";
-"timeline.scheduled_notification" = "Запланированное уведомление";
 "urlsources.action.add" = "Добавить";
 "urlsources.action.save" = "Сохранить";
 "urlsources.delete.cancel" = "Отмена";
@@ -183,10 +146,6 @@
 
 "urlsources.format.auto_detect" = "Авто";
 "urlsources.data_type.title" = "Формат данных";
-"urlsources.data_type.will_detect" = "Будет определён автоматически при проверке";
-"urlsources.section.validation" = "Проверка источника данных";
-"urlsources.validation.ready_note" = "Готово. Можно сохранить и использовать.";
-"urlsources.validation.failure_note" = "Проверьте URL или подключение к сети.";
 "urlsources.max_limit_reached" = "Достигнуто максимальное допустимое количество URL‑источников данных (%1$@). Если нужно больше, свяжитесь со службой поддержки.";
 "urlsources.validate" = "Проверить URL";
 "urlsources.validate.success" = "Проверка пройдена · Записей %d";
@@ -201,15 +160,7 @@
 "model.preset" = "Пресет";
 "model.delete.confirm_single" = "Вы уверены, что хотите удалить \"%1$@\"? Чтобы снова использовать, потребуется повторно загрузить.";
 
-"notifications.title" = "Уведомления";
 "notifications.filter.title" = "Фильтр";
-"notifications.filter.all" = "Все";
-"notifications.filter.unread" = "Непрочитанные";
-"notifications.search.placeholder" = "Поиск";
-"notifications.mark_all_read" = "Отметить все как прочитанные";
-"notifications.load_more" = "Загрузить ещё";
-"notifications.mark_read" = "Отметить как прочитанное";
-"notifications.read" = "Прочитано";
 
 "permission.denied" = "Отклонено";
 "permission.requesting" = "Запрос...";
@@ -278,48 +229,12 @@
 "chat.attachment.error.image_normalization_failed" = "Не удалось подготовить изображение к отправке.";
 
 /* Scheduled Actions */
-"scheduled_actions.overview.last_run" = "Последний";
-"scheduled_actions.overview.status.ok" = "Успех";
-"scheduled_actions.overview.status.partial" = "Частично";
-"scheduled_actions.overview.status.skipped" = "Пропущено";
-"scheduled_actions.overview.status.failed" = "Неудача";
-"scheduled_actions.run_now" = "Запустить сейчас";
-"scheduled_actions.running" = "Выполняется…";
-"scheduled_actions.runs.title" = "Запуски";
-"scheduled_actions.runs.empty" = "Пока нет записей о запусках.";
 
-"scheduled_actions.schedule.not_set" = "Расписание не задано";
 
-"scheduled_actions.run_detail.title" = "Запуск";
-"scheduled_actions.run_detail.section.status" = "Статус";
-"scheduled_actions.run_detail.section.time" = "Время";
-"scheduled_actions.run_detail.section.result" = "Результат";
 "scheduled_actions.run_detail.section.retry" = "Повтор";
-"scheduled_actions.run_detail.section.notifications" = "Уведомления";
 
-"scheduled_actions.run_detail.label.result" = "Результат";
-"scheduled_actions.run_detail.label.start" = "Начало";
-"scheduled_actions.run_detail.label.end" = "Конец";
-"scheduled_actions.run_detail.label.duration" = "Длительность";
-"scheduled_actions.run_detail.label.next_eligible" = "Следующий запуск";
-"scheduled_actions.run_detail.label.events_count" = "События";
-"scheduled_actions.run_detail.view_analysis" = "Показать результат анализа";
-"scheduled_actions.run_detail.label.retry_allowed" = "Повтор разрешён";
-"scheduled_actions.run_detail.label.retry_count" = "Повторы";
-"scheduled_actions.run_detail.retry_count" = "%d раз";
-"scheduled_actions.run_detail.label.notification_sent" = "Отправлено";
-"scheduled_actions.run_detail.label.event_id" = "ID события";
-"scheduled_actions.run_detail.label.model" = "Модель";
 
-"scheduled_actions.run_reason.quiet_hours" = "Пропущено из‑за тихих часов";
-"scheduled_actions.run_reason.no_events" = "Нет событий (пропущено)";
-"scheduled_actions.run_reason.deduped" = "Дубликат (пропущено)";
-"scheduled_actions.run_reason.fetch_failed" = "Не удалось получить данные";
-"scheduled_actions.run_reason.fetch_too_large" = "Слишком большой файл (макс. 1 МБ)";
-"scheduled_actions.run_reason.fetch_blocked" = "URL заблокирован (безопасность)";
-"scheduled_actions.run_reason.execution_failed" = "Не удалось выполнить";
 
-"scheduled_actions.journal.load_failed_format" = "Не удалось загрузить: %1$@";
 
 "conversation_store.error.conversation_not_found_format" = "Диалог %1$@ не существует.";
 
@@ -339,8 +254,6 @@
 "home.data_source.local_storage" = "Данные хранятся на устройстве";
 "home.data_source.privacy_description" = "Nola объединяет разрешённые источники данных, чтобы создавать сегодняшнюю сводку и предложения. По умолчанию данные по возможности обрабатываются и хранятся на устройстве.";
 
-"mlx.test.logs_title" = "Журналы";
-"mlx.test.params_title" = "Параметры инференса";
 
 "model.parameters.navigation_title_format" = "Параметры %@";
 "model.parameters.reset_defaults" = "Сбросить по умолчанию";
@@ -352,14 +265,7 @@
 
 "models.title" = "Модели";
 
-"notification.ai_explain.title" = "Пояснение ИИ";
-"notification.complete_item" = "Завершить";
-"notification.detail.title" = "Детали";
 
-"scheduled_actions.latest_run.failed" = "Последний запланированный запуск: Неудача";
-"scheduled_actions.latest_run.partial" = "Последний запланированный запуск: Частично";
-"scheduled_actions.latest_run.skipped" = "Последний запланированный запуск: Пропущено";
-"scheduled_actions.latest_run.success" = "Последний запланированный запуск: Успех";
 
 "urlsources.format.html" = "HTML";
 "urlsources.format.icalendar" = "iCalendar";
@@ -403,7 +309,6 @@
 "autogen.DataManager.138108a7" = "Действительный ключ";
 "autogen.DataManager.8018989a" = "Недействительный ключ";
 "autogen.DataManager.640e954b" = "Начать очистку всех данных";
-"autogen.DataManager.9e60996c" = "Не удалось очистить локальное файловое хранилище";
 "autogen.DataManager.f56bfab6" = "Все данные очищены";
 "autogen.DataManager.19498a0c" = "Keychain очищен";
 "autogen.MedicationService.a563fd56" = "Загрузка локального индекса";
@@ -444,18 +349,6 @@
 "autogen.HealthDataSource.9e5ab613" = "Йога";
 "autogen.HealthDataSource.b66f447b" = "Плавание";
 "autogen.HealthDataSource.a3350811" = "Тренировка";
-"autogen.ScheduledTimeParser.2d4817f7" = "08:30";
-"autogen.ScheduledTimeParser.e05453c8" = "23:31";
-"autogen.ScheduledTimeParser.b9ccd93e" = "09:05";
-"autogen.ScheduledTimeParser.1e38b4e4" = "11:31";
-"autogen.ScheduledTimeParser.ad12f310" = "21:05";
-"autogen.ScheduledTimeParser.35be2453" = "12:00";
-"autogen.ScheduledTimeParser.0cb01238" = "19:10";
-"autogen.ScheduledTimeParser.e214ee22" = "утро";
-"autogen.ScheduledTimeParser.1dfaab65" = "после полудня";
-"autogen.ScheduledTimeParser.76a41594" = "вечер";
-"autogen.ScheduledTimeParser.0c5382c1" = "полдень";
-"autogen.ScheduledTimeParser.637448a8" = "полдень 12:xx";
 "autogen.DataSourceTypes.9070cb0e" = "Контакты";
 "autogen.DataSourceTypes.2ecbc116" = "Календарь";
 "autogen.DataSourceTypes.35cffa73" = "Напоминания";
@@ -469,18 +362,8 @@
 "autogen.DataSourceTypes.b186e113" = "Интегрирует напоминания, чтобы все задачи были под контролем и важная работа выполнялась вовремя.";
 "autogen.DataSourceTypes.18c3106d" = "Анализирует данные о здоровье и даёт персонализированные рекомендации для поддержания здоровых привычек и состояния организма.";
 "autogen.URLFetcherService.c40ac45d" = "Удалить источник данных";
-"autogen.URLFetcherService.5067150c" = "Обновить источник данных";
-"autogen.URLFetcherService.760bf4a9" = "Неверный URL, пропуск добавления в историю";
-"autogen.URLFetcherService.18ba2c58" = "Источник данных для добавления в историю не найден";
-"autogen.URLFetcherService.d1814124" = "История уже содержит тот же dedupeKey, пропуск добавления";
-"autogen.URLFetcherService.16c8f46b" = "История достигла лимита, удаление старых записей";
-"autogen.URLFetcherService.fc2a6707" = "Добавление записи истории источника URL";
-"autogen.URLFetcherService.0bc136b4" = "Сериализация HistoryEntry не удалась, не записано в Rust";
-"autogen.URLFetcherService.7990486a" = "Запись истории в Rust не удалась";
-"autogen.URLFetcherService.256d5e02" = "Пропуск отключённого источника данных";
 "autogen.URLFetcherService.7782eb43" = "Начать получение";
 "autogen.URLFetcherService.91f68cfb" = "Получение успешно";
-"autogen.URLFetcherService.6292a3a8" = "Получение не удалось";
 "autogen.URLFetcherService.cd260bd3" = "Несоответствие версии данных";
 "autogen.URLFetcherService.b506ae69" = "Ошибка разбора JSON: нераспознанная структура JSON (не соответствует ни схеме Nola events, ни схеме Bing Web Search)";
 "autogen.URLFetcherService.a51bab9e" = "Не удалось декодировать iCalendar данные";
@@ -494,43 +377,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "Ограничено";
 "autogen.DataSourcePermissionManager.beff4a1c" = "Недоступно";
 "autogen.DataSourcePermissionManager.30b06e2f" = "Это устройство не поддерживает HealthKit";
-"autogen.Scheduler.abcf95e0" = "Обработчик фоновых задач не установлен (Scheduler не инициализирован, обратные вызовы BGTask будут отброшены)";
-"autogen.Scheduler.e74c7118" = "Обработчик фоновых задач не установлен (Scheduler не инициализирован, обратные вызовы BGTask будут отброшены)";
-"autogen.Scheduler.0f36e286" = "Регистрация фоновой задачи успешна";
-"autogen.Scheduler.bc2069f7" = "Регистрация фоновой задачи не удалась";
-"autogen.Scheduler.f9a58c29" = "Регистрация обработчика фоновых задач успешна";
-"autogen.Scheduler.d7afabe9" = "Регистрация фонового обработчика не удалась";
-"autogen.Scheduler.dad3a85e" = "Планирование фонового расписания (earliestBeginDate)";
-"autogen.Scheduler.dc971e08" = "Следующее фоновое обновление запланировано";
-"autogen.Scheduler.84908629" = "Фоновые задачи недоступны (возможно, в симуляторе)";
-"autogen.Scheduler.8e8892f4" = "Слишком много ожидающих задач";
-"autogen.Scheduler.a1191dd3" = "Нет прав для фоновых задач";
-"autogen.Scheduler.f88048d7" = "Планирование не удалось";
-"autogen.Scheduler.67c471a2" = "Планирование фоновой обработки (BGProcessing)";
-"autogen.Scheduler.61d32f61" = "Следующая фоновая обработка запланирована";
-"autogen.Scheduler.141780c1" = "Планирование фоновой обработки не удалось";
-"autogen.Scheduler.c17e8c5b" = "Ручной запуск сейчас: плановое URL-действие не найдено";
-"autogen.Scheduler.f7092ea4" = "Ручной запуск сейчас: действие не включено";
-"autogen.Scheduler.04018530" = "Ручной запуск сейчас: у действия не настроено расписание";
-"autogen.Scheduler.dfdee7e7" = "Ручной немедленный запуск одного планового URL-действия";
-"autogen.Scheduler.3f737a0e" = "Запуск фоновой задачи";
-"autogen.Scheduler.6709783d" = "Недостаточно времени для фоновой задачи, преждевременное завершение";
-"autogen.Scheduler.176d4835" = "Задача устарела, пропуск выполнения";
-"autogen.Scheduler.c9e93c9b" = "Фоновая задача завершена";
-"autogen.Scheduler.3a8e3c6a" = "Фоновая задача не выполнена";
-"autogen.Scheduler.ed22106a" = "Запуск фоновой обработки";
-"autogen.Scheduler.7e3b2c88" = "Недостаточно времени для фоновой обработки, преждевременное завершение";
-"autogen.Scheduler.aae7761e" = "Задача обработки устарела, пропуск";
-"autogen.Scheduler.7704a080" = "Задача сработала слишком рано, ожидание времени выполнения";
-"autogen.Scheduler.1c5c5747" = "Фоновая обработка: подготовка выполнения запланированных URL-действий";
-"autogen.Scheduler.1c099943" = "Фоновая обработка завершена";
-"autogen.Scheduler.9f973728" = "Сбор запланированного URL-источника не удался";
-"autogen.Scheduler.1118cd82" = "Запланированный URL-источник без событий, пропуск отчёта";
-"autogen.Scheduler.43565123" = "Результаты запланированных действий сохранены в журнал";
-"autogen.Scheduler.7db6318f" = "Сохранение журнала не удалось";
-"autogen.Scheduler.04a28c8c" = "(Нет доступной сводки)";
-"autogen.Scheduler.9046455a" = "Уведомление отчёта запланированного URL отправлено";
-"autogen.Scheduler.1876ea54" = "Генерация отчёта запланированного URL не удалась";
 
 
 /* Chat localization fallback entries (pending native ru translation) */
@@ -599,39 +445,14 @@
 "model.parameters.seed.optional" = "Начальное значение (необязательно)";
 "model.parameters.stop_sequences" = "Стоп-последовательности, по одной на строку";
 "model.parameters.stop_sequences.hint" = "Указывайте начальное значение и стоп-последовательности, только если их поддерживают и модель, и протокол.";
-"scheduled.runs.path.server" = "Сервер";
-"scheduled.runs.path.local" = "Местный";
-"scheduled.run_detail.status.trigger" = "Курок";
-"scheduled.run_detail.status.path" = "Путь выполнения";
-"scheduled.run_detail.trigger.manual" = "Запустить сейчас вручную";
-"scheduled.run_detail.trigger.push" = "Нажатие на сервер";
-"scheduled.run_detail.trigger.background" = "Запланированный фон";
-"scheduled.run_detail.trigger.fallback.background" = "Фон";
-"scheduled.run_detail.trigger.fallback.manual" = "Руководство";
-"scheduled.run_detail.path.server" = "Сервер";
-"scheduled.run_detail.path.local" = "Местный";
 "scheduled.run_detail.source.section" = "Источник";
-"scheduled.run_detail.source.name" = "Имя";
-"scheduled.run_detail.source.url" = "URL-адрес";
 "chat.topbar.accessibility.summary" = "%@, %@";
-"scheduled.run_detail.error.section" = "Ошибка/Примечания";
-"scheduled.run_detail.processing.tokens" = "Использование токена";
-"scheduled.run_detail.processing.tokens_value" = "%d токенов";
-"scheduled.run_detail.processing.network_duration" = "Продолжительность сети";
-"scheduled.run_detail.processing.network_duration_value" = "%.1f сек.";
-"scheduled.run_detail.processing.content_size" = "Размер полученного контента";
-"scheduled.run_detail.processing.result_id" = "Результат ID";
 "data_sources.readable_sources.title" = "Читабельные источники";
 "data_sources.inline.empty.title" = "Читабельных источников пока нет";
 "data_sources.inline.empty.message" = "Добавляйте веб-сайты, URL-адреса результатов поиска, API или каналы. Затем вы можете внедрить их в контекст чата или использовать в запланированных действиях.";
 "data_sources.inline.empty.action" = "Добавить источник";
 "data_sources.inline.unavailable.title" = "Служба источника данных недоступна";
 "data_sources.inline.unavailable.message" = "Невозможно загрузить конфигурацию пользовательского источника данных прямо сейчас.";
-"scheduled_actions.run_reason.server_processing_loading_source" = "Серверная обработка: загрузка конфигурации задачи";
-"scheduled_actions.run_reason.server_processing_fetching_url" = "Серверная обработка: чтение содержимого источника данных";
-"scheduled_actions.run_reason.server_processing_llm_generating" = "Серверная обработка: создание сводки";
-"scheduled_actions.run_reason.server_processing_persisting_result" = "Серверная обработка: запись результата";
-"scheduled_actions.run_reason.server_processing" = "Обработка сервера: задача запущена";
 "url_sources.local_source.folder_desc" = "Локальная папка: %@";
 "url_sources.local_source.file_desc" = "Локальный файл: %@";
 
@@ -656,10 +477,6 @@
 "common.frequency.daily" = "Ежедневно";
 "common.frequency.weekly" = "Еженедельно";
 "common.retry" = "Повторить";
-"data_source.capability.chat_context" = "Можно добавить в контекст чата";
-"data_source.capability.local_only" = "Локальный подход";
-"data_source.capability.notification" = "Может уведомлять о результатах";
-"data_source.capability.scheduled_operation" = "Можно использовать в запланированных операциях";
 "data_source.kind.api" = "API / JSON";
 "data_source.kind.api.example" = "JSON API, вывод webhook, структурированные endpoints";
 "data_source.kind.calendar_feed" = "Календарная лента";
@@ -708,7 +525,6 @@
 "privacy.disclosure.principle.3" = "Локальные данные можно очистить в любое время в настройках.";
 "privacy.disclosure.principles.header" = "Принципы";
 "scheduled.actions.ai_only.empty.title" = "Автоматизаций пока нет";
-"scheduled.actions.badge.paused" = "Приостановлено";
 "scheduled.actions.frequency.once" = "Один раз";
 "scheduled.actions.redesigned.title" = "Автоматизация";
 "settings.data.export_complete" = "Экспорт успешно подготовлен.";
@@ -778,11 +594,8 @@
 
 "settings.data.clear.detail" = "Удалить диалоги, память и подключённые данные";
 
-"scheduled.timeline.next" = "Следующая автоматизация";
-"scheduled.timeline.none" = "Пока ничего не запланировано";
-"scheduled.timeline.create.detail" = "Выберите или добавьте источник данных и задайте частоту запуска.";
+"scheduled.timeline.create.detail" = "Укажите задачу и время запуска или напишите об этом Nola в чате.";
 "scheduled.timeline.create" = "Создать автоматизацию";
-"scheduled.timeline.history" = "История запусков";
 
 /* Web Host and hybrid device UI */
 "chat.host_pairing.forget" = "Забыть этот компьютер";
@@ -858,7 +671,6 @@
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "Подключения моделей";
-"onboarding.guide.runtime.auto_detail" = "Добавьте подключение в «Связь», затем включите и выберите модель.";
 "chat.assistant.processing" = "Nola обрабатывает запрос";
 "chat.assistant.phase.planning" = "Планирование следующего шага";
 "chat.assistant.phase.compacting" = "Сжатие контекста";
@@ -957,14 +769,8 @@
 "Enable %@" = "Включить %@";
 "settings.notifications.permission_denied" = "Уведомления заблокированы iOS. Их можно разрешить позже в Настройках.";
 "scheduled.filter.empty.title" = "Подходящих автоматизаций нет";
-"scheduled.filter.empty.detail" = "Попробуйте другое имя или фильтр состояния.";
 "scheduled.filter.reset" = "Сбросить фильтры";
-"scheduled.filter.all" = "Все";
-"scheduled.filter.enabled" = "Активные";
-"scheduled.filter.paused" = "На паузе";
-"scheduled.filter.attention" = "Требуют внимания";
 "scheduled.filter.search" = "Поиск автоматизаций";
-"scheduled.timeline.enabled.total" = "%d из %d активны";
 "Automations" = "Автоматизации";
 "Recurring work, explicit workspaces, and visible run history" = "Повторяющиеся задачи, явные рабочие области и история запусков";
 "Automation Count" = "Число автоматизаций";
@@ -994,7 +800,6 @@
 "On data change" = "При изменении данных";
 "Run Now" = "Запустить сейчас";
 "Name" = "Имя";
-"Agent prompt" = "Промпт агента";
 "Skill" = "Навык";
 "Automatic" = "Автоматически";
 "Frequency" = "Частота";
@@ -1013,21 +818,8 @@
 "Maximum data age must be between 5 and 10,080 minutes." = "Возраст данных должен быть от 5 до 10 080 минут.";
 "Timeout must be between 1 and 720 minutes." = "Тайм-аут должен быть от 1 до 720 минут.";
 "Retries must be between 0 and 3." = "Количество повторов должно быть от 0 до 3.";
-"scheduled.runs.filter.empty.title" = "Подходящих запусков нет";
-"scheduled.runs.filter.empty.detail" = "Попробуйте другой поиск или фильтр состояния.";
-"scheduled.runs.filter.reset" = "Сбросить фильтры";
-"scheduled.runs.filter.search" = "Поиск в истории запусков";
-"scheduled.runs.filter.all" = "Все";
-"scheduled.runs.filter.success" = "Успешные";
-"scheduled.runs.filter.issues" = "Проблемы";
-"scheduled.runs.filter.skipped" = "Пропущенные";
-"scheduled.runs.filter.summary" = "История запусков";
-"scheduled.runs.filter.results" = "%d из %d";
-"scheduled.run_detail.overview.title" = "Обзор запуска";
 "scheduled.run_detail.technical.title" = "Технические сведения";
 "scheduled.actions.toggle.accessibility" = "Включить %@";
-"scheduled_actions.journal.storage_unavailable" = "Локальное хранилище результатов недоступно.";
-"scheduled_actions.journal.not_found" = "Этот результат выполнения больше недоступен.";
 "url_sources.preview.title" = "Проверенный предпросмотр";
 "url_sources.discard.title" = "Отменить изменения?";
 "url_sources.discard.confirm" = "Отменить";
@@ -1106,8 +898,6 @@
 "model.parameters.frequency_penalty.hint" = "Уменьшает повторение слов и фраз.";
 "model.parameters.presence_penalty.hint" = "Побуждает модель вводить новые темы.";
 "model.parameters.repetition_penalty.hint" = "Управляет повторами при локальном выводе.";
-"scheduled.runs.load_failed" = "История запусков временно недоступна";
-"scheduled.runs.loading" = "Загрузка истории запусков…";
 
 "model.download.context_format" = "Контекст %@";
 "model.download.runtime_memory_format" = "~%@ при 64K";
@@ -1265,10 +1055,8 @@
 "chat.context.notes_use_mine" = "Оставить мой";
 "chat.context.notes_see_other" = "Показать другой вариант";
 "chat.context.knowledge.draft_footer" = "Сохраните факты, решения, ограничения и нерешённые вопросы этого разговора. Нажмите «Сохранить», чтобы применить изменения.";
-"scheduled_actions.history.unavailable" = "История запусков недоступна. Повторите попытку, когда локальное хранилище будет готово.";
 "personal.intelligence.clear.failed" = "Не удалось очистить изученные данные. Повторите попытку, когда локальное хранилище будет готово.";
 "personal.intelligence.load.failed" = "Не удалось загрузить изученные данные. Предыдущие результаты сохранены. Попробуйте обновить.";
-"scheduled_actions.run_status.cancelled" = "отменено";
 "chat.learning.save_failed" = "Не удалось сохранить исправление. Черновик сохранён; повторите попытку.";
 "history.detail.available" = "Доступно";
 "history.detail.partial" = "Загружено частично";
@@ -1314,7 +1102,6 @@
 "Answered" = "Ответ дан";
 "Expanded" = "Развёрнуто";
 "Progress" = "Ход выполнения";
-"Action completed" = "Действие выполнено";
 "Blocked" = "Заблокировано";
 "Collapsed" = "Свёрнуто";
 "Reload" = "Перезагрузить";
@@ -1409,7 +1196,6 @@
 "workspace.title" = "Рабочая область";
 "workspace.sources" = "Источники";
 "workspace.memory" = "Память";
-"workspace.plans" = "Планы";
 "workspace.records" = "История";
 
 /* Current prototype: Today, expert presentation and message actions. */
@@ -1536,16 +1322,8 @@
 "activity.all" = "Все";
 "activity.loadMore" = "Загрузить ещё";
 "activity.openSource" = "Открыть исходный диалог";
-"activity.refresh" = "Обновить активность";
 "activity.result" = "Результат";
-"activity.source" = "Источник";
-"activity.status.action_completed" = "Действие выполнено";
-"activity.status.answered" = "Ответ дан";
-"activity.status.blocked" = "Заблокировано";
-"activity.status.delegation_accepted" = "Делегировано";
 "activity.status.incomplete" = "Не завершено";
-"activity.status.queued" = "В очереди";
-"activity.status.running" = "Выполняется";
 "activity.status.waiting_input" = "Ждёт вашего ответа";
 "appearance.dark" = "Тёмное";
 "appearance.light" = "Светлое";
@@ -1565,7 +1343,6 @@
 "activity.emptyResponse" = "Сейчас нет запросов, требующих ответа";
 "activity.fullResultInSource" = "Откройте исходный разговор, чтобы увидеть полный результат.";
 "activity.reviewSource" = "Проверить или ответить в исходном разговоре";
-"activity.search" = "Поиск по заголовку, источнику или статусу результата";
 "activity.unavailable" = "Этот запуск больше недоступен.";
 "appearance.system" = "Как в системе";
 "chat.message.checkOriginalRequest" = "Проверить исходный запрос";
@@ -1581,9 +1358,9 @@
 "information.sources.detail" = "Документы, подключения и правила доступа";
 "model.execution.reasoning" = "Краткое изложение рассуждений";
 "personal.intelligence.memories.load_more" = "Загрузить ещё воспоминания";
+"Task instructions" = "Описание задачи";
 "Task conversation · Read only" = "Разговор задачи · Только чтение";
 "Load earlier messages" = "Загрузить предыдущие сообщения";
-"Task instructions" = "Инструкции задачи";
 "Assistant" = "Ассистент";
 "Reasoning" = "Рассуждение";
 "Task result" = "Результат задачи";
@@ -2345,16 +2122,6 @@
 "hub.tagMemory" = "Память";
 "hub.tagKnowledge" = "Знания";
 "hub.tagSource" = "Источник";
-"hub.segmentAll" = "Все";
-"hub.segmentAttention" = "Внимание";
-"hub.segmentRunning" = "В работе";
-"hub.segmentAutomation" = "Автомат.";
-"hub.sectionNeedsAttention" = "Требует вашего участия";
-"hub.sectionRunning" = "Выполняется";
-"hub.sectionBriefings" = "Регулярные сводки";
-"hub.manageRules" = "Правила";
-"hub.itemCount" = "%d";
-"hub.upcomingPlans" = "Ближайшие задачи";
 
 "model.setup.step_provider" = "Выберите провайдера";
 "model.setup.endpoint_title" = "Адрес и ключ API";
@@ -2437,15 +2204,12 @@
 "model.setup.key_needed" = "Введите API-ключ провайдера, чтобы увидеть доступные модели.";
 "activity.guide.automations" = "Открыть автоматизации";
 "activity.guide.detail" = "Когда задача запустится, здесь можно будет следить за ходом работы, отвечать на запросы и смотреть результаты.";
-"activity.guide.running" = "Сейчас нет выполняющихся задач";
 "activity.guide.background" = "Пока нет фоновых запусков или запусков по расписанию";
 "activity.guide.noMatches" = "Совпадений нет";
 "activity.automationReadOnly" = "Запуск автоматизации · Только чтение";
 "activity.automationNoMessages" = "В этом запуске пока нет сообщений";
 "activity.automationUnavailable" = "Не удалось загрузить сообщения этого запуска";
 "activity.automationTabFallback" = "Сессия автоматизации";
-"scheduled.timeline.firstSource" = "Добавьте источник данных для регулярной проверки. После сохранения выберите время запуска.";
-"scheduled.timeline.noUpcomingRun" = "Откройте автоматизацию и проверьте, включена ли она и настроено ли расписание.";
 "personal.capabilities.plugins.computer" = "Используйте плагины с компьютера в чате";
 "personal.capabilities.mcp.empty" = "Пока нет серверов MCP";
 "sources.file.missing" = "Не удалось найти «%@». Выберите файл или папку ещё раз.";

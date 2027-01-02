@@ -191,6 +191,8 @@ nonisolated enum AppleAutomationWorkerObservation: Codable, Equatable, Sendable 
     case exited(exitCode: Int32)
     case disconnected(detail: String)
     case launchFailed(detail: String)
+    /// There was nothing to do this time. The run ends without a notice.
+    case skipped
     enum CodingKeys: String, CodingKey { case kind, exitCode = "exit_code", detail }
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -200,6 +202,7 @@ nonisolated enum AppleAutomationWorkerObservation: Codable, Equatable, Sendable 
         case "exited": self = .exited(exitCode: try container.decode(Int32.self, forKey: .exitCode))
         case "disconnected": self = .disconnected(detail: try container.decode(String.self, forKey: .detail))
         case "launch_failed": self = .launchFailed(detail: try container.decode(String.self, forKey: .detail))
+        case "skipped": self = .skipped
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "Unknown worker observation")
         }
     }
@@ -219,6 +222,8 @@ nonisolated enum AppleAutomationWorkerObservation: Codable, Equatable, Sendable 
         case .launchFailed(let detail):
             try container.encode("launch_failed", forKey: .kind)
             try container.encode(detail, forKey: .detail)
+        case .skipped:
+            try container.encode("skipped", forKey: .kind)
         }
     }
 }
@@ -226,7 +231,6 @@ nonisolated enum AppleAutomationWorkerObservation: Codable, Equatable, Sendable 
 nonisolated struct AppleAutomationExecutionCommand: Encodable {
     let type: String
     var occurrenceID: String? = nil
-    var afterOccurrenceID: String? = nil
     var limit: Int? = nil
     var reconciledAtMs: Int64? = nil
     var lease: AppleAutomationExecutionLease? = nil
@@ -234,12 +238,33 @@ nonisolated struct AppleAutomationExecutionCommand: Encodable {
     var observedAtMs: Int64? = nil
     enum CodingKeys: String, CodingKey {
         case type, limit, lease, observation
-        case occurrenceID = "occurrence_id", afterOccurrenceID = "after_occurrence_id"
+        case occurrenceID = "occurrence_id"
         case reconciledAtMs = "reconciled_at_ms", observedAtMs = "observed_at_ms"
     }
 }
 
 nonisolated struct AutomationIDCommand: Encodable { let type: String; let id: String }
+/// How the last run of a task went, or that one goes on now. Core writes the words.
+nonisolated struct AppleAutomationLastRun: Codable, Hashable, Sendable {
+    let status: String
+    let statusText: String
+    let previewText: String?
+    let createdAt: String?
+    let conversationId: String?
+
+    var date: Date? { createdAt.flatMap(AppleJSONCodec.parseISO8601Date) }
+    var running: Bool { status == "running" }
+    var wentWrong: Bool { AppleActivityEntry.wentWrong(status) }
+}
+/// What Core says about a task beside its definition.
+nonisolated struct AppleAutomationView: Codable, Hashable, Sendable {
+    let latestResult: AppleAutomationLastRun?
+}
+nonisolated struct AutomationDefinitionListCommand: Encodable {
+    let type = "list"
+    let locale = ComposerCommand.locale
+    let timezone = TimeZone.current.identifier
+}
 nonisolated struct AutomationCommandEnvelope<Command: Encodable>: Encodable {
     let type = "automation"
     let command: Command

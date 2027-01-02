@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-"editor.edit" = "編輯數據源";
-"editor.add" = "添加數據源";
-"editor.validate" = "驗證數據源";
-"editor.reopen_required" = "請重新打開此數據源後再保存，以便檢查其最新版本。";
+"editor.edit" = "編輯資料來源";
+"editor.add" = "添加資料來源";
+"editor.validate" = "驗證資料來源";
+"editor.reopen_required" = "請重新打開此資料來源後再保存，以便檢查其最新版本。";
 "editor.kind.rss" = "RSS / Atom 訂閱";
 "editor.kind.sqlite" = "本機 SQLite 資料庫";
 "editor.kind.git" = "本機 Git 儲存庫";

@@ -343,9 +343,6 @@ struct DataSourcesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in
             Task { await refreshDataSources(force: false, showErrors: false) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in
-            Task { await refreshDataSources(force: false, showErrors: false) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .nolaHealthDataDidChange)) { notification in
             if let source = notification.object as? HealthDashboardStore, source === healthDashboard { return }
             Task { await sourceStatusStore.refresh(.health, container: container, healthDashboard: healthDashboard) }
@@ -757,7 +754,6 @@ private struct InlineURLSourcesList: View {
         Task { @MainActor in
             do {
                 try await fetcher.removeSourceConfirmed(id: source.id, expectedRevision: source.canonicalRevision)
-                container.scheduler.scheduleNextRefresh()
             } catch {
                 deleteErrorMessage = error.localizedDescription
             }

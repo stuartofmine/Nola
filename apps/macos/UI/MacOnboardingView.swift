@@ -28,9 +28,6 @@ private enum MacOnboardingPolicy {
         let environment = ProcessInfo.processInfo.environment
         return environment["XCTestConfigurationFilePath"] != nil
             || environment["NOLA_SKIP_ONBOARDING"] == "1"
-            || CommandLine.arguments.contains("--nola-background-scheduler-run")
-            || CommandLine.arguments.contains("--nola-background-refresh-data")
-            || CommandLine.arguments.contains("--nola-background-refresh-web-source")
     }
 }
 

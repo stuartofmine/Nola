@@ -18,13 +18,9 @@ import Foundation
 /// Data management service for export and cleanup
 public final class DataManager {
     private let logger: Logger
-    private let localJSONStorage: LocalJSONStorage?
     private var applicationRuntime: IOSApplicationRuntime?
     
-    public init(logger: Logger, localJSONStorage: LocalJSONStorage? = nil) {
-        self.logger = logger
-        self.localJSONStorage = localJSONStorage
-    }
+    public init(logger: Logger) { self.logger = logger }
 
     func attachCanonicalServices(
         applicationRuntime: IOSApplicationRuntime
@@ -42,33 +38,24 @@ public final class DataManager {
     @MainActor
     func prepareExport() async -> Export? {
         let runtime = applicationRuntime
-        let storage = localJSONStorage
         let logger = self.logger
         return await Task.detached(priority: .userInitiated) {
-            Self.buildExportData(logger: logger, runtime: runtime, storage: storage)
+            Self.buildExportData(logger: logger, runtime: runtime)
         }.value
     }
 
     public func exportData() -> Data? {
-        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage)?.data
+        Self.buildExportData(logger: logger, runtime: applicationRuntime)?.data
     }
 
+    private nonisolated static let exported = ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates", "scheduledTasks", "scheduledTaskRuns"]
+
     private nonisolated static func buildExportData(
-        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?
+        logger: Logger, runtime: IOSApplicationRuntime?
     ) -> Export? {
         var issues: [String: String] = [:]
         var totals: [String: Int] = [:]
         var counts: [String: Int] = [:]
-        var scheduledActionRuns: [LocalJSONStorage.ScheduledActionRunRecord] = []
-        do {
-            guard let storage else { throw IOSApplicationRuntimeError.applicationUnavailable }
-            let runs = try storage.scheduledRuns(limit: Int.max, actionId: nil, exporting: true)
-            scheduledActionRuns = runs.records
-            totals["scheduledActionRuns"] = runs.total
-            if runs.total != runs.records.count { issues["scheduledActionRuns"] = "missing_receipts" }
-        } catch {
-            issues["scheduledActionRuns"] = "read_failed"
-        }
         logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.b2556e9c", comment: "AUTOGEN"))
         
         var exportData: [String: Any] = [:]
@@ -225,41 +212,32 @@ public final class DataManager {
                 let saved = try runtime.productSetting(key: "prompt.templates").map { try JSONSerialization.jsonObject(with: Data($0.valueJSON.utf8)) }
                 if let templates = (saved as? [String: Any])?["customTemplates"] as? [[String: Any]], !templates.isEmpty { exportData["promptTemplates"] = templates }
             } catch { issues["promptTemplates"] = "read_failed" }
+
+            do {
+                exportData["scheduledTasks"] = try runtime.scheduledTasks().map { task -> [String: Any] in
+                    var dict: [String: Any] = ["id": task.id, "name": task.name, "prompt": task.prompt, "enabled": task.enabled,
+                                               "frequency": task.schedule.frequency, "schedule": task.scheduleText]
+                    dict["sourceId"] = task.sourceID
+                    dict["model"] = task.model
+                    return dict
+                }
+            } catch { issues["scheduledTasks"] = "read_failed" }
+
+            do {
+                var runs: [[String: Any]] = [], cursor: AppleActivityCursor?
+                repeat {
+                    let page = try IOSWorkspaceReadFacts.activity(runtime: runtime, query: AppleActivityQuery(
+                        source: "automation", needs_response: false, query: "", cursor: cursor, limit: 200))
+                    runs += page.entries.map { ["id": $0.run_id, "task": $0.title, "status": $0.status, "summary": $0.summary, "endedAt": iso.string(from: $0.date)] }
+                    cursor = page.next_cursor
+                } while cursor != nil
+                exportData["scheduledTaskRuns"] = runs
+            } catch { issues["scheduledTaskRuns"] = "read_failed" }
         } else {
-            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates"] {
-                issues[key] = "unavailable"
-            }
+            for key in Self.exported { issues[key] = "unavailable" }
         }
 
-        // Export structured scheduled-action run history (file-backed local storage)
-        if !scheduledActionRuns.isEmpty {
-            let iso = ISO8601DateFormatter()
-            let exportableRuns: [[String: Any]] = scheduledActionRuns.map { r in
-                var dict: [String: Any] = [
-                    "id": r.id,
-                    "createdAt": iso.string(from: r.createdAt),
-                    "startedAt": iso.string(from: r.startedAt),
-                    "finishedAt": iso.string(from: r.finishedAt),
-                    "isBackground": r.isBackground,
-                    "actionType": r.actionType,
-                    "actionId": r.actionId,
-                    "status": r.status.rawValue
-                ]
-                if let v = r.actionName { dict["actionName"] = v }
-                if let v = r.actionUrl { dict["actionUrl"] = v }
-                if let v = r.dedupeKey { dict["dedupeKey"] = v }
-                if let v = r.reason { dict["reason"] = v }
-                if let v = r.modelUsed { dict["modelUsed"] = v }
-                if let v = r.tokensUsed { dict["tokensUsed"] = v }
-                if let v = r.processingDurationSec { dict["processingDurationSec"] = v }
-                if let v = r.details { dict["details"] = v }
-                if let v = r.errorMessage { dict["errorMessage"] = v }
-                return dict
-            }
-            exportData["scheduledActionRuns"] = exportableRuns
-        }
-        
-        for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates", "scheduledActionRuns"] {
+        for key in Self.exported {
             let count = (exportData[key] as? [[String: Any]])?.count ?? 0
             counts[key] = count
             if issues[key] == nil { totals[key] = count }
@@ -312,13 +290,12 @@ public final class DataManager {
     @MainActor
     public func clearAllDataAsync() async {
         let logger = self.logger
-        let storage = self.localJSONStorage
         await Task.detached(priority: .userInitiated) {
-            Self.performClearAllData(logger: logger, localJSONStorage: storage)
+            Self.performClearAllData(logger: logger)
         }.value
     }
 
-    private nonisolated static func performClearAllData(logger: Logger, localJSONStorage: LocalJSONStorage?) {
+    private nonisolated static func performClearAllData(logger: Logger) {
         logger.log(.warn, "DataManager", NSLocalizedString("autogen.DataManager.640e954b", comment: "AUTOGEN"))
         
         let defaults = UserDefaults.standard
@@ -345,12 +322,8 @@ public final class DataManager {
         clearKeychain(logger: logger)
         _ = IOSPairedHostRoster.clearAll()
 
-        // Clear file-backed local storage (journals/reminders/tasks/scheduled-action runs)
-        do {
-            try localJSONStorage?.clearAll()
-        } catch {
-            logger.log(.warn, "DataManager", NSLocalizedString("autogen.DataManager.9e60996c", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-        }
+        // Earlier versions kept results of tasks in files of their own.
+        try? FileManager.default.removeItem(at: .applicationSupportDirectory.appending(path: "NolaStorage"))
 
         if let attachmentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("ChatAttachments", isDirectory: true),

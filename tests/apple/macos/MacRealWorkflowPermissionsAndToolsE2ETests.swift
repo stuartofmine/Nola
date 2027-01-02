@@ -83,7 +83,6 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
         let remoteHost = E2ENoOpRemoteHost()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
         let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)
-        let activityStore = MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.wf-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -94,7 +93,6 @@ final class MacRealWorkflowPermissionsAndToolsE2ETests: XCTestCase {
             remoteHost: remoteHost,
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: defaults),
-            activityStore: activityStore,
             readinessIssue: { _ in nil }
         )
         let deps = MacInspectorDependencies(

@@ -54,7 +54,6 @@ extension L10n {
     
     // MARK: - Permissions
 
-    public static let permissionDenied = string("permission.denied")
     public static let permissionGoToSettings = string("permission.go_to_settings")
 
     // Permissions setup view
@@ -63,10 +62,8 @@ extension L10n {
     // MARK: - Home
     public static let chatTitle = string("chat.title")
     public static let chatConversationDefaultTitle = string("chat.conversation.default_title")
-    public static let chatConversationRecoveredTitle = string("chat.conversation.recovered_title")
     public static let chatErrorNoModelSelected = string("chat.error.no_model_selected")
     public static let chatErrorUnknown = string("chat.error.unknown")
-    // Home additional (MainTabView)
 
     public static let homeDataSourceLocalStorageLabel = string("home.data_source.local_storage")
     public static let homeDataSourcePrivacyDescription = string("home.data_source.privacy_description")
@@ -108,11 +105,6 @@ extension L10n {
     public static let modelManagementLocalOfflineNote = string("model.management.local.offline_note")
 
     // Model Parameters (for ModelParametersView)
-    public static let modelParametersSampling = string("model.parameters.sampling")
-    public static let modelParametersMaxLength = string("model.parameters.max_length")
-    public static let modelParametersTopK = string("model.parameters.top_k")
-    public static let modelParametersTopP = string("model.parameters.top_p")
-    public static let modelParametersTemperature = string("model.parameters.temperature")
     public static let modelParametersSave = string("model.parameters.save")
     public static let modelParametersResetDefaults = string("model.parameters.reset_defaults")
 
@@ -120,54 +112,13 @@ extension L10n {
     public static let settingsClearAllDataWarning = string("settings.clear_all_data.warning")
 
     public static let settingsLocalDataSize = string("settings.local_data_size")
-    public static let settingsNotificationDaily = string("settings.notification.daily")
-    public static let settingsNotificationWeekly = string("settings.notification.weekly")
-    public static let settingsNotificationImmediate = string("settings.notification.immediate")
-
-    public static let settingsEnableNotifications = string("settings.enable_notifications")
-    public static let settingsEnableStepReminders = string("settings.enable_step_reminders")
-    public static let settingsCalendarAggregateNotificationsTitle = string("settings.calendar_notifications.aggregate.title")
-    
-    // MARK: - Errors
-
-    public static let errorNoData = string("error.no_data")
-
-    // MARK: - Notifications
-    public static let notificationsTitle = string("notifications.title")
-    public static let notificationsFilterTitle = string("notifications.filter.title")
-    public static let notificationsFilterAll = string("notifications.filter.all")
-    public static let notificationsFilterUnread = string("notifications.filter.unread")
-    public static let notificationsSearchPlaceholder = string("notifications.search.placeholder")
-    public static let notificationsMarkAllRead = string("notifications.mark_all_read")
-    public static let notificationsLoadMore = string("notifications.load_more")
-    public static let notificationsMarkRead = string("notifications.mark_read")
-    public static let notificationsRead = string("notifications.read")
 
     // MARK: - Model Test / Inference
-    // Model test / UI
-    public static let modelTestTitle = string("model.test.title")
-    public static let modelTestMaxTokens = string("model.test.max_tokens")
-    public static let modelTestResultTitle = string("model.test.result_title")
 
-    // Model test detail view
-    // MLX / Local inference specific strings
-    public static let modelDownloadedStatus = string("model.downloaded.status")
-    public static let modelNotDownloaded = string("model.not_downloaded")
-    public static let modelTestSampleInstruction = string("model.test.sample_instruction")
-    public static let mlxTestParamsTitle = string("mlx.test.params_title")
-    public static let mlxTestLogsTitle = string("mlx.test.logs_title")
-    public static let modelRunLocal = string("model.run.local")
-    public static let modelTestGeneratedItems = string("model.test.generated_items")
-    public static let modelPriorityFormat = string("model.priority.format")
-    public static let modelInferenceTime = string("model.inference.time")
     // Model download view specific
     public static let modelDownloadSectionAvailable = string("model.download.section.available")
     public static let modelActionUse = string("model.action.use")
     public static let modelActionDownload = string("model.action.download")
-    public static let modelLocalTestTitle = string("model.local_test.title")
-    public static let modelLocalTestDesc = string("model.local_test.description")
-    public static let modelAdvancedTestTitle = string("model.advanced_test.title")
-    public static let modelAdvancedTestDesc = string("model.advanced_test.description")
     public static let modelDiskSpaceTitle = string("model.disk_space.title")
     public static let modelDiskDownloadedSize = string("model.disk.downloaded_size")
     public static let modelDeleteAllModels = string("model.delete_all.title")
@@ -212,59 +163,9 @@ extension L10n {
     public static let homeDashboardPartialSourcesFailedTitle = string("home.dashboard.partial_sources_failed.title")
     public static let homeFeatureHealthTitle = string("home.feature.health.title")
     public static let homeFeatureHealthSubtitle = string("home.feature.health.subtitle")
-    public static let scheduledActionsLatestRunSuccess = string("scheduled_actions.latest_run.success")
-    public static let scheduledActionsLatestRunPartial = string("scheduled_actions.latest_run.partial")
-    public static let scheduledActionsLatestRunSkipped = string("scheduled_actions.latest_run.skipped")
-    public static let scheduledActionsLatestRunFailed = string("scheduled_actions.latest_run.failed")
-    public static let scheduledActionsOverviewLastRun = string("scheduled_actions.overview.last_run")
-    public static let scheduledActionsOverviewStatusOk = string("scheduled_actions.overview.status.ok")
-    public static let scheduledActionsOverviewStatusPartial = string("scheduled_actions.overview.status.partial")
-    public static let scheduledActionsOverviewStatusSkipped = string("scheduled_actions.overview.status.skipped")
-    public static let scheduledActionsOverviewStatusFailed = string("scheduled_actions.overview.status.failed")
-    public static let scheduledActionsRunNow = string("scheduled_actions.run_now")
-    public static let scheduledActionsRunning = string("scheduled_actions.running")
-    public static let scheduledActionRunsTitle = string("scheduled_actions.runs.title")
-    public static let scheduledActionRunsEmpty = string("scheduled_actions.runs.empty")
 
-    // Scheduled actions - simplified UI
-    public static let scheduledActionsScheduleNotSet = string("scheduled_actions.schedule.not_set")
-
-    // Scheduled actions - run detail
-    public static let scheduledActionRunDetailTitle = string("scheduled_actions.run_detail.title")
-    public static let scheduledActionRunDetailSectionStatus = string("scheduled_actions.run_detail.section.status")
-    public static let scheduledActionRunDetailSectionTime = string("scheduled_actions.run_detail.section.time")
-    public static let scheduledActionRunDetailSectionResult = string("scheduled_actions.run_detail.section.result")
-    public static let scheduledActionRunDetailSectionRetry = string("scheduled_actions.run_detail.section.retry")
-    public static let scheduledActionRunDetailSectionNotifications = string("scheduled_actions.run_detail.section.notifications")
-
-    public static let scheduledActionRunDetailLabelResult = string("scheduled_actions.run_detail.label.result")
-    public static let scheduledActionRunDetailLabelStart = string("scheduled_actions.run_detail.label.start")
-    public static let scheduledActionRunDetailLabelEnd = string("scheduled_actions.run_detail.label.end")
-    public static let scheduledActionRunDetailLabelDuration = string("scheduled_actions.run_detail.label.duration")
-    public static let scheduledActionRunDetailLabelNextEligible = string("scheduled_actions.run_detail.label.next_eligible")
-    public static let scheduledActionRunDetailLabelEventsCount = string("scheduled_actions.run_detail.label.events_count")
-    public static let scheduledActionRunDetailViewAnalysis = string("scheduled_actions.run_detail.view_analysis")
-    public static let scheduledActionRunDetailLabelRetryAllowed = string("scheduled_actions.run_detail.label.retry_allowed")
-    public static let scheduledActionRunDetailLabelRetryCount = string("scheduled_actions.run_detail.label.retry_count")
-    public static let scheduledActionRunDetailLabelNotificationSent = string("scheduled_actions.run_detail.label.notification_sent")
-    public static let scheduledActionRunDetailLabelEventID = string("scheduled_actions.run_detail.label.event_id")
-    public static let scheduledActionRunDetailLabelModel = string("scheduled_actions.run_detail.label.model")
-
-    // Scheduled actions - run reasons
-    public static let scheduledActionRunReasonQuietHours = string("scheduled_actions.run_reason.quiet_hours")
-    public static let scheduledActionRunReasonNoEvents = string("scheduled_actions.run_reason.no_events")
-    public static let scheduledActionRunReasonDeduped = string("scheduled_actions.run_reason.deduped")
-    public static let scheduledActionRunReasonFetchFailed = string("scheduled_actions.run_reason.fetch_failed")
-    public static let scheduledActionRunReasonFetchTooLarge = string("scheduled_actions.run_reason.fetch_too_large")
-    public static let scheduledActionRunReasonFetchBlocked = string("scheduled_actions.run_reason.fetch_blocked")
-    public static let scheduledActionRunReasonExecutionFailed = string("scheduled_actions.run_reason.execution_failed")
-
-    // Scheduled actions - journal sheet
     // Model status helper
     public static let modelStatusDownloading = string("model.status.downloading")
-    // Generic connection failure
-    // Chat / Conversation strings
-    public static let chatAIThinking = string("chat.ai_thinking")
 
     public static let chatThinkingActive = string("chat.thinking.active")
     public static let chatThinkingProcess = string("chat.thinking.process")
@@ -274,26 +175,6 @@ extension L10n {
     // Alerts / buttons
     public static let modelNoAvailableTitle = string("model.no_available.title")
     
-    // Notification detail view
-    public static let notificationLoading = string("notification.loading")
-    public static let notificationDetailTitle = string("notification.detail.title")
-    public static let notificationPendingTitle = string("notification.pending.title")
-    public static let notificationCompleteItem = string("notification.complete_item")
-    public static let notificationScheduledNotice = string("notification.scheduled.notice")
-    public static let notificationMarkHandled = string("notification.mark.handled")
-    public static let notificationOpenRaw = string("notification.open.raw")
-    public static let notificationViewInBrowser = string("notification.view_in_browser")
-    public static let notificationDetails = string("notification.details")
-    public static let notificationContentUnavailable = string("notification.content.unavailable")
-    public static let notificationContentRemoved = string("notification.content.removed")
-    public static let notificationMarkedHandled = string("notification.marked.handled")
-    public static let notificationCancelled = string("notification.cancelled")
-    public static let notificationUndo = string("notification.undo")
-    public static let notificationAIExplainTitle = string("notification.ai_explain.title")
-    // Timeline / misc
-    public static let timelineAddedTime = string("timeline.added_time")
-    public static let timelineScheduledNotification = string("timeline.scheduled_notification")
-    public static let notificationNotesTitle = string("notification.notes.title")
     // Common copy/delete/save
     public static let commonDelete = string("common.delete")
     public static let commonSave = string("common.save")
@@ -313,11 +194,7 @@ extension L10n {
     public static let urlSourcesFormatJSON = string("urlsources.format.json")
     public static let urlSourcesFormatiCalendar = string("urlsources.format.icalendar")
     public static let urlSourcesDataTypeTitle = string("urlsources.data_type.title")
-    public static let urlSourcesDataTypeWillDetect = string("urlsources.data_type.will_detect")
     public static let urlSourcesURLField = string("urlsources.url_field")
-    public static let urlSourcesValidationSectionTitle = string("urlsources.section.validation")
-    public static let urlSourcesValidationReadyNote = string("urlsources.validation.ready_note")
-    public static let urlSourcesValidationFailureNote = string("urlsources.validation.failure_note")
     public static let urlSourcesValidating = string("urlsources.validating")
     public static let urlSourcesValidateSuccess = string("urlsources.validate.success")
     public static let urlSourcesMaxLimitReached = string("urlsources.max_limit_reached")

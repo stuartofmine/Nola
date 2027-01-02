@@ -450,7 +450,6 @@ struct AddURLDataSourceSheet: View {
             defer { isSaving = false }
             do {
                 let committed = try await fetcher.saveSource(source, imapPassword: password)
-                container.scheduler.scheduleNextRefresh()
                 onSaved?(committed)
                 dismiss()
             } catch { errorMessage = error.localizedDescription }

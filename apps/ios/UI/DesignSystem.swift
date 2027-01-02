@@ -539,6 +539,23 @@ struct NolaEmptyPage<Actions: View>: View {
     }
 }
 
+/// Something on this page did not work, and what can be done about it.
+struct NolaProblemNotice<Action: View>: View {
+    let text: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor).accessibilityHidden(true)
+            Text(verbatim: text).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            action
+        }
+        .padding(12)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous), accentBorder: DesignTokens.dangerColor.opacity(0.35), showShadow: false)
+    }
+}
+
 struct NolaInlineEmptyState: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme

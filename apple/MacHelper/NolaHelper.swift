@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Darwin
 import Foundation
-import notify
 
 @main
 enum NolaHelper {
@@ -37,8 +36,6 @@ private final class Scheduler {
     private var child: Process?
     private var pending = false
     private var stopping = false
-    private var lastStart = Date.distantPast
-    private var token: Int32 = 0
     private let timer = DispatchSource.makeTimerSource(queue: .main)
     private let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 
@@ -51,10 +48,6 @@ private final class Scheduler {
         signal(SIGTERM, SIG_IGN)
         termination.setEventHandler { [self] in stop() }
         termination.activate()
-        notify_register_dispatch(MacProcessRuntimePolicy.schedulerWakeNotification, &token, .main) { [self] _ in
-            // Notifications are hints only. Limit bursts from other processes.
-            if Date().timeIntervalSince(lastStart) >= 5 { tick() }
-        }
         // Align checks with cron minute boundaries, even if login was at :59.
         let nextMinute = (Int(Date().timeIntervalSince1970) / 60 + 1) * 60
         timer.schedule(wallDeadline: DispatchWallTime(timespec: timespec(tv_sec: nextMinute, tv_nsec: 0)),
@@ -109,7 +102,6 @@ private final class Scheduler {
         do {
             try process.run()
             child = process
-            lastStart = Date()
         } catch {
             NSLog("Nola background scheduler tick failed: %@", error.localizedDescription)
             if once { exit(126) }

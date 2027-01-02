@@ -66,7 +66,7 @@ extension ChatManager {
         return worker
     }
 
-    static func scheduledModel(for spec: IOSAutomationExecutionSpec, using store: IOSApplicationRuntime) throws -> ModelInfo {
+    static func scheduledModel(for spec: AppleAutomationExecutionSpec, using store: IOSApplicationRuntime) throws -> ModelInfo {
         let selected: ModelInfo?
         if spec.modelSelection == "use_current_default_at_admission" {
             selected = try ModelSelectionManager.lastSelectedModel(using: store)
@@ -80,9 +80,9 @@ extension ChatManager {
 
     func processScheduledAction(
         _ prompt: String,
-        execution: IOSAutomationExecutionIdentity,
-        lease: IOSAutomationExecutionLease,
-        spec: IOSAutomationExecutionSpec
+        execution: AppleAutomationExecutionIdentity,
+        lease: AppleAutomationExecutionLease,
+        spec: AppleAutomationExecutionSpec
     ) async throws -> String {
         if !isConversationExecution {
             let worker = automationExecution(for: execution.conversationID)
@@ -98,7 +98,6 @@ extension ChatManager {
         }
         guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID),
               spec.permissionProfile == "cautious",
-              !spec.contextRefs.isEmpty,
               spec.contextRefs.allSatisfy({ $0.kind == "web_source" && UUID(uuidString: $0.id) != nil }) else {
             throw AgentCoreRuntimeError.core("Scheduled action input does not match its authorized execution definition")
         }

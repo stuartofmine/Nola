@@ -25,7 +25,6 @@ nonisolated struct MacDataBackup: Codable, Sendable {
     let version: Int
     let exportedAt: Date
     let conversations: [MacBackupConversation]
-    let activity: [MacActivityEntry]
     let automations: [MacAutomation]
     let productSettings: [MacCanonicalProductSetting]
     let webSources: [MacWebSource]
@@ -34,7 +33,6 @@ nonisolated struct MacDataBackup: Codable, Sendable {
 nonisolated struct MacDataBackupPreview: Sendable {
     let exportedAt: Date
     let conversationCount: Int
-    let activityCount: Int
     let automationCount: Int
     let webSourceCount: Int
 }
@@ -315,7 +313,6 @@ nonisolated enum MacDataManagementError: LocalizedError {
 @Observable
 final class MacDataManagementService {
     var conversationCount = 0
-    var activityCount = 0
     var automationCount = 0
     var webSourceCount = 0
     var dataSize: Int64 = 0
@@ -324,7 +321,6 @@ final class MacDataManagementService {
     var errorMessage: String?
 
     private let canonicalRepository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
-    private let activityStore = MacActivityStore.shared
     private let automationStore = MacAutomationStore.shared
     private let applicationPort = MacApplicationPort.shared
     private let fileManager = FileManager.default
@@ -335,7 +331,6 @@ final class MacDataManagementService {
         } catch {
             errorMessage = error.localizedDescription
         }
-        activityCount = activityStore.entries.count
         automationCount = automationStore.automations.count
         webSourceCount = MacWebSourceStore.shared.sources.count
         dataSize = await calculateDataSize()
@@ -398,12 +393,10 @@ final class MacDataManagementService {
                 append: { data in try await writer.append(data) }
             )
 
-            try await writer.append("],\"activity\":")
-            try await writer.append(MacDataBackupCodec.encodeValue(activityStore.entries))
-            try await writer.append(",\"automations\":")
+            try await writer.append("],\"automations\":")
             try await writer.append(MacDataBackupCodec.encodeValue(automationStore.automations))
-            // Older versions of Nola do not open a backup without these two lists.
-            try await writer.append(",\"settings\":[],\"notifications\":[]")
+            // Older versions of Nola do not open a backup without these lists.
+            try await writer.append(",\"activity\":[],\"settings\":[],\"notifications\":[]")
             try await writer.append(",\"productSettings\":")
             try await writer.append(MacDataBackupCodec.encodeValue(try exportProductSettings()))
             try await writer.append(",\"webSources\":")
@@ -434,7 +427,6 @@ final class MacDataManagementService {
         return MacDataBackupPreview(
             exportedAt: backup.exportedAt,
             conversationCount: backup.conversations.count,
-            activityCount: backup.activity.count,
             automationCount: backup.automations.count,
             webSourceCount: backup.webSources.count
         )
@@ -457,7 +449,6 @@ final class MacDataManagementService {
             try await canonicalRepository.restoreCanonicalBackupSnapshotAsync(
                 backup.conversations
             )
-            try activityStore.restoreThrowing(backup.activity)
             try automationStore.replaceAllThrowing(backup.automations)
             try restoreProductSettings(backup.productSettings)
             try MacWebSourceStore.shared.replaceAllThrowing(backup.webSources)
@@ -483,7 +474,8 @@ final class MacDataManagementService {
         var clearedSuccessfully = false
         do {
             try canonicalRepository.clear()
-            activityStore.clear()
+            // Earlier versions kept a second history of the runs here.
+            try? fileManager.removeItem(at: MacAppEnvironment.shared.supportRoot.appendingPathComponent("Activity", isDirectory: true))
             try automationStore.replaceAllThrowing([])
             try MacWebSourceStore.shared.replaceAllThrowing([])
             try await AppleNotices.shared.clear()

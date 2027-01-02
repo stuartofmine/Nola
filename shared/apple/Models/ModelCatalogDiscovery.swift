@@ -34,14 +34,6 @@ nonisolated func appleCoreValidateRemoteEndpointURL(_ raw: String) -> Bool? {
     #endif
 }
 
-nonisolated func appleCoreEstimateTokens(_ text: String) -> Int? {
-    #if canImport(NolaCore)
-    return text.withCString { Int(nola_v2_estimate_tokens($0)) }
-    #else
-    return nil
-    #endif
-}
-
 nonisolated public let appleCoreDefaultContextWindowTokens: Int = 262_144
 
 nonisolated func appleCoreContextBudget(

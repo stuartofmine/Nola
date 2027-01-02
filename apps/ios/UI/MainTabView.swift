@@ -258,7 +258,7 @@ private struct IOSWorkspaceRoot: View {
                     Group {
                         if item == .activity {
                             NavigationStack {
-                                IOSConversationActivityView(isRootTab: true, workspacePage: $page)
+                                IOSActivityView(isRootTab: true, workspacePage: $page)
                             }
                         } else {
                             IOSInformationView(path: $path, pendingRequests: $requests, workspacePage: $page)

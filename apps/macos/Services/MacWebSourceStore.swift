@@ -207,6 +207,14 @@ final class MacWebSourceStore {
         storeURLOverride = nil
         triggersDataChangeAutomations = MacProcessRuntimePolicy.allowsStartupIntegrations
         load()
+        guard triggersDataChangeAutomations else { return }
+        // The times that a source sets for itself, as long as Nola is open.
+        Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                await self?.refreshDueSources()
+            }
+        }
     }
 
     init(
@@ -298,7 +306,7 @@ final class MacWebSourceStore {
             persist()
             recordValidatedContract(for: sources[index], fetched: fetched)
             if contentChanged && triggersDataChangeAutomations {
-                MacAutomationStore.triggerDataChangeAutomations(for: .webSources, sourceID: source.id)
+                MacAutomationStore.shared.dataChanged(in: .webSources, sourceID: source.id)
             }
         } catch {
             guard mayRead(source), sources.contains(source) else { return }

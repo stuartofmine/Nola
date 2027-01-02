@@ -1315,7 +1315,7 @@ nonisolated final class MacApplicationPort:
     func setCoreAutomationEnabled(id: String, enabled: Bool) throws {
         let op = enabled ? "resume" : "pause"
         let _: MacCanonicalJSONValue = try execute(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc(op, ["id": id])))
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc(op, ["id": id, "locale": ComposerCommand.locale])))
         )
     }
 
@@ -1443,11 +1443,13 @@ nonisolated final class MacApplicationPort:
                 metadataJSON: metaJSON,
                 createdAtMs: createdAtMs,
                 updatedAtMs: updatedAtMs,
-                deletedAtMs: nil
+                deletedAtMs: nil,
+                view: try fields.decodeIfPresent(AppleAutomationView.self, forKey: .view)
             )
         }
 
         private enum Keys: String, CodingKey {
+            case view
             case format = "schedule_format"
             case automationFormat = "format"
             case id, name, prompt, userPrompt, enabled, revision, schedule, cron, frequency
@@ -1464,7 +1466,7 @@ nonisolated final class MacApplicationPort:
 
     func listAutomations() throws -> [MacCanonicalAutomation] {
         let rows: [AutomationRow] = try executeList(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AutomationDefinitionListCommand())),
             wrapperKeys: ["automations", "definitions", "items", "records"]
         )
         return rows.compactMap(\.definition)

@@ -4,7 +4,6 @@ import Foundation
 nonisolated enum MacProcessRuntimePolicy {
     static let backgroundSchedulerKey = "nola.mac.backgroundScheduler.afterQuit"
     static let backgroundSchedulerDefault = true
-    static let schedulerWakeNotification = "com.gaojc.Nola.background-scheduler.wake"
 
     static var backgroundSchedulerEnabled: Bool {
         UserDefaults.standard.object(forKey: backgroundSchedulerKey) as? Bool ?? backgroundSchedulerDefault

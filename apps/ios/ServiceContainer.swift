@@ -44,7 +44,6 @@ public final class ServiceContainer: ObservableObject {
         AppleDirectoryPreferences.compaction, normalize: { CorePresentationPolicy.effectiveCompactionPercent($0) }
     )
     let dataManager: DataManager
-    let localJSONStorage: LocalJSONStorage?
     let chatMemoryProfileStore: ChatMemoryProfileStore
     public internal(set) var healthDataSource: HealthDataSource? = nil
     public var conversationStore: ConversationStore?
@@ -62,11 +61,7 @@ public final class ServiceContainer: ObservableObject {
         // Earlier versions kept a daily summary of the calendar here. Nothing reads it any more.
         for key in ["cached_daily_summaries", "last_summary_date"] { UserDefaults.standard.removeObject(forKey: key) }
 
-        let localStorage: LocalJSONStorage?
-        do { localStorage = try LocalJSONStorage() }
-        catch { localStorage = nil; logger.log(.error, "ServiceContainer", "Failed to initialize LocalJSONStorage", metadata: ["error": error.localizedDescription]) }
-        self.localJSONStorage = localStorage
-        self.dataManager = DataManager(logger: logger, localJSONStorage: localStorage)
+        self.dataManager = DataManager(logger: logger)
 
         self.chatMemoryProfileStore = chatMemoryProfileStore ?? CanonicalChatMemoryProfileStore(applicationRuntime: applicationRuntime)
 
@@ -77,7 +72,7 @@ public final class ServiceContainer: ObservableObject {
         }
 
         if !isRunningUnitTests {
-            self.urlFetcher = URLFetcherService(logger: logger, maxURLs: ClientConfig.shared.effectiveURLLimit(), maxHistoryEntries: 90, userDefaults: UserDefaults.standard, applicationRuntime: applicationRuntime)
+            self.urlFetcher = URLFetcherService(logger: logger, maxURLs: ClientConfig.shared.effectiveURLLimit(), userDefaults: UserDefaults.standard, applicationRuntime: applicationRuntime)
             self.medicationService = MedicationService(logger: logger)
         }
         self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime)
@@ -91,7 +86,6 @@ public final class ServiceContainer: ObservableObject {
         self.chatManager = ChatManager(container: self, restorePersistedState: !isRunningUnitTests && !resetsRealChatFixture)
         if isRunningUnitTests { mainActorWatchdog.setStage("init:done:unit-tests"); return }
 
-        if !resetsRealChatFixture { Task { [weak self] in await self?.scheduler.recoverBoundAutomationExecutions() } }
         AppleNotices.shared.start()
         observeHealthDataSourceToggle()
 

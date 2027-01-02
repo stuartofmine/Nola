@@ -125,7 +125,6 @@ final class MacRealModelE2ETests: XCTestCase {
         let remoteHost = E2ENoOpRemoteHost()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
         let webStore = MacWebSourceStore(storeURL: root.appendingPathComponent("web-sources.json"), registry: registry)
-        let activityStore = MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let appEnv = MacAppEnvironment(
             applicationSupportRoot: root.appendingPathComponent("Support"),
             cachesRoot: root.appendingPathComponent("Caches")
@@ -133,7 +132,6 @@ final class MacRealModelE2ETests: XCTestCase {
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: appEnv,
-            activityStore: activityStore,
             dataSourceRegistry: registry,
             webSourceStore: webStore,
             automationClient: port,
@@ -174,7 +172,6 @@ final class MacRealModelE2ETests: XCTestCase {
             remoteHost: remoteHost,
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: bookmarkDefaults),
-            activityStore: activityStore,
             readinessIssue: { _ in nil }
         )
         let inspectorDependencies = MacInspectorDependencies(
@@ -532,7 +529,7 @@ final class MacRealModelE2ETests: XCTestCase {
 
         // 5. Real MacAutomationCenterView
         try await renderAndCapture(
-            MacAutomationCenterView(store: automationStore, activityStore: activityStore),
+            MacAutomationCenterView(store: automationStore),
             to: evidenceDir.appendingPathComponent("mac-05-automations.png")
         )
 

@@ -778,7 +778,7 @@ extension ChatManager {
         turnIdentity: IOSCanonicalAgentTurnIdentity?, userContentJSON: String?,
         attachments: [ModelInput.Attachment], systemBlocks: [[String: String]], owningGeneration: UInt64,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
-        automationLease: IOSAutomationExecutionLease? = nil, scheduledSources: Set<String>? = nil
+        automationLease: AppleAutomationExecutionLease? = nil, scheduledSources: Set<String>? = nil
     ) async throws -> (text: String, completed: Bool) {
         let applicationStore = container.applicationRuntime
         let canonicalIdentity = turnIdentity ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
@@ -996,8 +996,8 @@ extension ChatManager {
         preparedModel: IOSPreparedRunModel, turnIdentity: IOSCanonicalAgentTurnIdentity?,
         userContentJSON: String?, attachments: [ModelInput.Attachment] = [],
         inputOrigin: AgentCoreInputOrigin, expectedConfigurationRevision: Int64? = nil,
-        expectedParentMessageID: String? = nil, systemBlocks: [[String: String]] = [], automationLease: IOSAutomationExecutionLease? = nil,
-        automationSpec: IOSAutomationExecutionSpec? = nil,
+        expectedParentMessageID: String? = nil, systemBlocks: [[String: String]] = [], automationLease: AppleAutomationExecutionLease? = nil,
+        automationSpec: AppleAutomationExecutionSpec? = nil,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
         expectedModel: ModelInfo? = nil,
         onConfirmedCompletion: (@MainActor () -> Void)? = nil

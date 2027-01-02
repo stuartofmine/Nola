@@ -5,7 +5,6 @@
 import Foundation
 import Observation
 import CryptoKit
-import notify
 
 private nonisolated func sha256Hex(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -16,6 +15,14 @@ nonisolated struct MacAutomationOccurrence: Hashable, Sendable {
     let occurrenceKey: String
     let trigger: String
     let scheduledForMs: Int64
+}
+
+/// Why a run could not start. Core knows these words and tells the reader in their language.
+nonisolated enum MacAutomationFailure: String, LocalizedError {
+    case noModel = "no model is set up for this task"
+    case noFolder = "the folder of this task is not there any more"
+    case timedOut = "the task took longer than it may"
+    var errorDescription: String? { rawValue }
 }
 
 nonisolated struct MacAutomationMutationVerification: Sendable {
@@ -332,14 +339,20 @@ final class MacAutomationStore {
 
     var automations: [MacAutomation] = []
     var nextRunsByID: [UUID: Date] = [:]
+    /// How the last run of each task went, or that one goes on now, wherever it runs.
+    private(set) var lastRuns: [UUID: AppleAutomationLastRun] = [:]
     var errorMessage: String?
     /// The message of a failed read. Only the next good read may clear it.
     private var readFailure: String?
     var runningAutomationIDs: Set<UUID> = []
     var runningAutomationDetails: [UUID: String] = [:]
     @ObservationIgnored private var nextRunRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastDataRuns: [UUID: Date] = [:]
 
     func nextRun(for automation: MacAutomation) -> Date? { nextRunsByID[automation.id] }
+    func isRunning(_ automation: MacAutomation) -> Bool {
+        runningAutomationIDs.contains(automation.id) || lastRuns[automation.id]?.running == true
+    }
 
     func refreshNextRuns() {
         nextRunRefreshTask?.cancel()
@@ -374,7 +387,6 @@ final class MacAutomationStore {
     private let automationClient: any MacAutomationApplicationClient
     private let skillCatalogClient: any MacSkillCatalogApplicationClient
 
-    private let activityStore: MacActivityStore
     private let applicationPort: MacApplicationPort
     private let runtime: any MacLocalAgentRuntime
     private let executionEventObserver: ((MacLocalAgentEvent) -> Void)?
@@ -388,7 +400,6 @@ final class MacAutomationStore {
         baseDirectory: URL? = nil,
         fileManager: FileManager = .default,
         appEnvironment: MacAppEnvironment = .shared,
-        activityStore: MacActivityStore? = nil,
         dataSourceRegistry: MacDataSourceRegistry? = nil,
         platformDataService: MacPlatformDataService? = nil,
         webSourceStore: MacWebSourceStore? = nil,
@@ -419,7 +430,6 @@ final class MacAutomationStore {
         self.runtime = runtime
         self.executionEventObserver = executionEventObserver
         self.skillCatalogClient = skillCatalogClient ?? resolvedApplicationPort
-        self.activityStore = activityStore ?? .shared
         let resolvedRegistry = dataSourceRegistry ?? .shared
         self.dataSourceRegistry = resolvedRegistry
         self.platformDataService = platformDataService ?? (dataSourceRegistry == nil ? .shared
@@ -440,7 +450,6 @@ final class MacAutomationStore {
             try load()
         }
         refreshNextRuns()
-        Task { @MainActor [weak self] in await self?.settleInterruptedRuns() }
     }
 
     private init(degradedError: Error) {
@@ -454,7 +463,6 @@ final class MacAutomationStore {
         self.runtime = MacAgentHostRuntime.shared
         self.executionEventObserver = nil
         self.skillCatalogClient = port
-        self.activityStore = .shared
         self.dataSourceRegistry = .shared
         self.platformDataService = .shared
         self.injectedWebSourceStore = nil
@@ -470,7 +478,6 @@ final class MacAutomationStore {
             if errorMessage == readFailure { errorMessage = nil }
             readFailure = nil
             refreshNextRuns()
-            activityStore.synchronizeAutomationLogs(automations)
         } catch {
             readFailure = error.localizedDescription
             errorMessage = readFailure
@@ -715,7 +722,21 @@ final class MacAutomationStore {
         nextRunsByID.removeValue(forKey: automation.id)
     }
 
-    func runNowAsync(_ automation: MacAutomation) async {
+    func runNowAsync(_ automation: MacAutomation) async { await start(automation, trigger: "manual") }
+
+    /// Runs the tasks that wait for news from a source, each at most every five minutes.
+    func dataChanged(in source: MacAutomation.ContextSource, sourceID: UUID? = nil, now: Date = .now) {
+        reloadFromStore()
+        for automation in automations where automation.isEnabled && automation.effectiveRunWhenDataChanges && !automation.needsAuthorization
+            && automation.effectiveContextSources.contains(source) && !isRunning(automation) {
+            if source == .webSources, let chosen = automation.webSourceIDs, !(sourceID.map(chosen.contains) ?? false) { continue }
+            if let last = lastDataRuns[automation.id], now.timeIntervalSince(last) < 300 { continue }
+            lastDataRuns[automation.id] = now
+            Task { await start(automation, trigger: "data_change") }
+        }
+    }
+
+    private func start(_ automation: MacAutomation, trigger: String) async {
         guard !runningAutomationIDs.contains(automation.id) else { return }
         guard hasWorkspace(automation) else {
             errorMessage = String(localized: "This automation no longer has access to its workspace.")
@@ -725,8 +746,8 @@ final class MacAutomationStore {
         runningAutomationDetails[automation.id] = String(localized: "Preparing data and workspace", table: "AutomationCenter")
         let nowMs = epochMilliseconds(Date())
         let occurrence = MacAutomationOccurrence(
-            automationID: automation.id, occurrenceKey: "manual:\(UUID().uuidString.lowercased())",
-            trigger: "manual", scheduledForMs: nowMs
+            automationID: automation.id, occurrenceKey: "\(trigger):\(UUID().uuidString.lowercased())",
+            trigger: trigger, scheduledForMs: nowMs
         )
         let expectedSpec = executionSpec(for: automation)
         let client = self.automationClient
@@ -779,52 +800,23 @@ final class MacAutomationStore {
         refreshNextRuns()
     }
 
-    func runScheduledAutomations(occurrences: [MacAutomationOccurrence], providerOverride: MacAppleChatConfiguration? = nil) async -> Bool {
-        guard let provider = providerOverride ?? MacAppleChatConfigurationStore(applicationPort: applicationPort).load() else {
-            errorMessage = "\(String(localized: "Model")): \(String(localized: "Not configured"))"
-            return false
-        }
-        var allSucceeded = true
-        for occurrence in occurrences {
-            guard let automation = automations.first(where: { $0.id == occurrence.automationID && $0.isEnabled }) else { continue }
-            guard hasWorkspace(automation) else { allSucceeded = false; continue }
-            let claim: MacClaimedAutomationRun
-            do {
-                guard let claimed = try claimRun(automation: automation, occurrence: occurrence) else {
-                    if try executionReceipt(for: occurrence) == nil { allSucceeded = false }
-                    continue
-                }
-                claim = claimed
-            } catch {
-                errorMessage = error.localizedDescription; allSucceeded = false; continue
-            }
-            if !(await carryOut(automation, claim: claim, provider: provider)) { allSucceeded = false }
-        }
-        return allSucceeded
-    }
-
-    /// Runs a claimed occurrence to its end. What it came to is read back from Core.
-    @discardableResult
-    private func carryOut(_ automation: MacAutomation, claim: MacClaimedAutomationRun, provider: MacAppleChatConfiguration?) async -> Bool {
-        let startedAt = Date(), heartbeat = heartbeatTask(for: claim)
+    /// Runs a claimed occurrence. Core writes down what comes of it.
+    private func carryOut(_ automation: MacAutomation, claim: MacClaimedAutomationRun, provider: MacAppleChatConfiguration?) async {
+        let heartbeat = heartbeatTask(for: claim)
         defer { heartbeat.cancel() }
-        var logURL: URL?
         do {
             guard try automationClient.observeAutomationWorker(lease: claim.lease, observation: .preparing,
                 observedAtMs: epochMilliseconds(Date())) else { throw CocoaError(.fileWriteUnknown) }
-            guard let provider else {
-                throw NSError(domain: "MacAutomationPreparation", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "\(String(localized: "Model")): \(String(localized: "Not configured"))"])
-            }
-            logURL = try await runSharedHost(automation, provider: provider, claim: claim)
+            guard let provider else { throw MacAutomationFailure.noModel }
+            try await runSharedHost(automation, provider: provider, claim: claim)
         } catch {
             // Once the turn has begun, Core knows how it ended.
             let begun = (try? automationClient.observeAutomationExecution(occurrenceID: claim.id))?.binding != nil
-            if !begun { persistExecutionFailure(claim, automation: automation, error: error) }
+            if !begun { persistExecutionFailure(claim, error: error) }
         }
-        guard let receipt = reconcileBoundOccurrence(claim.id) else { return false }
-        activityStore.recordAutomationRun(automation, startedAt: startedAt, receipt: receipt, logURL: logURL)
-        return true
+        // The end of the turn closed the run. Only a turn whose process is gone is still open here.
+        do { _ = try automationClient.reconcileAutomationExecution(occurrenceID: claim.id, reconciledAtMs: epochMilliseconds(Date())) }
+        catch { errorMessage = error.localizedDescription }
     }
 
     private nonisolated enum ClaimRunOutcome: Sendable {
@@ -859,19 +851,9 @@ final class MacAutomationStore {
         ))
     }
 
-    private func claimRun(automation: MacAutomation, occurrence: MacAutomationOccurrence) throws -> MacClaimedAutomationRun? {
-        switch try Self.claimRunOffMainActor(
-            automation: automation, expectedSpec: executionSpec(for: automation),
-            occurrence: occurrence, nowMs: epochMilliseconds(Date()), client: automationClient
-        ) {
-        case .claimed(let claim): return claim
-        case .notClaimed: return nil
-        }
-    }
-
     private func runSharedHost(_ automation: MacAutomation, provider: MacAppleChatConfiguration,
-                               claim: MacClaimedAutomationRun) async throws -> URL {
-        guard hasWorkspace(automation) else { throw CocoaError(.fileNoSuchFile) }
+                               claim: MacClaimedAutomationRun) async throws {
+        guard hasWorkspace(automation) else { throw MacAutomationFailure.noFolder }
         var request = try MacLocalAgentRunRequest(
             conversationID: claim.identity.conversationID, submissionID: claim.identity.submissionID,
             userMessageID: claim.identity.userMessageID, assistantMessageID: claim.identity.assistantMessageID,
@@ -893,15 +875,13 @@ final class MacAutomationStore {
             do { try await Task.sleep(for: .seconds(automation.effectiveTimeoutMinutes * 60)) } catch { return }
             do {
                 if try self.automationClient.observeAutomationExecution(occurrenceID: claim.id).binding == nil {
-                    let failure = NSError(domain: "MacAutomationPreparation", code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Automation startup exceeded its configured execution timeout"])
-                    self.persistExecutionFailure(claim, automation: automation, error: failure)
+                    self.persistExecutionFailure(claim, error: MacAutomationFailure.timedOut)
                 }
                 let observed = try self.automationClient.observeAutomationExecution(occurrenceID: claim.id)
                 if let binding = observed.binding, observed.terminal == nil {
                     await runtime.cancel(conversationID: binding.conversationID)
                 }
-            } catch { self.errorMessage = "Automation timeout requires reconciliation: \(error.localizedDescription)" }
+            } catch { self.errorMessage = error.localizedDescription }
         }
         defer { timeout.cancel() }
         guard try automationClient.observeAutomationWorker(lease: claim.lease, observation: .admissionRequested,
@@ -911,7 +891,6 @@ final class MacAutomationStore {
             if runningAutomationDetails[automation.id] != nil { runningAutomationDetails[automation.id] = nil }
             if !event.text.isEmpty { try handle.write(contentsOf: Data((event.text + "\n").utf8)) }
         }
-        return logURL
     }
 
     private func heartbeatTask(for claim: MacClaimedAutomationRun) -> Task<Void, Never> {
@@ -932,68 +911,12 @@ final class MacAutomationStore {
         }
     }
 
-    private func persistExecutionFailure(_ claim: MacClaimedAutomationRun, automation: MacAutomation, error: Error) {
+    /// The card of the task and the notice say why, in the words of Core.
+    private func persistExecutionFailure(_ claim: MacClaimedAutomationRun, error: Error) {
         do {
             guard try automationClient.observeAutomationWorker(lease: claim.lease,
                 observation: .launchFailed(detail: String(error.localizedDescription.prefix(8_000))),
                 observedAtMs: epochMilliseconds(Date())) else { throw CocoaError(.fileWriteUnknown) }
-            if let run = try automationClient.loadAutomationRun(id: claim.id) {
-                activityStore.recordAutomationLaunchFailure(automation, run: run)
-            }
-            errorMessage = error.localizedDescription
-        } catch {
-            errorMessage = "Automation failure could not be persisted; execution requires reconciliation: \(error.localizedDescription)"
-        }
-    }
-
-    private func reconcileBoundOccurrence(_ occurrenceID: String) -> MacAutomationExecutionReceipt? {
-        do {
-            return try automationClient.reconcileAutomationExecution(occurrenceID: occurrenceID, reconciledAtMs: epochMilliseconds(Date()))
-        } catch {
-            errorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    /// Runs that had not ended when Nola last stopped.
-    func settleInterruptedRuns() async {
-        activityStore.synchronizeAutomationLogs(automations)
-        do {
-            var after: String?
-            while true {
-                let pending = try automationClient.listPendingAutomationExecutions(afterOccurrenceID: after, limit: 128)
-                if pending.isEmpty { break }
-                for occurrenceID in pending {
-                    guard let run = try automationClient.loadAutomationRun(id: occurrenceID) else { throw CocoaError(.fileReadNoSuchFile) }
-                    let automation = automations.first(where: { $0.id.uuidString.lowercased() == run.automationID })
-                    let observed = try automationClient.observeAutomationExecution(occurrenceID: occurrenceID)
-                    if observed.binding == nil, run.status == "running" {
-                        guard let until = run.leaseUntilMs, let worker = run.workerID, let token = run.leaseToken else {
-                            errorMessage = "Automation occurrence \(run.id) has no complete worker lease; execution requires reconciliation."
-                            continue
-                        }
-                        if until > epochMilliseconds(Date()) { continue }
-                        guard try automationClient.observeAutomationWorker(
-                            lease: .init(occurrenceID: run.id, definitionRevision: run.definitionRevision, workerID: worker, leaseToken: token),
-                            observation: .launchFailed(detail: "Expired unadmitted occurrence fenced during recovery. Original startup outcome was not recorded; no replacement execution was launched."),
-                            observedAtMs: epochMilliseconds(Date())) else {
-                            errorMessage = "Automation recovery could not persist its occurrence fence."
-                            continue
-                        }
-                        if let automation, let updated = try automationClient.loadAutomationRun(id: run.id) {
-                            activityStore.recordAutomationLaunchFailure(automation, run: updated)
-                        }
-                        continue
-                    }
-                    guard let receipt = try observed.receipt ?? automationClient.reconcileAutomationExecution(
-                        occurrenceID: run.id, reconciledAtMs: epochMilliseconds(Date())
-                    ) else { continue }
-                    if let automation {
-                        activityStore.recordAutomationRun(automation, startedAt: Date(timeIntervalSince1970: Double(run.startedAtMs ?? run.createdAtMs) / 1_000), receipt: receipt, logURL: nil)
-                    }
-                }
-                after = pending.last
-            }
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -1005,19 +928,19 @@ final class MacAutomationStore {
         return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
-    func executionReceipt(for occurrence: MacAutomationOccurrence) throws -> MacAutomationExecutionReceipt? {
-        try automationClient.listAutomationRuns(automationID: occurrence.automationID.uuidString.lowercased(), limit: 10_000)
-            .first(where: { $0.occurrenceKey == occurrence.occurrenceKey })?.receipt
-    }
-
     private func load() throws {
         let records = try automationClient.listAutomations().filter {
             $0.scheduleFormat == "nola.mac.automation.v1" || $0.scheduleFormat == "nola.core.automation.v1"
         }
         var decoded: [MacAutomation] = []
+        var runs: [UUID: AppleAutomationLastRun] = [:]
         var firstDecodeError: Error?
         for record in records {
-            do { decoded.append(try Self.decodeDefinition(record)) }
+            do {
+                let automation = try Self.decodeDefinition(record)
+                decoded.append(automation)
+                runs[automation.id] = record.view?.latestResult
+            }
             catch {
                 if firstDecodeError == nil { firstDecodeError = error }
                 Logger.shared.log(.error, "MacAutomationStore", "Skipped unreadable automation record",
@@ -1025,6 +948,7 @@ final class MacAutomationStore {
             }
         }
         automations = decoded
+        lastRuns = runs
         if decoded.isEmpty, let firstDecodeError { throw firstDecodeError }
     }
 
@@ -1193,34 +1117,6 @@ final class MacAutomationStore {
     private func checkWorkspaceAccess(_ automation: MacAutomation) {
         if automation.isEnabled && !hasWorkspace(automation) {
             errorMessage = String(localized: "This automation no longer has access to its workspace.")
-        }
-    }
-
-    static func triggerDataChangeAutomations(
-        for source: MacAutomation.ContextSource, sourceID: UUID? = nil, now: Date = .now,
-        applicationPort: any MacAutomationApplicationClient = MacApplicationPort.shared
-    ) {
-        let fileManager = FileManager.default
-        let supportDirectory = MacAppEnvironment.shared.supportRoot.appendingPathComponent("Automations", isDirectory: true)
-        let automations: [MacAutomation]
-        do {
-            automations = try applicationPort.listAutomations().filter { $0.scheduleFormat == "nola.mac.automation.v1" }.map(Self.decodeDefinition)
-        } catch {
-            Logger.shared.log(.error, "MacAutomationStore", "Failed to load automations for a data-change trigger", metadata: ["error": error.localizedDescription])
-            return
-        }
-        let triggerDirectory = supportDirectory.appendingPathComponent("TriggerState", isDirectory: true)
-        try? fileManager.createDirectory(at: triggerDirectory, withIntermediateDirectories: true)
-        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: triggerDirectory.path)
-        for automation in automations where automation.isEnabled && automation.effectiveRunWhenDataChanges && automation.effectiveContextSources.contains(source) {
-            if source == .webSources, let selectedIDs = automation.webSourceIDs, (sourceID == nil || sourceID.map(selectedIDs.contains) != true) { continue }
-            let markerURL = triggerDirectory.appendingPathComponent("\(automation.id.uuidString.lowercased()).trigger")
-            if let modifiedAt = try? markerURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-               now.timeIntervalSince(modifiedAt) < 300 { continue }
-            try? Data(now.ISO8601Format().utf8).write(to: markerURL, options: .atomic)
-            try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
-            if MacBackgroundSchedulerService.tickIfRunning() { continue }
-            notify_post(MacProcessRuntimePolicy.schedulerWakeNotification)
         }
     }
 

@@ -18,7 +18,6 @@
 "chat.context.notes_use_mine" = "用我的版本";
 "chat.context.notes_see_other" = "查看对方的版本";
 "chat.context.knowledge.draft_footer" = "整理当前会话的事实、决定、约束和未完成事项；点击保存后生效。";
-"scheduled_actions.history.unavailable" = "暂时无法读取执行历史，请在本地存储就绪后重试。";
 "personal.intelligence.clear.failed" = "未能清除学习数据，请在本地存储就绪后重试。";
 "personal.intelligence.load.failed" = "无法读取学习数据，已保留上次结果，请尝试刷新。";
 "model.center.execution_capabilities" = "模型能力";
@@ -45,7 +44,6 @@
 
 /* 引导 */
 "onboarding.complete" = "完成";
-"scheduled_actions.schedule.not_set" = "未设置计划";
 
 /* 权限 */
 
@@ -97,7 +95,6 @@
 
 /* 错误 */
 
-"error.no_data" = "无可用数据。";
 
 "conversation_store.error.conversation_not_found_format" = "会话 %1$@ 不存在";
 
@@ -143,39 +140,25 @@
 "model.test.output" = "输出";
 "model.test.empty" = "运行模型测试后，输出将在这里显示。";
 "model.test.close" = "关闭";
-"model.test.max_tokens" = "最大令牌数";
-"model.test.result_title" = "生成结果";
 "model.test.stop" = "停止";
 "model.test.run" = "运行";
 /* MLX / 本地推理 */
-"model.downloaded.status" = "%1$@ 已下载";
-"model.not_downloaded" = "未下载 - 请在模型管理中下载";
 "model.parameters.changed_elsewhere" = "设置已在别处更改。你输入的内容还在，刷新前请先复制需要保留的部分。";
 "model.parameters.output_below_context" = "输出上限（%1$@）必须小于上下文窗口（%2$@）。请降低输出上限或增大上下文窗口。";
 "model.parameters.responses_unsupported" = "使用 Responses 时，请在模型设置中清空 Seed 和停止词，并将存在惩罚、频率惩罚设为 0。";
 "model.parameters.anthropic_unsupported" = "使用 Anthropic 时，请在模型设置中清空 Seed，并将存在惩罚、频率惩罚设为 0。";
 "model.parameters.context" = "上下文长度";
 "model.parameters.sampling" = "采样参数";
-"model.parameters.max_length" = "最大长度";
 "model.parameters.top_k" = "Top K";
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "温度";
 "model.parameters.save" = "保存参数";
-"model.test.sample_instruction" = "将会构造一个小样本输入，并触发本地模型进行推理以生成日程建议。";
-"model.run.local" = "运行本地推理";
-"model.test.generated_items" = "生成事项：";
 "model.local" = "本地";
-"model.priority.format" = "优先级: %.2f";
-"model.inference.time" = "推理时间：%.2fs";
 /* Default prompts for model test view */
 /* ModelDownload 视图 */
 "model.download.section.available" = "可用模型";
 "model.action.use" = "使用";
 "model.action.download" = "下载";
-"model.local_test.title" = "本地推理测试";
-"model.local_test.description" = "验证模型加载与推理性能";
-"model.advanced_test.title" = "高级测试";
-"model.advanced_test.description" = "模型生成和流式测试";
 "model.disk_space.title" = "磁盘空间";
 "model.disk.downloaded_size" = "已下载模型大小";
 "model.delete_all.title" = "删除所有模型";
@@ -197,17 +180,6 @@
 "home.refresh" = "刷新";
 /* Notification 详情视图 */
 "notification.loading" = "加载中...";
-"notification.pending.title" = "待发送通知";
-"notification.scheduled.notice" = "该通知已安排，届时将自动发送。您可以提前标记为已处理以取消发送。";
-"notification.mark.handled" = "标记为已处理";
-"notification.open.raw" = "打开原始内容";
-"notification.view_in_browser" = "在浏览器中查看完整内容";
-"notification.details" = "详细信息";
-"notification.content.unavailable" = "内容不可用";
-"notification.content.removed" = "这项内容已被移除或暂时无法加载";
-"notification.marked.handled" = "已标记为已处理";
-"notification.cancelled" = "通知已取消发送";
-"notification.undo" = "撤销";
 /* Prompt templates */
 "prompt.use" = "使用";
 "prompt.title" = "Prompt 模板";
@@ -225,7 +197,6 @@
 "settings.local_data_size" = "本地数据大小";
 "chat.title" = "对话";
 "chat.conversation.default_title" = "会话";
-"chat.conversation.recovered_title" = "会话（已恢复）";
 "chat.error.no_model_selected" = "未选择任何模型";
 "chat.error.unknown" = "未知错误";
 "chat.error.failed_to_load_local_model_format" = "本地模型加载失败：%1$@";
@@ -271,11 +242,7 @@
 "model.download.available_offline" = "已下载，可离线使用";
 "model.download.incomplete" = "文件不完整，请删除后重新下载";
 /* 时间轴 / 其它 */
-"timeline.added_time" = "添加时间";
-"timeline.scheduled_notification" = "计划通知";
-"notification.notes.title" = "备注";
 /* Chat */
-"chat.ai_thinking" = "AI 正在思考...";
 "chat.thinking.process" = "思考过程";
 "model.no_available.title" = "先选择对话方式";
 
@@ -287,10 +254,6 @@
 "urlsources.detected_format" = "检测到：%1$@";
 "urlsources.format.auto_detect" = "自动";
 "urlsources.data_type.title" = "数据类型";
-"urlsources.data_type.will_detect" = "将在验证时自动检测数据类型";
-"urlsources.section.validation" = "数据源验证";
-"urlsources.validation.ready_note" = "数据源已就绪，可以保存使用";
-"urlsources.validation.failure_note" = "请检查URL是否正确或网络连接";
 "urlsources.validating" = "验证中...";
 "urlsources.validate" = "验证 URL";
 "urlsources.validate.success" = "验证成功 · %d 条记录";
@@ -368,12 +331,6 @@
 "relative.minutes_ago" = "%d 分钟前";
 "relative.hours_ago" = "%d 小时前";
 "relative.days_ago" = "%d 天前";
-"settings.notification.daily" = "每日";
-"settings.notification.weekly" = "每周";
-"settings.notification.immediate" = "立即";
-"settings.enable_notifications" = "启用通知";
-"settings.enable_step_reminders" = "启用步数提醒";
-"settings.calendar_notifications.aggregate.title" = "整合周期内日历事项推送";
 
 /* Missing keys (added by audit) */
 "home.dashboard.partial_sources_failed.title" = "部分数据源异常";
@@ -382,60 +339,16 @@
 "model.cloud" = "云端";
 "model.preset" = "预设";
 
-"notifications.title" = "通知";
 "notifications.filter.title" = "筛选";
-"notifications.filter.all" = "全部";
-"notifications.filter.unread" = "未读";
-"notifications.search.placeholder" = "搜索";
-"notifications.mark_all_read" = "全部标为已读";
-"notifications.load_more" = "加载更多";
-"notifications.mark_read" = "标为已读";
-"notifications.read" = "已读";
 
 "settings.clear_all_data.warning" = "此操作将永久删除所有本地数据。";
 
 /* 定时动作 */
-"scheduled_actions.overview.last_run" = "最近";
-"scheduled_actions.overview.status.ok" = "成功";
-"scheduled_actions.overview.status.partial" = "部分";
-"scheduled_actions.overview.status.skipped" = "跳过";
-"scheduled_actions.overview.status.failed" = "失败";
-"scheduled_actions.run_status.cancelled" = "已取消";
-"scheduled_actions.run_now" = "立即执行";
-"scheduled_actions.running" = "正在执行…";
-"scheduled_actions.runs.title" = "执行记录";
-"scheduled_actions.runs.empty" = "暂无执行记录";
 
-"scheduled_actions.run_detail.title" = "运行";
-"scheduled_actions.run_detail.section.status" = "状态";
-"scheduled_actions.run_detail.section.time" = "时间";
-"scheduled_actions.run_detail.section.result" = "运行结果";
 "scheduled_actions.run_detail.section.retry" = "重试策略";
-"scheduled_actions.run_detail.section.notifications" = "通知";
 
-"scheduled_actions.run_detail.label.result" = "结果";
-"scheduled_actions.run_detail.label.start" = "开始";
-"scheduled_actions.run_detail.label.end" = "结束";
-"scheduled_actions.run_detail.label.duration" = "耗时";
-"scheduled_actions.run_detail.label.next_eligible" = "下次可运行";
-"scheduled_actions.run_detail.label.events_count" = "事件数";
-"scheduled_actions.run_detail.view_analysis" = "查看分析结果";
-"scheduled_actions.run_detail.label.retry_allowed" = "允许重试";
-"scheduled_actions.run_detail.label.retry_count" = "重试次数";
-"scheduled_actions.run_detail.retry_count" = "%d 次";
-"scheduled_actions.run_detail.label.notification_sent" = "已发送";
-"scheduled_actions.run_detail.label.event_id" = "事件 ID";
-"scheduled_actions.run_detail.label.model" = "模型";
 
-"scheduled_actions.run_reason.quiet_hours" = "静默时段，已跳过执行";
-"scheduled_actions.run_reason.no_events" = "无事件，已跳过执行";
-"scheduled_actions.run_reason.deduped" = "已去重，已跳过执行";
-"scheduled_actions.run_reason.fetch_failed" = "抓取失败";
-"scheduled_actions.run_reason.fetch_too_large" = "抓取内容过大（最大 1MB）";
-"scheduled_actions.run_reason.fetch_blocked" = "URL 被安全策略拦截";
-"scheduled_actions.run_reason.execution_failed" = "执行失败";
 
-"scheduled_actions.journal.load_failed_format" = "加载失败：%1$@";
 
 /* MainTabView / Home 补充 */
 
@@ -448,10 +361,6 @@
 
 "models.title" = "模型";
 
-"scheduled_actions.latest_run.success" = "最近一次定时动作：成功";
-"scheduled_actions.latest_run.partial" = "最近一次定时动作：部分成功";
-"scheduled_actions.latest_run.skipped" = "最近一次定时动作：已跳过";
-"scheduled_actions.latest_run.failed" = "最近一次定时动作：失败";
 
 /* 本地化清理新增 */
 "common.confirm" = "确认";
@@ -462,12 +371,7 @@
 "model.parameters.reset_defaults" = "重置为默认";
 "model.parameters.navigation_title_format" = "%@ 参数";
 
-"mlx.test.params_title" = "推理参数";
-"mlx.test.logs_title" = "日志";
 
-"notification.detail.title" = "详情";
-"notification.complete_item" = "标记为已处理";
-"notification.ai_explain.title" = "AI 说明";
 
 "urlsources.format.html" = "超文本标记语言";
 "urlsources.format.rss" = "RSS";
@@ -494,7 +398,6 @@
 "autogen.DataManager.138108a7" = "有效键";
 "autogen.DataManager.8018989a" = "无效键";
 "autogen.DataManager.640e954b" = "开始清除所有数据";
-"autogen.DataManager.9e60996c" = "清除本地文件存储失败";
 "autogen.DataManager.f56bfab6" = "所有数据已清除";
 "autogen.DataManager.19498a0c" = "Keychain 已清除";
 "autogen.MedicationService.a563fd56" = "加载本地索引";
@@ -523,18 +426,6 @@
 "autogen.HealthDataSource.9e5ab613" = "瑜伽";
 "autogen.HealthDataSource.b66f447b" = "游泳";
 "autogen.HealthDataSource.a3350811" = "锻炼";
-"autogen.ScheduledTimeParser.2d4817f7" = "08：30";
-"autogen.ScheduledTimeParser.e05453c8" = "下午11:31";
-"autogen.ScheduledTimeParser.b9ccd93e" = "上午 9:05";
-"autogen.ScheduledTimeParser.1e38b4e4" = "上午11:31";
-"autogen.ScheduledTimeParser.ad12f310" = "下午 9:05";
-"autogen.ScheduledTimeParser.35be2453" = "中午12:00";
-"autogen.ScheduledTimeParser.0cb01238" = "晚上7:10";
-"autogen.ScheduledTimeParser.e214ee22" = "上午";
-"autogen.ScheduledTimeParser.1dfaab65" = "下午";
-"autogen.ScheduledTimeParser.76a41594" = "晚上";
-"autogen.ScheduledTimeParser.0c5382c1" = "中午";
-"autogen.ScheduledTimeParser.637448a8" = "中午12:xx";
 "autogen.DataSourceTypes.9070cb0e" = "通讯录";
 "autogen.DataSourceTypes.2ecbc116" = "日历";
 "autogen.DataSourceTypes.35cffa73" = "提醒事项";
@@ -548,18 +439,8 @@
 "autogen.DataSourceTypes.b186e113" = "整合提醒事项，确保所有待办任务都在掌控之中，按时完成重要工作。";
 "autogen.DataSourceTypes.18c3106d" = "分析健康数据，提供个性化的健康建议，帮助您保持良好的生活习惯和身体状态。";
 "autogen.URLFetcherService.c40ac45d" = "删除数据源";
-"autogen.URLFetcherService.5067150c" = "更新数据源";
-"autogen.URLFetcherService.760bf4a9" = "无效的 URL，跳过历史追加";
-"autogen.URLFetcherService.18ba2c58" = "未找到数据源以追加历史";
-"autogen.URLFetcherService.d1814124" = "历史已包含相同 dedupeKey，跳过追加";
-"autogen.URLFetcherService.16c8f46b" = "历史记录已达上限，移除旧条目";
-"autogen.URLFetcherService.fc2a6707" = "追加 URL 数据源历史";
-"autogen.URLFetcherService.0bc136b4" = "序列化 HistoryEntry 失败，未写入 Rust";
-"autogen.URLFetcherService.7990486a" = "Rust 持久化历史写入失败";
-"autogen.URLFetcherService.256d5e02" = "跳过已禁用数据源";
 "autogen.URLFetcherService.7782eb43" = "开始抓取";
 "autogen.URLFetcherService.91f68cfb" = "抓取成功";
-"autogen.URLFetcherService.6292a3a8" = "抓取失败";
 "autogen.URLFetcherService.cd260bd3" = "数据版本不匹配";
 "autogen.URLFetcherService.b506ae69" = "JSON 解析失败: 未识别的 JSON 结构（既不是 Nola events schema，也不是 Bing Web Search schema）";
 "autogen.URLFetcherService.a51bab9e" = "无法解码 iCalendar 数据";
@@ -573,43 +454,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "受限";
 "autogen.DataSourcePermissionManager.beff4a1c" = "不可用";
 "autogen.DataSourcePermissionManager.30b06e2f" = "此设备不支持 HealthKit";
-"autogen.Scheduler.abcf95e0" = "后台任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
-"autogen.Scheduler.e74c7118" = "后台处理任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
-"autogen.Scheduler.0f36e286" = "后台任务注册成功";
-"autogen.Scheduler.bc2069f7" = "后台任务注册失败";
-"autogen.Scheduler.f9a58c29" = "后台处理任务注册成功";
-"autogen.Scheduler.d7afabe9" = "后台处理任务注册失败";
-"autogen.Scheduler.dad3a85e" = "计划后台调度（earliestBeginDate）";
-"autogen.Scheduler.dc971e08" = "下次后台刷新已调度";
-"autogen.Scheduler.84908629" = "后台任务不可用（可能在模拟器中）";
-"autogen.Scheduler.8e8892f4" = "待处理任务过多";
-"autogen.Scheduler.a1191dd3" = "没有后台任务权限";
-"autogen.Scheduler.f88048d7" = "调度失败";
-"autogen.Scheduler.67c471a2" = "计划后台处理任务（BGProcessing）";
-"autogen.Scheduler.61d32f61" = "下次后台处理任务已调度";
-"autogen.Scheduler.141780c1" = "后台处理任务调度失败";
-"autogen.Scheduler.c17e8c5b" = "手动立即执行：未找到定时 URL 动作";
-"autogen.Scheduler.f7092ea4" = "手动立即执行：动作未启用";
-"autogen.Scheduler.04018530" = "手动立即执行：动作未配置调度";
-"autogen.Scheduler.dfdee7e7" = "手动立即执行单个定时 URL 动作";
-"autogen.Scheduler.3f737a0e" = "后台任务启动";
-"autogen.Scheduler.6709783d" = "后台任务时间不足，提前终止";
-"autogen.Scheduler.176d4835" = "任务已过期，跳过执行";
-"autogen.Scheduler.c9e93c9b" = "后台任务完成";
-"autogen.Scheduler.3a8e3c6a" = "后台任务失败";
-"autogen.Scheduler.ed22106a" = "后台处理任务启动";
-"autogen.Scheduler.7e3b2c88" = "后台处理任务时间不足，提前终止";
-"autogen.Scheduler.aae7761e" = "处理任务已过期，跳过执行";
-"autogen.Scheduler.7704a080" = "处理任务触发过早，等待到点再执行";
-"autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
-"autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.9f973728" = "抓取定时 URL 源失败";
-"autogen.Scheduler.1118cd82" = "定时 URL 源无事件，跳过报告";
-"autogen.Scheduler.43565123" = "定时动作结果已保存为 Journal";
-"autogen.Scheduler.7db6318f" = "保存 Journal 失败";
-"autogen.Scheduler.04a28c8c" = "(无可用摘要)";
-"autogen.Scheduler.9046455a" = "已发送定时 URL 报告通知";
-"autogen.Scheduler.1876ea54" = "生成定时 URL 报告失败";
 
 /* 聊天本地化补充 */
 "chat.more_settings.model.not_selected" = "未选择模型";
@@ -691,39 +535,14 @@
 "model.parameters.seed.optional" = "Seed（可选）";
 "model.parameters.stop_sequences" = "停止词，每行一个";
 "model.parameters.stop_sequences.hint" = "仅当模型和协议支持时才填写 Seed 或停止词，否则请留空。";
-"scheduled.runs.path.server" = "服务器";
-"scheduled.runs.path.local" = "本地";
-"scheduled.run_detail.status.trigger" = "触发方式";
-"scheduled.run_detail.status.path" = "执行路径";
-"scheduled.run_detail.trigger.manual" = "手动立即执行";
-"scheduled.run_detail.trigger.push" = "服务器推送";
-"scheduled.run_detail.trigger.background" = "定时后台";
-"scheduled.run_detail.trigger.fallback.background" = "后台";
-"scheduled.run_detail.trigger.fallback.manual" = "手动";
-"scheduled.run_detail.path.server" = "服务器";
-"scheduled.run_detail.path.local" = "本地";
 "scheduled.run_detail.source.section" = "数据源";
-"scheduled.run_detail.source.name" = "名称";
-"scheduled.run_detail.source.url" = "地址";
 "chat.topbar.accessibility.summary" = "%@，%@";
-"scheduled.run_detail.error.section" = "错误 / 说明";
-"scheduled.run_detail.processing.tokens" = "Token 用量";
-"scheduled.run_detail.processing.tokens_value" = "%d 代币";
-"scheduled.run_detail.processing.network_duration" = "网络耗时";
-"scheduled.run_detail.processing.network_duration_value" = "%.1f 秒";
-"scheduled.run_detail.processing.content_size" = "抓取内容大小";
-"scheduled.run_detail.processing.result_id" = "结果 ID";
 "data_sources.readable_sources.title" = "可读取数据源";
 "data_sources.inline.empty.title" = "暂无可读取数据源";
 "data_sources.inline.empty.message" = "添加网站、搜索结果 URL、API 或订阅源，之后可加入对话上下文或用于定时操作。";
 "data_sources.inline.empty.action" = "添加数据源";
 "data_sources.inline.unavailable.title" = "数据源服务不可用";
 "data_sources.inline.unavailable.message" = "当前无法读取自定义数据源配置。";
-"scheduled_actions.run_reason.server_processing_loading_source" = "服务器处理中：加载任务配置";
-"scheduled_actions.run_reason.server_processing_fetching_url" = "服务器处理中：读取数据源内容";
-"scheduled_actions.run_reason.server_processing_llm_generating" = "服务器处理中：生成摘要";
-"scheduled_actions.run_reason.server_processing_persisting_result" = "服务器处理中：写入结果";
-"scheduled_actions.run_reason.server_processing" = "服务器处理中：任务已开始执行";
 "url_sources.local_source.folder_desc" = "本地文件夹：%@";
 "url_sources.local_source.file_desc" = "本地文件：%@";
 
@@ -748,10 +567,6 @@
 "common.frequency.daily" = "每天";
 "common.frequency.weekly" = "每周";
 "common.retry" = "重试";
-"data_source.capability.chat_context" = "可加入对话上下文";
-"data_source.capability.local_only" = "本地优先";
-"data_source.capability.notification" = "可通知结果";
-"data_source.capability.scheduled_operation" = "可设置定时操作";
 "data_source.kind.api" = "API / JSON";
 "data_source.kind.api.example" = "JSON API、Webhook 输出、结构化接口";
 "data_source.kind.calendar_feed" = "日历订阅";
@@ -800,7 +615,6 @@
 "privacy.disclosure.principle.3" = "你可以随时在设置中清除本地数据。";
 "privacy.disclosure.principles.header" = "原则";
 "scheduled.actions.ai_only.empty.title" = "暂无自动化";
-"scheduled.actions.badge.paused" = "已暂停";
 "scheduled.actions.frequency.once" = "一次";
 "scheduled.actions.redesigned.title" = "自动化中心";
 "settings.data.export_complete" = "导出文件已准备完成。";
@@ -952,17 +766,13 @@
 
 "settings.data.clear.detail" = "删除对话、记忆和已连接数据";
 
-"scheduled.timeline.next" = "下一项自动化";
-"scheduled.timeline.none" = "暂时没有计划";
-"scheduled.timeline.create.detail" = "选择或添加数据源，再设置运行频率。";
+"scheduled.timeline.create.detail" = "设置要做的事和运行时间，也可以在对话中告诉 Nola。";
 "scheduled.timeline.create" = "新建自动化";
-"scheduled.timeline.history" = "执行记录";
 
 "chat.scope.current_conversation" = "当前对话";
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "模型连接";
-"onboarding.guide.runtime.auto_detail" = "在“连接”添加连接，再启用并选择一个模型。";
 "chat.assistant.processing" = "Nola 正在处理中";
 "chat.assistant.phase.planning" = "正在规划下一步";
 "chat.assistant.phase.compacting" = "正在整理上下文";
@@ -1061,14 +871,8 @@
 "Enable %@" = "启用 %@";
 "settings.notifications.permission_denied" = "通知已被 iOS 阻止。你可以稍后在系统设置中允许。";
 "scheduled.filter.empty.title" = "没有匹配的自动化任务";
-"scheduled.filter.empty.detail" = "尝试其它名称或状态筛选。";
 "scheduled.filter.reset" = "重置筛选";
-"scheduled.filter.all" = "全部";
-"scheduled.filter.enabled" = "已启用";
-"scheduled.filter.paused" = "已暂停";
-"scheduled.filter.attention" = "需处理";
 "scheduled.filter.search" = "搜索自动化任务";
-"scheduled.timeline.enabled.total" = "已启用 %d/%d";
 "Automations" = "自动化";
 "Recurring work, explicit workspaces, and visible run history" = "周期执行、明确的工作区与可追踪的运行记录";
 "Automation Count" = "自动化数量";
@@ -1098,7 +902,6 @@
 "On data change" = "数据变化时运行";
 "Run Now" = "立即运行";
 "Name" = "名称";
-"Agent prompt" = "Agent 提示词";
 "Skill" = "技能";
 "Automatic" = "自动选择";
 "Frequency" = "频率";
@@ -1117,21 +920,8 @@
 "Maximum data age must be between 5 and 10,080 minutes." = "数据时效必须在 5 到 10,080 分钟之间。";
 "Timeout must be between 1 and 720 minutes." = "超时时间必须在 1 到 720 分钟之间。";
 "Retries must be between 0 and 3." = "重试次数必须在 0 到 3 之间。";
-"scheduled.runs.filter.empty.title" = "没有匹配的运行记录";
-"scheduled.runs.filter.empty.detail" = "尝试其它关键词或状态筛选。";
-"scheduled.runs.filter.reset" = "重置筛选";
-"scheduled.runs.filter.search" = "搜索运行记录";
-"scheduled.runs.filter.all" = "全部";
-"scheduled.runs.filter.success" = "成功";
-"scheduled.runs.filter.issues" = "异常";
-"scheduled.runs.filter.skipped" = "已跳过";
-"scheduled.runs.filter.summary" = "运行记录";
-"scheduled.runs.filter.results" = "%d/%d";
-"scheduled.run_detail.overview.title" = "运行概览";
 "scheduled.run_detail.technical.title" = "技术详情";
 "scheduled.actions.toggle.accessibility" = "启用%@";
-"scheduled_actions.journal.storage_unavailable" = "本地结果存储暂时不可用。";
-"scheduled_actions.journal.not_found" = "此执行结果已不存在。";
 "url_sources.preview.title" = "验证预览";
 "url_sources.discard.title" = "放弃更改？";
 "url_sources.discard.confirm" = "放弃";
@@ -1208,8 +998,6 @@
 "model.parameters.frequency_penalty.hint" = "减少词语和短语的重复。";
 "model.parameters.presence_penalty.hint" = "鼓励模型引入新主题。";
 "model.parameters.repetition_penalty.hint" = "控制本地推理中的重复。";
-"scheduled.runs.load_failed" = "运行历史暂时不可用";
-"scheduled.runs.loading" = "正在加载运行历史…";
 
 "model.download.context_format" = "%@ 上下文";
 "model.download.runtime_memory_format" = "64K 时约 %@";
@@ -1388,7 +1176,6 @@
 "Answered" = "已回答";
 "Expanded" = "已展开";
 "Progress" = "进度";
-"Action completed" = "操作已完成";
 "Blocked" = "受阻";
 "Collapsed" = "已收起";
 "Reload" = "重新加载";
@@ -1496,7 +1283,6 @@
 "workspace.title" = "工作区";
 "workspace.sources" = "资料";
 "workspace.memory" = "记忆";
-"workspace.plans" = "计划";
 "workspace.records" = "记录";
 
 "chat.run.unresolved" = "停止上一项任务后，即可在此对话中发送草稿。";
@@ -1673,29 +1459,20 @@
 
 "model.execution.reasoning" = "思考摘要";
 
-"activity.source" = "来源";
 "activity.all" = "全部";
 "activity.loadMore" = "加载更多";
 "activity.reviewSource" = "前往来源会话处理";
 "activity.openSource" = "打开来源会话";
 "activity.unavailable" = "此运行记录已不可用。";
-"activity.status.answered" = "已回答";
-"activity.status.action_completed" = "操作完成";
-"activity.status.delegation_accepted" = "已委派";
 "activity.status.incomplete" = "未完成";
-"activity.status.blocked" = "受阻";
-"activity.status.queued" = "排队中";
-"activity.status.running" = "运行中";
 "activity.status.waiting_input" = "等待你的回答";
 
 "activity.emptyResponse" = "当前没有待回应的项目";
 
-"activity.search" = "搜索标题、来源或结果状态";
 "activity.result" = "结果";
 "personal.intelligence.memories.load_more" = "加载更多记忆";
 "activity.fullResultInSource" = "完整结果请打开来源会话。";
 
-"activity.refresh" = "刷新活动";
 
 "chat.checklist.checked" = "已勾选";
 "chat.checklist.unchecked" = "未勾选";
@@ -1703,9 +1480,9 @@
 "settings.navigation.appearance" = "外观";
 "settings.navigation.notifications" = "通知";
 "settings.appearance.theme" = "主题";
+"Task instructions" = "任务说明";
 "Task conversation · Read only" = "任务对话 · 只读";
 "Load earlier messages" = "加载更早消息";
-"Task instructions" = "任务指令";
 "Assistant" = "助手";
 "Reasoning" = "推理";
 "Task result" = "任务结果";
@@ -2475,16 +2252,6 @@
 "hub.tagMemory" = "记忆";
 "hub.tagKnowledge" = "知识";
 "hub.tagSource" = "数据";
-"hub.segmentAll" = "全部";
-"hub.segmentAttention" = "待处理";
-"hub.segmentRunning" = "运行中";
-"hub.segmentAutomation" = "自动化";
-"hub.sectionNeedsAttention" = "待你处理";
-"hub.sectionRunning" = "正在运行";
-"hub.sectionBriefings" = "例行汇报";
-"hub.manageRules" = "管理规则";
-"hub.itemCount" = "%d 项";
-"hub.upcomingPlans" = "即将执行的计划";
 
 "model.setup.step_provider" = "选择服务商";
 "model.setup.endpoint_title" = "接入地址与 API 密钥";
@@ -2567,15 +2334,12 @@
 "model.setup.key_needed" = "填入服务商提供的 API 密钥，就能获取可用模型。";
 "activity.guide.automations" = "查看自动化";
 "activity.guide.detail" = "任务开始后，在这里看进度、处理请求、查看结果。";
-"activity.guide.running" = "当前没有正在运行的任务";
 "activity.guide.background" = "还没有后台或定时任务记录";
 "activity.guide.noMatches" = "没有匹配的记录";
 "activity.automationReadOnly" = "自动化执行记录 · 只读";
 "activity.automationNoMessages" = "这次运行还没有消息";
 "activity.automationUnavailable" = "暂时无法读取这次运行的消息";
 "activity.automationTabFallback" = "自动化执行会话";
-"scheduled.timeline.firstSource" = "先添加要定期查看的数据源，保存后再设置运行时间。";
-"scheduled.timeline.noUpcomingRun" = "打开一项自动化，检查是否已启用并设置了运行时间。";
 "personal.capabilities.plugins.computer" = "在对话中使用电脑上的插件";
 "personal.capabilities.mcp.empty" = "还没有添加 MCP 服务器";
 "sources.file.missing" = "找不到“%@”。请重新选择文件或文件夹。";

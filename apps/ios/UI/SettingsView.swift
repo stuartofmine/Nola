@@ -328,7 +328,6 @@ struct SettingsView: View {
 
         let conversationStore = container.conversationStore
         let runtime = container.applicationRuntime
-        let localJSONStorage = container.localJSONStorage
         let logger = container.logger
         let clearedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
 
@@ -393,11 +392,9 @@ struct SettingsView: View {
                     attempt("Failed to clear MCP server", metadata: ["serverId": server.id]) { _ = try runtime.deleteMCPServer(id: server.id, deletedAtMs: clearedAtMs) }
                 }
             }
-            if let storage = localJSONStorage {
-                attempt("Failed to clear user tasks") {
-                    for task in try storage.getAllUserTasks() {
-                        attempt("Failed to clear user task", metadata: ["taskId": task.id.uuidString]) { try storage.deleteUserTask(id: task.id) }
-                    }
+            attempt("Failed to clear scheduled tasks") {
+                for task in try runtime.scheduledTasks() {
+                    attempt("Failed to clear scheduled task", metadata: ["taskId": task.id]) { try runtime.deleteScheduledTask(task.id) }
                 }
             }
             return ok

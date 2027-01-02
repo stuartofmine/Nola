@@ -246,7 +246,7 @@ struct NolaApp: App {
                 } else if Self.isRunningUnitTests {
                     Text(NSLocalizedString("app.unit_tests.placeholder", comment: "Placeholder shown while running unit tests"))
                 } else {
-                    ContentView(onWorkspaceAppear: { container.scheduler.scheduleNextRefresh() })
+                    ContentView()
                         .environmentObject(container)
                 }
             } else {

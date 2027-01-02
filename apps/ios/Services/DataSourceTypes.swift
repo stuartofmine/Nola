@@ -4,7 +4,6 @@
 // - Interfaces:
 //   - DataSourceType
 //   - DataSourceKind
-//   - DataSourceCapability
 // - APIs:
 //   - none
 //
@@ -315,25 +314,5 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
 
     public var isLocalPathKind: Bool {
         usesLocalFileImporter || usesLocalFolderImporter
-    }
-}
-
-public enum DataSourceCapability: String, CaseIterable, Codable, Hashable, Sendable {
-    case chatContext
-    case scheduledOperation
-    case notification
-    case localOnly
-
-    public var displayName: String {
-        switch self {
-        case .chatContext:
-            return NSLocalizedString("data_source.capability.chat_context", value: "可加入对话上下文", comment: "Can be attached to chat context")
-        case .scheduledOperation:
-            return NSLocalizedString("data_source.capability.scheduled_operation", value: "可设置定时操作", comment: "Can be used by scheduled operations")
-        case .notification:
-            return NSLocalizedString("data_source.capability.notification", value: "可通知结果", comment: "Can notify results")
-        case .localOnly:
-            return NSLocalizedString("data_source.capability.local_only", value: "本地优先", comment: "Local-first capability")
-        }
     }
 }

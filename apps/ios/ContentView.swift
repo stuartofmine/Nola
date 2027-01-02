@@ -11,11 +11,9 @@ struct ContentView: View {
 
     @AppStorage("onboarding.modelSetupSection") private var setupSection = IOSModelSetupSection.service
 
-    var onWorkspaceAppear: () -> Void = {}
-
     var body: some View {
         if completed {
-            MainTabView().onAppear(perform: onWorkspaceAppear)
+            MainTabView()
         } else {
             OnboardingView(choose: { section in
                 setupSection = section

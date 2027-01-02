@@ -93,12 +93,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     private func makeIsolatedWorkspaceModel(
         root: URL,
-        port: MacApplicationPort,
-        activityStore: MacActivityStore? = nil
+        port: MacApplicationPort
     ) throws -> MacWorkspaceModel {
         let repository = MacCanonicalConversationRepository(store: port)
         let agentRuntime = MacAgentHostRuntime()
-        let resolvedActivity = activityStore ?? MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.allpages-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -108,7 +106,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             remoteHost: E2ENoOpRemoteHost(),
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: defaults),
-            activityStore: resolvedActivity,
             readinessIssue: { _ in nil }
         )
     }
@@ -613,12 +610,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             storeURL: root.appendingPathComponent("web.json"),
             registry: registry
         )
-        let activityDir = root.appendingPathComponent("Activity", isDirectory: true)
-        let activityStore = MacActivityStore(baseDirectory: activityDir, applicationPort: port)
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            activityStore: activityStore,
             dataSourceRegistry: registry,
             webSourceStore: webStore,
             automationClient: port,
@@ -731,42 +725,18 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertGreaterThan(occPage.occurrences[idx].scheduled_for_ms, occPage.occurrences[idx - 1].scheduled_for_ms)
         }
 
-        // 2d. Verify MacActivityStore recording, persistence, and filtering
-        activityStore.recordConversationRun(
-            title: "Architecture Audit",
-            conversationID: "conv-activity-1",
-            execution: .thisMac,
-            status: .answered,
-            startedAt: Date().addingTimeInterval(-12),
-            output: "Completed audit with zero regressions."
-        )
-        activityStore.recordConversationRun(
-            title: "Blocked Deploy Check",
-            conversationID: "conv-activity-2",
-            execution: .localModel,
-            status: .failed,
-            startedAt: Date().addingTimeInterval(-5),
-            output: "Failed check due to missing token."
-        )
-        XCTAssertEqual(activityStore.entries.count, 2)
-
-        let reopenedActivity = MacActivityStore(baseDirectory: activityDir, applicationPort: port)
-        XCTAssertEqual(reopenedActivity.entries.count, 2)
-        XCTAssertTrue(reopenedActivity.entries.contains(where: { $0.conversationID == "conv-activity-1" && $0.status.isSuccessful }))
-        XCTAssertTrue(reopenedActivity.entries.contains(where: { $0.conversationID == "conv-activity-2" && $0.status.needsAttention }))
-
         // 2e. Render REAL MacAutomationCenterView (list mode & run history mode) + MacActivityCenterView
         let autoNav = MacAutomationCenterNavigationState()
         try await renderHostedView(
-            MacAutomationCenterView(navigation: autoNav, store: automationStore, activityStore: activityStore)
+            MacAutomationCenterView(navigation: autoNav, store: automationStore)
                 .environment(\.macActivityApplicationClient, port),
             label: "MacAutomationCenterView.list",
             colorScheme: .dark
         )
-        autoNav.showRunHistory()
+        autoNav.showRunHistory(of: hourlyAuto)
         for scheme in [ColorScheme.light, .dark] {
             try await renderHostedView(
-                MacAutomationCenterView(navigation: autoNav, store: automationStore, activityStore: activityStore)
+                MacAutomationCenterView(navigation: autoNav, store: automationStore)
                     .environment(\.macActivityApplicationClient, port),
                 label: "MacAutomationCenterView.runHistory",
                 colorScheme: scheme
@@ -2264,8 +2234,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             chromeMessaging: MacChromeMessagingService.shared)
         let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
-            remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+            remoteHost: MacRemoteHostService.shared, modelApplication: port)
         defer { model.presentationDidDetach() }
         let suite = "Nola.DesktopQuestion." + UUID().uuidString
         let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -2341,8 +2310,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
             remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            workspaceFolders: MacWorkspaceFolders(defaults: settings),
-            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+            workspaceFolders: MacWorkspaceFolders(defaults: settings))
         defer { model.presentationDidDetach() }
         settings.set(260, forKey: "nola.mac.sidebar.width")
         @MainActor func waitForCreate() async throws {
@@ -3110,7 +3078,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let days = try archive.save(11, replacing: archive.read(from: sourcePort), in: sourcePort)
         XCTAssertTrue(CorePresentationPolicy.archiveChoices(including: days.value).contains(11))
 
-        // 6a. Populate full source state: conversations, automations, activity, settings, productSettings, webSources, notifications
+        // 6a. Populate full source state: conversations, automations, productSettings, webSources
         let convA = "backup-conv-a-\(UUID().uuidString.lowercased())"
         let convB = "backup-conv-b-\(UUID().uuidString.lowercased())"
         try sourceRepo.restoreBackupSnapshot([
@@ -3215,20 +3183,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             lastError: nil,
             createdAt: .now
         )
-        let backupActivity = MacActivityEntry(
-            id: UUID(),
-            sourceID: convA,
-            automationIdentity: nil,
-            kind: .localAgent,
-            status: .answered,
-            title: "Backup Conversation A",
-            detail: "Answered",
-            conversationID: convA,
-            startedAt: Date().addingTimeInterval(-30),
-            finishedAt: .now,
-            outputPreview: "Restored assistant answer A",
-            logPath: nil
-        )
         let canonicalA = try XCTUnwrap(try sourcePort.loadConversation(convA))
         let canonicalB = try XCTUnwrap(try sourcePort.loadConversation(convB))
         let backedUpProductSettings = try MacProductSettingKeys.backedUpKeys.compactMap {
@@ -3239,7 +3193,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             version: MacDataBackupCodec.version,
             exportedAt: .now,
             conversations: [MacBackupConversation(canonicalA), MacBackupConversation(canonicalB)],
-            activity: [backupActivity],
             automations: [backupAuto],
             productSettings: backedUpProductSettings,
             webSources: [backupWebSource]
@@ -3250,7 +3203,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let decoded = try MacDataBackupCodec.decode(encoded)
         XCTAssertEqual(decoded.conversations.count, 2)
         XCTAssertEqual(decoded.automations.count, 1)
-        XCTAssertEqual(decoded.activity.count, 1)
         XCTAssertEqual(decoded.webSources.count, 1)
         XCTAssertEqual(decoded.productSettings.count, backedUpProductSettings.count)
         let savedOrder = try XCTUnwrap(decoded.productSettings.first { $0.key == orderKey.key })
@@ -3261,7 +3213,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             version: 1,
             exportedAt: .now,
             conversations: [],
-            activity: [],
             automations: [],
             productSettings: [],
             webSources: []
@@ -3273,7 +3224,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             version: 99,
             exportedAt: .now,
             conversations: [],
-            activity: [],
             automations: [],
             productSettings: [],
             webSources: []
@@ -3309,12 +3259,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         try restoredWebStore.replaceAllThrowing(decoded.webSources)
 
-        let restoredActivityStore = MacActivityStore(
-            baseDirectory: restoredRoot.appendingPathComponent("Activity"),
-            applicationPort: restoredPort
-        )
-        try restoredActivityStore.restoreThrowing(decoded.activity)
-
         let restoredEnv = MacAppEnvironment(
             applicationSupportRoot: restoredRoot.appendingPathComponent("Support"),
             cachesRoot: restoredRoot.appendingPathComponent("Caches")
@@ -3322,7 +3266,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let restoredAutomationStore = try MacAutomationStore(
             baseDirectory: restoredRoot.appendingPathComponent("Automations"),
             appEnvironment: restoredEnv,
-            activityStore: restoredActivityStore,
             dataSourceRegistry: restoredRegistry,
             webSourceStore: restoredWebStore,
             automationClient: restoredPort,
@@ -3358,16 +3301,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         XCTAssertEqual(verifyWebStore.sources.count, 1)
         XCTAssertEqual(verifyWebStore.sources.first?.name, "Backup Status Feed")
-
-        let verifyActivity = MacActivityStore(
-            baseDirectory: restoredRoot.appendingPathComponent("Activity"),
-            applicationPort: verifyPort
-        )
-        XCTAssertEqual(verifyActivity.entries.count, 1)
-        XCTAssertEqual(verifyActivity.entries.first?.conversationID, convA)
-        let verifyNotifs = await restoredNotifRepo.items()
-        XCTAssertEqual(verifyNotifs.count, 1)
-        XCTAssertEqual(verifyNotifs.first?.identifier, "notif-backup-1")
 
         // 6c. Local Model Catalog discovery & parameter editing with CAS revision conflict detection
         XCTAssertEqual(MacLocalModelProfile.all.count, 2)
@@ -3502,7 +3435,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     @MainActor
     func testAutomationCenterDefaultSharedProductionInitRendersWithoutCrash() async throws {
-        // Exercises the real production MacAutomationStore.shared + MacActivityStore.shared
+        // Exercises the real production MacAutomationStore.shared
         // initialization path (including .task refresh) inside a hosted macOS view.
         let nav = MacAutomationCenterNavigationState()
         try await renderHostedView(
@@ -4113,8 +4046,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
         func workspace() -> (AnyView, MacWorkspaceModel) {
             let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
-                remoteHost: service, modelApplication: clientPort,
-                activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+                remoteHost: service, modelApplication: clientPort)
             model.reloadPersistentData()
             model.selectedConversationID = localID
             model.setDraft(draft, conversationID: localID)
@@ -4309,8 +4241,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             chromeMessaging: MacChromeMessagingService.shared)
         let runtime = MacAgentHostRuntime()
         let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
-            remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+            remoteHost: MacRemoteHostService.shared, modelApplication: port)
         defer { model.presentationDidDetach() }
         model.reloadPersistentData()
         model.selectedConversationID = owner
@@ -5965,13 +5896,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try port.authorizeCoreAutomation(id: coreIDString, approvedCapabilities: ["network", "browser_desktop"], isScript: false)
         try port.setCoreAutomationEnabled(id: coreIDString, enabled: true)
 
-        let activityStore = MacActivityStore(
-            baseDirectory: root.appendingPathComponent("Activity", isDirectory: true),
-            applicationPort: port
-        )
         let store = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations", isDirectory: true),
-            activityStore: activityStore,
             automationClient: port,
             skillCatalogClient: port
         )
@@ -6564,7 +6490,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try FileManager.default.createDirectory(at: wsDir, withIntermediateDirectories: true)
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("reg.json"), applicationPort: port)
         let webSources = MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry)
-        let activity = MacActivityStore(baseDirectory: root.appendingPathComponent("act"), applicationPort: port)
         let env = MacAppEnvironment(
             applicationSupportRoot: root.appendingPathComponent("Support"),
             cachesRoot: root.appendingPathComponent("Caches")
@@ -6572,7 +6497,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let autoStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
             appEnvironment: env,
-            activityStore: activity,
             dataSourceRegistry: registry,
             webSourceStore: webSources,
             automationClient: port,

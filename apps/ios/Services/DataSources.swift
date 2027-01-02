@@ -3,8 +3,6 @@
 // - Purpose: Implements DataSources logic in the iOS service layer.
 // - Interfaces:
 //   - DataSource
-//   - ReadableDataSource
-//   - ReadableDataSourceItem
 //   - RawEvent
 //   - EventSource
 //   - ContactsDataSource
@@ -24,41 +22,6 @@ import Foundation
 import Contacts
 import EventKit
 import HealthKit
-
-/// Generic readable-source interface for chat context and scheduled operations.
-/// Event-based sources can still expose `RawEvent`, but arbitrary documents,
-/// folders, search results, and APIs can provide plain readable items.
-public protocol ReadableDataSource {
-    var readableSourceID: UUID { get }
-    var readableKind: DataSourceKind { get }
-    var readableCapabilities: [DataSourceCapability] { get }
-    func readContextItems(limit: Int) async throws -> [ReadableDataSourceItem]
-}
-
-public struct ReadableDataSourceItem: Identifiable, Hashable, Sendable, Codable {
-    public let id: String
-    public let title: String
-    public let summary: String?
-    public let content: String?
-    public let sourceURL: String?
-    public let metadata: [String: String]
-
-    public init(
-        id: String,
-        title: String,
-        summary: String? = nil,
-        content: String? = nil,
-        sourceURL: String? = nil,
-        metadata: [String: String] = [:]
-    ) {
-        self.id = id
-        self.title = title
-        self.summary = summary
-        self.content = content
-        self.sourceURL = sourceURL
-        self.metadata = metadata
-    }
-}
 
 /// Raw event from any source before preprocessing.
 public struct RawEvent: Identifiable, Hashable, Sendable, Codable {

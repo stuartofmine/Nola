@@ -74,7 +74,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         runtime: IOSApplicationRuntime, conversationID: String, runID: String,
         userMessageID: String, assistantMessageID: String, prompt: String,
         userContentJSON: String? = nil, goalInstruction: AgentCoreJSONValue? = nil,
-        queuedMessageID: String? = nil, automationLease: IOSAutomationExecutionLease? = nil,
+        queuedMessageID: String? = nil, automationLease: AppleAutomationExecutionLease? = nil,
         attachments: [ModelInput.Attachment] = [], systemBlocks: [[String: String]] = [],
         route: [String: Any], capabilities: [AgentCoreCapability],
         healthTool: IOSHealthTool? = nil, dataTools: IOSDataSourceTools? = nil,
@@ -91,8 +91,6 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "mobile_safe_builtins": true, "publish_live_journal": true, "persist_user_message": true,
             "stream": true, "route": route, "device_tools": tools,
             "device_capabilities": capabilities.map(\.rawValue), "locale": ComposerCommand.locale,
-            // iOS schedules data sources and tasks itself. Nothing here would ever run a Core automation.
-            "disable_builtin_tools": ["automation_manage"],
         ]
         if let permissionProfile, !permissionProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req["permission_profile"] = permissionProfile

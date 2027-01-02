@@ -15,9 +15,10 @@ nonisolated struct MacCanonicalAutomation: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    var view: AppleAutomationView? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, revision
+        case id, name, enabled, revision, view
         case executionSpec = "execution_spec"
         case scheduleFormat = "schedule_format"
         case metadataJSON = "metadata_json"
@@ -103,7 +104,6 @@ nonisolated protocol MacAutomationApplicationClient: Sendable {
         leaseUntilMs: Int64
     ) throws -> Bool
     func observeAutomationExecution(occurrenceID: String) throws -> MacAutomationExecutionObservation
-    func listPendingAutomationExecutions(afterOccurrenceID: String?, limit: Int) throws -> [String]
     func reconcileAutomationExecution(occurrenceID: String, reconciledAtMs: Int64) throws -> MacAutomationExecutionReceipt?
     func observeAutomationWorker(lease: MacAutomationExecutionLease, observation: MacAutomationWorkerObservation, observedAtMs: Int64) throws -> Bool
     func loadAutomationRun(id: String) throws -> MacCanonicalAutomationRun?

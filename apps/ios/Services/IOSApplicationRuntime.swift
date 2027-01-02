@@ -85,17 +85,6 @@ nonisolated struct IOSCanonicalDataSourceSubmission {
     let enabled: Bool
 }
 
-nonisolated struct IOSCanonicalAutomationDefinition: Codable, Equatable {
-    let id, name, scheduleFormat: String; let enabled: Bool; let revision: Int64
-    let executionSpec: IOSAutomationDefinitionSpec; let metadataJSON: String
-    let createdAtMs, updatedAtMs: Int64; let deletedAtMs: Int64?
-    private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, revision
-        case executionSpec = "execution_spec", scheduleFormat = "schedule_format", metadataJSON = "metadata_json"
-        case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms", deletedAtMs = "deleted_at_ms"
-    }
-}
-
 nonisolated struct IOSCanonicalMemoryNamespace: Codable, Equatable { let kind: String; let name: String? }
 nonisolated struct IOSCanonicalMemoryRetention: Codable, Equatable {
     let mode: String; let expiresAt: String?
@@ -719,34 +708,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeMutation(AppleDomainEnvelope.memory(AppleDynamicRPCCommand(type: "replace", [
             "intent": "explicit_user", "expected": expected, "candidates": candidates, "deleted_at_ms": deletedAtMs
         ])))
-    }
-
-    func upsertAutomationDefinition(_ input: IOSCanonicalAutomationDefinition) throws -> IOSCanonicalAutomationDefinition {
-        try executeMutation(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleInputCommand(type: "upsert", input: input))))
-    }
-
-    func listAutomationDefinitions() throws -> [IOSCanonicalAutomationDefinition] {
-        let rows: [AutomationRow] = try executeList(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
-            wrapperKeys: ["automations", "definitions", "items", "records"]
-        )
-        return rows.compactMap(\.definition)
-    }
-
-    // A restored library can hold automations of other clients, which have no iOS execution spec.
-    private struct AutomationRow: Decodable {
-        let definition: IOSCanonicalAutomationDefinition?
-        private enum CodingKeys: String, CodingKey { case executionSpec = "execution_spec" }
-
-        init(from decoder: Decoder) throws {
-            let fields = try decoder.container(keyedBy: CodingKeys.self)
-            definition = fields.contains(.executionSpec) ? try IOSCanonicalAutomationDefinition(from: decoder) : nil
-        }
-    }
-
-    @discardableResult
-    func deleteAutomationDefinition(id: String, deletedAtMs: Int64) throws -> Bool {
-        try executeMutation(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs))))
     }
 
     private struct GitHubSkills: Decodable, Sendable { let results: [GitHubSkillSearchResult] }

@@ -17,5 +17,4 @@ extension Notification.Name {
     static let nolaOpenSettingsTab = Notification.Name("nola.openSettingsTab")
     /// Web sources were added, changed or removed.
     static let nolaCustomSourcesUpdated = Notification.Name("nola.custom_sources.updated")
-    static let nolaScheduledActionRunsUpdated = Notification.Name("nola.scheduledActionRuns.updated")
 }

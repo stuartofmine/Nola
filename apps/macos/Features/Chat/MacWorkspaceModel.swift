@@ -951,7 +951,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                         do {
                             var response = ""
                             var assembler = MacSemanticStreamAssembler()
-                            var succeeded = true
                             for try await event in await self.localAgentRuntime.run(request) {
                                 ack.settle(true)
                                 // Host commits stay with the Goal owner while this UI observation retires.
@@ -968,7 +967,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                                     await self.consumeTracedAgentEvent(event, prompt: request.prompt, conversationID: owner,
                                         modelID: request.modelID ?? "", assistantMessageID: messageID,
                                         generationID: generation, permissionUsesLocalRuntime: true,
-                                        permissionAttachmentURLs: [], response: &response, assembler: &assembler, succeeded: &succeeded)
+                                        permissionAttachmentURLs: [], response: &response, assembler: &assembler)
                                 }
                                 if event.assistantJournalCursor != nil || event.coreTurnTerminal != nil {
                                     await self.reconcileCanonicalConversation(conversationID: owner, generationID: generation)
@@ -1013,9 +1012,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     private var pendingRemoteConversationID: String?
     @ObservationIgnored private var pendingRemoteModelID: String?
     @ObservationIgnored private var pendingRemoteAttachmentURLs: [URL] = []
-    @ObservationIgnored private var activeRunStartedAt: Date?
-    @ObservationIgnored private var notifiedRunIDsByConversation: [String: Set<String>] = [:]
-    @ObservationIgnored private let activityStore: MacActivityStore
     @ObservationIgnored private var activeRunExecutionLocation: MacExecutionLocation?
     private(set) var remoteRunRecovery: MacRemoteRunRecovery?
     private(set) var remoteRecoveryError: String?
@@ -1025,7 +1021,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         let owner: MacRemoteRunRecovery
         let cancellationPending: Bool
         let error: String?
-        let startedAt: Date?
         let permission: MacRemotePermissionRequest?
         let permissionCreatedAt: Date?
     }
@@ -1036,7 +1031,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard let recovery = remoteRunRecovery, recovery.conversationID != selectedConversationID,
               !isRunning, !isResolvingPermission else { return }
         let parked = ParkedRemoteRecovery(owner: recovery, cancellationPending: runCoordinator.state == .cancelRequested,
-            error: remoteRecoveryError, startedAt: activeRunStartedAt,
+            error: remoteRecoveryError,
             permission: pendingRemoteConversationID == recovery.conversationID &&
                 pendingRemoteGenerationID == recovery.generationID && !pendingPermissionUsesLocalRuntime
                 ? pendingRemotePermission : nil,
@@ -1057,7 +1052,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         activeConversationID = nil
         activeAssistantMessageID = nil
         activeRunExecutionLocation = nil
-        activeRunStartedAt = nil
     }
 
     private func restoreSelectedRemoteRecovery() {
@@ -1074,7 +1068,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         activeConversationID = id
         activeAssistantMessageID = owner.assistantMessageID
         activeRunExecutionLocation = .connectedHost
-        activeRunStartedAt = parked.startedAt
         if let request = parked.permission, let target = remoteConversationTargets[id],
            target.configuration.expectedHostID == request.hostID, target.clientID == request.clientID,
            permissionRequestIsValid(request, conversationID: id) {
@@ -1118,7 +1111,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         canonicalRepository: MacCanonicalConversationRepository, localAgentRuntime: any MacLocalAgentRuntime,
         remoteHost: any MacRemoteAgentRunning, modelApplication: MacApplicationPort = .shared,
         workspaceFolders: MacWorkspaceFolders? = nil,
-        activityStore: MacActivityStore? = nil,
         contextPreparation: (@MainActor (MacRunSubmissionSnapshot) async throws -> [MacCoreContextComponent])? = nil,
         readinessIssue: @escaping @MainActor (MacExecutionLocation) -> MacReadinessIssue? = { location in
             MacReadinessService.blocksSending(for: location) ? MacReadinessService.blockingIssue(for: location) : nil
@@ -1128,7 +1120,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         self.remoteHost = remoteHost
         self.modelApplication = modelApplication
         self.workspaceFolders = workspaceFolders ?? .shared
-        self.activityStore = activityStore ?? .shared
         self.readinessIssue = readinessIssue
         self.contextPreparation = contextPreparation
         self.remoteTaskObservationCoordinator = MacRemoteTaskObservationCoordinator(
@@ -4095,7 +4086,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         activeConversationID = conversationID
         activeAssistantMessageID = MacCanonicalMessageIdentity.stableID(run.assistantMessageID)
         activeRunExecutionLocation = .thisMac
-        activeRunStartedAt = activeRunStartedAt ?? .now
         isRunning = true
         startProjectionObservation(conversationID: conversationID, selectionRevision: conversationLoadRevision)
         runCoordinator.replaceTask(Task { [weak self] in
@@ -4148,7 +4138,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         activeConversationID = nil
         activeAssistantMessageID = nil
         activeRunExecutionLocation = nil
-        activeRunStartedAt = nil
         isRunning = false
     }
 
@@ -4494,7 +4483,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         } else { mainExpertSelectionComponent = nil }
         terminalObservedConversationIDs.remove(selectedConversationID)
         v2CompactionSummary = nil; isRunning = true; activeConversationID = selectedConversationID
-        activeRunExecutionLocation = executionLocation; conversationLoadRevision &+= 1; activeRunStartedAt = .now
+        activeRunExecutionLocation = executionLocation; conversationLoadRevision &+= 1
 
         let submittedAttachments = submitsComposerAttachments ? attachments : editedAttachments
         let attachmentNames = submittedAttachments.map(\.name)
@@ -5713,7 +5702,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         }
         var response = assistantText(conversationID: conversationID, messageID: assistantMessageID)
         var assembler = MacSemanticStreamAssembler(existingText: response, identitySeed: assistantMessageID.uuidString)
-        var succeeded = true
         let effectiveModelID = provider?.model ?? modelID
         Logger.shared.log(.info, "MacChatRuntime", "Starting conversation run", metadata: [
                 "conversation": conversationID, "model": effectiveModelID.isEmpty ? "executor-managed" : effectiveModelID,
@@ -5775,7 +5763,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 await consumeTracedAgentEvent(event, prompt: prompt, conversationID: conversationID, modelID: modelID,
                     assistantMessageID: assistantMessageID, generationID: generationID,
                     permissionUsesLocalRuntime: true, permissionAttachmentURLs: attachmentURLs, response: &response,
-                    assembler: &assembler, succeeded: &succeeded)
+                    assembler: &assembler)
             }
         } catch {
             guard generationID == activeGenerationID else { return }
@@ -5807,12 +5795,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         guard generationID == activeGenerationID else { return }
         if await reconcileCanonicalRunTerminal(conversationID: conversationID) { return }
         if runCoordinator.canFinish(generationID: generationID) {
-            let disposition = await finishAssistantStream(response: &response, assembler: &assembler,
+            _ = await finishAssistantStream(response: &response, assembler: &assembler,
                 conversationID: conversationID, messageID: assistantMessageID)
-            if succeeded && disposition == .completed, generationID == activeGenerationID {
-                recordEndedRun(conversationID: conversationID,
-                    assistantMessageID: assistantMessageID, execution: .thisMac, generationID: generationID)
-            }
             runCoordinator.releaseTask(generationID: generationID)
             clearActiveRunSlot(conversationID: conversationID)
             return
@@ -6291,9 +6275,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
         observationLease: MacProjectionObservationCoordinator.Lease? = nil) async -> Bool {
         guard let identity = runCoordinator.identity, identity.conversationID == conversationID,
               let runID = identity.runID else { return false }
-        let generation = activeGenerationID
+        let generation = activeGenerationID, execution = activeRunExecutionLocation
         guard !runCoordinator.isFinalized(generationID: generation) else { return false }
-        let execution = activeRunExecutionLocation
         do {
             guard let terminal = try canonicalRepository?.canonicalRunTerminal(conversationID: conversationID, runID: runID),
                   MacCanonicalMessageIdentity.stableID(terminal.assistantMessageID) == identity.assistantMessageID,
@@ -6305,12 +6288,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             let disposition = await finishAssistantStream(response: &response, assembler: &assembler,
                 conversationID: conversationID, messageID: identity.assistantMessageID, observationLease: observationLease)
             if disposition == .completed, generation == activeGenerationID {
-                // Only a confirmed, finalized Run can record an outcome.
-                // The stream and observer may race; notification is idempotent.
                 runCoordinator.releaseTask(generationID: generation)
-                recordEndedRun(conversationID: conversationID,
-                    assistantMessageID: identity.assistantMessageID,
-                    execution: execution ?? .thisMac, generationID: generation)
                 if terminal.result.value.kind == .answered || terminal.result.value.kind == .actionCompleted {
                     await wakeIdleQueuedInput(conversationID: conversationID, completedGeneration: generation)
                 }
@@ -6330,7 +6308,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
     ) async {
         var response = assistantText(conversationID: conversationID, messageID: assistantMessageID)
         var assembler = MacSemanticStreamAssembler(existingText: response, identitySeed: assistantMessageID.uuidString)
-        var succeeded = true
         do {
             try submissionTicket.checkPreparation()
             guard let target = snapshot.remoteTarget else { throw MacRemoteHostError.notConfigured }
@@ -6362,7 +6339,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                 }
                 await consumeTracedAgentEvent(event, prompt: prompt, conversationID: conversationID, modelID: modelID,
                     assistantMessageID: assistantMessageID, generationID: generationID, permissionUsesLocalRuntime: false,
-                    permissionAttachmentURLs: [], response: &response, assembler: &assembler, succeeded: &succeeded)
+                    permissionAttachmentURLs: [], response: &response, assembler: &assembler)
                 if let intent = event.remoteSubmissionIntent,
                    intent.phase == .rejected || intent.phase == .cancelled { return }
                 if runCoordinator.canFinish(generationID: generationID) { break }
@@ -6409,29 +6386,10 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             conversationID: conversationID, messageID: assistantMessageID)
         guard finishDisposition == .completed || finishDisposition == .alreadyCompleted,
               generationID == activeGenerationID else { return }
-        recordEndedRun(conversationID: conversationID, assistantMessageID: assistantMessageID,
-            execution: .connectedHost, generationID: generationID)
-        guard generationID == activeGenerationID else { return }
         isRunning = false
         activeConversationID = nil
         activeRunExecutionLocation = nil
         runCoordinator.releaseTask(generationID: generationID)
-    }
-
-    private func recordEndedRun(conversationID: String, assistantMessageID: UUID, execution: MacExecutionLocation,
-        generationID: UInt64
-    ) {
-        guard generationID == activeGenerationID, runCoordinator.isFinalized(generationID: generationID),
-              let identity = runCoordinator.identity, identity.conversationID == conversationID,
-              identity.assistantMessageID == assistantMessageID, let runID = identity.runID,
-              case .confirmedTerminal(let status) = runCoordinator.state else { return }
-        guard notifiedRunIDsByConversation[conversationID, default: []].insert(runID).inserted else { return }
-        let title = conversations.first(where: { $0.id == conversationID })?.displayTitle ?? "Conversation"
-        let output = renderedMessage(conversationID: conversationID, messageID: assistantMessageID
-        )?.text ?? ""
-        activityStore.recordConversationRun(title: title, conversationID: conversationID, execution: execution,
-            status: status, startedAt: activeRunStartedAt ?? .now, output: output)
-        activeRunStartedAt = nil
     }
 
     private func assistantText(conversationID: String, messageID: UUID) -> String {
@@ -6768,7 +6726,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
 
     func consumeTracedAgentEvent(_ event: MacLocalAgentEvent, prompt: String, conversationID: String, modelID: String,
         assistantMessageID: UUID, generationID: UInt64, permissionUsesLocalRuntime: Bool, permissionAttachmentURLs: [URL],
-        response: inout String, assembler: inout MacSemanticStreamAssembler, succeeded: inout Bool
+        response: inout String, assembler: inout MacSemanticStreamAssembler
     ) async {
         // Admit traced input before any consumer can change usage, permission,
         // browser, message, or caller result state. Canonical untraced messages
@@ -6888,7 +6846,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                         status: status, failureDetail: nil, createIfMissing: false)
                 }
                 confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: status)
-                succeeded = status == .answered
             case .turnFailed(let message):
                 retireLiveQuestions(in: conversationID)
                 flushPendingV2Deltas()
@@ -6900,7 +6857,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     submissionID: runCoordinator.identity?.runID ?? UUID().uuidString, code: "run_failed", message: detail)
                 updateActivity(title: String(localized: "Response failed", table: "Chat"), detail: detail, state: .failed)
                 confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: .failed)
-                succeeded = false
             case .turnCancelled(let reason):
                 retireLiveQuestions(in: conversationID)
                 flushPendingV2Deltas()
@@ -6910,7 +6866,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
                     detail: reason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                         ? reason! : String(localized: "Response cancelled", table: "Chat"), state: .completed)
                 confirmActiveRunTerminal(conversationID: conversationID, generationID: generationID, status: .cancelled)
-                succeeded = false
             }
             return
         }
@@ -6961,10 +6916,8 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             do {
                 guard let terminal = try canonicalRepository?.canonicalRunTerminal(conversationID: conversationID, runID: runID),
                       MacCanonicalMessageIdentity.stableID(terminal.assistantMessageID) == identity.assistantMessageID else { return }
-                if confirmCommittedTerminal(conversationID: conversationID, runID: runID,
-                    generationID: generationID, status: terminal.result.value.kind) {
-                    succeeded = terminal.result.value.kind == .answered || terminal.result.value.kind == .actionCompleted
-                }
+                confirmCommittedTerminal(conversationID: conversationID, runID: runID,
+                    generationID: generationID, status: terminal.result.value.kind)
             } catch {
                 logger.log("Terminal seal admission could not be observed", level: .warn,
                     category: "CanonicalStore", metadata: ["conversation": conversationID,
@@ -6976,19 +6929,7 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             applyJournalCursor(cursor, conversationID: conversationID, generationID: generationID)
             return
         }
-        if let terminal = event.coreTurnTerminal {
-            if terminal.status == .failed || terminal.status == .cancelled { succeeded = false }
-            return
-        }
-        if event.trace == nil {
-            switch event.kind {
-            case .failed, .cancelled:
-                succeeded = false
-            default:
-                break
-            }
-            return
-        }
+        if event.coreTurnTerminal != nil { return }
         guard let trace = event.trace else { return }
         // These traces close a Core Turn, not necessarily the canonical remote
         // Run. The trace reducer can finish presentation even with content
@@ -7016,16 +6957,6 @@ final class MacWorkspaceModel: MacConversationResourceReading {
             if !["run.completed", "run.failed", "run.cancelled"].contains(trace.kind) {
                 message.presentation = admittedTracePresentation
             }
-        }
-        guard permissionUsesLocalRuntime else { return }
-        switch trace.kind {
-        case "run.failed":
-            succeeded = false
-        case "run.cancelled":
-            succeeded = false
-        case "run.completed":
-            if event.isError { succeeded = false }
-        default: break
         }
     }
 

@@ -78,7 +78,6 @@ final class MacPlatformDataService {
     private(set) var permissionRequestErrors: [MacDataSourceSnapshot.Kind: String] = [:]
     var automationContextText = ""
     var automationContextUpdatedAt: Date?
-    var automationContextError: String?
 
     @ObservationIgnored private lazy var contactStore = CNContactStore()
     @ObservationIgnored private lazy var eventStore = EKEventStore()
@@ -139,7 +138,7 @@ final class MacPlatformDataService {
             let fingerprint = SHA256.hash(data: Data(automationContextText.utf8)).map { String(format: "%02x", $0) }.joined()
             let previous = preferences.string(forKey: key)
             preferences.set(fingerprint, forKey: key)
-            if let previous, previous != fingerprint { MacAutomationStore.triggerDataChangeAutomations(for: .personalData) }
+            if let previous, previous != fingerprint { MacAutomationStore.shared.dataChanged(in: .personalData) }
         }
     }
 
@@ -307,8 +306,9 @@ final class MacPlatformDataService {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             try Data(content.utf8).write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            automationContextError = nil
-        } catch { automationContextError = error.localizedDescription }
+        } catch {
+            Logger.shared.log(.error, "MacPlatformDataService", "Could not save the personal context", metadata: ["error": error.localizedDescription])
+        }
     }
 
     static var automationContextURL: URL {

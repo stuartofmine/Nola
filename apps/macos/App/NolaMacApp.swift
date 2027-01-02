@@ -63,49 +63,6 @@ func macSettingsText(_ key: String, _ fallback: String) -> String {
 }
 
 @MainActor
-private enum MacBackgroundGoalRunner {
-    static func run(sessionIDs: Set<String>) async -> Bool {
-        var succeeded = true
-        for sessionID in sessionIDs.sorted() {
-            do { try await run(sessionID: sessionID) } catch {
-                succeeded = false
-                Logger.shared.log(.error, "MacBackgroundGoal", "Scheduled Goal continuation failed",
-                    metadata: ["conversation": String(sessionID.prefix(12)), "error": error.localizedDescription])
-            }
-        }
-        return succeeded
-    }
-
-    private static func run(sessionID: String) async throws {
-        let repository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
-        let goal = try loadGoalControl(sessionID: sessionID, repository: repository)
-        var request = MacLocalAgentRunRequest(conversationID: sessionID, prompt: "",
-            projectURL: MacAppEnvironment.shared.sessionWorkspaceURL(for: sessionID))
-        request.goalWakeID = goal.id
-        var terminalFailure: String?, reachedSuccessfulTerminal = false
-        for try await event in await MacAgentHostRuntime.shared.run(request) {
-            if event.kind == .finished { reachedSuccessfulTerminal = true; terminalFailure = nil }
-            else if event.kind == .failed || event.kind == .cancelled { terminalFailure = event.detail ?? event.text }
-        }
-        if let terminalFailure { throw failure(terminalFailure) }
-        Logger.shared.log(.info, "MacBackgroundGoal",
-            reachedSuccessfulTerminal ? "Scheduled Goal continuation completed" : "Scheduled Goal continuation slice ended cleanly",
-            metadata: ["conversation": String(sessionID.prefix(12))])
-    }
-
-    private static func loadGoalControl(sessionID: String, repository: MacCanonicalConversationRepository) throws -> (id: String, objective: String, constraints: [String]) {
-        guard let session = try repository.sessionProjection(conversationID: sessionID) else { throw failure("The scheduled Goal session is unavailable.") }
-        guard let projection = try JSONSerialization.jsonObject(with: session.goalProjection) as? [String: Any],
-              let active = projection["active"] as? [String: Any], let id = active["id"] as? String, !id.isEmpty,
-              let objective = active["objective"] as? String, !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw failure("The scheduled Goal is not active.")
-        }
-        return (id, objective, active["constraints"] as? [String] ?? [])
-    }
-    private static func failure(_ message: String) -> NSError { NSError(domain: "NolaMac.BackgroundGoal", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
-}
-
-@MainActor
 final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: NolaMacApplicationDelegate?
 
@@ -348,45 +305,6 @@ enum NolaMacEntryPoint {
             case .enabled, .requiresApproval: exit(0)
             default: exit(1)
             }
-        }
-        if args.contains("--nola-background-scheduler-run") {
-            let automationOccurrences: [MacAutomationOccurrence] = {
-                guard let m = args.firstIndex(of: "--automation-occurrences"), args.indices.contains(m + 1) else { return [] }
-                return args[m + 1].split(separator: ",").compactMap { raw in
-                    let f = raw.split(separator: "@", maxSplits: 1)
-                    guard f.count == 2, let id = UUID(uuidString: String(f[0])), let s = Int64(f[1]) else { return nil }
-                    return MacAutomationOccurrence(automationID: id, occurrenceKey: "scheduled:\(s)", trigger: "schedule", scheduledForMs: s * 1_000)
-                }
-            }()
-            let refreshWebSources = args.contains("--refresh-web-sources")
-            let goalSessionIDs: Set<String> = {
-                guard let m = args.firstIndex(of: "--goal-session-ids"), args.indices.contains(m + 1) else { return [] }
-                return Set(args[m + 1].split(separator: ",").map(String.init).filter { !$0.isEmpty })
-            }()
-            Task { @MainActor in
-                var ok = true
-                if refreshWebSources { await MacWebSourceStore.shared.refreshDueSources(); ok = ok && MacWebSourceStore.shared.errorMessage == nil }
-                ok = await MacAutomationStore.shared.runScheduledAutomations(occurrences: automationOccurrences) && ok
-                ok = await MacBackgroundGoalRunner.run(sessionIDs: goalSessionIDs) && ok
-                exit(ok ? 0 : 1)
-            }
-            RunLoop.main.run(); exit(1)
-        }
-        if let m = args.firstIndex(of: "--nola-background-refresh-web-source"), args.indices.contains(m + 1), let sourceID = UUID(uuidString: args[m + 1]) {
-            Task { @MainActor in
-                let store = MacWebSourceStore.shared
-                guard let source = store.sources.first(where: { $0.id == sourceID }) else { exit(2) }
-                await store.refresh(source)
-                exit(store.sources.first(where: { $0.id == sourceID })?.lastError != nil ? 1 : 0)
-            }
-            RunLoop.main.run(); exit(1)
-        }
-        if args.contains("--nola-background-refresh-data") {
-            Task { @MainActor in
-                await MacPlatformDataService.shared.refresh(synchronizeAutomations: false)
-                exit(MacPlatformDataService.shared.automationContextError == nil ? 0 : 1)
-            }
-            RunLoop.main.run(); exit(1)
         }
         if MacProcessRuntimePolicy.isOrphanedTestHostLaunch {
             MacLaunchAtLoginService.unregisterOrphanedTestHostIfNeeded()

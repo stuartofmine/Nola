@@ -25,13 +25,14 @@ final class MacAutomationCenterNavigationState: ObservableObject {
     @Published var showsRunHistory = false
     @Published var searchText = ""
     @Published var selectedFilter: MacAutomationFilter = .all
-    func showRunHistory() { showsRunHistory = true }
+    /// The task whose history is open. Without one the runs of every task are.
+    private(set) var historyTask: MacAutomation?
+    func showRunHistory(of task: MacAutomation? = nil) { historyTask = task; showsRunHistory = true }
     func showAutomations() { showsRunHistory = false }
 }
 
 struct MacAutomationCenterView: View {
     @State private var store: MacAutomationStore
-    @State private var activityStore: MacActivityStore
     @State private var editingAutomation: MacAutomation?
     @State private var pendingDeletion: MacAutomation?
     @State private var presentsEditor = false
@@ -50,19 +51,17 @@ struct MacAutomationCenterView: View {
     init(
         navigationAction: (() -> Void)? = nil,
         navigation: MacAutomationCenterNavigationState = MacAutomationCenterNavigationState(),
-        store: MacAutomationStore? = nil,
-        activityStore: MacActivityStore? = nil
+        store: MacAutomationStore? = nil
     ) {
         self.navigationAction = navigationAction
         _store = State(initialValue: store ?? .shared)
-        _activityStore = State(initialValue: activityStore ?? .shared)
         _navigation = StateObject(wrappedValue: navigation)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if navigation.showsRunHistory {
-                MacActivityCenterView(navigationAction: navigation.showAutomations, automationOnly: true)
+                MacActivityCenterView(navigationAction: navigation.showAutomations, automationOnly: true, task: navigation.historyTask)
                     .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
@@ -87,7 +86,7 @@ struct MacAutomationCenterView: View {
                                 MacAutomationFilterBar(
                                     searchText: $navigation.searchText, selectedFilter: $navigation.selectedFilter,
                                     totalCount: store.automations.count, enabledCount: store.automations.filter(\.isEnabled).count,
-                                    runningCount: store.runningAutomationIDs.count, visibleCount: visibleAutomations.count
+                                    runningCount: store.automations.filter(store.isRunning).count, visibleCount: visibleAutomations.count
                                 )
                                 if visibleAutomations.isEmpty {
                                     MacEmptyState(
@@ -172,7 +171,7 @@ struct MacAutomationCenterView: View {
             case .all: matchesFilter = true
             case .enabled: matchesFilter = automation.isEnabled
             case .paused: matchesFilter = !automation.isEnabled
-            case .running: matchesFilter = store.runningAutomationIDs.contains(automation.id)
+            case .running: matchesFilter = store.isRunning(automation)
             }
             return matchesQuery && matchesFilter
         }
@@ -205,7 +204,7 @@ struct MacAutomationCenterView: View {
 
     private func runHistoryButton(compact: Bool) -> some View {
         let label = autoText("Run History")
-        return Button(action: navigation.showRunHistory) {
+        return Button { navigation.showRunHistory() } label: {
             if compact { Image(systemName: "clock.arrow.circlepath").accessibilityLabel(label) }
             else { Label(label, systemImage: "clock.arrow.circlepath") }
         }.help(label)
@@ -220,14 +219,7 @@ struct MacAutomationCenterView: View {
     }
 
     private func automationRow(_ automation: MacAutomation) -> some View {
-        let latestRun = activityStore.entries.first { $0.kind == .automation && $0.automationIdentity?.definitionID == automation.id }
-        let isRunning = store.runningAutomationIDs.contains(automation.id)
-        let runningDetail = store.runningAutomationDetails[automation.id]
-        let idleRunState = automationRunState(
-            automation, latestStatusTitle: latestRun?.status.title,
-            latestRunCompleted: latestRun?.status.isSuccessful == true, latestFinishedAt: latestRun?.finishedAt,
-            isRunning: false, runningDetail: nil
-        )
+        let lastRun = store.lastRuns[automation.id], isRunning = store.isRunning(automation)
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 MacIconTile(symbol: frequencySymbol(for: automation.frequency), tint: automation.isEnabled ? MacDesignColor.brand : .secondary)
@@ -258,20 +250,12 @@ struct MacAutomationCenterView: View {
             Text(automation.prompt).font(.system(size: 14)).foregroundStyle(.secondary).lineSpacing(2).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             automationMetadata(automation)
-            if isRunning {
-                MacAutomationLiveRunStatus(detail: runningDetail)
-                HStack {
-                    if let cid = latestRun?.conversationID, !cid.isEmpty {
-                        viewSessionButton(conversationID: cid, title: automation.name)
-                    }
-                    Spacer()
-                    automationManagementActions(automation, isRunning: true)
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { idleRunState; Spacer(minLength: 8); idleActionButtons(automation, latestConversationID: latestRun?.conversationID) }
-                    VStack(alignment: .leading, spacing: 9) { idleRunState; HStack { Spacer(); idleActionButtons(automation, latestConversationID: latestRun?.conversationID) } }
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { runState(automation, lastRun, isRunning); Spacer(minLength: 8); rowActions(automation, lastRun, isRunning) }
+                VStack(alignment: .leading, spacing: 9) { runState(automation, lastRun, isRunning); HStack { Spacer(); rowActions(automation, lastRun, isRunning) } }
+            }
+            if !isRunning, let lastRun, lastRun.wentWrong, let why = lastRun.previewText, !why.isEmpty {
+                Text(why).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(16).macPanel().accessibilityIdentifier("mac.automation.card.\(automation.id.uuidString)")
@@ -291,12 +275,13 @@ struct MacAutomationCenterView: View {
     }
 
     @ViewBuilder
-    private func idleActionButtons(_ automation: MacAutomation, latestConversationID: String? = nil) -> some View {
-        if let cid = latestConversationID, !cid.isEmpty {
-            viewSessionButton(conversationID: cid, title: automation.name)
+    private func rowActions(_ automation: MacAutomation, _ lastRun: AppleAutomationLastRun?, _ isRunning: Bool) -> some View {
+        if let conversation = lastRun?.conversationId, !conversation.isEmpty {
+            viewSessionButton(conversationID: conversation, title: automation.name)
         }
-        automationManagementActions(automation, isRunning: false)
-        if automation.needsAuthorization { authorizeButton(automation) } else { runNowButton(automation, isRunning: false) }
+        automationManagementActions(automation, isRunning: isRunning)
+        if automation.needsAuthorization { authorizeButton(automation) }
+        else if !isRunning { runNowButton(automation) }
     }
 
     private func frequencySymbol(for frequency: MacAutomation.Frequency) -> String {
@@ -348,7 +333,7 @@ struct MacAutomationCenterView: View {
             }
             .macToolbarIcon().disabled(isRunning).help(autoText("Edit")).accessibilityLabel(autoText("Edit"))
             Menu {
-                Button(autoText("View Run History"), action: navigation.showRunHistory)
+                Button(autoText("View Run History")) { navigation.showRunHistory(of: automation) }
                 if let logURL = store.revealLog(automation) {
                     Button(autoText("Reveal Log in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([logURL]) }
                 }
@@ -360,25 +345,26 @@ struct MacAutomationCenterView: View {
         }
     }
 
-    @ViewBuilder
-    private func automationRunState(
-        _ automation: MacAutomation, latestStatusTitle: String?, latestRunCompleted: Bool,
-        latestFinishedAt: Date?, isRunning: Bool, runningDetail: String?
-    ) -> some View {
+    /// How its last run went, or that one goes on, and when the next one is.
+    private func runState(_ automation: MacAutomation, _ lastRun: AppleAutomationLastRun?, _ isRunning: Bool) -> some View {
         HStack(spacing: 9) {
             if isRunning {
-                MacAutomationLiveRunStatus(detail: runningDetail)
-            } else if let latestStatusTitle {
-                Label(latestStatusTitle, systemImage: latestRunCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
-                if let latestFinishedAt { AppleRelativeTime(date: latestFinishedAt).font(.system(size: 13)).foregroundStyle(.secondary) }
+                MacBreathingStatusLight(diameter: 18, dotScale: 0.7)
+                Text(autoText("Running")).foregroundStyle(MacDesignColor.brand)
+                if let detail = store.runningAutomationDetails[automation.id], !detail.isEmpty {
+                    Text(detail).foregroundStyle(.secondary).lineLimit(1).transaction { $0.animation = nil }
+                }
+            } else if let lastRun {
+                Label(lastRun.statusText, systemImage: lastRun.wentWrong ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(lastRun.wentWrong ? MacDesignColor.warning : lastRun.status == "completed" ? MacDesignColor.success : .secondary)
+                if let date = lastRun.date { AppleRelativeTime(date: date).foregroundStyle(.secondary) }
             }
             if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {
-                Label { AppleRelativeTime(date: nextRun) } icon: { Image(systemName: "clock") }
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                Label { AppleRelativeTime(date: nextRun) } icon: { Image(systemName: "clock") }.foregroundStyle(.secondary)
             }
         }
+        .font(.system(size: 13, weight: .medium))
+        .accessibilityElement(children: .combine)
     }
 
     private func authorizeButton(_ automation: MacAutomation) -> some View {
@@ -387,31 +373,10 @@ struct MacAutomationCenterView: View {
         }.buttonStyle(.nolaProminent).controlSize(.regular)
     }
 
-    private func runNowButton(_ automation: MacAutomation, isRunning: Bool) -> some View {
+    private func runNowButton(_ automation: MacAutomation) -> some View {
         Button { Task { await store.runNowAsync(automation) } } label: {
             Label(autoText("Run Now"), systemImage: "play.fill")
-        }.buttonStyle(.nolaProminent).controlSize(.regular).disabled(isRunning)
-    }
-}
-
-struct MacAutomationLiveRunStatus: View {
-    let detail: String?
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            MacBreathingStatusLight(diameter: 22, dotScale: 0.85)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(autoText("Running")).font(.system(size: 15, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true).transaction { $0.animation = nil }
-                }
-            }
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1) }
-        .accessibilityElement(children: .combine)
+        }.buttonStyle(.nolaProminent).controlSize(.regular)
     }
 }
 
@@ -606,7 +571,7 @@ private struct MacAutomationEditor: View {
             Form {
                 TextField(autoText("Name"), text: $name).focused($nameFocused)
                 Picker(autoText("Type"), selection: $format) { ForEach(formatOptions) { Text($0.title).tag($0) } }
-                TextField(autoText("Agent prompt"), text: $prompt, axis: .vertical).lineLimit(4...10)
+                TextField(autoText("Task instructions"), text: $prompt, axis: .vertical).lineLimit(4...10)
                 Picker(autoText("Skill"), selection: $selectedSkillID) {
                     Text(autoText("Automatic")).tag(Optional<MacBuiltInSkillID>.none)
                     ForEach(activeSkills) { Text($0.title).tag(Optional($0.id)) }

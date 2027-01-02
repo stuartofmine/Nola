@@ -3534,11 +3534,9 @@ final class IOSRealModelE2ETests: XCTestCase {
             "-hasCompletedOnboarding", "YES", "-onboarding.guide.version", "3",
         ]
         app.launch()
-        tapRootTab("activity", in: app)
-        let plans = app.buttons["activity.empty.automations"]
-        XCTAssertTrue(plans.waitForExistence(timeout: 10))
-        plans.tap()
-        let add = app.buttons["scheduled.create"]
+        tapRootTab("information", in: app)
+        app.buttons["information.sources"].tap()
+        let add = app.buttons["data.center.add"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
 
@@ -3653,12 +3651,12 @@ final class IOSRealModelE2ETests: XCTestCase {
         tapRootTab("activity", in: app, timeout: 8)
         RunLoop.current.run(until: Date().addingTimeInterval(0.8))
         saveShot("activity")
-        for segment in ["running", "automation", "all"] {
+        for segment in ["attention", "background", "all"] {
             let tab = app.buttons["activity.source." + segment]
             XCTAssertTrue(tab.waitForExistence(timeout: 5))
             tab.tap()
             XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
-            if segment == "automation" {
+            if segment == "background" {
                 XCTAssertTrue(app.buttons["activity.empty.automations"].waitForExistence(timeout: 5))
                 saveShot("automation_filter")
                 app.buttons["activity.resetFilters"].tap()
@@ -3675,9 +3673,12 @@ final class IOSRealModelE2ETests: XCTestCase {
         let startAutomation = app.buttons["scheduled.create"]
         XCTAssertTrue(startAutomation.waitForExistence(timeout: 5))
         startAutomation.tap()
-        XCTAssertTrue(app.textFields["data.center.editor.url"].waitForExistence(timeout: 5))
-        saveShot("plans-first-source")
-        app.buttons["data.center.editor.cancel"].tap()
+        let taskName = app.textFields["scheduled.action.editor.name"]
+        XCTAssertTrue(taskName.waitForExistence(timeout: 5))
+        let saveTask = app.buttons["scheduled.action.editor.save"]
+        XCTAssertFalse(saveTask.isEnabled)
+        saveShot("plans-first-task")
+        app.buttons["scheduled.action.editor.cancel"].tap()
         XCTAssertTrue(startAutomation.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(app.buttons["activity.plans"].waitForExistence(timeout: 5))

@@ -26,16 +26,13 @@
 "model.parameters.anthropic_unsupported" = "Anthropic を使うには、モデル設定でシードを空にし、存在ペナルティと頻度ペナルティを 0 にしてください。";
 "model.parameters.context" = "コンテキスト長";
 "model.parameters.sampling" = "サンプリングパラメータ";
-"model.parameters.max_length" = "最大長";
 "model.parameters.top_k" = "Top K";
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "温度";
 "model.parameters.save" = "パラメータを保存";
-"chat.ai_thinking" = "AIが考えています...";
 "chat.thinking.process" = "思考過程";
 "chat.title" = "チャット";
 "chat.conversation.default_title" = "会話";
-"chat.conversation.recovered_title" = "会話（復元）";
 "chat.error.no_model_selected" = "モデルが選択されていません";
 "chat.error.unknown" = "不明なエラー";
 "chat.error.failed_to_load_local_model_format" = "ローカルモデルの読み込みに失敗しました: %1$@";
@@ -69,7 +66,6 @@
 "datasource.calendars.subtitle" = "イベントと会議";
 "datasource.contacts.subtitle" = "誕生日と重要な連絡先";
 "datasource.reminders.subtitle" = "やること";
-"error.no_data" = "利用可能なデータがありません。";
 "error.parse_failed" = "解析に失敗しました：%1$@";
 "history.details.title" = "履歴の詳細";
 "home.feature.health.subtitle" = "集計されたステップ、睡眠、心拍数、ワークアウト";
@@ -77,8 +73,6 @@
 "home.refresh" = "更新";
 "model.action.download" = "ダウンロード";
 "model.action.use" = "使用";
-"model.advanced_test.description" = "生成およびストリーミングテスト";
-"model.advanced_test.title" = "高度なテスト";
 "model.delete.cancel" = "キャンセル";
 "model.delete.confirm" = "削除";
 "model.delete.confirm_all" = "ダウンロードされたすべてのモデルを削除してもよろしいですか？";
@@ -94,34 +88,23 @@
 "model.download.size_format" = "サイズ: %1$@";
 "model.download.speed_format" = "速度: %1$@";
 "model.downloaded.count" = "%d 個のモデルがダウンロードされました";
-"model.downloaded.status" = "%1$@ ダウンロード済み";
-"model.inference.time" = "推論時間: %.2fs";
-"model.local_test.description" = "モデルの読み込みと推論パフォーマンスを検証";
-"model.local_test.title" = "ローカル推論テスト";
 
 "model.management.local.offline_note" = "ダウンロード後は完全にオフラインで利用可能 — 追加料金なし。";
 "model.management.local.title" = "ローカルAIモデル";
 "model.management.title" = "モデル管理";
 "model.no_available.title" = "チャットの方法を選択";
-"model.not_downloaded" = "未ダウンロード — モデル管理からダウンロードしてください";
 "model.not_selected" = "モデルが選択されていません";
 "model.notes.delete_space" = "モデルはいつでも削除して容量を解放できます";
 "model.notes.download_wifi" = "モデルのサイズは種類によって異なります。Wi-Fi でのダウンロードをおすすめします。";
 "model.notes.saved" = "ダウンロードされたモデルはアプリキャッシュに保存されます";
 "model.notes.source_suggestion" = "中国のユーザーはModelScopeソースを好むかもしれません";
 "model.notes.title" = "メモ";
-"model.priority.format" = "優先度: %.2f";
-"model.run.local" = "ローカル推論を実行";
 "model.local" = "ローカル";
 "model.status.downloading" = "モデルファイルをダウンロード中...";
 "model.status.failed" = "ダウンロード失敗";
 "model.status.not_downloaded" = "ダウンロードされていません";
 "model.status.paused" = "一時停止";
-"model.test.generated_items" = "生成された項目:";
-"model.test.max_tokens" = "最大トークン数";
-"model.test.result_title" = "生成結果";
 "model.test.run" = "実行";
-"model.test.sample_instruction" = "これは小さなサンプル入力を構成し、ローカルモデル推論をトリガーしてスケジュールの提案を生成します。";
 "model.test.stop" = "停止";
 "model.test.title" = "推論テスト";
 "model.test.default_prompt" = "Nola にできることを簡潔な三つの箇条書きで説明してください。";
@@ -133,19 +116,7 @@
 "model.test.output" = "出力";
 "model.test.empty" = "モデルをテストすると、ここに応答が表示されます。";
 "model.test.close" = "閉じる";
-"notification.cancelled" = "通知がキャンセルされました";
-"notification.content.removed" = "このコンテンツは削除されたか、一時的に利用できません";
-"notification.content.unavailable" = "コンテンツが利用できません";
-"notification.details" = "詳細";
 "notification.loading" = "読み込み中...";
-"notification.mark.handled" = "処理済みとしてマーク";
-"notification.marked.handled" = "処理済みとしてマークされました";
-"notification.notes.title" = "メモ";
-"notification.open.raw" = "生コンテンツを開く";
-"notification.pending.title" = "保留中の通知";
-"notification.scheduled.notice" = "この通知はスケジュールされており、指定された時間に送信されます。早期に処理済みとしてマークして配信をキャンセルできます。";
-"notification.undo" = "元に戻す";
-"notification.view_in_browser" = "ブラウザで完全なコンテンツを表示";
 "onboarding.complete" = "準備完了";
 "permission.denied" = "拒否";
 "permission.go_to_settings" = "設定を開く";
@@ -161,9 +132,6 @@
 "settings.data_source.calendars" = "カレンダー";
 "settings.data_source.contacts" = "連絡先";
 "settings.data_source.reminders" = "リマインダー";
-"settings.enable_notifications" = "通知を有効にする";
-"settings.enable_step_reminders" = "歩数リマインダーを有効にする";
-"settings.calendar_notifications.aggregate.title" = "リマインド期間内のカレンダー通知をまとめる";
 "settings.export_data" = "データをエクスポート";
 "settings.local_data_size" = "ローカルデータサイズ";
 "settings.model" = "モデル";
@@ -172,12 +140,7 @@
 "settings.logs.reload" = "再読み込み";
 "settings.logs.empty.title" = "ログがありません";
 "settings.logs.empty.description" = "アプリがいくつかの処理を行うと、ここにログが表示されます。";
-"settings.notification.daily" = "毎日";
-"settings.notification.immediate" = "即時";
-"settings.notification.weekly" = "毎週";
 "settings.section.data_management" = "データとエクスポート";
-"timeline.added_time" = "追加された時間";
-"timeline.scheduled_notification" = "スケジュールされた通知";
 "urlsources.action.add" = "追加";
 "urlsources.action.save" = "保存";
 "urlsources.delete.cancel" = "キャンセル";
@@ -188,10 +151,6 @@
 
 "urlsources.format.auto_detect" = "自動";
 "urlsources.data_type.title" = "データ形式";
-"urlsources.data_type.will_detect" = "検証時に自動検出します";
-"urlsources.section.validation" = "データソース検証";
-"urlsources.validation.ready_note" = "準備完了。保存して使用できます。";
-"urlsources.validation.failure_note" = "URL またはネットワーク接続を確認してください。";
 "urlsources.max_limit_reached" = "許可された最大数の URL データソースに到達しました（%1$@）。さらに必要な場合はサポートに連絡してください。";
 "urlsources.validate" = "URL を検証";
 "urlsources.validate.success" = "検証済み · %d 件";
@@ -205,15 +164,7 @@
 "model.preset" = "プリセット";
 "model.delete.confirm_single" = "\"%1$@\" を削除してもよろしいですか？再度使用するには再ダウンロードが必要です。";
 
-"notifications.title" = "通知";
 "notifications.filter.title" = "フィルター";
-"notifications.filter.all" = "すべて";
-"notifications.filter.unread" = "未読";
-"notifications.search.placeholder" = "検索";
-"notifications.mark_all_read" = "すべて既読にする";
-"notifications.load_more" = "さらに読み込む";
-"notifications.mark_read" = "既読にする";
-"notifications.read" = "既読";
 
 "settings.clear_all_data.warning" = "これによりすべてのローカルデータが完全に削除されます。";
 
@@ -277,48 +228,12 @@
 "chat.attachment.error.image_normalization_failed" = "画像をアップロード用に処理できませんでした。";
 
 /* Scheduled Actions */
-"scheduled_actions.overview.last_run" = "前回";
-"scheduled_actions.overview.status.ok" = "成功";
-"scheduled_actions.overview.status.partial" = "一部成功";
-"scheduled_actions.overview.status.skipped" = "スキップ";
-"scheduled_actions.overview.status.failed" = "失敗";
-"scheduled_actions.run_now" = "今すぐ実行";
-"scheduled_actions.running" = "実行中…";
-"scheduled_actions.runs.title" = "実行履歴";
-"scheduled_actions.runs.empty" = "実行記録はまだありません。";
 
-"scheduled_actions.schedule.not_set" = "スケジュール未設定";
 
-"scheduled_actions.run_detail.title" = "実行";
-"scheduled_actions.run_detail.section.status" = "状態";
-"scheduled_actions.run_detail.section.time" = "時間";
-"scheduled_actions.run_detail.section.result" = "結果";
 "scheduled_actions.run_detail.section.retry" = "リトライ";
-"scheduled_actions.run_detail.section.notifications" = "通知";
 
-"scheduled_actions.run_detail.label.result" = "結果";
-"scheduled_actions.run_detail.label.start" = "開始";
-"scheduled_actions.run_detail.label.end" = "終了";
-"scheduled_actions.run_detail.label.duration" = "所要時間";
-"scheduled_actions.run_detail.label.next_eligible" = "次回実行可能";
-"scheduled_actions.run_detail.label.events_count" = "イベント数";
-"scheduled_actions.run_detail.view_analysis" = "分析結果を表示";
-"scheduled_actions.run_detail.label.retry_allowed" = "再試行可";
-"scheduled_actions.run_detail.label.retry_count" = "再試行回数";
-"scheduled_actions.run_detail.retry_count" = "%d回";
-"scheduled_actions.run_detail.label.notification_sent" = "送信済み";
-"scheduled_actions.run_detail.label.event_id" = "イベントID";
-"scheduled_actions.run_detail.label.model" = "モデル";
 
-"scheduled_actions.run_reason.quiet_hours" = "サイレント時間のためスキップ";
-"scheduled_actions.run_reason.no_events" = "イベントなし（スキップ）";
-"scheduled_actions.run_reason.deduped" = "重複のためスキップ";
-"scheduled_actions.run_reason.fetch_failed" = "取得に失敗しました";
-"scheduled_actions.run_reason.fetch_too_large" = "内容が大きすぎます（最大 1MB）";
-"scheduled_actions.run_reason.fetch_blocked" = "URL はセキュリティによりブロックされました";
-"scheduled_actions.run_reason.execution_failed" = "実行に失敗しました";
 
-"scheduled_actions.journal.load_failed_format" = "読み込みに失敗しました：%1$@";
 
 "conversation_store.error.conversation_not_found_format" = "会話 %1$@ が存在しません";
 
@@ -338,8 +253,6 @@
 "home.data_source.local_storage" = "データは端末内に保存";
 "home.data_source.privacy_description" = "Nola は許可されたデータソースを組み合わせて、今日の要約と提案を作成します。可能な限り、データは端末内で処理・保存されます。";
 
-"mlx.test.logs_title" = "ログ";
-"mlx.test.params_title" = "推論パラメータ";
 
 "model.parameters.navigation_title_format" = "%@ のパラメータ";
 "model.parameters.reset_defaults" = "デフォルトにリセット";
@@ -351,14 +264,7 @@
 
 "models.title" = "モデル";
 
-"notification.ai_explain.title" = "AIの説明";
-"notification.complete_item" = "完了";
-"notification.detail.title" = "詳細";
 
-"scheduled_actions.latest_run.failed" = "直近のスケジュール実行: 失敗";
-"scheduled_actions.latest_run.partial" = "直近のスケジュール実行: 一部成功";
-"scheduled_actions.latest_run.skipped" = "直近のスケジュール実行: スキップ";
-"scheduled_actions.latest_run.success" = "直近のスケジュール実行: 成功";
 
 "urlsources.format.html" = "HTML";
 "urlsources.format.icalendar" = "iカレンダー";
@@ -402,7 +308,6 @@
 "autogen.DataManager.138108a7" = "有効なキー";
 "autogen.DataManager.8018989a" = "無効なキー";
 "autogen.DataManager.640e954b" = "すべてのデータの消去を開始しました";
-"autogen.DataManager.9e60996c" = "ローカルファイルストレージの消去に失敗しました";
 "autogen.DataManager.f56bfab6" = "すべてのデータを消去しました";
 "autogen.DataManager.19498a0c" = "Keychain を消去しました";
 "autogen.MedicationService.a563fd56" = "ローカルインデックスを読み込み中";
@@ -443,18 +348,6 @@
 "autogen.HealthDataSource.9e5ab613" = "ヨガ";
 "autogen.HealthDataSource.b66f447b" = "水泳";
 "autogen.HealthDataSource.a3350811" = "エクササイズ";
-"autogen.ScheduledTimeParser.2d4817f7" = "08：30";
-"autogen.ScheduledTimeParser.e05453c8" = "下午11:31";
-"autogen.ScheduledTimeParser.b9ccd93e" = "上午 9:05";
-"autogen.ScheduledTimeParser.1e38b4e4" = "上午11:31";
-"autogen.ScheduledTimeParser.ad12f310" = "下午 9:05";
-"autogen.ScheduledTimeParser.35be2453" = "中午12:00";
-"autogen.ScheduledTimeParser.0cb01238" = "晚上7:10";
-"autogen.ScheduledTimeParser.e214ee22" = "上午";
-"autogen.ScheduledTimeParser.1dfaab65" = "下午";
-"autogen.ScheduledTimeParser.76a41594" = "晚上";
-"autogen.ScheduledTimeParser.0c5382c1" = "中午";
-"autogen.ScheduledTimeParser.637448a8" = "中午12:xx";
 "autogen.DataSourceTypes.9070cb0e" = "通讯录";
 "autogen.DataSourceTypes.2ecbc116" = "日历";
 "autogen.DataSourceTypes.35cffa73" = "提醒事项";
@@ -468,18 +361,8 @@
 "autogen.DataSourceTypes.b186e113" = "リマインダーを統合して、すべてのタスクを把握し、重要な作業を期限内に完了できるようにします。";
 "autogen.DataSourceTypes.18c3106d" = "健康データを分析し、パーソナライズされた健康アドバイスを提供して良好な生活習慣と体調の維持を支援します。";
 "autogen.URLFetcherService.c40ac45d" = "データソースを削除";
-"autogen.URLFetcherService.5067150c" = "データソースを更新";
-"autogen.URLFetcherService.760bf4a9" = "無効な URL のため、履歴への追加をスキップします";
-"autogen.URLFetcherService.18ba2c58" = "履歴に追加するデータソースが見つかりません";
-"autogen.URLFetcherService.d1814124" = "履歴に同じ dedupeKey が含まれているため、追加をスキップします";
-"autogen.URLFetcherService.16c8f46b" = "履歴の上限に達したため、古い項目を削除します";
-"autogen.URLFetcherService.fc2a6707" = "URL データソースの履歴を追加しました";
-"autogen.URLFetcherService.0bc136b4" = "HistoryEntry のシリアライズに失敗しました。Rust に書き込まれていません";
-"autogen.URLFetcherService.7990486a" = "Rust への履歴永続化書き込みに失敗しました";
-"autogen.URLFetcherService.256d5e02" = "無効化されたデータソースをスキップします";
 "autogen.URLFetcherService.7782eb43" = "取得を開始します";
 "autogen.URLFetcherService.91f68cfb" = "取得に成功しました";
-"autogen.URLFetcherService.6292a3a8" = "取得に失敗しました";
 "autogen.URLFetcherService.cd260bd3" = "データバージョンが不一致です";
 "autogen.URLFetcherService.b506ae69" = "JSON 解析に失敗しました: 未知の JSON 構造（Nola events スキーマでも Bing Web Search スキーマでもありません）";
 "autogen.URLFetcherService.a51bab9e" = "iCalendar データをデコードできません";
@@ -493,43 +376,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "制限あり";
 "autogen.DataSourcePermissionManager.beff4a1c" = "利用不可";
 "autogen.DataSourcePermissionManager.30b06e2f" = "このデバイスは HealthKit をサポートしていません";
-"autogen.Scheduler.abcf95e0" = "后台任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
-"autogen.Scheduler.e74c7118" = "后台处理任务处理程序未设置（Scheduler 尚未初始化，BGTask 回调将被丢弃）";
-"autogen.Scheduler.0f36e286" = "后台任务注册成功";
-"autogen.Scheduler.bc2069f7" = "后台任务注册失败";
-"autogen.Scheduler.f9a58c29" = "后台处理任务注册成功";
-"autogen.Scheduler.d7afabe9" = "后台处理任务注册失败";
-"autogen.Scheduler.dad3a85e" = "计划后台调度（earliestBeginDate）";
-"autogen.Scheduler.dc971e08" = "下次后台刷新已调度";
-"autogen.Scheduler.84908629" = "后台任务不可用（可能在模拟器中）";
-"autogen.Scheduler.8e8892f4" = "処理待ちタスクが多すぎます";
-"autogen.Scheduler.a1191dd3" = "没有后台任务权限";
-"autogen.Scheduler.f88048d7" = "调度失败";
-"autogen.Scheduler.67c471a2" = "计划后台处理任务（BGProcessing）";
-"autogen.Scheduler.61d32f61" = "下次后台处理任务已调度";
-"autogen.Scheduler.141780c1" = "后台处理任务调度失败";
-"autogen.Scheduler.c17e8c5b" = "手動即時実行：構成された定時 URL アクションが見つかりません";
-"autogen.Scheduler.f7092ea4" = "手動即時実行：アクションが有効ではありません";
-"autogen.Scheduler.04018530" = "手動即時実行：アクションにスケジュールが設定されていません";
-"autogen.Scheduler.dfdee7e7" = "単一の定時 URL アクションを手動で即時実行";
-"autogen.Scheduler.3f737a0e" = "后台任务启动";
-"autogen.Scheduler.6709783d" = "后台任务时间不足，提前终止";
-"autogen.Scheduler.176d4835" = "タスクは期限切れのため、実行をスキップします";
-"autogen.Scheduler.c9e93c9b" = "后台任务完成";
-"autogen.Scheduler.3a8e3c6a" = "后台任务失败";
-"autogen.Scheduler.ed22106a" = "后台处理任务启动";
-"autogen.Scheduler.7e3b2c88" = "后台处理任务时间不足，提前终止";
-"autogen.Scheduler.aae7761e" = "処理タスクは期限切れのため、実行をスキップします";
-"autogen.Scheduler.7704a080" = "タスクのトリガーが早すぎます。実行時刻まで待機します";
-"autogen.Scheduler.1c5c5747" = "后台处理任务准备执行 scheduled URL actions";
-"autogen.Scheduler.1c099943" = "后台处理任务完成";
-"autogen.Scheduler.9f973728" = "定時 URL ソースの取得に失敗しました";
-"autogen.Scheduler.1118cd82" = "定時 URL ソースにイベントがなく、レポートをスキップします";
-"autogen.Scheduler.43565123" = "定時アクションの結果を Journal として保存しました";
-"autogen.Scheduler.7db6318f" = "Journal の保存に失敗しました";
-"autogen.Scheduler.04a28c8c" = "(利用可能な要約はありません)";
-"autogen.Scheduler.9046455a" = "定時 URL レポート通知を送信しました";
-"autogen.Scheduler.1876ea54" = "定時 URL レポートの生成に失敗しました";
 
 
 /* Chat localization fallback entries (pending native ja translation) */
@@ -598,39 +444,14 @@
 "model.parameters.seed.optional" = "シード (オプション)";
 "model.parameters.stop_sequences" = "停止シーケンス (1 行に 1 つ)";
 "model.parameters.stop_sequences.hint" = "シードと停止シーケンスは、モデルとプロトコルの両方が対応している場合のみ入力してください。";
-"scheduled.runs.path.server" = "サーバ";
-"scheduled.runs.path.local" = "地元";
-"scheduled.run_detail.status.trigger" = "トリガー";
-"scheduled.run_detail.status.path" = "実行パス";
-"scheduled.run_detail.trigger.manual" = "今すぐ手動で実行";
-"scheduled.run_detail.trigger.push" = "サーバープッシュ";
-"scheduled.run_detail.trigger.background" = "予定された背景";
-"scheduled.run_detail.trigger.fallback.background" = "背景";
-"scheduled.run_detail.trigger.fallback.manual" = "マニュアル";
-"scheduled.run_detail.path.server" = "サーバ";
-"scheduled.run_detail.path.local" = "地元";
 "scheduled.run_detail.source.section" = "ソース";
-"scheduled.run_detail.source.name" = "名前";
-"scheduled.run_detail.source.url" = "URL";
 "chat.topbar.accessibility.summary" = "%@, %@";
-"scheduled.run_detail.error.section" = "エラー・注意事項";
-"scheduled.run_detail.processing.tokens" = "トークンの使用法";
-"scheduled.run_detail.processing.tokens_value" = "%d トークン";
-"scheduled.run_detail.processing.network_duration" = "ネットワーク期間";
-"scheduled.run_detail.processing.network_duration_value" = "%.1f 秒";
-"scheduled.run_detail.processing.content_size" = "取得したコンテンツのサイズ";
-"scheduled.run_detail.processing.result_id" = "結果 ID";
 "data_sources.readable_sources.title" = "読めるソース";
 "data_sources.inline.empty.title" = "読めるソースはまだありません";
 "data_sources.inline.empty.message" = "Web サイト、検索結果 URL、API、またはフィードを追加します。その後、それらをチャット コンテキストに挿入したり、スケジュールされたアクションで使用したりできます。";
 "data_sources.inline.empty.action" = "ソースを追加";
 "data_sources.inline.unavailable.title" = "データ ソース サービスが利用できない";
 "data_sources.inline.unavailable.message" = "現在、カスタム データ ソース構成をロードできません。";
-"scheduled_actions.run_reason.server_processing_loading_source" = "サーバー処理: タスク設定のロード";
-"scheduled_actions.run_reason.server_processing_fetching_url" = "サーバー処理: データ ソース コンテンツの読み取り";
-"scheduled_actions.run_reason.server_processing_llm_generating" = "サーバー処理: サマリーの生成";
-"scheduled_actions.run_reason.server_processing_persisting_result" = "サーバー処理: 結果の書き込み";
-"scheduled_actions.run_reason.server_processing" = "サーバー処理: タスクが開始されました";
 "url_sources.local_source.folder_desc" = "ローカルフォルダー: %@";
 "url_sources.local_source.file_desc" = "ローカルファイル: %@";
 
@@ -655,10 +476,6 @@
 "common.frequency.daily" = "毎日";
 "common.frequency.weekly" = "毎週";
 "common.retry" = "再試行";
-"data_source.capability.chat_context" = "チャットコンテキストに追加可能";
-"data_source.capability.local_only" = "ローカル優先";
-"data_source.capability.notification" = "結果を通知可能";
-"data_source.capability.scheduled_operation" = "予定操作で使用可能";
 "data_source.kind.api" = "API / JSON";
 "data_source.kind.api.example" = "JSON API、Webhook 出力、構造化エンドポイント";
 "data_source.kind.calendar_feed" = "カレンダーフィード";
@@ -707,7 +524,6 @@
 "privacy.disclosure.principle.3" = "ローカルデータは設定からいつでも消去できます。";
 "privacy.disclosure.principles.header" = "原則";
 "scheduled.actions.ai_only.empty.title" = "自動化はまだありません";
-"scheduled.actions.badge.paused" = "一時停止";
 "scheduled.actions.frequency.once" = "1 回";
 "scheduled.actions.redesigned.title" = "オートメーション";
 "settings.data.export_complete" = "エクスポートの準備が完了しました。";
@@ -777,11 +593,8 @@
 
 "settings.data.clear.detail" = "会話、記憶、接続済みデータを削除";
 
-"scheduled.timeline.next" = "次の自動化";
-"scheduled.timeline.none" = "予定はありません";
-"scheduled.timeline.create.detail" = "データソースを選択または追加して、実行頻度を設定します。";
+"scheduled.timeline.create.detail" = "実行する内容と日時を設定するか、チャットで Nola に伝えましょう。";
 "scheduled.timeline.create" = "自動化を作成";
-"scheduled.timeline.history" = "実行履歴";
 
 /* Web Host and hybrid device UI */
 "chat.host_pairing.forget" = "このパソコンの登録を解除";
@@ -857,7 +670,6 @@
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "モデル接続";
-"onboarding.guide.runtime.auto_detail" = "「接続」で接続を追加し、モデルを有効にして選択します。";
 "chat.assistant.processing" = "Nola が処理しています";
 "chat.assistant.phase.planning" = "次の手順を計画しています";
 "chat.assistant.phase.compacting" = "コンテキストを整理中";
@@ -956,14 +768,8 @@
 "Enable %@" = "%@を有効にする";
 "settings.notifications.permission_denied" = "通知は iOS でブロックされています。後で設定から許可できます。";
 "scheduled.filter.empty.title" = "一致するオートメーションはありません";
-"scheduled.filter.empty.detail" = "別の名前または状態で絞り込んでください。";
 "scheduled.filter.reset" = "フィルターをリセット";
-"scheduled.filter.all" = "すべて";
-"scheduled.filter.enabled" = "有効";
-"scheduled.filter.paused" = "一時停止";
-"scheduled.filter.attention" = "要確認";
 "scheduled.filter.search" = "オートメーションを検索";
-"scheduled.timeline.enabled.total" = "%d/%d 件が有効";
 "Automations" = "オートメーション";
 "Recurring work, explicit workspaces, and visible run history" = "定期実行、明確なワークスペース、確認できる実行履歴";
 "Automation Count" = "オートメーション数";
@@ -993,7 +799,6 @@
 "On data change" = "データ変更時";
 "Run Now" = "今すぐ実行";
 "Name" = "名前";
-"Agent prompt" = "エージェントプロンプト";
 "Skill" = "スキル";
 "Automatic" = "自動";
 "Frequency" = "頻度";
@@ -1012,21 +817,8 @@
 "Maximum data age must be between 5 and 10,080 minutes." = "データの最大経過時間は 5〜10,080 分にしてください。";
 "Timeout must be between 1 and 720 minutes." = "タイムアウトは 1〜720 分にしてください。";
 "Retries must be between 0 and 3." = "再試行回数は 0〜3 にしてください。";
-"scheduled.runs.filter.empty.title" = "一致する実行履歴はありません";
-"scheduled.runs.filter.empty.detail" = "別の検索語または状態を試してください。";
-"scheduled.runs.filter.reset" = "フィルターをリセット";
-"scheduled.runs.filter.search" = "実行履歴を検索";
-"scheduled.runs.filter.all" = "すべて";
-"scheduled.runs.filter.success" = "成功";
-"scheduled.runs.filter.issues" = "問題";
-"scheduled.runs.filter.skipped" = "スキップ";
-"scheduled.runs.filter.summary" = "実行履歴";
-"scheduled.runs.filter.results" = "%d/%d";
-"scheduled.run_detail.overview.title" = "実行概要";
 "scheduled.run_detail.technical.title" = "技術詳細";
 "scheduled.actions.toggle.accessibility" = "%@を有効にする";
-"scheduled_actions.journal.storage_unavailable" = "ローカルの結果ストレージを利用できません。";
-"scheduled_actions.journal.not_found" = "この実行結果は利用できなくなりました。";
 "url_sources.preview.title" = "検証済みプレビュー";
 "url_sources.discard.title" = "変更を破棄しますか？";
 "url_sources.discard.confirm" = "破棄";
@@ -1105,8 +897,6 @@
 "model.parameters.frequency_penalty.hint" = "単語やフレーズの繰り返しを減らします。";
 "model.parameters.presence_penalty.hint" = "新しい話題を取り入れやすくします。";
 "model.parameters.repetition_penalty.hint" = "ローカル推論での繰り返しを制御します。";
-"scheduled.runs.load_failed" = "実行履歴は一時的に利用できません";
-"scheduled.runs.loading" = "実行履歴を読み込み中…";
 
 "model.download.context_format" = "%@ コンテキスト";
 "model.download.runtime_memory_format" = "64K時 約%@";
@@ -1264,10 +1054,8 @@
 "chat.context.notes_use_mine" = "自分の内容を使う";
 "chat.context.notes_see_other" = "もう一方の内容を見る";
 "chat.context.knowledge.draft_footer" = "この会話の事実、決定、制約、未解決事項を保持します。保存を選んで変更を適用してください。";
-"scheduled_actions.history.unavailable" = "実行履歴を利用できません。ローカルストレージの準備ができたら再試行してください。";
 "personal.intelligence.clear.failed" = "学習データを消去できませんでした。ローカルストレージの準備ができたら再試行してください。";
 "personal.intelligence.load.failed" = "学習データを読み込めませんでした。以前の結果は保持されています。更新してください。";
-"scheduled_actions.run_status.cancelled" = "中止済み";
 "chat.learning.save_failed" = "修正を保存できませんでした。下書きは保持されています。再試行してください。";
 "history.detail.available" = "利用可能";
 "history.detail.partial" = "一部読み込み済み";
@@ -1313,7 +1101,6 @@
 "Answered" = "回答済み";
 "Expanded" = "展開";
 "Progress" = "進行状況";
-"Action completed" = "操作完了";
 "Blocked" = "ブロック中";
 "Collapsed" = "折りたたみ";
 "Reload" = "再読み込み";
@@ -1406,7 +1193,6 @@
 "workspace.title" = "ワークスペース";
 "workspace.sources" = "資料";
 "workspace.memory" = "記憶";
-"workspace.plans" = "計画";
 "workspace.records" = "履歴";
 
 /* Current prototype: Today, expert presentation and message actions. */
@@ -1522,16 +1308,8 @@
 "activity.all" = "すべて";
 "activity.loadMore" = "さらに読み込む";
 "activity.openSource" = "元の会話を開く";
-"activity.refresh" = "アクティビティを更新";
 "activity.result" = "結果";
-"activity.source" = "提供元";
-"activity.status.action_completed" = "操作完了";
-"activity.status.answered" = "回答済み";
-"activity.status.blocked" = "ブロック";
-"activity.status.delegation_accepted" = "委任済み";
 "activity.status.incomplete" = "未完了";
-"activity.status.queued" = "キュー済み";
-"activity.status.running" = "実行中";
 "activity.status.waiting_input" = "回答待ち";
 "appearance.dark" = "ダーク";
 "appearance.light" = "ライト";
@@ -1551,7 +1329,6 @@
 "activity.emptyResponse" = "現在、応答が必要な項目はありません";
 "activity.fullResultInSource" = "結果の全文は元の会話を開いて確認してください。";
 "activity.reviewSource" = "元の会話で確認または応答";
-"activity.search" = "タイトル、出典、結果の状態を検索";
 "activity.unavailable" = "この実行記録は利用できなくなりました。";
 "appearance.system" = "システム設定に従う";
 "chat.message.checkOriginalRequest" = "元のリクエストを確認";
@@ -1567,9 +1344,9 @@
 "information.sources.detail" = "文書、接続、アクセスポリシー";
 "model.execution.reasoning" = "推論の要約";
 "personal.intelligence.memories.load_more" = "記憶をさらに読み込む";
+"Task instructions" = "タスクの指示";
 "Task conversation · Read only" = "タスクの会話 · 読み取り専用";
 "Load earlier messages" = "以前のメッセージを読み込む";
-"Task instructions" = "タスクの指示";
 "Assistant" = "アシスタント";
 "Reasoning" = "推論";
 "Task result" = "タスクの結果";
@@ -2331,16 +2108,6 @@
 "hub.tagMemory" = "記憶";
 "hub.tagKnowledge" = "知識";
 "hub.tagSource" = "データ";
-"hub.segmentAll" = "すべて";
-"hub.segmentAttention" = "要対応";
-"hub.segmentRunning" = "実行中";
-"hub.segmentAutomation" = "自動化";
-"hub.sectionNeedsAttention" = "対応が必要";
-"hub.sectionRunning" = "実行中";
-"hub.sectionBriefings" = "定期レポート";
-"hub.manageRules" = "ルール管理";
-"hub.itemCount" = "%d 件";
-"hub.upcomingPlans" = "今後のスケジュール";
 
 "model.setup.step_provider" = "プロバイダを選択";
 "model.setup.endpoint_title" = "接続先と API キー";
@@ -2423,15 +2190,12 @@
 "model.setup.key_needed" = "プロバイダの API キーを入力すると、利用できるモデルを確認できます。";
 "activity.guide.automations" = "自動化を見る";
 "activity.guide.detail" = "タスクが始まると、ここで進捗や結果を確認し、リクエストに対応できます。";
-"activity.guide.running" = "実行中のタスクはありません";
 "activity.guide.background" = "バックグラウンドやスケジュール実行の履歴はまだありません";
 "activity.guide.noMatches" = "一致する履歴はありません";
 "activity.automationReadOnly" = "自動化の実行履歴 · 読み取り専用";
 "activity.automationNoMessages" = "今回の実行にはまだメッセージがありません";
 "activity.automationUnavailable" = "今回の実行のメッセージを読み込めませんでした";
 "activity.automationTabFallback" = "自動化実行セッション";
-"scheduled.timeline.firstSource" = "定期的に確認したいデータソースを追加します。保存後に実行時間を設定できます。";
-"scheduled.timeline.noUpcomingRun" = "自動化を開き、有効になっていて実行時間が設定されているか確認してください。";
 "personal.capabilities.plugins.computer" = "チャットでパソコンのプラグインを使う";
 "personal.capabilities.mcp.empty" = "MCP サーバーは未登録です";
 "sources.file.missing" = "「%@」が見つかりません。ファイルまたはフォルダを選び直してください。";

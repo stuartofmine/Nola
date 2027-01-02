@@ -14,7 +14,6 @@
 "chat.context.notes_use_mine" = "Use mine";
 "chat.context.notes_see_other" = "See the other version";
 "chat.context.knowledge.draft_footer" = "Keep this conversation’s facts, decisions, constraints, and unresolved items. Choose Save to apply changes.";
-"scheduled_actions.history.unavailable" = "Run history is unavailable. Retry when local storage is ready.";
 "personal.intelligence.clear.failed" = "Could not clear learned data. Retry when local storage is ready.";
 "personal.intelligence.load.failed" = "Could not load learned data. Previous results are retained. Try refreshing.";
 "chat.context.metric.occupancy_unknown" = "No committed context usage yet";
@@ -91,7 +90,6 @@
 
 /* Errors */
 
-"error.no_data" = "No data available.";
 
 "conversation_store.error.conversation_not_found_format" = "Conversation %1$@ does not exist.";
 
@@ -123,13 +121,7 @@
 /* Official models endpoint placeholder */
 
 /* Settings extra */
-"settings.notification.daily" = "Daily";
-"settings.notification.weekly" = "Weekly";
-"settings.notification.immediate" = "Immediate";
 
-"settings.enable_notifications" = "Enable notifications";
-"settings.enable_step_reminders" = "Enable step reminders";
-"settings.calendar_notifications.aggregate.title" = "Aggregate calendar notifications in reminder window";
 
 /* Auto-added from Text("...") literals - translated to natural English */
 
@@ -141,10 +133,6 @@
 "urlsources.detected_format" = "Detected: %1$@";
 "urlsources.format.auto_detect" = "Auto";
 "urlsources.data_type.title" = "Data type";
-"urlsources.data_type.will_detect" = "Will auto-detect during validation";
-"urlsources.section.validation" = "Source validation";
-"urlsources.validation.ready_note" = "Validated. You can save and use this source.";
-"urlsources.validation.failure_note" = "Check the URL or your network connection.";
 "urlsources.validating" = "Validating...";
 "urlsources.validate" = "Validate URL";
 "urlsources.validate.success" = "Validated · Records %d";
@@ -239,13 +227,9 @@
 "model.test.output" = "Output";
 "model.test.empty" = "Run a model test to inspect its response here.";
 "model.test.close" = "Close";
-"model.test.max_tokens" = "Max Tokens";
-"model.test.result_title" = "Generated Result";
 "model.test.stop" = "Stop";
 "model.test.run" = "Run";
 /* MLX / Local inference */
-"model.downloaded.status" = "%1$@ downloaded";
-"model.not_downloaded" = "Not downloaded - please download from Model Management";
 
 /* Model Parameters */
 "model.parameters.changed_elsewhere" = "These settings changed elsewhere. Your edits are still here. Copy what you want to keep before reloading.";
@@ -254,26 +238,16 @@
 "model.parameters.anthropic_unsupported" = "For Anthropic, clear Seed in model settings. Set both presence and frequency penalties to 0.";
 "model.parameters.context" = "Context Length";
 "model.parameters.sampling" = "Sampling Parameters";
-"model.parameters.max_length" = "Max Length";
 "model.parameters.top_k" = "Top-K";
 "model.parameters.top_p" = "Top P";
 "model.parameters.temperature" = "Temperature";
 "model.parameters.save" = "Save Parameters";
-"model.test.sample_instruction" = "This will construct a small sample input and trigger local model inference to generate schedule suggestions.";
-"model.run.local" = "Run local inference";
-"model.test.generated_items" = "Generated items:";
 "model.local" = "Local";
-"model.priority.format" = "Priority: %.2f";
-"model.inference.time" = "Inference time: %.2fs";
 /* Default prompts for model test view */
 /* Model download view */
 "model.download.section.available" = "Available models";
 "model.action.use" = "Use";
 "model.action.download" = "Download";
-"model.local_test.title" = "Local inference test";
-"model.local_test.description" = "Validate model loading and inference performance";
-"model.advanced_test.title" = "Advanced tests";
-"model.advanced_test.description" = "Generation and streaming tests";
 "model.disk_space.title" = "Disk space";
 "model.disk.downloaded_size" = "Downloaded models size";
 "model.delete_all.title" = "Delete all models";
@@ -293,24 +267,9 @@
 /* Main tab / home */
 "model.not_selected" = "No model selected";
 "home.refresh" = "Refresh";
-"notifications.title" = "Notifications";
 "notifications.filter.title" = "Filter";
-"notifications.filter.all" = "All";
-"notifications.filter.unread" = "Unread";
-"notifications.search.placeholder" = "Search";
-"notifications.mark_all_read" = "Mark all read";
-"notifications.load_more" = "Load more";
-"notifications.mark_read" = "Mark read";
-"notifications.read" = "Read";
 /* Notification detail view */
 "notification.loading" = "Loading...";
-"notification.pending.title" = "Pending notification";
-"notification.scheduled.notice" = "This notification is scheduled and will be sent at the appointed time. You can mark it as handled early to cancel delivery.";
-"notification.mark.handled" = "Mark as handled";
-"notification.open.raw" = "Open raw content";
-"notification.view_in_browser" = "View full content in browser";
-"notification.details" = "Details";
-"notification.content.unavailable" = "Content unavailable";
 /* Home feature tiles and descriptions */
 "home.feature.health.title" = "Health";
 "home.feature.health.subtitle" = "Aggregated steps, sleep, heart rate, workouts";
@@ -336,7 +295,6 @@
 "settings.local_data_size" = "Local data size";
 "chat.title" = "Chat";
 "chat.conversation.default_title" = "Conversation";
-"chat.conversation.recovered_title" = "Conversation (restored)";
 "chat.error.no_model_selected" = "No model selected";
 "chat.error.unknown" = "Unknown error";
 "chat.error.failed_to_load_local_model_format" = "Failed to load local model: %1$@";
@@ -373,19 +331,11 @@
 /* Model download availability */
 "model.download.available_offline" = "Downloaded, available offline";
 "model.download.incomplete" = "File incomplete, delete and re-download";
-"notification.content.removed" = "This content has been removed or is temporarily unavailable";
-"notification.marked.handled" = "Marked as handled";
-"notification.cancelled" = "Notification cancelled";
-"notification.undo" = "Undo";
 /* Prompt templates */
 "prompt.use" = "Use";
 "prompt.title" = "Prompt Templates";
 /* Timeline / misc */
-"timeline.added_time" = "Added time";
-"timeline.scheduled_notification" = "Scheduled notification";
-"notification.notes.title" = "Notes";
 /* Chat */
-"chat.ai_thinking" = "AI is thinking...";
 "chat.thinking.process" = "Thinking process";
 "model.no_available.title" = "Choose how to chat";
 
@@ -401,49 +351,12 @@
 /* Settings - additional feedback */
 
 /* Scheduled Actions */
-"scheduled_actions.overview.last_run" = "Last";
-"scheduled_actions.overview.status.ok" = "OK";
-"scheduled_actions.overview.status.partial" = "Partial";
-"scheduled_actions.overview.status.skipped" = "Skipped";
-"scheduled_actions.overview.status.failed" = "Failed";
-"scheduled_actions.run_status.cancelled" = "Cancelled";
-"scheduled_actions.run_now" = "Run Now";
-"scheduled_actions.running" = "Running…";
-"scheduled_actions.runs.title" = "Execution Runs";
-"scheduled_actions.runs.empty" = "No execution records yet.";
 
-"scheduled_actions.schedule.not_set" = "Schedule not set";
 
-"scheduled_actions.run_detail.title" = "Run";
-"scheduled_actions.run_detail.section.status" = "Status";
-"scheduled_actions.run_detail.section.time" = "Time";
-"scheduled_actions.run_detail.section.result" = "Result";
 "scheduled_actions.run_detail.section.retry" = "Retry";
-"scheduled_actions.run_detail.section.notifications" = "Notifications";
 
-"scheduled_actions.run_detail.label.result" = "Result";
-"scheduled_actions.run_detail.label.start" = "Start";
-"scheduled_actions.run_detail.label.end" = "End";
-"scheduled_actions.run_detail.label.duration" = "Duration";
-"scheduled_actions.run_detail.label.next_eligible" = "Next eligible";
-"scheduled_actions.run_detail.label.events_count" = "Events";
-"scheduled_actions.run_detail.view_analysis" = "View analysis result";
-"scheduled_actions.run_detail.label.retry_allowed" = "Retry allowed";
-"scheduled_actions.run_detail.label.retry_count" = "Retries";
-"scheduled_actions.run_detail.retry_count" = "%d times";
-"scheduled_actions.run_detail.label.notification_sent" = "Sent";
-"scheduled_actions.run_detail.label.event_id" = "Event ID";
-"scheduled_actions.run_detail.label.model" = "Model";
 
-"scheduled_actions.run_reason.quiet_hours" = "Skipped due to quiet hours";
-"scheduled_actions.run_reason.no_events" = "No events (skipped)";
-"scheduled_actions.run_reason.deduped" = "Deduped (skipped)";
-"scheduled_actions.run_reason.fetch_failed" = "Fetch failed";
-"scheduled_actions.run_reason.fetch_too_large" = "Fetch too large (max 1MB)";
-"scheduled_actions.run_reason.fetch_blocked" = "Fetch blocked (security)";
-"scheduled_actions.run_reason.execution_failed" = "Execution failed";
 
-"scheduled_actions.journal.load_failed_format" = "Load failed: %1$@";
 
 /* MainTabView / Home additional */
 
@@ -456,10 +369,6 @@
 
 "models.title" = "Models";
 
-"scheduled_actions.latest_run.success" = "Latest scheduled run: Success";
-"scheduled_actions.latest_run.partial" = "Latest scheduled run: Partial";
-"scheduled_actions.latest_run.skipped" = "Latest scheduled run: Skipped";
-"scheduled_actions.latest_run.failed" = "Latest scheduled run: Failed";
 
 /* Added by localization cleanup */
 "common.confirm" = "Confirm";
@@ -470,12 +379,7 @@
 "model.parameters.reset_defaults" = "Reset to defaults";
 "model.parameters.navigation_title_format" = "%@ Parameters";
 
-"mlx.test.params_title" = "Inference parameters";
-"mlx.test.logs_title" = "Logs";
 
-"notification.detail.title" = "Details";
-"notification.complete_item" = "Complete";
-"notification.ai_explain.title" = "AI explanation";
 
 "urlsources.format.html" = "HTML";
 "urlsources.format.rss" = "RSS";
@@ -502,7 +406,6 @@
 "autogen.DataManager.138108a7" = "Valid key";
 "autogen.DataManager.8018989a" = "Invalid key";
 "autogen.DataManager.640e954b" = "Start clear all data";
-"autogen.DataManager.9e60996c" = "Clearing local file storage failed";
 "autogen.DataManager.f56bfab6" = "All data cleared";
 "autogen.DataManager.19498a0c" = "Keychain cleared";
 "autogen.MedicationService.a563fd56" = "Loading local index";
@@ -531,18 +434,6 @@
 "autogen.HealthDataSource.9e5ab613" = "Yoga";
 "autogen.HealthDataSource.b66f447b" = "Swimming";
 "autogen.HealthDataSource.a3350811" = "Exercise";
-"autogen.ScheduledTimeParser.2d4817f7" = "08：30";
-"autogen.ScheduledTimeParser.e05453c8" = "11:31 PM";
-"autogen.ScheduledTimeParser.b9ccd93e" = "9:05 AM";
-"autogen.ScheduledTimeParser.1e38b4e4" = "11:31 AM";
-"autogen.ScheduledTimeParser.ad12f310" = "9:05 PM";
-"autogen.ScheduledTimeParser.35be2453" = "12:00 PM";
-"autogen.ScheduledTimeParser.0cb01238" = "7:10 PM";
-"autogen.ScheduledTimeParser.e214ee22" = "AM";
-"autogen.ScheduledTimeParser.1dfaab65" = "PM";
-"autogen.ScheduledTimeParser.76a41594" = "Evening";
-"autogen.ScheduledTimeParser.0c5382c1" = "Noon";
-"autogen.ScheduledTimeParser.637448a8" = "12:xx PM";
 "autogen.DataSourceTypes.9070cb0e" = "Contacts";
 "autogen.DataSourceTypes.2ecbc116" = "Calendar";
 "autogen.DataSourceTypes.35cffa73" = "Reminders";
@@ -556,18 +447,8 @@
 "autogen.DataSourceTypes.b186e113" = "Integrate Reminders to keep todos under control and ensure important tasks are completed on time.";
 "autogen.DataSourceTypes.18c3106d" = "Analyze Health data and provide personalized suggestions to help you maintain healthy habits.";
 "autogen.URLFetcherService.c40ac45d" = "Delete data source";
-"autogen.URLFetcherService.5067150c" = "Update data source";
-"autogen.URLFetcherService.760bf4a9" = "Invalid URL — skipping history append";
-"autogen.URLFetcherService.18ba2c58" = "No data source found to append history";
-"autogen.URLFetcherService.d1814124" = "History already contains same dedupeKey — skipping append";
-"autogen.URLFetcherService.16c8f46b" = "History limit reached — removing oldest entries";
-"autogen.URLFetcherService.fc2a6707" = "Appending URL data source history";
-"autogen.URLFetcherService.0bc136b4" = "Failed to serialize HistoryEntry — not written to Rust";
-"autogen.URLFetcherService.7990486a" = "Rust persistence of history write failed";
-"autogen.URLFetcherService.256d5e02" = "Skipping disabled data source";
 "autogen.URLFetcherService.7782eb43" = "Start fetching";
 "autogen.URLFetcherService.91f68cfb" = "Fetch succeeded";
-"autogen.URLFetcherService.6292a3a8" = "Fetch failed";
 "autogen.URLFetcherService.cd260bd3" = "Data version mismatch";
 "autogen.URLFetcherService.b506ae69" = "JSON parse failed: unrecognized JSON structure (not Nola events schema nor Bing Web Search schema)";
 "autogen.URLFetcherService.a51bab9e" = "Unable to decode iCalendar data";
@@ -581,43 +462,6 @@
 "autogen.DataSourcePermissionManager.93633305" = "Restricted";
 "autogen.DataSourcePermissionManager.beff4a1c" = "Unavailable";
 "autogen.DataSourcePermissionManager.30b06e2f" = "This device does not support HealthKit";
-"autogen.Scheduler.abcf95e0" = "Background task handler not set (Scheduler not initialized; BGTask callbacks will be dropped)";
-"autogen.Scheduler.e74c7118" = "Background processing handler not set (Scheduler not initialized; BGTask callbacks will be dropped)";
-"autogen.Scheduler.0f36e286" = "Background task registered successfully";
-"autogen.Scheduler.bc2069f7" = "Background task registration failed";
-"autogen.Scheduler.f9a58c29" = "Background processing task registered successfully";
-"autogen.Scheduler.d7afabe9" = "Background processing task registration failed";
-"autogen.Scheduler.dad3a85e" = "Scheduled background dispatch (earliestBeginDate)";
-"autogen.Scheduler.dc971e08" = "Next background refresh scheduled";
-"autogen.Scheduler.84908629" = "Background tasks unavailable (possibly on simulator)";
-"autogen.Scheduler.8e8892f4" = "Too many pending tasks";
-"autogen.Scheduler.a1191dd3" = "No background task permissions";
-"autogen.Scheduler.f88048d7" = "Scheduling failed";
-"autogen.Scheduler.67c471a2" = "Scheduling background processing task (BGProcessing)";
-"autogen.Scheduler.61d32f61" = "Next background processing task scheduled";
-"autogen.Scheduler.141780c1" = "Background processing scheduling failed";
-"autogen.Scheduler.c17e8c5b" = "Manual run: scheduled URL action not found";
-"autogen.Scheduler.f7092ea4" = "Manual run: action not enabled";
-"autogen.Scheduler.04018530" = "Manual run: action has no schedule configured";
-"autogen.Scheduler.dfdee7e7" = "Manual run: single scheduled URL action";
-"autogen.Scheduler.3f737a0e" = "Background task started";
-"autogen.Scheduler.6709783d" = "Background task ended early due to insufficient time";
-"autogen.Scheduler.176d4835" = "Task expired — skipping execution";
-"autogen.Scheduler.c9e93c9b" = "Background task completed";
-"autogen.Scheduler.3a8e3c6a" = "Background task failed";
-"autogen.Scheduler.ed22106a" = "Background processing task started";
-"autogen.Scheduler.7e3b2c88" = "Background processing task ended early due to insufficient time";
-"autogen.Scheduler.aae7761e" = "Processing task expired — skipping execution";
-"autogen.Scheduler.7704a080" = "Processing task triggered too early — waiting until scheduled time";
-"autogen.Scheduler.1c5c5747" = "Preparing to execute scheduled URL actions in background processing task";
-"autogen.Scheduler.1c099943" = "Background processing task completed";
-"autogen.Scheduler.9f973728" = "Failed to fetch scheduled URL source";
-"autogen.Scheduler.1118cd82" = "Scheduled URL source has no events — skipping report";
-"autogen.Scheduler.43565123" = "Scheduled action results saved as Journal";
-"autogen.Scheduler.7db6318f" = "Failed to save Journal";
-"autogen.Scheduler.04a28c8c" = "(no available summary)";
-"autogen.Scheduler.9046455a" = "Scheduled URL report notification sent";
-"autogen.Scheduler.1876ea54" = "Failed to generate scheduled URL report";
 
 /* Chat localization expansion */
 "chat.more_settings.model.not_selected" = "No model selected";
@@ -699,39 +543,14 @@
 "model.parameters.seed.optional" = "Seed (optional)";
 "model.parameters.stop_sequences" = "Stop sequences, one per line";
 "model.parameters.stop_sequences.hint" = "Leave Seed and stop sequences blank unless your model and protocol support them.";
-"scheduled.runs.path.server" = "Server";
-"scheduled.runs.path.local" = "Local";
-"scheduled.run_detail.status.trigger" = "Trigger";
-"scheduled.run_detail.status.path" = "Execution path";
-"scheduled.run_detail.trigger.manual" = "Run now manually";
-"scheduled.run_detail.trigger.push" = "Server push";
-"scheduled.run_detail.trigger.background" = "Scheduled background";
-"scheduled.run_detail.trigger.fallback.background" = "Background";
-"scheduled.run_detail.trigger.fallback.manual" = "Manual";
-"scheduled.run_detail.path.server" = "Server";
-"scheduled.run_detail.path.local" = "Local";
 "scheduled.run_detail.source.section" = "Source";
-"scheduled.run_detail.source.name" = "Name";
-"scheduled.run_detail.source.url" = "URL";
 "chat.topbar.accessibility.summary" = "%@, %@";
-"scheduled.run_detail.error.section" = "Error / Notes";
-"scheduled.run_detail.processing.tokens" = "Token usage";
-"scheduled.run_detail.processing.tokens_value" = "%d tokens";
-"scheduled.run_detail.processing.network_duration" = "Network duration";
-"scheduled.run_detail.processing.network_duration_value" = "%.1f sec";
-"scheduled.run_detail.processing.content_size" = "Fetched content size";
-"scheduled.run_detail.processing.result_id" = "Result ID";
 "data_sources.readable_sources.title" = "Readable sources";
 "data_sources.inline.empty.title" = "No readable sources yet";
 "data_sources.inline.empty.message" = "Add websites, search-result URLs, APIs, or feeds. Then you can inject them into chat context or use them in scheduled actions.";
 "data_sources.inline.empty.action" = "Add source";
 "data_sources.inline.unavailable.title" = "Data source service unavailable";
 "data_sources.inline.unavailable.message" = "Cannot load custom data source configuration right now.";
-"scheduled_actions.run_reason.server_processing_loading_source" = "Server processing: loading task configuration";
-"scheduled_actions.run_reason.server_processing_fetching_url" = "Server processing: reading data source content";
-"scheduled_actions.run_reason.server_processing_llm_generating" = "Server processing: generating summary";
-"scheduled_actions.run_reason.server_processing_persisting_result" = "Server processing: writing result";
-"scheduled_actions.run_reason.server_processing" = "Server processing: task has started";
 "url_sources.local_source.folder_desc" = "Local folder: %@";
 "url_sources.local_source.file_desc" = "Local file: %@";
 
@@ -756,10 +575,6 @@
 "common.frequency.daily" = "Daily";
 "common.frequency.weekly" = "Weekly";
 "common.retry" = "Retry";
-"data_source.capability.chat_context" = "Can join chat context";
-"data_source.capability.local_only" = "Local-first";
-"data_source.capability.notification" = "Can notify results";
-"data_source.capability.scheduled_operation" = "Can be used by scheduled operations";
 "data_source.kind.api" = "API / JSON";
 "data_source.kind.api.example" = "JSON APIs, webhook output, structured endpoints";
 "data_source.kind.calendar_feed" = "Calendar feed";
@@ -808,7 +623,6 @@
 "privacy.disclosure.principle.3" = "You can clear local data at any time from Settings.";
 "privacy.disclosure.principles.header" = "Principles";
 "scheduled.actions.ai_only.empty.title" = "No automations yet";
-"scheduled.actions.badge.paused" = "Paused";
 "scheduled.actions.frequency.once" = "Once";
 "scheduled.actions.redesigned.title" = "Automations";
 "settings.data.export_complete" = "Export prepared successfully.";
@@ -960,17 +774,13 @@
 
 "settings.data.clear.detail" = "Remove conversations, memories, and connected data";
 
-"scheduled.timeline.next" = "Next automation";
-"scheduled.timeline.none" = "Nothing scheduled yet";
-"scheduled.timeline.create.detail" = "Choose or add a data source, then set how often to run it.";
+"scheduled.timeline.create.detail" = "Choose what to do and when, or tell Nola in chat.";
 "scheduled.timeline.create" = "Create automation";
-"scheduled.timeline.history" = "Run history";
 
 "chat.scope.current_conversation" = "This conversation";
 
 // MARK: - First-run guide v2
 "onboarding.guide.runtime.auto" = "Model connections";
-"onboarding.guide.runtime.auto_detail" = "Add a connection in Connections, then enable and select a model.";
 "chat.assistant.processing" = "Nola is processing";
 "chat.assistant.phase.planning" = "Planning the next step";
 "chat.assistant.phase.compacting" = "Organizing context";
@@ -1070,14 +880,8 @@
 "Enable %@" = "Enable %@";
 "settings.notifications.permission_denied" = "Notifications are blocked by iOS. You can allow them later in Settings.";
 "scheduled.filter.empty.title" = "No matching automations";
-"scheduled.filter.empty.detail" = "Try another name or status filter.";
 "scheduled.filter.reset" = "Reset filters";
-"scheduled.filter.all" = "All";
-"scheduled.filter.enabled" = "Enabled";
-"scheduled.filter.paused" = "Paused";
-"scheduled.filter.attention" = "Needs attention";
 "scheduled.filter.search" = "Search automations";
-"scheduled.timeline.enabled.total" = "%d of %d enabled";
 "Automations" = "Automations";
 "Recurring work, explicit workspaces, and visible run history" = "Recurring work, explicit workspaces, and visible run history";
 "Automation Count" = "Automation Count";
@@ -1107,7 +911,6 @@
 "On data change" = "On data change";
 "Run Now" = "Run Now";
 "Name" = "Name";
-"Agent prompt" = "Agent prompt";
 "Skill" = "Skill";
 "Automatic" = "Automatic";
 "Frequency" = "Frequency";
@@ -1126,21 +929,8 @@
 "Maximum data age must be between 5 and 10,080 minutes." = "Maximum data age must be between 5 and 10,080 minutes.";
 "Timeout must be between 1 and 720 minutes." = "Timeout must be between 1 and 720 minutes.";
 "Retries must be between 0 and 3." = "Retries must be between 0 and 3.";
-"scheduled.runs.filter.empty.title" = "No matching runs";
-"scheduled.runs.filter.empty.detail" = "Try another search or status filter.";
-"scheduled.runs.filter.reset" = "Reset filters";
-"scheduled.runs.filter.search" = "Search run history";
-"scheduled.runs.filter.all" = "All";
-"scheduled.runs.filter.success" = "Success";
-"scheduled.runs.filter.issues" = "Issues";
-"scheduled.runs.filter.skipped" = "Skipped";
-"scheduled.runs.filter.summary" = "Run history";
-"scheduled.runs.filter.results" = "%d of %d";
-"scheduled.run_detail.overview.title" = "Run overview";
 "scheduled.run_detail.technical.title" = "Technical details";
 "scheduled.actions.toggle.accessibility" = "Enable %@";
-"scheduled_actions.journal.storage_unavailable" = "Local result storage is unavailable.";
-"scheduled_actions.journal.not_found" = "This result is no longer available.";
 "url_sources.preview.title" = "Verified preview";
 "url_sources.discard.title" = "Discard changes?";
 "url_sources.discard.confirm" = "Discard";
@@ -1214,8 +1004,6 @@
 "model.parameters.frequency_penalty.hint" = "Reduces repeated words and phrases.";
 "model.parameters.presence_penalty.hint" = "Encourages the model to introduce new topics.";
 "model.parameters.repetition_penalty.hint" = "Controls repetition for local inference.";
-"scheduled.runs.load_failed" = "Run history is temporarily unavailable";
-"scheduled.runs.loading" = "Loading run history…";
 
 "model.download.context_format" = "%@ context";
 "model.download.runtime_memory_format" = "~%@ at 64K";
@@ -1394,7 +1182,6 @@
 "Answered" = "Answered";
 "Expanded" = "Expanded";
 "Progress" = "Progress";
-"Action completed" = "Action completed";
 "Blocked" = "Blocked";
 "Collapsed" = "Collapsed";
 "Reload" = "Reload";
@@ -1500,7 +1287,6 @@
 "workspace.title" = "Workspace";
 "workspace.sources" = "Sources";
 "workspace.memory" = "Memory";
-"workspace.plans" = "Plans";
 "workspace.records" = "Records";
 
 "chat.run.unresolved" = "Stop the previous task to send your draft in this conversation.";
@@ -1677,29 +1463,20 @@
 
 "model.execution.reasoning" = "Reasoning summaries";
 
-"activity.source" = "Source";
 "activity.all" = "All";
 "activity.loadMore" = "Load more";
 "activity.reviewSource" = "Review or respond in source conversation";
 "activity.openSource" = "Open source conversation";
 "activity.unavailable" = "This run is no longer available.";
-"activity.status.answered" = "Answered";
-"activity.status.action_completed" = "Action completed";
-"activity.status.delegation_accepted" = "Delegated";
 "activity.status.incomplete" = "Incomplete";
-"activity.status.blocked" = "Blocked";
-"activity.status.queued" = "Queued";
-"activity.status.running" = "Running";
 "activity.status.waiting_input" = "Waiting for your answer";
 
 "activity.emptyResponse" = "Nothing needs a response right now";
 
-"activity.search" = "Search title, source or result status";
 "activity.result" = "Result";
 "personal.intelligence.memories.load_more" = "Load more memories";
 "activity.fullResultInSource" = "Open the source conversation for the full result.";
 
-"activity.refresh" = "Refresh activity";
 
 "chat.checklist.checked" = "Checked";
 "chat.checklist.unchecked" = "Not checked";
@@ -1707,9 +1484,9 @@
 "settings.navigation.appearance" = "Appearance";
 "settings.navigation.notifications" = "Notifications";
 "settings.appearance.theme" = "Theme";
+"Task instructions" = "Task instructions";
 "Task conversation · Read only" = "Task conversation · Read only";
 "Load earlier messages" = "Load earlier messages";
-"Task instructions" = "Task instructions";
 "Assistant" = "Assistant";
 "Reasoning" = "Reasoning";
 "Task result" = "Task result";
@@ -2481,16 +2258,6 @@
 "hub.tagMemory" = "Memory";
 "hub.tagKnowledge" = "Knowledge";
 "hub.tagSource" = "Source";
-"hub.segmentAll" = "All";
-"hub.segmentAttention" = "Attention";
-"hub.segmentRunning" = "Running";
-"hub.segmentAutomation" = "Automation";
-"hub.sectionNeedsAttention" = "Needs Your Attention";
-"hub.sectionRunning" = "Running Now";
-"hub.sectionBriefings" = "Routine Briefings";
-"hub.manageRules" = "Manage Rules";
-"hub.itemCount" = "%d";
-"hub.upcomingPlans" = "Upcoming Schedules";
 
 "model.setup.step_provider" = "Choose a provider";
 "model.setup.endpoint_title" = "Endpoint and API key";
@@ -2573,15 +2340,12 @@
 "model.setup.key_needed" = "Enter your provider’s API key to see available models.";
 "activity.guide.automations" = "View automations";
 "activity.guide.detail" = "Once a task starts, you can track progress, respond to requests and see results here.";
-"activity.guide.running" = "No tasks running right now";
 "activity.guide.background" = "No background or scheduled runs yet";
 "activity.guide.noMatches" = "No matching activity";
 "activity.automationReadOnly" = "Automation run · Read only";
 "activity.automationNoMessages" = "No messages for this run yet";
 "activity.automationUnavailable" = "Couldn’t load messages for this run";
 "activity.automationTabFallback" = "Automation Session";
-"scheduled.timeline.firstSource" = "Add the data source you want to check regularly. After saving it, choose when to run.";
-"scheduled.timeline.noUpcomingRun" = "Open an automation to check that it’s enabled and has a schedule.";
 "personal.capabilities.plugins.computer" = "Use your computer’s plugins in chat";
 "personal.capabilities.mcp.empty" = "No MCP servers yet";
 "sources.file.missing" = "Couldn’t find “%@”. Choose the file or folder again.";

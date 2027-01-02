@@ -55,7 +55,6 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         let repository = MacCanonicalConversationRepository(store: port)
         let agentRuntime = MacAgentHostRuntime()
         let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"))
-        let activityStore = MacActivityStore(baseDirectory: root.appendingPathComponent("Activity"))
         let suiteName = "com.gaojc.Nola.lc-bookmarks.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -66,7 +65,6 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
             remoteHost: E2ENoOpRemoteHost(),
             modelApplication: port,
             workspaceFolders: MacWorkspaceFolders(defaults: defaults),
-            activityStore: activityStore,
             readinessIssue: { _ in nil }
         )
         return (port, wm)

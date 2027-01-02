@@ -1192,14 +1192,11 @@ struct ChatConversationsList: View {
         directoryRequest = request
         do {
             let previous = directorySnapshot
-            let (snapshot, directory, waitingIDs) = try await Task.detached {
+            let (snapshot, directory, waitingIDs) = try await Task.detached { () -> ([IOSCanonicalConversationSummary], [IOSConversationDirectoryEntry]?, Set<UUID>?) in
                 let snapshot = try runtime.listRootConversations()
                 let changed = forcePreviews || snapshot != previous
                 let directory = changed ? try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime, summaries: snapshot) : nil
-                let waitingIDs: Set<UUID>? = (try? IOSWorkspaceReadFacts.snapshot(runtime: runtime)).map { facts in
-                    Set(facts.conversations.filter(\.needs_response).compactMap { UUID(uuidString: $0.conversation_id) })
-                }
-                return (snapshot, directory, waitingIDs)
+                return (snapshot, directory, try? IOSWorkspaceReadFacts.waitingChats(runtime: runtime))
             }.value
             guard !Task.isCancelled, directoryRequest == request else { return }
             if let waitingIDs { persistedWaitingIDs = waitingIDs }
